@@ -23,6 +23,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MainLayout } from "./layout/MainLayout";
 import { NetworkStatusBanner } from "./components/NetworkStatusBanner";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
+import { installGlobalChunkRecovery } from "./utils/chunkRecovery";
 
 // 1. Static Imports
 import { LoginPage } from "./pages/LoginPage";
@@ -62,6 +63,7 @@ const PageLoader = () => (
 
 // Hydrate Session & Clinical Theme
 if (typeof window !== "undefined") {
+  installGlobalChunkRecovery();
   useThemeStore.getState().hydrateTheme();
   useAuthStore.getState().hydrateFromStorage();
   usePortalAuthStore.getState().hydrateFromStorage();

@@ -10,63 +10,8 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: "autoUpdate",
-
-      // ============================================
-      // Workbox Configuration (Offline-First)
-      // ============================================
-      workbox: {
-        // Purge outdated precaches and activate fresh CSS/JS bundles immediately
-        cleanupOutdatedCaches: true,
-        skipWaiting: true,
-        clientsClaim: true,
-        // Cache all static assets during install
-        globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff,woff2,ttf}"],
-        maximumFileSizeToCacheInBytes: 5000000,
-
-        // Offline navigation fallback — عند محاولة فتح صفحة بدون شبكة
-        navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/api\//],
-
-        // Runtime Caching Strategies for API and external resources
-        runtimeCaching: [
-          {
-            // API calls are never cached; stale clinical data is worse than a clear failure.
-            urlPattern: /^https?:\/\/[^/]+\/api\/.*/i,
-            handler: "NetworkOnly",
-          },
-          {
-            // 📸 Static assets (images, fonts): Cache-first — سريع ودائم
-            urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|ico|woff|woff2|ttf|eot)$/i,
-            handler: "CacheFirst",
-            options: {
-              cacheName: "saraya-static-cache",
-              expiration: {
-                maxEntries: 100,
-                maxAgeSeconds: 60 * 60 * 24 * 30, // 30 يوم
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-          {
-            // 🔤 Google Fonts — Cache-first
-            urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
-            handler: "CacheFirst",
-            options: {
-              cacheName: "saraya-fonts-cache",
-              expiration: {
-                maxEntries: 20,
-                maxAgeSeconds: 60 * 60 * 24 * 365, // سنة
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-        ],
-      },
+      // Unregister legacy Workbox service workers so deployments never leave stale index.html or chunk URLs
+      selfDestroying: true,
 
       // ============================================
       // PWA Manifest (Desktop App Experience)
