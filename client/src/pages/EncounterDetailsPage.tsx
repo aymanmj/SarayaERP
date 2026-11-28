@@ -6,9 +6,34 @@ import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { useAuthStore } from "../stores/authStore";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-import { AlertCircle, Clock, CheckCircle2, Sparkles, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Ambulance,
+  ArrowLeft,
+  ArrowRight,
+  Baby,
+  BedDouble,
+  ClipboardList,
+  Clock,
+  Dna,
+  FileCheck2,
+  FlaskConical,
+  Globe,
+  HeartHandshake,
+  Lock,
+  LogOut,
+  Microscope,
+  Pill,
+  Receipt,
+  Scale,
+  ScanLine,
+  Sparkles,
+  Stethoscope,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { SarayaLtrBadge } from "../components/ui/SarayaPrimitives";
 
 // Components
 import { AllergiesPane } from "../components/encounter/AllergiesPane";
@@ -124,18 +149,18 @@ type TabKey =
 const getTabs = (t: any): {
   key: TabKey;
   label: string;
-  icon: string;
+  icon: React.ReactNode;
   alert?: boolean;
   gender?: "MALE" | "FEMALE";
 }[] => [
-  { key: "VISITS", label: t("encounter.tabs.visits", "التشخيص والزيارة"), icon: "🩺" },
-  { key: "ALLERGIES", label: t("encounter.tabs.allergies", "الحساسية والمخاطر"), icon: "⚠️", alert: true },
-  { key: "OBGYN", label: t("encounter.tabs.obgyn", "النساء والولادة"), icon: "🤰", gender: "FEMALE" },
-  { key: "ANDROLOGY", label: t("encounter.tabs.andrology", "أمراض الذكورة"), icon: "🧬", gender: "MALE" },
-  { key: "LABS", label: t("encounter.tabs.labs", "المختبر"), icon: "🧪" },
-  { key: "RADIOLOGY", label: t("encounter.tabs.radiology", "الأشعة"), icon: "☢️" },
-  { key: "PRESCRIPTIONS", label: t("encounter.tabs.prescriptions", "الأدوية"), icon: "💊" },
-  { key: "BILLING", label: t("encounter.tabs.billing", "الفوترة"), icon: "💰" },
+  { key: "VISITS", label: t("encounter.tabs.visits", "التشخيص والزيارة"), icon: <Stethoscope className="w-4 h-4" /> },
+  { key: "ALLERGIES", label: t("encounter.tabs.allergies", "الحساسية والمخاطر"), icon: <AlertTriangle className="w-4 h-4" />, alert: true },
+  { key: "OBGYN", label: t("encounter.tabs.obgyn", "النساء والولادة"), icon: <Baby className="w-4 h-4" />, gender: "FEMALE" },
+  { key: "ANDROLOGY", label: t("encounter.tabs.andrology", "أمراض الذكورة"), icon: <Dna className="w-4 h-4" />, gender: "MALE" },
+  { key: "LABS", label: t("encounter.tabs.labs", "المختبر"), icon: <FlaskConical className="w-4 h-4" /> },
+  { key: "RADIOLOGY", label: t("encounter.tabs.radiology", "الأشعة"), icon: <ScanLine className="w-4 h-4" /> },
+  { key: "PRESCRIPTIONS", label: t("encounter.tabs.prescriptions", "الأدوية"), icon: <Pill className="w-4 h-4" /> },
+  { key: "BILLING", label: t("encounter.tabs.billing", "الفوترة"), icon: <Receipt className="w-4 h-4" /> },
 ];
 
 const tabPreloaders: Partial<Record<TabKey, () => Promise<unknown>>> = {
@@ -786,44 +811,55 @@ export default function EncounterDetailsPage() {
         </div>
       )}
 
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 shadow-sm">
+      <div className="saraya-card bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 shadow-sm">
         <div>
-          <div className="flex items-center gap-3 mb-1">
+          <div className="flex flex-wrap items-center gap-2.5 mb-1.5">
             <button
+              type="button"
               onClick={() => navigate(-1)}
-              className="text-slate-400 hover:text-white text-xs bg-slate-800 px-2 py-1 rounded"
+              className="text-slate-300 hover:text-sky-400 text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              {t("common.back", "➜ رجوع")}
+              {isRtl ? <ArrowRight className="w-3.5 h-3.5" /> : <ArrowLeft className="w-3.5 h-3.5" />}
+              {t("common.back", "رجوع")}
             </button>
-            <h1 className="text-2xl font-bold text-white tracking-tight">
+            <h1 className="text-xl md:text-2xl font-bold text-slate-100 tracking-tight">
               {encounter.patient?.fullName}
             </h1>
-            <span className="bg-sky-900/30 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded text-xs font-mono">
-              {encounter.patient?.mrn}
-            </span>
+            {encounter.patient?.mrn && (
+              <SarayaLtrBadge className="bg-sky-500/15 text-sky-400 border border-sky-500/30 px-2.5 py-0.5 rounded-lg text-xs font-semibold">
+                {encounter.patient.mrn}
+              </SarayaLtrBadge>
+            )}
             {encounter.patient?.globalPatient && (
-              <span className="bg-violet-900/30 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded text-[10px] font-bold">
-                {t("encounter.header.mpiBadge", "🌐 MPI")}
+              <span className="bg-violet-500/15 text-violet-400 border border-violet-500/30 px-2 py-0.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1">
+                <Globe className="w-3 h-3" />
+                {t("encounter.header.mpiBadge", "MPI")}
               </span>
             )}
             <Link
               to={`/patients/${encounter.patientId}/chart`}
-              className="bg-emerald-900/30 text-emerald-300 border border-emerald-500/30 px-2.5 py-0.5 rounded text-xs font-bold hover:bg-emerald-800/40 transition-colors flex items-center gap-1"
+              className="bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 px-2.5 py-1 rounded-lg text-xs font-bold hover:bg-emerald-500/25 transition-colors inline-flex items-center gap-1.5"
             >
-              {t("encounter.header.medicalRecord", "📋 السجل الطبي")}
+              <ClipboardList className="w-3.5 h-3.5" />
+              {t("encounter.header.medicalRecord", "السجل الطبي")}
             </Link>
 
             {encounter.type === "IPD" && encounter.admission?.id && (
               <Link
                 to={`/discharge-summary/${encounter.admission.id}`}
-                className="bg-amber-900/30 text-amber-300 border border-amber-500/30 px-2.5 py-0.5 rounded text-xs font-bold hover:bg-amber-800/40 transition-colors flex items-center gap-1"
+                className="bg-amber-500/15 text-amber-400 border border-amber-500/30 px-2.5 py-1 rounded-lg text-xs font-bold hover:bg-amber-500/25 transition-colors inline-flex items-center gap-1.5"
               >
-                {t("encounter.header.dischargeSummary", "📝 ملخص الخروج (Discharge Summary)")}
+                <FileCheck2 className="w-3.5 h-3.5" />
+                {t("encounter.header.dischargeSummary", "ملخص الخروج (Discharge Summary)")}
               </Link>
             )}
 
             <span
-              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${encounter.type === "ER" ? "bg-rose-900/20 text-rose-300 border-rose-500/30" : "bg-purple-900/20 text-purple-300 border-purple-500/30"}`}
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                encounter.type === "ER"
+                  ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
+                  : "bg-indigo-500/15 text-indigo-400 border-indigo-500/30"
+              }`}
             >
               {encounter.type === "ER"
                 ? t("encounter.type.er", "طوارئ")
@@ -832,18 +868,24 @@ export default function EncounterDetailsPage() {
                   : t("encounter.type.opd", "عيادة")}
             </span>
           </div>
-          <div className="text-xs text-slate-400 flex gap-4 mt-2">
-            <span>{encounter.patient?.gender === "MALE" ? t("common.gender.male", "ذكر") : t("common.gender.female", "أنثى")}</span>
+          <div className="text-xs text-slate-400 flex flex-wrap items-center gap-3 mt-2">
+            <span>
+              {encounter.patient?.gender === "MALE"
+                ? t("common.gender.male", "ذكر")
+                : t("common.gender.female", "أنثى")}
+            </span>
             <span className="text-slate-600">|</span>
-            <span>{calculateAge(encounter.patient?.dateOfBirth)} {t("common.age.years", "سنة")}</span>
+            <span className="tabular-nums">
+              {calculateAge(encounter.patient?.dateOfBirth)} {t("common.age.years", "سنة")}
+            </span>
             <span className="text-slate-600">|</span>
-            <span className="text-slate-300">
+            <span className="text-slate-300 tabular-nums">
               {t("encounter.header.admissionDate", "دخول:")} {formatDateTime(encounter.createdAt, isRtl)}
             </span>
             {encounter.chiefComplaint && (
               <>
                 <span className="text-slate-600">|</span>
-                <span className="text-amber-200/80">
+                <span className="text-amber-400 font-medium">
                   {t("encounter.header.chiefComplaint", "الشكوى:")} {encounter.chiefComplaint}
                 </span>
               </>
@@ -852,64 +894,72 @@ export default function EncounterDetailsPage() {
         </div>
 
         <div className="flex items-center gap-3">
-          <div className="text-right mr-2 hidden lg:block">
-            <div className="text-[10px] text-slate-500">{t("encounter.header.attendingDoctor", "الطبيب المعالج")}</div>
-            <div className="text-sm font-semibold text-emerald-400">
+          <div className={`${isRtl ? "text-right" : "text-left"} hidden lg:block`}>
+            <div className="text-[11px] text-slate-500">
+              {t("encounter.header.attendingDoctor", "الطبيب المعالج")}
+            </div>
+            <div className="text-sm font-bold text-emerald-400">
               {encounter.doctor?.fullName ?? "---"}
             </div>
           </div>
 
           {!encounter.doctorId && !isClosed && (
             <button
+              type="button"
               onClick={handleAssignToMe}
               disabled={assigning}
-              className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-lg animate-pulse"
+              className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              {assigning ? "..." : t("encounter.header.assignToMe", "✋ تولي الحالة")}
+              <UserCheck className="w-4 h-4" />
+              {assigning ? "..." : t("encounter.header.assignToMe", "تولي الحالة")}
             </button>
           )}
 
           {isClosed && (
-            <div className="bg-slate-800 text-slate-300 px-4 py-2 rounded-xl text-xs font-bold border border-slate-600">
-              {t("encounter.header.fileClosed", "🔒 ملف مغلق")}
+            <div className="bg-slate-800 text-slate-300 px-3.5 py-2 rounded-xl text-xs font-bold border border-slate-700 inline-flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5" />
+              {t("encounter.header.fileClosed", "ملف مغلق")}
             </div>
           )}
         </div>
       </div>
 
       {/* 2. Main Layout */}
-      <div className="flex flex-col xl:flex-row gap-6 flex-1 overflow-hidden">
+      <div className="flex flex-col xl:flex-row gap-5 flex-1 overflow-hidden">
         {/* Left Side: Tabs */}
-        <div className="flex-1 flex flex-col gap-4 overflow-hidden">
+        <div className="flex-1 flex flex-col gap-3 overflow-hidden">
           {/* Custom Tab Navigation */}
-          <div className="flex gap-2 border-b border-slate-800 pb-1 overflow-x-auto">
+          <div className="flex flex-wrap gap-1.5 bg-slate-900/70 border border-slate-800 p-1.5 rounded-2xl w-full overflow-x-auto">
             {getTabs(t)
-              .filter(
-                (tab) =>
-                  !tab.gender || tab.gender === encounter.patient?.gender,
-              ) // ✅ فلترة حسب الجنس
-              .map((tab) => (
-                <button key={tab.key}
-            onClick={() => setActiveTab(tab.key as any)}
-                  onMouseEnter={() => tabPreloaders[tab.key]?.()}
-                  onFocus={() => tabPreloaders[tab.key]?.()}
-                  className={`px-4 py-2.5 rounded-t-xl text-xs font-medium transition-all flex items-center gap-2
-                            ${
-                              activeTab === tab.key
-                                ? "bg-slate-800 text-sky-400 border-t border-x border-slate-700 shadow-sm"
-                                : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
-                            }
-                            ${tab.alert ? "text-amber-400 hover:text-amber-200" : ""}
-                            ${tab.key === "OBGYN" ? "text-pink-400 hover:text-pink-200" : ""} 
-                            `}
-                >
-                  <span>{tab.icon}</span> {t(`encounter.getTabs(t).${tab.key.toLowerCase()}`, tab.label)}
-                </button>
-              ))}
+              .filter((tab) => !tab.gender || tab.gender === encounter.patient?.gender)
+              .map((tab) => {
+                const isActive = activeTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setActiveTab(tab.key as any)}
+                    onMouseEnter={() => tabPreloaders[tab.key]?.()}
+                    onFocus={() => tabPreloaders[tab.key]?.()}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                      isActive
+                        ? "bg-sky-600 text-white shadow-sm"
+                        : tab.alert
+                          ? "text-amber-400 hover:bg-amber-500/10"
+                          : tab.key === "OBGYN"
+                            ? "text-pink-400 hover:bg-pink-500/10"
+                            : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70"
+                    }`}
+                  >
+                    {tab.icon}
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
           </div>
 
           {/* Tab Content */}
-          <div className="flex-1 bg-slate-900/40 border border-slate-800 rounded-b-xl rounded-tr-xl p-5 overflow-y-auto custom-scrollbar">
+          <div className="flex-1 saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl p-5 overflow-y-auto custom-scrollbar">
             {activeTab === "VISITS" && (
               <div className="grid grid-cols-1 gap-6">
                 {/* Add New Clinical Note Section */}
@@ -934,22 +984,14 @@ export default function EncounterDetailsPage() {
                         note={note}
                         encounterId={encounter.id}
                         currentUserId={user?.id}
-                        canManageNotes={
-                          Boolean(
-                            user?.roles?.includes("ADMIN") ||
-                              user?.permissions?.includes(
-                                "clinical-notes:manage",
-                              ),
-                          )
-                        }
-                        canCoSignNotes={
-                          Boolean(
-                            user?.roles?.includes("ADMIN") ||
-                              user?.permissions?.includes(
-                                "clinical-notes:cosign",
-                              ),
-                          )
-                        }
+                        canManageNotes={Boolean(
+                          user?.roles?.includes("ADMIN") ||
+                            user?.permissions?.includes("clinical-notes:manage"),
+                        )}
+                        canCoSignNotes={Boolean(
+                          user?.roles?.includes("ADMIN") ||
+                            user?.permissions?.includes("clinical-notes:cosign"),
+                        )}
                         onChanged={() =>
                           queryClient.invalidateQueries({
                             queryKey: ["encounter", encId],
@@ -963,14 +1005,18 @@ export default function EncounterDetailsPage() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <Suspense
                     fallback={
-                      <LazyPanelFallback label={t("encounter.loading.vitals", "تحميل لوحة العلامات الحيوية...")} />
+                      <LazyPanelFallback
+                        label={t("encounter.loading.vitals", "تحميل لوحة العلامات الحيوية...")}
+                      />
                     }
                   >
                     <VitalsPane encounterId={encounter.id} />
                   </Suspense>
                   <Suspense
                     fallback={
-                      <LazyPanelFallback label={t("encounter.loading.diagnosis", "تحميل لوحة التشخيص...")} />
+                      <LazyPanelFallback
+                        label={t("encounter.loading.diagnosis", "تحميل لوحة التشخيص...")}
+                      />
                     }
                   >
                     <DiagnosisPane encounterId={encounter.id} />
@@ -979,89 +1025,90 @@ export default function EncounterDetailsPage() {
               </div>
             )}
 
-            {/* ✅ عرض تبويب الحساسية والمخاطر */}
+            {/* Allergies & Risks Tab */}
             {activeTab === "ALLERGIES" && (
               <Suspense
                 fallback={
-                  <LazyPanelFallback label={t("encounter.loading.allergies", "تحميل لوحة الحساسية والمخاطر...")} />
+                  <LazyPanelFallback
+                    label={t("encounter.loading.allergies", "تحميل لوحة الحساسية والمخاطر...")}
+                  />
                 }
               >
                 <AllergiesPane patientId={encounter.patientId} />
               </Suspense>
             )}
 
-            {/* ✅ عرض تبويب النساء والولادة */}
+            {/* OBGYN Tab */}
             {activeTab === "OBGYN" && (
               <div className="max-w-3xl space-y-6">
                 <Suspense
                   fallback={
-                    <LazyPanelFallback label={t("encounter.loading.obgyn", "تحميل ملف النساء والولادة...")} />
+                    <LazyPanelFallback
+                      label={t("encounter.loading.obgyn", "تحميل ملف النساء والولادة...")}
+                    />
                   }
                 >
-                  <ObstetricHistoryCard
-                    patientId={encounter.patientId}
-                    editable={true}
-                  />
+                  <ObstetricHistoryCard patientId={encounter.patientId} editable={true} />
                 </Suspense>
                 <div className="flex justify-end gap-3 flex-wrap">
                   <button
-                    onClick={() =>
-                      navigate(`/obgyn/anc?patientId=${encounter.patientId}`)
-                    }
-                    className="bg-violet-600 hover:bg-violet-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg"
+                    type="button"
+                    onClick={() => navigate(`/obgyn/anc?patientId=${encounter.patientId}`)}
+                    className="bg-violet-600 hover:bg-violet-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                   >
-                    <span>🤰</span> {t("encounter.obgyn.anc", "متابعة الحمل (ANC)")}
+                    <Baby className="w-4 h-4" />
+                    {t("encounter.obgyn.anc", "متابعة الحمل (ANC)")}
                   </button>
                   <button
-                    onClick={() =>
-                      navigate(
-                        `/obgyn/fertility?patientId=${encounter.patientId}`,
-                      )
-                    }
-                    className="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg"
+                    type="button"
+                    onClick={() => navigate(`/obgyn/fertility?patientId=${encounter.patientId}`)}
+                    className="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                   >
-                    <span>🧬</span> {t("encounter.obgyn.ivf", "الحقن المجهري (IVF)")}
+                    <Dna className="w-4 h-4" />
+                    {t("encounter.obgyn.ivf", "الحقن المجهري (IVF)")}
                   </button>
                   <button
-                    onClick={() =>
-                      navigate(`/obgyn/deliveries/new?encounterId=${encId}`)
-                    }
-                    className="bg-pink-600 hover:bg-pink-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg"
+                    type="button"
+                    onClick={() => navigate(`/obgyn/deliveries/new?encounterId=${encId}`)}
+                    className="bg-pink-600 hover:bg-pink-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                   >
-                    <span>👶</span> {t("encounter.obgyn.newDelivery", "تسجيل ولادة جديدة")}
+                    <Baby className="w-4 h-4" />
+                    {t("encounter.obgyn.newDelivery", "تسجيل ولادة جديدة")}
                   </button>
                 </div>
               </div>
             )}
 
-            {/* ✅ عرض تبويب أمراض الذكورة */}
+            {/* Andrology Tab */}
             {activeTab === "ANDROLOGY" && (
               <div className="max-w-3xl space-y-6">
-                <div className="bg-slate-900/80 border border-cyan-900/40 rounded-2xl p-6">
-                  <h3 className="text-lg font-bold text-cyan-400 mb-4 flex items-center gap-2">
-                    🧬 {t("encounter.andrology.title", "ملف أمراض الذكورة والعقم")}
+                <div className="saraya-card bg-slate-900/80 border border-slate-800 rounded-2xl p-6">
+                  <h3 className="text-lg font-bold text-cyan-400 mb-3 flex items-center gap-2">
+                    <Dna className="w-5 h-5" />
+                    {t("encounter.andrology.title", "ملف أمراض الذكورة والعقم")}
                   </h3>
                   <p className="text-slate-400 text-sm mb-6">
-                    {t("encounter.andrology.description", "يمكنك من هنا الوصول لملف المريض في عيادة أمراض الذكورة وتحاليل السائل المنوي وملفات العقم المشتركة.")}
+                    {t(
+                      "encounter.andrology.description",
+                      "يمكنك من هنا الوصول لملف المريض في عيادة أمراض الذكورة وتحاليل السائل المنوي وملفات العقم المشتركة.",
+                    )}
                   </p>
                   <div className="flex justify-end gap-3 flex-wrap">
                     <button
-                      onClick={() =>
-                        navigate(`/andrology?patientId=${encounter.patientId}`)
-                      }
-                      className="bg-cyan-600 hover:bg-cyan-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg"
+                      type="button"
+                      onClick={() => navigate(`/andrology?patientId=${encounter.patientId}`)}
+                      className="bg-cyan-600 hover:bg-cyan-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                     >
-                      <span>🔬</span> {t("encounter.andrology.semenAnalysis", "تحليل السائل المنوي")}
+                      <Microscope className="w-4 h-4" />
+                      {t("encounter.andrology.semenAnalysis", "تحليل السائل المنوي")}
                     </button>
                     <button
-                      onClick={() =>
-                        navigate(
-                          `/obgyn/fertility?patientId=${encounter.patientId}`,
-                        )
-                      }
-                      className="bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-xl font-bold flex items-center gap-2 shadow-lg"
+                      type="button"
+                      onClick={() => navigate(`/obgyn/fertility?patientId=${encounter.patientId}`)}
+                      className="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-xl text-xs font-bold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                     >
-                      <span>💑</span> {t("encounter.andrology.sharedIvf", "ملف العقم المشترك (IVF)")}
+                      <HeartHandshake className="w-4 h-4" />
+                      {t("encounter.andrology.sharedIvf", "ملف العقم المشترك (IVF)")}
                     </button>
                   </div>
                 </div>
@@ -1070,7 +1117,9 @@ export default function EncounterDetailsPage() {
 
             {activeTab === "LABS" && (
               <Suspense
-                fallback={<LazyPanelFallback label={t("encounter.loading.labs", "تحميل تبويب المختبر...")} />}
+                fallback={
+                  <LazyPanelFallback label={t("encounter.loading.labs", "تحميل تبويب المختبر...")} />
+                }
               >
                 <LabsTab
                   encounterId={encounter.id}
@@ -1081,7 +1130,11 @@ export default function EncounterDetailsPage() {
             )}
             {activeTab === "RADIOLOGY" && (
               <Suspense
-                fallback={<LazyPanelFallback label={t("encounter.loading.radiology", "تحميل تبويب الأشعة...")} />}
+                fallback={
+                  <LazyPanelFallback
+                    label={t("encounter.loading.radiology", "تحميل تبويب الأشعة...")}
+                  />
+                }
               >
                 <RadiologyTab
                   encounterId={encounter.id}
@@ -1092,7 +1145,11 @@ export default function EncounterDetailsPage() {
             )}
             {activeTab === "PRESCRIPTIONS" && (
               <Suspense
-                fallback={<LazyPanelFallback label={t("encounter.loading.prescriptions", "تحميل تبويب الأدوية...")} />}
+                fallback={
+                  <LazyPanelFallback
+                    label={t("encounter.loading.prescriptions", "تحميل تبويب الأدوية...")}
+                  />
+                }
               >
                 <PrescriptionsTab
                   key={encounter.id}
@@ -1105,12 +1162,13 @@ export default function EncounterDetailsPage() {
             )}
             {activeTab === "BILLING" && (
               <Suspense
-                fallback={<LazyPanelFallback label={t("encounter.loading.billing", "تحميل تبويب الفوترة...")} />}
+                fallback={
+                  <LazyPanelFallback
+                    label={t("encounter.loading.billing", "تحميل تبويب الفوترة...")}
+                  />
+                }
               >
-                <BillingTab
-                  encounterId={encounter.id}
-                  hospitalId={encounter.hospitalId}
-                />
+                <BillingTab encounterId={encounter.id} hospitalId={encounter.hospitalId} />
               </Suspense>
             )}
           </div>
@@ -1119,39 +1177,47 @@ export default function EncounterDetailsPage() {
         {/* Right Side: Actions */}
         <div className="xl:w-80 flex flex-col gap-4 flex-shrink-0">
           {!isClosed && encounter.type === "ER" && (
-            <div className="bg-slate-800 border border-slate-700 p-4 rounded-2xl shadow-lg">
-              <h2 className="text-sm font-bold text-white mb-3 flex items-center gap-2">
-                {t("encounter.decision.title", "⚖️ القرار الطبي")}
+            <div className="saraya-card bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+              <h2 className="text-sm font-bold text-slate-100 mb-1.5 flex items-center gap-2">
+                <Scale className="w-4 h-4 text-sky-400" />
+                {t("encounter.decision.title", "القرار الطبي")}
               </h2>
               <p className="text-xs text-slate-400 mb-4">
-                {t("encounter.decision.subtitle", "بناءً على التقييم، يرجى اتخاذ القرار المناسب للحالة:")}
+                {t(
+                  "encounter.decision.subtitle",
+                  "بناءً على التقييم، يرجى اتخاذ القرار المناسب للحالة:",
+                )}
               </p>
 
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-col gap-2.5">
                 <button
+                  type="button"
                   onClick={handleDischarge}
                   disabled={processingDecision}
-                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow transition flex justify-center items-center gap-2"
+                  className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-sm transition flex justify-center items-center gap-2 cursor-pointer"
                 >
-                  <span>🏠</span> {t("encounter.decision.discharge", "خروج (Discharge)")}
+                  <LogOut className="w-4 h-4" />
+                  {t("encounter.decision.discharge", "خروج (Discharge)")}
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowAdmitModal(true)}
                   disabled={processingDecision}
-                  className="w-full py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold shadow transition flex justify-center items-center gap-2"
+                  className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-bold shadow-sm transition flex justify-center items-center gap-2 cursor-pointer"
                 >
-                  <span>🛏️</span> {t("encounter.decision.admission", "دخول (Admission)")}
+                  <BedDouble className="w-4 h-4" />
+                  {t("encounter.decision.admission", "دخول (Admission)")}
                 </button>
 
                 {encounter.patient?.gender === "FEMALE" && (
                   <button
-                    onClick={() =>
-                      navigate(`/obgyn/deliveries/new?encounterId=${encId}`)
-                    }
-                    className="w-full py-2.5 bg-pink-600 hover:bg-pink-500 text-white rounded-xl text-xs font-bold shadow transition flex justify-center items-center gap-2"
+                    type="button"
+                    onClick={() => navigate(`/obgyn/deliveries/new?encounterId=${encId}`)}
+                    className="w-full py-2.5 bg-pink-600/15 hover:bg-pink-600/25 border border-pink-500/35 text-pink-400 rounded-xl text-xs font-bold transition flex justify-center items-center gap-2 cursor-pointer"
                   >
-                    <span>👶</span> {t("encounter.decision.delivery", "تسجيل ولادة (Delivery)")}
+                    <Baby className="w-4 h-4" />
+                    {t("encounter.decision.delivery", "تسجيل ولادة (Delivery)")}
                   </button>
                 )}
               </div>
@@ -1159,23 +1225,29 @@ export default function EncounterDetailsPage() {
           )}
 
           {!isClosed && encounter.type === "IPD" && (
-            <div className="bg-slate-800 border border-slate-700 p-4 rounded-2xl shadow-lg mt-4">
-              <h2 className="text-sm font-bold text-white mb-3 flex items-center gap-2">
-                {t("encounter.transferOrders.title", "🔄 أوامر النقل")}
+            <div className="saraya-card bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
+              <h2 className="text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
+                <Ambulance className="w-4 h-4 text-indigo-400" />
+                {t("encounter.transferOrders.title", "أوامر النقل")}
               </h2>
               {activeTransfer ? (
-                <div className="w-full py-2.5 bg-slate-700/50 border border-slate-600/50 text-slate-400 rounded-xl text-xs font-bold flex flex-col justify-center items-center gap-2 cursor-not-allowed">
-                  <span>{t("encounter.transferOrders.pending", "⏳ طلب النقل قيد الانتظار")}</span>
-                  <span className="text-[10px] text-slate-500 font-normal">
+                <div className="w-full py-2.5 bg-slate-800/60 border border-slate-700 text-slate-400 rounded-xl text-xs font-bold flex flex-col justify-center items-center gap-1.5 cursor-not-allowed">
+                  <span className="inline-flex items-center gap-1.5 text-amber-400">
+                    <Clock className="w-3.5 h-3.5" />
+                    {t("encounter.transferOrders.pending", "طلب النقل قيد الانتظار")}
+                  </span>
+                  <span className="text-[11px] text-slate-500 font-normal">
                     {t("encounter.transferOrders.cannotRequest", "لا يمكنك طلب نقل جديد حالياً")}
                   </span>
                 </div>
               ) : (
                 <button
+                  type="button"
                   onClick={() => setShowTransferModal(true)}
-                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow transition flex justify-center items-center gap-2"
+                  className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold shadow-sm transition flex justify-center items-center gap-2 cursor-pointer"
                 >
-                  <span>🚑</span> {t("encounter.transferOrders.requestTransfer", "طلب نقل (عناية/قسم)")}
+                  <Ambulance className="w-4 h-4" />
+                  {t("encounter.transferOrders.requestTransfer", "طلب نقل (عناية/قسم)")}
                 </button>
               )}
             </div>

@@ -16,6 +16,10 @@ export default defineConfig({
       // Workbox Configuration (Offline-First)
       // ============================================
       workbox: {
+        // Purge outdated precaches and activate fresh CSS/JS bundles immediately
+        cleanupOutdatedCaches: true,
+        skipWaiting: true,
+        clientsClaim: true,
         // Cache all static assets during install
         globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff,woff2,ttf}"],
         maximumFileSizeToCacheInBytes: 5000000,

@@ -1,0 +1,135 @@
+/* ── Self-Contained Executive Sidebar (Immune to Theme Switches & Reloads) ── */
+.saraya-exec-sidebar {
+  /* Hardcoded concrete defaults directly on the sidebar element */
+  --sb-bg: #0c1a2e;
+  --sb-surface: #12243d;
+  --sb-border: rgba(148, 163, 184, 0.16);
+  --sb-text: #f8fafc;
+  --sb-muted: #94a3b8;
+  --sb-hover: rgba(255, 255, 255, 0.07);
+  --sb-active-bg: rgba(14, 165, 233, 0.18);
+  --sb-active-text: #7dd3fc;
+  --sb-accent: #38bdf8;
+
+  /* Shield descendants from daylight slate scale inversion */
+  --color-slate-950: #020617;
+  --color-slate-900: #0f172a;
+  --color-slate-800: #1e293b;
+  --color-slate-700: #334155;
+  --color-slate-200: #e2e8f0;
+  --color-slate-100: #f1f5f9;
+  --color-slate-50: #f8fafc;
+
+  color-scheme: dark !important;
+  background-color: var(--sb-bg, #0c1a2e) !important;
+  color: var(--sb-text, #f8fafc) !important;
+  border-color: var(--sb-border, rgba(148, 163, 184, 0.16)) !important;
+  box-shadow: 0 4px 24px -4px rgba(2, 6, 23, 0.28);
+}
+
+html[data-theme="clinical-dark"] .saraya-exec-sidebar {
+  --sb-bg: #070f1e;
+  --sb-surface: #0d1a30;
+  --sb-border: rgba(148, 163, 184, 0.14);
+  --sb-text: #f1f5f9;
+  --sb-muted: #94a3b8;
+  --sb-hover: rgba(255, 255, 255, 0.06);
+  --sb-active-bg: rgba(14, 165, 233, 0.16);
+  --sb-active-text: #38bdf8;
+  --sb-accent: #38bdf8;
+}
+
+html[data-theme="clinical-emerald"] .saraya-exec-sidebar {
+  --sb-bg: #092421;
+  --sb-surface: #0f332f;
+  --sb-border: rgba(148, 163, 184, 0.18);
+  --sb-text: #f0fdfa;
+  --sb-muted: #99c2bc;
+  --sb-hover: rgba(255, 255, 255, 0.08);
+  --sb-active-bg: rgba(20, 184, 166, 0.22);
+  --sb-active-text: #5eead4;
+  --sb-accent: #2dd4bf;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-brand {
+  border-color: var(--sb-border, rgba(148, 163, 184, 0.16)) !important;
+  background-color: var(--sb-bg, #0c1a2e) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-brand-title {
+  color: var(--sb-text, #f8fafc) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-brand-eyebrow {
+  color: #d4b158 !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-section-btn {
+  color: var(--sb-muted, #94a3b8) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-section-btn:hover {
+  color: var(--sb-text, #f8fafc) !important;
+  background-color: var(--sb-hover, rgba(255, 255, 255, 0.07)) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-section-btn[data-open="true"] {
+  color: var(--sb-text, #f8fafc) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-section-icon {
+  color: var(--sb-muted, #94a3b8) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-section-btn[data-open="true"] .saraya-sidebar-section-icon {
+  color: var(--sb-accent, #38bdf8) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-rail {
+  border-color: var(--sb-border, rgba(148, 163, 184, 0.16)) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-link {
+  color: var(--sb-muted, #94a3b8) !important;
+  border-color: transparent;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-link:hover {
+  color: var(--sb-text, #f8fafc) !important;
+  background-color: var(--sb-hover, rgba(255, 255, 255, 0.07)) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-link-active {
+  background-color: var(--sb-active-bg, rgba(14, 165, 233, 0.18)) !important;
+  color: var(--sb-active-text, #7dd3fc) !important;
+  border-color: var(--sb-accent, #38bdf8) !important;
+  font-weight: 600;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-footer {
+  background-color: var(--sb-surface, #12243d) !important;
+  border-color: var(--sb-border, rgba(148, 163, 184, 0.16)) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-user-name {
+  color: var(--sb-text, #f8fafc) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-user-meta {
+  color: var(--sb-muted, #94a3b8) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-sessions-link {
+  color: var(--sb-active-text, #7dd3fc) !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-logout {
+  background-color: rgba(244, 63, 94, 0.14) !important;
+  border-color: rgba(244, 63, 94, 0.28) !important;
+  color: #fda4af !important;
+}
+
+.saraya-exec-sidebar .saraya-sidebar-logout:hover {
+  background-color: rgba(244, 63, 94, 0.24) !important;
+  color: #ffe4e6 !important;
+}

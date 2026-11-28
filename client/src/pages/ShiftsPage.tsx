@@ -1,18 +1,23 @@
 // client/src/pages/ShiftsPage.tsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  Clock,
-  CalendarDays,
-  Users,
-  Plus,
-  Trash2,
-  Pencil,
-  Upload,
-  CheckCircle2,
   AlertTriangle,
+  CalendarDays,
+  CalendarRange,
+  CheckCircle2,
+  Clock,
+  Eraser,
   Info,
+  Loader2,
+  Paintbrush,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
 } from "lucide-react";
 import {
   hrService,
@@ -24,17 +29,34 @@ import {
 } from "../services/hr.service";
 import {
   SarayaFilterSelect,
+  SarayaLtrBadge,
   SarayaPageHeader,
 } from "../components/ui/SarayaPrimitives";
 
-type ShiftTab = "grid" | "assignments" | "types";
+type ShiftTab = "grid" | "types";
+
+type QuickBrush =
+  | { kind: "SHIFT"; shiftId: number; label: string }
+  | { kind: "DAY_TYPE"; dayType: Exclude<RosterDayType, "WORK">; label: string }
+  | { kind: "CLEAR"; label: string }
+  | null;
+
+interface CellMenuState {
+  employeeId: number;
+  employeeName: string;
+  rosterDate: string;
+  weekdayAr: string;
+  existingDayId?: number;
+  top: number;
+  left: number;
+}
 
 const DAY_TYPE_LABELS: Record<RosterDayType, string> = {
   WORK: "عمل",
   REST: "راحة (REST)",
-  OFF: "إجازة أسبوعية (OFF)",
-  LEAVE: "إجازة معتمدة (LEAVE)",
-  HOLIDAY: "عطلة رسمية",
+  OFF: "غير مكلف (OFF)",
+  LEAVE: "إجازة (LEAVE)",
+  HOLIDAY: "عطلة رسمية (HOL)",
 };
 
 const SHIFT_TYPE_LABELS: Record<ShiftType, string> = {
@@ -45,10 +67,50 @@ const SHIFT_TYPE_LABELS: Record<ShiftType, string> = {
 };
 
 const WEEKDAY_AR = ["أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"];
+const WEEKDAY_FULL_AR = [
+  "الأحد",
+  "الإثنين",
+  "الثلاثاء",
+  "الأربعاء",
+  "الخميس",
+  "الجمعة",
+  "السبت",
+];
+
+function getMonthBounds(ym: string): { start: string; end: string } {
+  const [y, m] = ym.split("-").map(Number);
+  if (!y || !m) {
+    const now = new Date().toISOString().slice(0, 7);
+    return getMonthBounds(now);
+  }
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const mm = String(m).padStart(2, "0");
+  const dd = String(lastDay).padStart(2, "0");
+  return { start: `${y}-${mm}-01`, end: `${y}-${mm}-${dd}` };
+}
+
+function enumerateIsoDates(fromDate: string, toDate: string): string[] {
+  const startMs = Date.parse(`${fromDate}T00:00:00.000Z`);
+  const endMs = Date.parse(`${toDate}T00:00:00.000Z`);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return [];
+  const days: string[] = [];
+  for (let cur = startMs; cur <= endMs && days.length <= 63; cur += 86_400_000) {
+    days.push(new Date(cur).toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+function getShiftDotClass(shift: WorkShiftItem): string {
+  const code = (shift.code || "").toUpperCase();
+  if (code === "N" || shift.type === "NIGHT") return "bg-indigo-400";
+  if (code === "24" || shift.type === "FULL_DAY") return "bg-amber-400";
+  if (shift.type === "EVENING") return "bg-cyan-400";
+  return "bg-sky-400";
+}
 
 function getPillStyle(day?: EmployeeShiftDayItem) {
   if (!day) {
-    return "text-slate-600 hover:bg-slate-800/70 border border-transparent";
+    return "text-slate-500 hover:bg-slate-800/60 border border-dashed border-transparent hover:border-slate-700";
   }
   if (day.dayType === "REST") {
     return "bg-emerald-500/15 text-emerald-300 border border-emerald-500/35";
@@ -88,20 +150,12 @@ export default function ShiftsPage() {
   // --- Tab 1: Monthly Grid ---
   const [month, setMonth] = useState(new Date().toISOString().slice(0, 7));
   const [departmentId, setDepartmentId] = useState<string>("");
-  const [dayForm, setDayForm] = useState<{
-    id?: number;
-    employeeId: string;
-    rosterDate: string;
-    dayType: RosterDayType;
-    shiftId: string;
-    notes: string;
-  }>({
-    employeeId: "",
-    rosterDate: new Date().toISOString().slice(0, 10),
-    dayType: "WORK",
-    shiftId: "",
-    notes: "",
-  });
+  const [employeeQuery, setEmployeeQuery] = useState<string>("");
+  const [brush, setBrush] = useState<QuickBrush>(null);
+  const [cellMenu, setCellMenu] = useState<CellMenuState | null>(null);
+  const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+  const cellMenuRef = useRef<HTMLDivElement | null>(null);
+  const isPaintingRef = useRef(false);
 
   // CSV Modal
   const [showCsvModal, setShowCsvModal] = useState(false);
@@ -112,20 +166,25 @@ export default function ShiftsPage() {
     useState<RosterCsvPreviewResult | null>(null);
   const [csvBusy, setCsvBusy] = useState(false);
 
-  // --- Tab 2: Shift Assignment Modal ---
-  const [showAssignModal, setShowAssignModal] = useState(false);
-  const [assignMode, setAssignMode] = useState<"employee" | "department">(
-    "employee",
-  );
-  const [assignForm, setAssignForm] = useState({
-    employeeId: "",
-    departmentId: "",
-    shiftId: "",
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: "",
+  // --- Bulk Period Fill Modal (Daily Roster Generator) ---
+  const [showFillModal, setShowFillModal] = useState(false);
+  const [fillScope, setFillScope] = useState<"employee" | "department">("department");
+  const [fillBusy, setFillBusy] = useState(false);
+  const [fillForm, setFillForm] = useState(() => {
+    const bounds = getMonthBounds(new Date().toISOString().slice(0, 7));
+    return {
+      employeeId: "",
+      departmentId: "",
+      shiftId: "",
+      fromDate: bounds.start,
+      toDate: bounds.end,
+      restWeekdays: [5] as number[],
+      restDayType: "REST" as "REST" | "OFF",
+      skipExisting: true,
+    };
   });
 
-  // --- Tab 3: WorkShift Modal ---
+  // --- Tab 2: WorkShift Modal ---
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [editingShiftId, setEditingShiftId] = useState<number | null>(null);
   const [shiftForm, setShiftForm] = useState({
@@ -146,6 +205,31 @@ export default function ShiftsPage() {
     isScrubShift: false,
   });
 
+  useEffect(() => {
+    const handleMouseUp = () => {
+      isPaintingRef.current = false;
+    };
+    const handleMouseDownOutside = (e: MouseEvent) => {
+      if (cellMenuRef.current && !cellMenuRef.current.contains(e.target as Node)) {
+        setCellMenu(null);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setCellMenu(null);
+        setBrush(null);
+      }
+    };
+    window.addEventListener("mouseup", handleMouseUp);
+    document.addEventListener("mousedown", handleMouseDownOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      window.removeEventListener("mouseup", handleMouseUp);
+      document.removeEventListener("mousedown", handleMouseDownOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
+
   const { data: departments = [] } = useQuery({
     queryKey: ["departments"],
     queryFn: hrService.listDepartments,
@@ -163,15 +247,6 @@ export default function ShiftsPage() {
   const { data: shifts = [] } = useQuery({
     queryKey: ["hr-shifts"],
     queryFn: hrService.listShifts,
-  });
-
-  const { data: assignments = [] } = useQuery({
-    queryKey: ["hr-shift-assignments", departmentId],
-    queryFn: () =>
-      hrService.listShiftAssignments({
-        departmentId: departmentId ? Number(departmentId) : undefined,
-      }),
-    enabled: activeTab === "assignments",
   });
 
   const { data: allEmployeesRes } = useQuery({
@@ -192,9 +267,21 @@ export default function ShiftsPage() {
         dayNum,
         iso,
         weekdayAr: WEEKDAY_AR[d.getUTCDay()],
+        isFriday: d.getUTCDay() === 5,
       };
     });
   }, [month]);
+
+  const filteredEmployees = useMemo(() => {
+    const list = grid?.employees ?? [];
+    const q = employeeQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (e) =>
+        e.fullName.toLowerCase().includes(q) ||
+        e.employeeNo.toLowerCase().includes(q),
+    );
+  }, [grid?.employees, employeeQuery]);
 
   const dayLookup = useMemo(() => {
     const map = new Map<string, EmployeeShiftDayItem>();
@@ -207,44 +294,242 @@ export default function ShiftsPage() {
 
   const invalidateShiftsAll = () => {
     queryClient.invalidateQueries({ queryKey: ["hr-monthly-grid"] });
-    queryClient.invalidateQueries({ queryKey: ["hr-shift-assignments"] });
     queryClient.invalidateQueries({ queryKey: ["hr-shifts"] });
   };
 
-  const handleSaveDay = async () => {
-    if (!dayForm.employeeId || !dayForm.rosterDate) {
-      toast.warning("حدد الموظف والتاريخ.");
-      return;
-    }
-    if (dayForm.dayType === "WORK" && !dayForm.shiftId) {
-      toast.warning("اختر الوردية ليوم العمل.");
-      return;
-    }
+  const applyCellAssignment = async (
+    employeeId: number,
+    rosterDate: string,
+    payload:
+      | { action: "WORK"; shiftId: number }
+      | { action: "STATUS"; dayType: Exclude<RosterDayType, "WORK"> }
+      | { action: "CLEAR"; existingDayId?: number },
+  ) => {
+    const key = `${employeeId}|${rosterDate}`;
+    setSavingCellKey(key);
+    setCellMenu(null);
     try {
-      await hrService.upsertShiftDay({
-        employeeId: Number(dayForm.employeeId),
-        rosterDate: dayForm.rosterDate,
-        dayType: dayForm.dayType,
-        shiftId:
-          dayForm.dayType === "WORK" ? Number(dayForm.shiftId) : undefined,
-        notes: dayForm.notes.trim() || undefined,
-      });
-      toast.success("تم حفظ يوم المناوبة بنجاح.");
-      invalidateShiftsAll();
+      if (payload.action === "CLEAR") {
+        if (!payload.existingDayId) return;
+        await hrService.deleteShiftDay(payload.existingDayId);
+      } else if (payload.action === "WORK") {
+        await hrService.upsertShiftDay({
+          employeeId,
+          rosterDate,
+          dayType: "WORK",
+          shiftId: payload.shiftId,
+        });
+      } else {
+        await hrService.upsertShiftDay({
+          employeeId,
+          rosterDate,
+          dayType: payload.dayType,
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ["hr-monthly-grid"] });
     } catch (err: any) {
-      toast.error(err?.response?.data?.message || "تعذر حفظ يوم المناوبة.");
+      toast.error(err?.response?.data?.message || "تعذر تحديث خلية المناوبة.");
+    } finally {
+      setSavingCellKey(null);
     }
   };
 
-  const handleDeleteDay = async () => {
-    if (!dayForm.id) return;
+  const applyBrushToCell = (
+    employeeId: number,
+    rosterDate: string,
+    existingDay?: EmployeeShiftDayItem,
+  ) => {
+    if (!brush) return;
+    if (brush.kind === "SHIFT") {
+      void applyCellAssignment(employeeId, rosterDate, {
+        action: "WORK",
+        shiftId: brush.shiftId,
+      });
+    } else if (brush.kind === "DAY_TYPE") {
+      void applyCellAssignment(employeeId, rosterDate, {
+        action: "STATUS",
+        dayType: brush.dayType,
+      });
+    } else if (brush.kind === "CLEAR" && existingDay?.id) {
+      void applyCellAssignment(employeeId, rosterDate, {
+        action: "CLEAR",
+        existingDayId: existingDay.id,
+      });
+    }
+  };
+
+  const handleCellClick = (
+    e: ReactMouseEvent<HTMLButtonElement>,
+    emp: { id: number; fullName: string },
+    day: { iso: string; weekdayAr: string },
+    existingDay?: EmployeeShiftDayItem,
+  ) => {
+    if (brush) {
+      applyBrushToCell(emp.id, day.iso, existingDay);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const menuWidth = 264;
+    const menuHeight = 360;
+    const clampedLeft = Math.min(
+      Math.max(12, rect.left + rect.width / 2 - menuWidth / 2),
+      window.innerWidth - menuWidth - 12,
+    );
+    const openUpward = rect.bottom + menuHeight > window.innerHeight - 12;
+    const clampedTop = openUpward
+      ? Math.max(12, rect.top - menuHeight - 6)
+      : Math.min(rect.bottom + 6, window.innerHeight - menuHeight - 12);
+
+    setCellMenu({
+      employeeId: emp.id,
+      employeeName: emp.fullName,
+      rosterDate: day.iso,
+      weekdayAr: day.weekdayAr,
+      existingDayId: existingDay?.id,
+      top: clampedTop,
+      left: clampedLeft,
+    });
+  };
+
+  const openBulkFillModal = () => {
+    const bounds = getMonthBounds(month);
+    setFillForm((prev) => ({
+      ...prev,
+      departmentId: prev.departmentId || departmentId,
+      shiftId: prev.shiftId || (shifts[0]?.id ? String(shifts[0].id) : ""),
+      fromDate: bounds.start,
+      toDate: bounds.end,
+    }));
+    setShowFillModal(true);
+  };
+
+  const toggleRestWeekday = (dayIdx: number) => {
+    setFillForm((prev) => {
+      const exists = prev.restWeekdays.includes(dayIdx);
+      return {
+        ...prev,
+        restWeekdays: exists
+          ? prev.restWeekdays.filter((d) => d !== dayIdx)
+          : [...prev.restWeekdays, dayIdx],
+      };
+    });
+  };
+
+  const handleBulkFillSubmit = async () => {
+    if (!fillForm.shiftId) {
+      toast.warning("اختر الوردية الأساسية للفترة.");
+      return;
+    }
+    const dates = enumerateIsoDates(fillForm.fromDate, fillForm.toDate);
+    if (dates.length === 0) {
+      toast.warning("تحقق من صلاحية نطاق التواريخ (من تاريخ <= إلى تاريخ).");
+      return;
+    }
+    if (dates.length > 62) {
+      toast.warning("الحد الأقصى للتعبئة الجماعية في المرة الواحدة 62 يوماً.");
+      return;
+    }
+
+    setFillBusy(true);
     try {
-      await hrService.deleteShiftDay(dayForm.id);
-      toast.success("تم مسح اليوم من الجدول.");
-      setDayForm((prev) => ({ ...prev, id: undefined }));
-      invalidateShiftsAll();
+      let targetEmployeeIds: number[] = [];
+      if (fillScope === "employee") {
+        if (!fillForm.employeeId) {
+          toast.warning("اختر الموظف.");
+          return;
+        }
+        targetEmployeeIds = [Number(fillForm.employeeId)];
+      } else {
+        if (!fillForm.departmentId) {
+          toast.warning("اختر القسم.");
+          return;
+        }
+        const deptEmpRes = await hrService.listEmployees({
+          departmentId: Number(fillForm.departmentId),
+          isActive: "true",
+          limit: 500,
+        });
+        targetEmployeeIds = (deptEmpRes.items ?? []).map((e) => e.id);
+      }
+
+      if (targetEmployeeIds.length === 0) {
+        toast.warning("لا يوجد موظفون نشطون في النطاق المختار.");
+        return;
+      }
+
+      const existingKeys = new Set<string>();
+      if (fillForm.skipExisting) {
+        const existingGrid = await hrService.getMonthlyShiftGrid({
+          fromDate: fillForm.fromDate,
+          toDate: fillForm.toDate,
+          departmentId:
+            fillScope === "department" && fillForm.departmentId
+              ? Number(fillForm.departmentId)
+              : undefined,
+          employeeId:
+            fillScope === "employee" && fillForm.employeeId
+              ? Number(fillForm.employeeId)
+              : undefined,
+        });
+        for (const d of existingGrid.days ?? []) {
+          existingKeys.add(`${d.employeeId}|${d.rosterDate.slice(0, 10)}`);
+        }
+      }
+
+      const daysPayload: Array<{
+        employeeId: number;
+        rosterDate: string;
+        dayType: RosterDayType;
+        shiftId?: number;
+      }> = [];
+      let skippedCount = 0;
+
+      for (const empId of targetEmployeeIds) {
+        for (const iso of dates) {
+          if (fillForm.skipExisting && existingKeys.has(`${empId}|${iso}`)) {
+            skippedCount += 1;
+            continue;
+          }
+          const weekday = new Date(`${iso}T00:00:00.000Z`).getUTCDay();
+          if (fillForm.restWeekdays.includes(weekday)) {
+            daysPayload.push({
+              employeeId: empId,
+              rosterDate: iso,
+              dayType: fillForm.restDayType,
+            });
+          } else {
+            daysPayload.push({
+              employeeId: empId,
+              rosterDate: iso,
+              dayType: "WORK",
+              shiftId: Number(fillForm.shiftId),
+            });
+          }
+        }
+      }
+
+      if (daysPayload.length === 0) {
+        toast.info("جميع الأيام في الفترة المختارة معينة مسبقاً.");
+        setShowFillModal(false);
+        return;
+      }
+
+      const CHUNK_SIZE = 200;
+      for (let i = 0; i < daysPayload.length; i += CHUNK_SIZE) {
+        await hrService.bulkUpsertShiftDays(daysPayload.slice(i, i + CHUNK_SIZE));
+      }
+
+      toast.success(
+        `تمت تعبئة ${daysPayload.length} يوم مناوبة بنجاح${
+          skippedCount > 0 ? ` (وتم تجاوز ${skippedCount} يوم معدّل مسبقاً)` : ""
+        }.`,
+      );
+      setShowFillModal(false);
+      await queryClient.invalidateQueries({ queryKey: ["hr-monthly-grid"] });
     } catch (err: any) {
-      toast.error(err?.response?.data?.message || "تعذر حذف السجل.");
+      toast.error(err?.response?.data?.message || "تعذر تنفيذ التعبئة الجماعية.");
+    } finally {
+      setFillBusy(false);
     }
   };
 
@@ -272,43 +557,6 @@ export default function ShiftsPage() {
       toast.error(err?.response?.data?.message || "فشل تطبيق الجدول.");
     } finally {
       setCsvBusy(false);
-    }
-  };
-
-  const handleAssignSubmit = async () => {
-    if (!assignForm.shiftId || !assignForm.startDate) {
-      toast.warning("حدد الوردية وتاريخ البداية.");
-      return;
-    }
-    try {
-      if (assignMode === "employee") {
-        if (!assignForm.employeeId) {
-          toast.warning("اختر الموظف.");
-          return;
-        }
-        await hrService.assignShift({
-          employeeId: Number(assignForm.employeeId),
-          shiftId: Number(assignForm.shiftId),
-          startDate: assignForm.startDate,
-          endDate: assignForm.endDate || undefined,
-        });
-      } else {
-        if (!assignForm.departmentId) {
-          toast.warning("اختر القسم.");
-          return;
-        }
-        await hrService.bulkAssignShift({
-          departmentId: Number(assignForm.departmentId),
-          shiftId: Number(assignForm.shiftId),
-          startDate: assignForm.startDate,
-          endDate: assignForm.endDate || undefined,
-        });
-      }
-      toast.success("تم تعيين الوردية بنجاح.");
-      setShowAssignModal(false);
-      invalidateShiftsAll();
-    } catch (err: any) {
-      toast.error(err?.response?.data?.message || "تعذر تعيين الوردية.");
     }
   };
 
@@ -398,7 +646,7 @@ export default function ShiftsPage() {
       {/* Header */}
       <SarayaPageHeader
         title="إدارة الورديات وجدول المناوبات (Shift Rostering)"
-        subtitle="تعريف أنواع الورديات وتوزيع الكوادر الطبية والتمريضية على المناوبات اليومية وأيام الراحة"
+        subtitle="انقر على أي خلية في الجدول الشهري لتعيين الوردية أو الراحة مباشرة، أو استخدم التعبئة الجماعية لفترة محددة"
         icon={<Clock className="w-6 h-6" />}
         actions={
           <>
@@ -408,15 +656,15 @@ export default function ShiftsPage() {
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
             >
               <Upload className="w-4 h-4 text-sky-400" />
-              استيراد جدول المناوبات (CSV)
+              استيراد CSV
             </button>
             <button
               type="button"
-              onClick={() => setShowAssignModal(true)}
+              onClick={openBulkFillModal}
               className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-2 shadow-sm transition-colors cursor-pointer"
             >
-              <Users className="w-4 h-4" />
-              تعيين وردية لموظف / قسم
+              <CalendarRange className="w-4 h-4" />
+              تعبئة جدول فترة (جماعي)
             </button>
             <button
               type="button"
@@ -430,7 +678,7 @@ export default function ShiftsPage() {
         }
       />
 
-      {/* Tabs */}
+      {/* Tabs (2 clean operational tabs) */}
       <div className="flex flex-wrap gap-1.5 bg-slate-900/70 p-1.5 rounded-xl border border-slate-800 w-fit">
         <button
           type="button"
@@ -443,18 +691,6 @@ export default function ShiftsPage() {
         >
           <CalendarDays className="w-4 h-4" />
           الجدول اليومي وأيام الراحة ({grid?.days.length ?? 0})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("assignments")}
-          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "assignments"
-              ? "bg-sky-600 text-white shadow-sm"
-              : "text-slate-400 hover:bg-slate-800/70"
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          جدول توزيع المناوبات ({assignments.length})
         </button>
         <button
           type="button"
@@ -471,132 +707,175 @@ export default function ShiftsPage() {
       </div>
 
       {activeTab === "grid" && (
-        <div className="space-y-4 flex-1 flex flex-col min-h-0">
-          {/* Note */}
+        <div className="space-y-3 flex-1 flex flex-col min-h-0">
+          {/* Operational Guidance Banner */}
           <div className="bg-sky-500/10 border border-sky-500/30 rounded-xl px-4 py-2.5 text-xs text-sky-200 flex items-start gap-2.5">
             <Info className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold">الجدول اليومي هو المرجع الفعلي للحضور: </span>
-              يوم REST أو OFF أو LEAVE لا يُنشئ غياباً. رموز الورديات (مثل D, N, 24) تربط كل يوم بوردية مستقلة بما في ذلك الورديات العابرة لمنتصف الليل. انقر على أي خلية في الشبكة لتحميلها وتعديلها فوراً.
+              <span className="font-bold">الجدول اليومي هو المرجع الفعلي للحضور والرواتب: </span>
+              انقر على أي خلية لفتح قائمة الورديات السريعة (مع خيارات راحة / غير مكلف / إجازة والحفظ الفوري)، أو فعّل فرشاة التعبئة للتمرير بالماوس على عدة أيام متتالية.
             </div>
           </div>
 
-          {/* Inline Control & Edit Bar */}
-          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 grid grid-cols-1 md:grid-cols-7 gap-3 items-end text-xs shadow-sm">
-            <div>
-              <label className="text-slate-400 block mb-1">الشهر</label>
-              <input
-                type="month"
-                value={month}
-                onChange={(e) => setMonth(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono"
-              />
+          {/* Filter & Optional Quick-Paint Brush Bar */}
+          <div className="saraya-card bg-slate-900/80 border border-slate-800 rounded-2xl p-3.5 space-y-3 text-xs shadow-sm">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div>
+                <label className="text-slate-400 block mb-1 font-semibold">الشهر</label>
+                <input
+                  type="month"
+                  dir="ltr"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1 font-semibold">القسم</label>
+                <SarayaFilterSelect
+                  value={departmentId}
+                  onChange={setDepartmentId}
+                  options={departments.map((d) => ({
+                    value: String(d.id),
+                    label: d.name,
+                  }))}
+                  placeholder="كل الأقسام"
+                  allLabel="كل الأقسام"
+                  searchPlaceholder="ابحث عن قسم..."
+                  ariaLabel="تصفية المناوبات حسب القسم"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 block mb-1 font-semibold">بحث عن موظف</label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={employeeQuery}
+                    onChange={(e) => setEmployeeQuery(e.target.value)}
+                    placeholder="الاسم أو الرقم الوظيفي..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl pr-9 pl-3 py-2"
+                  />
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="text-slate-400 block mb-1">القسم</label>
-              <SarayaFilterSelect
-                value={departmentId}
-                onChange={setDepartmentId}
-                options={departments.map((d) => ({
-                  value: String(d.id),
-                  label: d.name,
-                }))}
-                placeholder="كل الأقسام"
-                allLabel="كل الأقسام"
-                searchPlaceholder="ابحث عن قسم..."
-                ariaLabel="تصفية المناوبات حسب القسم"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">الموظف *</label>
-              <select
-                value={dayForm.employeeId}
-                onChange={(e) =>
-                  setDayForm({ ...dayForm, employeeId: e.target.value, id: undefined })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              >
-                <option value="">اختر الموظف...</option>
-                {(grid?.employees || allEmployees).map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.fullName} ({e.employeeNo})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">التاريخ *</label>
-              <input
-                type="date"
-                value={dayForm.rosterDate}
-                onChange={(e) =>
-                  setDayForm({ ...dayForm, rosterDate: e.target.value, id: undefined })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              />
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">نوع اليوم *</label>
-              <select
-                value={dayForm.dayType}
-                onChange={(e) =>
-                  setDayForm({
-                    ...dayForm,
-                    dayType: e.target.value as RosterDayType,
-                  })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              >
-                {(Object.keys(DAY_TYPE_LABELS) as RosterDayType[]).map((dt) => (
-                  <option key={dt} value={dt}>
-                    {DAY_TYPE_LABELS[dt]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="text-slate-400 block mb-1">الوردية</label>
-              <select
-                value={dayForm.shiftId}
-                disabled={dayForm.dayType !== "WORK"}
-                onChange={(e) =>
-                  setDayForm({ ...dayForm, shiftId: e.target.value })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 disabled:opacity-40"
-              >
-                <option value="">اختر الوردية...</option>
-                {shifts.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code ? `[${s.code}] ` : ""}
-                    {s.name} ({s.startTime}-{s.endTime})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex gap-2">
+
+            {/* Optional Quick-Paint Brush Strip */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/70">
+              <span className="text-[11px] font-bold text-slate-400 inline-flex items-center gap-1.5 ml-1">
+                <Paintbrush className="w-3.5 h-3.5 text-sky-400" />
+                وضع النقر:
+              </span>
               <button
                 type="button"
-                onClick={handleSaveDay}
-                className="flex-1 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-black"
+                onClick={() => setBrush(null)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  brush === null
+                    ? "bg-sky-600 text-white border-sky-500"
+                    : "bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-600"
+                }`}
               >
-                حفظ اليوم
+                قائمة الخلية (افتراضي)
               </button>
-              {dayForm.id && (
-                <button
-                  type="button"
-                  onClick={handleDeleteDay}
-                  title="حذف اليوم"
-                  className="p-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              )}
+              {shifts.map((s) => {
+                const active = brush?.kind === "SHIFT" && brush.shiftId === s.id;
+                const codeLabel = s.code || s.name.slice(0, 6);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() =>
+                      setBrush(
+                        active
+                          ? null
+                          : { kind: "SHIFT", shiftId: s.id, label: codeLabel },
+                      )
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? "bg-sky-600 text-white border-sky-500"
+                        : "bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-600"
+                    }`}
+                    title={`${s.name} (${s.startTime} - ${s.endTime})`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${getShiftDotClass(s)}`} />
+                    <span>{codeLabel}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() =>
+                  setBrush(
+                    brush?.kind === "DAY_TYPE" && brush.dayType === "REST"
+                      ? null
+                      : { kind: "DAY_TYPE", dayType: "REST", label: "REST" },
+                  )
+                }
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  brush?.kind === "DAY_TYPE" && brush.dayType === "REST"
+                    ? "bg-emerald-600 text-white border-emerald-500"
+                    : "bg-slate-950 text-emerald-400 border-emerald-500/30 hover:bg-emerald-500/10"
+                }`}
+              >
+                REST — راحة
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setBrush(
+                    brush?.kind === "DAY_TYPE" && brush.dayType === "OFF"
+                      ? null
+                      : { kind: "DAY_TYPE", dayType: "OFF", label: "OFF" },
+                  )
+                }
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  brush?.kind === "DAY_TYPE" && brush.dayType === "OFF"
+                    ? "bg-slate-600 text-white border-slate-500"
+                    : "bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800/70"
+                }`}
+              >
+                OFF — غير مكلف
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setBrush(
+                    brush?.kind === "DAY_TYPE" && brush.dayType === "LEAVE"
+                      ? null
+                      : { kind: "DAY_TYPE", dayType: "LEAVE", label: "LEAVE" },
+                  )
+                }
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                  brush?.kind === "DAY_TYPE" && brush.dayType === "LEAVE"
+                    ? "bg-rose-600 text-white border-rose-500"
+                    : "bg-slate-950 text-rose-400 border-rose-500/30 hover:bg-rose-500/10"
+                }`}
+              >
+                LEAVE — إجازة
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setBrush(
+                    brush?.kind === "CLEAR" ? null : { kind: "CLEAR", label: "مسح" },
+                  )
+                }
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  brush?.kind === "CLEAR"
+                    ? "bg-rose-600 text-white border-rose-500"
+                    : "bg-slate-950 text-rose-400 border-slate-700 hover:border-rose-500/40"
+                }`}
+              >
+                <Eraser className="w-3 h-3" />
+                مسح
+              </button>
             </div>
           </div>
 
           {/* Monthly Matrix */}
-          <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl overflow-auto shadow-2xl">
-            <table className="w-full text-[11px] border-collapse">
+          <div className="flex-1 saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl overflow-auto shadow-sm">
+            <table className="w-full text-[11px] border-collapse select-none">
               <thead className="bg-slate-950 text-slate-400 sticky top-0 z-20">
                 <tr>
                   <th className="sticky right-0 z-30 bg-slate-950 px-4 py-3 text-right min-w-[200px] border-b border-l border-slate-800">
@@ -605,9 +884,11 @@ export default function ShiftsPage() {
                   {monthDays.map((d) => (
                     <th
                       key={d.iso}
-                      className="px-2 py-2 text-center border-b border-slate-800 min-w-[54px]"
+                      className={`px-1.5 py-2 text-center border-b border-slate-800 min-w-[56px] ${
+                        d.isFriday ? "bg-emerald-500/5" : ""
+                      }`}
                     >
-                      <div className="font-mono font-bold text-slate-200">
+                      <div className="font-mono font-bold text-slate-200 tabular-nums">
                         {d.dayNum}
                       </div>
                       <div className="text-[10px] text-slate-500">
@@ -627,7 +908,7 @@ export default function ShiftsPage() {
                       جارِ تحميل شبكة المناوبات الشهرية...
                     </td>
                   </tr>
-                ) : (grid?.employees ?? []).length === 0 ? (
+                ) : filteredEmployees.length === 0 ? (
                   <tr>
                     <td
                       colSpan={monthDays.length + 1}
@@ -637,41 +918,56 @@ export default function ShiftsPage() {
                     </td>
                   </tr>
                 ) : (
-                  (grid?.employees ?? []).map((emp) => (
-                    <tr key={emp.id} className="hover:bg-slate-800/25">
+                  filteredEmployees.map((emp) => (
+                    <tr key={emp.id} className="hover:bg-slate-800/20">
                       <td className="sticky right-0 z-10 bg-slate-900 px-4 py-2.5 border-l border-slate-800">
                         <div className="font-bold text-slate-100 truncate max-w-[180px]">
                           {emp.fullName}
                         </div>
-                        <div className="text-[10px] text-slate-500 font-mono">
+                        <SarayaLtrBadge className="text-[10px] text-slate-500 mt-0.5">
                           {emp.employeeNo}
-                        </div>
+                        </SarayaLtrBadge>
                       </td>
                       {monthDays.map((d) => {
-                        const cell = dayLookup.get(`${emp.id}|${d.iso}`);
+                        const cellKey = `${emp.id}|${d.iso}`;
+                        const cell = dayLookup.get(cellKey);
+                        const isSaving = savingCellKey === cellKey;
+                        const isMenuTarget =
+                          cellMenu?.employeeId === emp.id &&
+                          cellMenu?.rosterDate === d.iso;
+
                         return (
                           <td key={d.iso} className="p-1 text-center">
                             <button
                               type="button"
-                              onClick={() =>
-                                setDayForm({
-                                  id: cell?.id,
-                                  employeeId: String(emp.id),
-                                  rosterDate: d.iso,
-                                  dayType: cell?.dayType ?? "WORK",
-                                  shiftId: cell?.shiftId
-                                    ? String(cell.shiftId)
-                                    : shifts[0]?.id
-                                      ? String(shifts[0].id)
-                                      : "",
-                                  notes: cell?.notes || "",
-                                })
+                              onClick={(e) => handleCellClick(e, emp, d, cell)}
+                              onMouseDown={() => {
+                                if (brush) {
+                                  isPaintingRef.current = true;
+                                }
+                              }}
+                              onMouseEnter={() => {
+                                if (brush && isPaintingRef.current) {
+                                  applyBrushToCell(emp.id, d.iso, cell);
+                                }
+                              }}
+                              disabled={isSaving}
+                              title={
+                                cell?.shift
+                                  ? `${cell.shift.name} (${cell.shift.startTime}-${cell.shift.endTime})`
+                                  : cell
+                                    ? DAY_TYPE_LABELS[cell.dayType]
+                                    : "انقر لاختيار وردية أو حالة"
                               }
-                              className={`w-full py-1 px-1.5 rounded-lg font-mono font-bold transition-all ${getPillStyle(
+                              className={`w-full py-1.5 px-1 rounded-lg font-mono font-bold transition-all cursor-pointer flex items-center justify-center min-h-[28px] ${getPillStyle(
                                 cell,
-                              )}`}
+                              )} ${isMenuTarget ? "ring-2 ring-sky-500" : ""}`}
                             >
-                              {getPillLabel(cell)}
+                              {isSaving ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                              ) : (
+                                getPillLabel(cell)
+                              )}
                             </button>
                           </td>
                         );
@@ -685,75 +981,8 @@ export default function ShiftsPage() {
         </div>
       )}
 
-      {activeTab === "assignments" && (
-        <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl overflow-auto shadow-2xl">
-          <table className="w-full text-xs text-right">
-            <thead className="bg-slate-950/70 text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-4 py-3.5">الموظف</th>
-                <th className="px-4 py-3.5">القسم</th>
-                <th className="px-4 py-3.5">الوردية</th>
-                <th className="px-4 py-3.5">الفترة</th>
-                <th className="px-4 py-3.5 text-center">إزالة</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {assignments.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-500">
-                    لا توجد تعيينات ورديات دائمة حالياً.
-                  </td>
-                </tr>
-              ) : (
-                assignments.map((a) => (
-                  <tr key={a.id} className="hover:bg-slate-800/30">
-                    <td className="px-4 py-3">
-                      <div className="font-bold">
-                        {a.employee?.fullName || "—"}
-                      </div>
-                      <div className="text-[11px] text-slate-500 font-mono">
-                        {a.employee?.employeeNo}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-slate-300">
-                      {a.employee?.department?.name || "—"}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/30 font-bold">
-                        {a.shift.code ? `[${a.shift.code}] ` : ""}
-                        {a.shift.name}
-                      </span>
-                      <span className="mr-2 font-mono text-slate-400">
-                        {a.shift.startTime} - {a.shift.endTime}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-slate-300">
-                      من {a.startDate.slice(0, 10)}
-                      {a.endDate ? ` إلى ${a.endDate.slice(0, 10)}` : " (مستمر)"}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await hrService.removeShiftAssignment(a.id);
-                          toast.success("تم حذف التعيين.");
-                          invalidateShiftsAll();
-                        }}
-                        className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      )}
-
       {activeTab === "types" && (
-        <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-3xl overflow-auto shadow-2xl">
+        <div className="flex-1 saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl overflow-auto shadow-sm">
           <table className="w-full text-xs text-right">
             <thead className="bg-slate-950/70 text-slate-400 border-b border-slate-800">
               <tr>
@@ -769,37 +998,43 @@ export default function ShiftsPage() {
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {shifts.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-3 font-mono font-bold text-sky-300">
-                    {s.code || "—"}
+                <tr key={s.id} className="hover:bg-slate-800/25">
+                  <td className="px-4 py-3">
+                    <SarayaLtrBadge className="px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-400 border border-sky-500/25 font-bold">
+                      {s.code || "—"}
+                    </SarayaLtrBadge>
                   </td>
-                  <td className="px-4 py-3 font-bold">
+                  <td className="px-4 py-3 font-bold text-slate-100">
                     {s.name}
                     {s.nameEn && (
-                      <div className="text-[11px] text-slate-500">{s.nameEn}</div>
+                      <div className="text-[11px] text-slate-500 font-normal">
+                        {s.nameEn}
+                      </div>
                     )}
                   </td>
                   <td className="px-4 py-3 text-slate-300">
                     {SHIFT_TYPE_LABELS[s.type] || s.type}
                   </td>
-                  <td className="px-4 py-3 font-mono text-sky-300" dir="ltr">
-                    {s.startTime} - {s.endTime}
+                  <td className="px-4 py-3">
+                    <SarayaLtrBadge className="text-sky-400 font-semibold">
+                      {s.startTime} - {s.endTime}
+                    </SarayaLtrBadge>
                   </td>
-                  <td className="px-4 py-3 text-center font-mono">
+                  <td className="px-4 py-3 text-center font-mono tabular-nums">
                     {s.workHours} س
                   </td>
-                  <td className="px-4 py-3 text-center text-slate-400">
+                  <td className="px-4 py-3 text-center text-slate-400 tabular-nums">
                     {s.graceMinutes} د
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1">
                       {s.isOvernight && (
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-400 border border-indigo-500/30">
                           عابرة لمنتصف الليل
                         </span>
                       )}
                       {s.isScrubShift && (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30">
                           عمليات (Scrub)
                         </span>
                       )}
@@ -810,7 +1045,8 @@ export default function ShiftsPage() {
                       <button
                         type="button"
                         onClick={() => openEditShift(s)}
-                        className="p-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-amber-500/20"
+                        className="p-1.5 rounded-lg bg-slate-800 text-amber-400 hover:bg-amber-500/20 cursor-pointer"
+                        title="تعديل"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -821,7 +1057,8 @@ export default function ShiftsPage() {
                           toast.success("تم تعطيل الوردية.");
                           invalidateShiftsAll();
                         }}
-                        className="p-1.5 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/20"
+                        className="p-1.5 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                        title="حذف"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -834,13 +1071,148 @@ export default function ShiftsPage() {
         </div>
       )}
 
+      {/* Direct Cell Popover Menu (SarayaManager Style) */}
+      {cellMenu && (
+        <div
+          ref={cellMenuRef}
+          style={{ top: cellMenu.top, left: cellMenu.left }}
+          className="fixed z-50 w-[264px] rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden text-xs"
+          dir="rtl"
+        >
+          <div className="px-3.5 py-2.5 border-b border-slate-800 bg-slate-950/70 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="font-bold text-slate-100 truncate">
+                {cellMenu.employeeName}
+              </div>
+              <div className="text-[11px] text-slate-400 tabular-nums" dir="ltr">
+                {cellMenu.rosterDate} ({cellMenu.weekdayAr})
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCellMenu(null)}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="max-h-72 overflow-y-auto py-1.5 custom-scrollbar">
+            {shifts.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() =>
+                  void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                    action: "WORK",
+                    shiftId: s.id,
+                  })
+                }
+                className="w-full px-3.5 py-2 text-right flex items-center justify-between gap-2 hover:bg-slate-800/70 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${getShiftDotClass(s)}`} />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-slate-100 truncate">{s.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono" dir="ltr">
+                      {s.startTime} - {s.endTime}
+                    </div>
+                  </div>
+                </div>
+                {s.code && (
+                  <SarayaLtrBadge className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 border border-sky-500/25 text-[10px] font-bold shrink-0">
+                    {s.code}
+                  </SarayaLtrBadge>
+                )}
+              </button>
+            ))}
+
+            <div className="my-1.5 border-t border-slate-800" />
+
+            <button
+              type="button"
+              onClick={() =>
+                void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                  action: "STATUS",
+                  dayType: "REST",
+                })
+              }
+              className="w-full px-3.5 py-2 text-right flex items-center justify-between hover:bg-emerald-500/10 transition-colors cursor-pointer"
+            >
+              <span className="font-semibold text-emerald-400">REST — راحة</span>
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                  action: "STATUS",
+                  dayType: "OFF",
+                })
+              }
+              className="w-full px-3.5 py-2 text-right flex items-center justify-between hover:bg-slate-800/70 transition-colors cursor-pointer"
+            >
+              <span className="font-semibold text-slate-300">OFF — غير مكلف</span>
+              <span className="w-2 h-2 rounded-full bg-slate-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                  action: "STATUS",
+                  dayType: "LEAVE",
+                })
+              }
+              className="w-full px-3.5 py-2 text-right flex items-center justify-between hover:bg-rose-500/10 transition-colors cursor-pointer"
+            >
+              <span className="font-semibold text-rose-400">LEAVE — إجازة</span>
+              <span className="w-2 h-2 rounded-full bg-rose-400" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                  action: "STATUS",
+                  dayType: "HOLIDAY",
+                })
+              }
+              className="w-full px-3.5 py-2 text-right flex items-center justify-between hover:bg-violet-500/10 transition-colors cursor-pointer"
+            >
+              <span className="font-semibold text-violet-400">HOL — عطلة رسمية</span>
+              <span className="w-2 h-2 rounded-full bg-violet-400" />
+            </button>
+
+            {cellMenu.existingDayId && (
+              <>
+                <div className="my-1.5 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void applyCellAssignment(cellMenu.employeeId, cellMenu.rosterDate, {
+                      action: "CLEAR",
+                      existingDayId: cellMenu.existingDayId,
+                    })
+                  }
+                  className="w-full px-3.5 py-2 text-right flex items-center gap-2 text-rose-400 hover:bg-rose-500/10 font-semibold transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  مسح اليوم من الجدول
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* CSV Import Modal */}
       {showCsvModal && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-3xl space-y-4 text-xs">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-3xl space-y-4 text-xs">
             <h3 className="text-base font-black">استيراد جدول المناوبات الشهري (CSV)</h3>
             <p className="text-slate-400">
-              الأعمدة المطلوبة: <code className="text-sky-300">employeeNo,date,code,notes</code> — مثل رمز الوردية (D, N, 24) أو REST / OFF / LEAVE.
+              الأعمدة المطلوبة:{" "}
+              <code className="text-sky-400">employeeNo,date,code,notes</code> — مثل رمز الوردية
+              (D, N, 24) أو REST / OFF / LEAVE.
             </p>
             <textarea
               rows={6}
@@ -875,7 +1247,7 @@ export default function ShiftsPage() {
               <button
                 type="button"
                 onClick={() => setShowCsvModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800"
+                className="px-4 py-2 rounded-xl bg-slate-800 cursor-pointer"
               >
                 إغلاق
               </button>
@@ -883,7 +1255,7 @@ export default function ShiftsPage() {
                 type="button"
                 disabled={csvBusy}
                 onClick={handleCsvPreview}
-                className="px-4 py-2 rounded-xl bg-sky-600 text-white font-bold"
+                className="px-4 py-2 rounded-xl bg-sky-600 text-white font-bold cursor-pointer"
               >
                 معاينة وتحقق
               </button>
@@ -893,7 +1265,7 @@ export default function ShiftsPage() {
                   csvBusy || !csvPreview || csvPreview.errors.length > 0 || csvPreview.rows.length === 0
                 }
                 onClick={handleCsvApply}
-                className="px-5 py-2 rounded-xl bg-emerald-600 disabled:opacity-40 text-white font-black"
+                className="px-5 py-2 rounded-xl bg-emerald-600 disabled:opacity-40 text-white font-black cursor-pointer"
               >
                 اعتماد الجدول
               </button>
@@ -902,125 +1274,185 @@ export default function ShiftsPage() {
         </div>
       )}
 
-      {/* Assign Shift Modal */}
-      {showAssignModal && (
+      {/* Bulk Period Daily Roster Fill Modal */}
+      {showFillModal && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-md space-y-4 text-xs">
-            <h3 className="text-base font-black">تعيين وردية لموظف / قسم</h3>
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-lg space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-black text-slate-100">
+                تعبئة الجدول اليومي لفترة (جماعي)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowFillModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setAssignMode("employee")}
-                className={`flex-1 py-2 rounded-xl font-bold ${
-                  assignMode === "employee"
+                onClick={() => setFillScope("department")}
+                className={`flex-1 py-2 rounded-xl font-bold cursor-pointer ${
+                  fillScope === "department"
+                    ? "bg-sky-600 text-white"
+                    : "bg-slate-800 text-slate-400"
+                }`}
+              >
+                لقسم كامل
+              </button>
+              <button
+                type="button"
+                onClick={() => setFillScope("employee")}
+                className={`flex-1 py-2 rounded-xl font-bold cursor-pointer ${
+                  fillScope === "employee"
                     ? "bg-sky-600 text-white"
                     : "bg-slate-800 text-slate-400"
                 }`}
               >
                 لموظف محدد
               </button>
-              <button
-                type="button"
-                onClick={() => setAssignMode("department")}
-                className={`flex-1 py-2 rounded-xl font-bold ${
-                  assignMode === "department"
-                    ? "bg-sky-600 text-white"
-                    : "bg-slate-800 text-slate-400"
-                }`}
-              >
-                لقسم كامل (جماعي)
-              </button>
             </div>
 
-            {assignMode === "employee" ? (
-              <select
-                value={assignForm.employeeId}
-                onChange={(e) =>
-                  setAssignForm({ ...assignForm, employeeId: e.target.value })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              >
-                <option value="">اختر الموظف...</option>
-                {allEmployees.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.fullName} ({e.employeeNo})
-                  </option>
-                ))}
-              </select>
+            {fillScope === "employee" ? (
+              <div>
+                <label className="text-slate-400 block mb-1">الموظف *</label>
+                <SarayaFilterSelect
+                  value={fillForm.employeeId}
+                  onChange={(val) => setFillForm({ ...fillForm, employeeId: val })}
+                  options={allEmployees.map((e) => ({
+                    value: String(e.id),
+                    label: `${e.fullName} (${e.employeeNo})`,
+                  }))}
+                  placeholder="اختر الموظف..."
+                  allLabel="اختر الموظف..."
+                  searchPlaceholder="ابحث عن موظف..."
+                />
+              </div>
             ) : (
-              <select
-                value={assignForm.departmentId}
-                onChange={(e) =>
-                  setAssignForm({ ...assignForm, departmentId: e.target.value })
-                }
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-              >
-                <option value="">اختر القسم...</option>
-                {departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label className="text-slate-400 block mb-1">القسم *</label>
+                <SarayaFilterSelect
+                  value={fillForm.departmentId}
+                  onChange={(val) => setFillForm({ ...fillForm, departmentId: val })}
+                  options={departments.map((d) => ({
+                    value: String(d.id),
+                    label: d.name,
+                  }))}
+                  placeholder="اختر القسم..."
+                  allLabel="اختر القسم..."
+                  searchPlaceholder="ابحث عن قسم..."
+                />
+              </div>
             )}
 
-            <select
-              value={assignForm.shiftId}
-              onChange={(e) =>
-                setAssignForm({ ...assignForm, shiftId: e.target.value })
-              }
-              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
-            >
-              <option value="">اختر الوردية...</option>
-              {shifts.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.code ? `[${s.code}] ` : ""}
-                  {s.name} ({s.startTime} - {s.endTime})
-                </option>
-              ))}
-            </select>
+            <div>
+              <label className="text-slate-400 block mb-1">الوردية الأساسية لأيام العمل *</label>
+              <select
+                value={fillForm.shiftId}
+                onChange={(e) => setFillForm({ ...fillForm, shiftId: e.target.value })}
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
+              >
+                <option value="">اختر الوردية...</option>
+                {shifts.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code ? `[${s.code}] ` : ""}
+                    {s.name} ({s.startTime} - {s.endTime})
+                  </option>
+                ))}
+              </select>
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-slate-400 block mb-1">من تاريخ</label>
                 <input
                   type="date"
-                  value={assignForm.startDate}
-                  onChange={(e) =>
-                    setAssignForm({ ...assignForm, startDate: e.target.value })
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
+                  dir="ltr"
+                  value={fillForm.fromDate}
+                  onChange={(e) => setFillForm({ ...fillForm, fromDate: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 tabular-nums"
                 />
               </div>
               <div>
-                <label className="text-slate-400 block mb-1">
-                  إلى تاريخ (اختياري)
-                </label>
+                <label className="text-slate-400 block mb-1">إلى تاريخ</label>
                 <input
                   type="date"
-                  value={assignForm.endDate}
-                  onChange={(e) =>
-                    setAssignForm({ ...assignForm, endDate: e.target.value })
-                  }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
+                  dir="ltr"
+                  value={fillForm.toDate}
+                  onChange={(e) => setFillForm({ ...fillForm, toDate: e.target.value })}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 tabular-nums"
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-slate-400 font-semibold">أيام الراحة الأسبوعية</label>
+                <select
+                  value={fillForm.restDayType}
+                  onChange={(e) =>
+                    setFillForm({
+                      ...fillForm,
+                      restDayType: e.target.value as "REST" | "OFF",
+                    })
+                  }
+                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-[11px]"
+                >
+                  <option value="REST">REST — راحة</option>
+                  <option value="OFF">OFF — غير مكلف</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKDAY_FULL_AR.map((dayName, idx) => {
+                  const selected = fillForm.restWeekdays.includes(idx);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => toggleRestWeekday(idx)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        selected
+                          ? "bg-emerald-600 text-white border-emerald-500"
+                          : "bg-slate-950 text-slate-300 border-slate-700 hover:border-slate-600"
+                      }`}
+                    >
+                      {dayName}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-slate-300 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={fillForm.skipExisting}
+                onChange={(e) =>
+                  setFillForm({ ...fillForm, skipExisting: e.target.checked })
+                }
+              />
+              <span>تجاوز الأيام المعينة مسبقاً (عدم الكتابة فوق التعديلات اليدوية)</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
               <button
                 type="button"
-                onClick={() => setShowAssignModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800"
+                onClick={() => setShowFillModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 cursor-pointer"
               >
                 إلغاء
               </button>
               <button
                 type="button"
-                onClick={handleAssignSubmit}
-                className="px-5 py-2 rounded-xl bg-indigo-600 text-white font-bold"
+                disabled={fillBusy}
+                onClick={handleBulkFillSubmit}
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold inline-flex items-center gap-2 cursor-pointer"
               >
-                حفظ التعيين
+                {fillBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                تعبئة الجدول الآن
               </button>
             </div>
           </div>
@@ -1030,7 +1462,7 @@ export default function ShiftsPage() {
       {/* Create/Edit WorkShift Modal */}
       {showShiftModal && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 rounded-3xl p-6 w-full max-w-lg space-y-4 text-xs">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-lg space-y-4 text-xs">
             <h3 className="text-base font-black">
               {editingShiftId ? "تعديل الوردية" : "تعريف وردية جديدة"}
             </h3>
@@ -1089,22 +1521,24 @@ export default function ShiftsPage() {
                 <label className="text-slate-400 block mb-1">من</label>
                 <input
                   type="time"
+                  dir="ltr"
                   value={shiftForm.startTime}
                   onChange={(e) =>
                     setShiftForm({ ...shiftForm, startTime: e.target.value })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 tabular-nums"
                 />
               </div>
               <div>
                 <label className="text-slate-400 block mb-1">إلى</label>
                 <input
                   type="time"
+                  dir="ltr"
                   value={shiftForm.endTime}
                   onChange={(e) =>
                     setShiftForm({ ...shiftForm, endTime: e.target.value })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 tabular-nums"
                 />
               </div>
               <div>
@@ -1116,7 +1550,7 @@ export default function ShiftsPage() {
                   onChange={(e) =>
                     setShiftForm({ ...shiftForm, workHours: e.target.value })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -1127,7 +1561,7 @@ export default function ShiftsPage() {
                   onChange={(e) =>
                     setShiftForm({ ...shiftForm, graceMinutes: e.target.value })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -1139,7 +1573,7 @@ export default function ShiftsPage() {
                   onChange={(e) =>
                     setShiftForm({ ...shiftForm, nightAllowance: e.target.value })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono tabular-nums"
                 />
               </div>
               <div>
@@ -1154,7 +1588,7 @@ export default function ShiftsPage() {
                       overtimeMultiplier: e.target.value,
                     })
                   }
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 font-mono tabular-nums"
                 />
               </div>
             </div>
@@ -1199,14 +1633,14 @@ export default function ShiftsPage() {
               <button
                 type="button"
                 onClick={() => setShowShiftModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800"
+                className="px-4 py-2 rounded-xl bg-slate-800 cursor-pointer"
               >
                 إلغاء
               </button>
               <button
                 type="button"
                 onClick={handleSaveShiftType}
-                className="px-5 py-2 rounded-xl bg-sky-600 text-white font-bold"
+                className="px-5 py-2 rounded-xl bg-sky-600 text-white font-bold cursor-pointer"
               >
                 حفظ
               </button>

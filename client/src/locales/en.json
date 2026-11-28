@@ -1183,7 +1183,7 @@
   "inpatients": {
     "title": "Active Inpatients",
     "description": "List of patients currently admitted in the wards.",
-    "roundsBtn": "👨‍⚕️ My Rounds",
+    "roundsBtn": "My Rounds",
     "refreshBtn": "Refresh",
     "loadFailed": "Failed to load inpatient list.",
     "dischargeNoAdmission": "Admission details not available for this patient.",
@@ -1204,15 +1204,15 @@
     "emptyList": "No inpatients admitted at the moment.",
     "transferTooltip": "Transfer to another bed",
     "transferLink": "Transfer",
-    "assignBedBtn": "⚠️ Assign Bed",
-    "medicalRecordBtn": "📄 Medical Record",
-    "transferBtn": "🚑 Transfer",
-    "surgeryBtn": "🔪 Book Surgery",
+    "assignBedBtn": "Assign Bed",
+    "medicalRecordBtn": "Medical Record",
+    "transferBtn": "Transfer",
+    "surgeryBtn": "Book Surgery",
     "dischargeBtn": "Discharge",
-    "maternityBtn": "🍼 Register Birth (NICU)",
+    "maternityBtn": "Register Birth (NICU)",
     "maternityTooltip": "Disassociate and create inpatient record for newborn, setting mother as guarantor",
     "bedModal": {
-      "title": "🛏️ Assign / Transfer Bed",
+      "title": "Assign / Transfer Bed",
       "patient": "Patient:",
       "current": "(Current: {wardName} - {bedNumber})",
       "ward": "Ward / Department",
@@ -1690,19 +1690,19 @@
     },
     "andrology": {
       "description": "Access andrology clinic file, semen analysis, and shared fertility records.",
-      "semenAnalysis": "🔬 Semen Analysis",
-      "sharedIvf": "💑 Shared Fertility File (IVF)",
-      "title": "🧬 Andrology & Infertility File"
+      "semenAnalysis": "Semen Analysis",
+      "sharedIvf": "Shared Fertility File (IVF)",
+      "title": "Andrology & Infertility File"
     },
     "confirm": {
       "discharge": "Are you sure you want to discharge the patient and close the file?"
     },
     "decision": {
-      "admission": "🛏️ Admission",
-      "delivery": "👶 Delivery Registration",
-      "discharge": "🏠 Discharge",
+      "admission": "Admission",
+      "delivery": "Delivery Registration",
+      "discharge": "Discharge",
       "subtitle": "Based on assessment, please make the appropriate decision:",
-      "title": "⚖️ Medical Decision"
+      "title": "Medical Decision"
     },
     "error": {
       "admitFailed": "Admission failed",
@@ -1715,13 +1715,13 @@
     },
     "header": {
       "admissionDate": "Admission:",
-      "assignToMe": "✋ Take Over Case",
+      "assignToMe": "Take Over Case",
       "attendingDoctor": "Attending Doctor",
       "chiefComplaint": "Complaint:",
-      "dischargeSummary": "📝 Discharge Summary",
-      "fileClosed": "🔒 File Closed",
-      "medicalRecord": "📋 Medical Record",
-      "mpiBadge": "🌐 MPI"
+      "dischargeSummary": "Discharge Summary",
+      "fileClosed": "File Closed",
+      "medicalRecord": "Medical Record",
+      "mpiBadge": "MPI"
     },
     "loading": {
       "allergies": "Loading allergies & risks...",
@@ -1737,9 +1737,9 @@
       "vitals": "Loading vitals panel..."
     },
     "obgyn": {
-      "anc": "🤰 Antenatal Care (ANC)",
-      "ivf": "🧬 Fertility (IVF)",
-      "newDelivery": "👶 Register New Delivery"
+      "anc": "Antenatal Care (ANC)",
+      "ivf": "Fertility (IVF)",
+      "newDelivery": "Register New Delivery"
     },
     "protocols": {
       "category": {
@@ -1776,9 +1776,9 @@
       "vitals": "Vitals:"
     },
     "status": {
-      "cancelled": "❌ Cancelled",
-      "closed": "🔒 Closed",
-      "open": "🟢 Open"
+      "cancelled": "Cancelled",
+      "closed": "Closed",
+      "open": "Open"
     },
     "success": {
       "admitted": "Patient admitted successfully and added to active admissions.",
@@ -1807,9 +1807,9 @@
     },
     "transferOrders": {
       "cannotRequest": "Cannot request a new transfer at this time",
-      "pending": "⏳ Transfer request pending",
-      "requestTransfer": "🚑 Request Transfer (Ward/Unit)",
-      "title": "🔄 Transfer Orders"
+      "pending": "Transfer request pending",
+      "requestTransfer": "Request Transfer (Ward/Unit)",
+      "title": "Transfer Orders"
     },
     "type": {
       "er": "Emergency",

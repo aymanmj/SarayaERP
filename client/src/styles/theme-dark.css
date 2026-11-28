@@ -1,0 +1,13 @@
+/* ── Theme: Clinical Dark (Midnight Command Surface) ── */
+:root,
+html[data-theme="clinical-dark"] {
+  color-scheme: dark;
+  --saraya-canvas: #0b1120;
+  --saraya-surface: #0f172a;
+  --saraya-surface-muted: #1e293b;
+  --saraya-border: #1e293b;
+  --saraya-text: #f1f5f9;
+  --saraya-text-muted: #94a3b8;
+  --saraya-accent: #0284c7;
+  --saraya-accent-soft: rgba(14, 165, 233, 0.12);
+}

@@ -1183,7 +1183,7 @@
   "inpatients": {
     "title": "حالات الإيواء (Inpatients)",
     "description": "قائمة المرضى المتواجدين حالياً في غرف الإيواء.",
-    "roundsBtn": "👨‍⚕️ المرور الطبي (My Rounds)",
+    "roundsBtn": "المرور الطبي (My Rounds)",
     "refreshBtn": "تحديث",
     "loadFailed": "فشل تحميل قائمة المنومين.",
     "dischargeNoAdmission": "بيانات الدخول (الإيواء) غير متوفرة لهذا المريض.",
@@ -1204,15 +1204,15 @@
     "emptyList": "لا يوجد مرضى منومين حالياً.",
     "transferTooltip": "نقل إلى سرير آخر",
     "transferLink": "نقل",
-    "assignBedBtn": "⚠️ تعيين سرير",
-    "medicalRecordBtn": "📄 الملف الطبي",
-    "transferBtn": "🚑 نقل",
-    "surgeryBtn": "🔪 حجز عملية",
+    "assignBedBtn": "تعيين سرير",
+    "medicalRecordBtn": "الملف الطبي",
+    "transferBtn": "نقل",
+    "surgeryBtn": "حجز عملية",
     "dischargeBtn": "استخراج",
-    "maternityBtn": "🍼 تسجيل مولود (NICU)",
+    "maternityBtn": "تسجيل مولود (NICU)",
     "maternityTooltip": "فصل وإنشاء ملف إيواء لمولود جديد وتعيينه كضامن",
     "bedModal": {
-      "title": "🛏️ تعيين / نقل سرير",
+      "title": "تعيين / نقل سرير",
       "patient": "المريض:",
       "current": "(حالياً: {wardName} - {bedNumber})",
       "ward": "العنبر / القسم",
@@ -1690,19 +1690,19 @@
     },
     "andrology": {
       "description": "يمكنك من هنا الوصول لملف المريض في عيادة أمراض الذكورة وتحاليل السائل المنوي وملفات العقم المشتركة.",
-      "semenAnalysis": "🔬 تحليل السائل المنوي",
-      "sharedIvf": "💑 ملف العقم المشترك (IVF)",
-      "title": "🧬 ملف أمراض الذكورة والعقم"
+      "semenAnalysis": "تحليل السائل المنوي",
+      "sharedIvf": "ملف العقم المشترك (IVF)",
+      "title": "ملف أمراض الذكورة والعقم"
     },
     "confirm": {
       "discharge": "هل أنت متأكد من قرار خروج المريض (Discharge) وإغلاق الملف؟"
     },
     "decision": {
-      "admission": "🛏️ دخول (Admission)",
-      "delivery": "👶 تسجيل ولادة (Delivery)",
-      "discharge": "🏠 خروج (Discharge)",
+      "admission": "دخول (Admission)",
+      "delivery": "تسجيل ولادة (Delivery)",
+      "discharge": "خروج (Discharge)",
       "subtitle": "بناءً على التقييم، يرجى اتخاذ القرار المناسب للحالة:",
-      "title": "⚖️ القرار الطبي"
+      "title": "القرار الطبي"
     },
     "error": {
       "admitFailed": "فشل الإيواء",
@@ -1715,13 +1715,13 @@
     },
     "header": {
       "admissionDate": "دخول:",
-      "assignToMe": "✋ تولي الحالة",
+      "assignToMe": "تولي الحالة",
       "attendingDoctor": "الطبيب المعالج",
       "chiefComplaint": "الشكوى:",
-      "dischargeSummary": "📝 ملخص الخروج (Discharge Summary)",
-      "fileClosed": "🔒 ملف مغلق",
-      "medicalRecord": "📋 السجل الطبي",
-      "mpiBadge": "🌐 MPI"
+      "dischargeSummary": "ملخص الخروج (Discharge Summary)",
+      "fileClosed": "ملف مغلق",
+      "medicalRecord": "السجل الطبي",
+      "mpiBadge": "MPI"
     },
     "loading": {
       "allergies": "تحميل لوحة الحساسية والمخاطر...",
@@ -1737,9 +1737,9 @@
       "vitals": "تحميل لوحة العلامات الحيوية..."
     },
     "obgyn": {
-      "anc": "🤰 متابعة الحمل (ANC)",
-      "ivf": "🧬 الحقن المجهري (IVF)",
-      "newDelivery": "👶 تسجيل ولادة جديدة"
+      "anc": "متابعة الحمل (ANC)",
+      "ivf": "الحقن المجهري (IVF)",
+      "newDelivery": "تسجيل ولادة جديدة"
     },
     "protocols": {
       "category": {
@@ -1776,9 +1776,9 @@
       "vitals": "العلامات الحيوية:"
     },
     "status": {
-      "cancelled": "❌ ملغي",
-      "closed": "🔒 مغلق",
-      "open": "🟢 مفتوح"
+      "cancelled": "ملغي",
+      "closed": "مغلق",
+      "open": "مفتوح"
     },
     "success": {
       "admitted": "تم تحويل المريض للإيواء بنجاح وأُضيف لجدول التنويم النشط.",
@@ -1807,9 +1807,9 @@
     },
     "transferOrders": {
       "cannotRequest": "لا يمكنك طلب نقل جديد حالياً",
-      "pending": "⏳ طلب النقل قيد الانتظار",
-      "requestTransfer": "🚑 طلب نقل (عناية/قسم)",
-      "title": "🔄 أوامر النقل"
+      "pending": "طلب النقل قيد الانتظار",
+      "requestTransfer": "طلب نقل (عناية/قسم)",
+      "title": "أوامر النقل"
     },
     "type": {
       "er": "طوارئ",
