@@ -105,14 +105,13 @@ describe('PatientsService', () => {
   //  MRN GENERATION & PATIENT CREATION
   // ===========================================
   describe('create', () => {
-    it('should create patient with auto-generated MRN', async () => {
+    it('should create patient with auto-generated MRN and explicit hospitalId', async () => {
       // No existing patients → MRN-0001
       prisma.patient.findFirst.mockResolvedValue(null);
       prisma.patient.create.mockImplementation(
         (args: { data: Record<string, unknown> }) => ({
           id: 1,
           ...args.data,
-          hospitalId: 1,
         }),
       );
 
@@ -121,9 +120,11 @@ describe('PatientsService', () => {
       } as CreatePatientInput);
 
       expect(result).toBeDefined();
+      expect(result.hospitalId).toBe(1);
       expect(prisma.patient.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
+            hospitalId: 1,
             mrn: expect.stringMatching(/^H\d+-MRN-\d{4}$/) as unknown,
             fullName: 'أحمد محمد',
           }) as unknown,
@@ -149,10 +150,66 @@ describe('PatientsService', () => {
       expect(prisma.patient.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
+            hospitalId: 1,
             mrn: 'H1-MRN-0006',
           }) as unknown,
         }),
       );
+    });
+
+    it('should pass scalar insurancePolicyId, globalPatientId, and hospitalId cleanly', async () => {
+      prisma.patient.findFirst.mockResolvedValue(null);
+      let capturedData: Record<string, unknown> = {};
+      prisma.patient.create.mockImplementation(
+        (args: { data: Record<string, unknown> }) => {
+          capturedData = args.data;
+          return {
+            id: 7,
+            ...args.data,
+          };
+        },
+      );
+
+      await service.create(2, {
+        fullName: 'سالم علي',
+        insurancePolicyId: 14,
+        hasDataSharingConsent: true,
+        hospitalId: 999,
+      } as CreatePatientInput);
+
+      expect(capturedData).toMatchObject({
+        hospitalId: 2,
+        globalPatientId: 100,
+        insurancePolicyId: 14,
+        mrn: 'H2-MRN-0001',
+      });
+      expect(capturedData).not.toHaveProperty('insurancePolicy');
+      expect(capturedData).not.toHaveProperty('hasDataSharingConsent');
+    });
+
+    it('should normalize legacy insurancePolicy relation connect input to scalar insurancePolicyId', async () => {
+      prisma.patient.findFirst.mockResolvedValue(null);
+      let capturedData: Record<string, unknown> = {};
+      prisma.patient.create.mockImplementation(
+        (args: { data: Record<string, unknown> }) => {
+          capturedData = args.data;
+          return {
+            id: 8,
+            ...args.data,
+          };
+        },
+      );
+
+      await service.create(3, {
+        fullName: 'نور الهدى',
+        insurancePolicy: { connect: { id: 9 } },
+      } as CreatePatientInput);
+
+      expect(capturedData).toMatchObject({
+        hospitalId: 3,
+        insurancePolicyId: 9,
+      });
+      expect(capturedData).not.toHaveProperty('insurancePolicy');
     });
   });
 

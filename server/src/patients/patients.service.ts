@@ -17,19 +17,20 @@ import { SoftDeleteService } from '../common/soft-delete.service';
 import { createHash } from 'crypto';
 
 export type CreatePatientInput = Omit<
-  Prisma.PatientCreateInput,
+  Prisma.PatientUncheckedCreateInput,
   | 'mrn'
-  | 'hospital'
+  | 'hospitalId'
   | 'id'
   | 'createdAt'
   | 'updatedAt'
   | 'isDeleted'
   | 'deletedAt'
   | 'deletedById'
-  | 'globalPatient'
+  | 'globalPatientId'
 > & {
   hasDataSharingConsent?: boolean;
   hospitalId?: number;
+  insurancePolicy?: { connect?: { id?: number } };
 };
 
 export interface UpdatePatientInput {
@@ -110,9 +111,25 @@ export class PatientsService {
     hospitalId: number,
     data: CreatePatientInput & { hospitalId?: number },
   ) {
-    // Remove hospitalId from data if it was accidentally passed in the DTO
+    const rawPolicyId =
+      data.insurancePolicyId ?? data.insurancePolicy?.connect?.id;
+    const parsedPolicyId =
+      rawPolicyId !== null && rawPolicyId !== undefined
+        ? Number(rawPolicyId)
+        : undefined;
+    const insurancePolicyId =
+      parsedPolicyId !== undefined &&
+      Number.isFinite(parsedPolicyId) &&
+      parsedPolicyId > 0
+        ? parsedPolicyId
+        : undefined;
+
+    // Strip non-column and tenant-override fields so cleanData matches PatientUncheckedCreateInput
     const cleanData: CreatePatientInput = { ...data };
-    delete (cleanData as { hospitalId?: number }).hospitalId;
+    delete cleanData.hospitalId;
+    delete cleanData.hasDataSharingConsent;
+    delete cleanData.insurancePolicy;
+    delete cleanData.insurancePolicyId;
 
     let globalPatientId: number | undefined = undefined;
 
@@ -186,13 +203,26 @@ export class PatientsService {
     }
     const mrn = await this.generateNextMrn(hospitalId);
 
-    // Create the Local Patient File (tenant extension injects hospitalId at runtime)
+    const {
+      hasDataSharingConsent: _consent,
+      hospitalId: _hospitalId,
+      insurancePolicy: _insurancePolicy,
+      ...patientColumns
+    } = cleanData;
+    void _consent;
+    void _hospitalId;
+    void _insurancePolicy;
+
+    const createPayload: Prisma.PatientUncheckedCreateInput = {
+      ...patientColumns,
+      hospitalId,
+      mrn,
+      globalPatientId,
+      ...(insurancePolicyId !== undefined ? { insurancePolicyId } : {}),
+    };
+
     const newPatient = await this.prisma.patient.create({
-      data: {
-        ...cleanData,
-        mrn,
-        globalPatientId,
-      } as unknown as Prisma.PatientCreateArgs['data'],
+      data: createPayload,
     });
 
     // ─── MPI Consent Record ────────────────────────────────────────────────────

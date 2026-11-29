@@ -112,6 +112,7 @@ export function decryptPatientRelations<T>(
 }
 
 const TENANT_SCOPED_MODELS = new Set<string>();
+const REQUIRED_TENANT_MODELS = new Set<string>();
 const SOFT_DELETABLE_MODELS = new Set<string>();
 
 if (Prisma.dmmf && Prisma.dmmf.datamodel) {
@@ -120,8 +121,14 @@ if (Prisma.dmmf && Prisma.dmmf.datamodel) {
       SOFT_DELETABLE_MODELS.add(model.name);
     }
 
-    if (model.fields.some((field) => field.name === 'hospitalId')) {
+    const hospitalIdField = model.fields.find(
+      (field) => field.name === 'hospitalId',
+    );
+    if (hospitalIdField) {
       TENANT_SCOPED_MODELS.add(model.name);
+      if (hospitalIdField.isRequired) {
+        REQUIRED_TENANT_MODELS.add(model.name);
+      }
     }
   });
 }
@@ -259,6 +266,18 @@ function enforceTenantOnWhere(
   }
 }
 
+function extractConnectedHospitalId(record: MutableRecord): unknown {
+  const hospital = record.hospital;
+  if (!hospital || typeof hospital !== 'object') {
+    return undefined;
+  }
+  const connect = (hospital as MutableRecord).connect;
+  if (!connect || typeof connect !== 'object') {
+    return undefined;
+  }
+  return (connect as MutableRecord).id;
+}
+
 function enforceTenantOnData(
   model: string,
   data: MutableRecord | MutableRecord[] | undefined,
@@ -266,12 +285,7 @@ function enforceTenantOnData(
   source = 'data',
   injectMissing = true,
 ): void {
-  if (
-    !needsRLS(model) ||
-    context.isSuperAdmin ||
-    !context.hospitalId ||
-    !data
-  ) {
+  if (!needsRLS(model) || !data) {
     return;
   }
 
@@ -280,10 +294,27 @@ function enforceTenantOnData(
   records.forEach((record, index) => {
     if (!record || typeof record !== 'object') return;
 
-    const sourceLabel = Array.isArray(data) ? `${source}[${index}]` : source;
-    assertTenantMatch(record.hospitalId, context, model, sourceLabel);
+    const connectedHospitalId = extractConnectedHospitalId(record);
+    const hasHospitalRelation = record.hospital !== undefined;
 
-    if (injectMissing && record.hospitalId === undefined) {
+    if (!context.isSuperAdmin) {
+      const sourceLabel = Array.isArray(data) ? `${source}[${index}]` : source;
+      assertTenantMatch(
+        record.hospitalId ?? connectedHospitalId,
+        context,
+        model,
+        sourceLabel,
+      );
+    }
+
+    const canInjectHospitalId =
+      injectMissing &&
+      context.hospitalId &&
+      record.hospitalId === undefined &&
+      !hasHospitalRelation &&
+      (!context.isSuperAdmin || REQUIRED_TENANT_MODELS.has(model));
+
+    if (canInjectHospitalId) {
       record.hospitalId = context.hospitalId;
     }
   });
@@ -629,6 +660,7 @@ export const extendedPrisma = (
 
 export {
   TENANT_SCOPED_MODELS,
+  REQUIRED_TENANT_MODELS,
   RLS_EXEMPT_MODELS,
   SOFT_DELETABLE_MODELS,
   needsRLS,

@@ -64,7 +64,7 @@ export class PatientsController {
       fullName: body.fullName,
       nationalId: body.nationalId,
       dateOfBirth: dob,
-      gender: body.gender,
+      gender: body.gender || undefined,
       phone: body.phone,
       address: body.address,
       email: body.email,
@@ -74,12 +74,12 @@ export class PatientsController {
       familyBooklet: body.familyBooklet,
       familySheet: body.familySheet,
       registryNumber: body.registryNumber,
-      identityType: body.identityType,
+      identityType: body.identityType || undefined,
       identityNumber: body.identityNumber,
-      maritalStatus: body.maritalStatus,
+      maritalStatus: body.maritalStatus || undefined,
       // بيانات التأمين
-      insurancePolicy: body.insurancePolicyId
-        ? { connect: { id: Number(body.insurancePolicyId) } }
+      insurancePolicyId: body.insurancePolicyId
+        ? Number(body.insurancePolicyId)
         : undefined,
       insuranceMemberId: body.insuranceMemberId || undefined,
     });

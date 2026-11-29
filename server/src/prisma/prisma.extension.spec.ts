@@ -129,4 +129,60 @@ describe('prisma tenant isolation helpers', () => {
 
     expect(args.where).toEqual({ isDeleted: true });
   });
+
+  it('injects active hospitalId for super admins creating a required-tenant model when missing', () => {
+    const data: MutableRecord = { fullName: 'Demo Patient' };
+
+    enforceTenantOnData(
+      'Patient',
+      data,
+      { hospitalId: 1, isSuperAdmin: true },
+      'data',
+    );
+
+    expect(data.hospitalId).toBe(1);
+  });
+
+  it('preserves explicit cross-tenant hospitalId when created by super admins', () => {
+    const data: MutableRecord = { hospitalId: 42, fullName: 'Cross Tenant' };
+
+    enforceTenantOnData(
+      'Patient',
+      data,
+      { hospitalId: 1, isSuperAdmin: true },
+      'data',
+    );
+
+    expect(data.hospitalId).toBe(42);
+  });
+
+  it('does not inject scalar hospitalId when hospital relation connect is present and validates tenant match', () => {
+    const validData: MutableRecord = {
+      hospital: { connect: { id: 7 } },
+      patientName: 'Discharge Patient',
+    };
+
+    enforceTenantOnData(
+      'DischargeSummary',
+      validData,
+      { hospitalId: 7, isSuperAdmin: false },
+      'data',
+    );
+
+    expect(validData.hospitalId).toBeUndefined();
+
+    const invalidData: MutableRecord = {
+      hospital: { connect: { id: 99 } },
+      patientName: 'Wrong Hospital',
+    };
+
+    expect(() =>
+      enforceTenantOnData(
+        'DischargeSummary',
+        invalidData,
+        { hospitalId: 7, isSuperAdmin: false },
+        'data',
+      ),
+    ).toThrow(ForbiddenException);
+  });
 });
