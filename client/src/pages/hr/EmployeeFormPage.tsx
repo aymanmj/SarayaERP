@@ -1,7 +1,7 @@
 // client/src/pages/hr/EmployeeFormPage.tsx
 import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ArrowRight,
@@ -19,6 +19,7 @@ import {
 import {
   hrService,
   type ContractType,
+  type EmployeeDetail,
   type EmployeeStatus,
   type StaffCategory,
 } from "../../services/hr.service";
@@ -44,81 +45,123 @@ interface PendingCourse {
 
 const CURRENCIES = ["LYD", "USD", "EUR", "SAR", "EGP", "AED", "TND", "GBP"];
 
+function initialEmployeeForm(employee?: EmployeeDetail) {
+  return {
+    employeeNo: employee?.employeeNo || "",
+    altamamEmployeeNo: employee?.altamamEmployeeNo || "",
+    biometricId: employee?.biometricId || "",
+    firstNameAr: employee?.firstNameAr || "",
+    secondNameAr: employee?.secondNameAr || "",
+    thirdNameAr: employee?.thirdNameAr || "",
+    lastNameAr: employee?.lastNameAr || "",
+    firstNameEn: employee?.firstNameEn || "",
+    secondNameEn: employee?.secondNameEn || "",
+    thirdNameEn: employee?.thirdNameEn || "",
+    lastNameEn: employee?.lastNameEn || "",
+    gender: employee?.gender || "MALE",
+    dateOfBirth: employee?.dateOfBirth?.slice(0, 10) || "",
+    nationality: employee ? employee.nationality ?? "" : "ليبي",
+    maritalStatus: employee ? employee.maritalStatus ?? "" : "SINGLE",
+    dependentsCount: String(employee?.dependentsCount ?? 0),
+    nationalId: employee?.nationalId || "",
+    nationalIdExpiry: employee?.nationalIdExpiry?.slice(0, 10) || "",
+    passportNo: employee?.passportNo || "",
+    passportExpiry: employee?.passportExpiry?.slice(0, 10) || "",
+    residenceNo: employee?.residenceNo || "",
+    residenceExpiry: employee?.residenceExpiry?.slice(0, 10) || "",
+    phone: employee?.phone || "",
+    phone2: employee?.phone2 || "",
+    email: employee?.email || "",
+    address: employee?.address || "",
+    city: employee?.city || "",
+    emergencyContactName: employee?.emergencyContactName || "",
+    emergencyContactPhone: employee?.emergencyContactPhone || "",
+    emergencyRelation: employee?.emergencyRelation || "",
+    departmentId: employee?.departmentId
+      ? String(employee.departmentId)
+      : "",
+    sectionId: employee?.sectionId
+      ? String(employee.sectionId)
+      : "",
+    jobTitleId: employee?.jobTitleId
+      ? String(employee.jobTitleId)
+      : "",
+    specialtyId: employee?.specialtyId
+      ? String(employee.specialtyId)
+      : "",
+    staffCategory: employee?.staffCategory || "ADMINISTRATIVE",
+    medicalRank: employee?.medicalRank || "",
+    hireDate: employee ? employee.hireDate?.slice(0, 10) || "" : new Date().toISOString().slice(0, 10),
+    contractType: employee?.contractType || "PERMANENT",
+    contractStartDate:
+      employee?.contractStartDate?.slice(0, 10) || "",
+    contractEndDate: employee?.contractEndDate?.slice(0, 10) || "",
+    status: employee?.status || "ACTIVE",
+    payBasis: employee?.payBasis || "MONTHLY",
+    basicSalary: String(employee?.basicSalary ?? "0"),
+    housingAllowance: String(employee?.housingAllowance ?? "0"),
+    transportAllowance: String(employee?.transportAllowance ?? "0"),
+    otherAllowance: String(employee?.otherAllowance ?? "0"),
+    hourlyRate: String(employee?.hourlyRate ?? "0"),
+    fixedShift6hRate: String(employee?.fixedShift6hRate ?? "0"),
+    fixedShift12hRate: String(employee?.fixedShift12hRate ?? "0"),
+    fixedShift24hRate: String(employee?.fixedShift24hRate ?? "0"),
+    onCallDailyRate: String(employee?.onCallDailyRate ?? "0"),
+    standardMonthlyHours: String(
+      employee?.standardMonthlyHours ?? 160,
+    ),
+    currency: employee?.currency || "LYD",
+    bankName: employee?.bankName || "",
+    bankAccountNo: employee?.bankAccountNo || "",
+    iban: employee?.iban || "",
+    socialInsuranceNo: employee?.socialInsuranceNo || "",
+    medicalInsuranceNo: employee?.medicalInsuranceNo || "",
+    medicalInsuranceClass: employee?.medicalInsuranceClass || "",
+    isTaxExempt: Boolean(employee?.isTaxExempt),
+    isSocialInsuranceExempt: Boolean(
+      employee?.isSocialInsuranceExempt,
+    ),
+    payrollExemptionReason: employee?.payrollExemptionReason || "",
+    annualLeaveBalance: String(employee?.annualLeaveBalance ?? 21),
+  };
+}
+
 export default function EmployeeFormPage() {
   const { id } = useParams<{ id: string }>();
-  const isEdit = Boolean(id);
-  const employeeId = id ? Number(id) : null;
+  const employeeId = id === undefined ? null : Number(id);
+  const validId = /^\d+$/.test(id ?? "") && Number.isSafeInteger(employeeId) && employeeId > 0;
+  const detail = useQuery({
+    queryKey: ["hr-employee", employeeId, "edit"],
+    queryFn: validId ? () => hrService.getEmployeeForEdit(employeeId) : skipToken,
+    gcTime: 0,
+  });
+
+  if (id === undefined) return <EmployeeEditor key="new" />;
+  if (validId && detail.data) {
+    return <EmployeeEditor key={employeeId} existingEmployee={detail.data} />;
+  }
+  if (validId && detail.isPending) {
+    return <p role="status" dir="rtl" className="p-6">جارٍ تحميل ملف الموظف…</p>;
+  }
+  return (
+    <div dir="rtl" className="space-y-4 p-6">
+      <p role="alert">{validId ? "تعذّر تحميل بيانات الموظف للتعديل." : "رقم ملف الموظف غير صالح."}</p>
+      {validId && <button type="button" onClick={() => detail.refetch()} className="btn-primary">إعادة المحاولة</button>}
+      <Link to="/hr/employees" className="mx-3 underline">العودة إلى قائمة الموظفين</Link>
+    </div>
+  );
+}
+
+function EmployeeEditor({ existingEmployee }: { existingEmployee?: EmployeeDetail }) {
+  const employeeId = existingEmployee?.id;
+  const isEdit = employeeId !== undefined;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-
+  const refetchEmployee = () => queryClient.invalidateQueries({ queryKey: ["hr-employee", employeeId] });
   const [activeTab, setActiveTab] = useState<TabId>("basic");
   const [saving, setSaving] = useState(false);
-
-  const [form, setForm] = useState({
-    employeeNo: "",
-    altamamEmployeeNo: "",
-    biometricId: "",
-    firstNameAr: "",
-    secondNameAr: "",
-    thirdNameAr: "",
-    lastNameAr: "",
-    firstNameEn: "",
-    secondNameEn: "",
-    thirdNameEn: "",
-    lastNameEn: "",
-    gender: "MALE" as "MALE" | "FEMALE",
-    dateOfBirth: "",
-    nationality: "ليبي",
-    maritalStatus: "SINGLE",
-    dependentsCount: "0",
-    nationalId: "",
-    nationalIdExpiry: "",
-    passportNo: "",
-    passportExpiry: "",
-    residenceNo: "",
-    residenceExpiry: "",
-    phone: "",
-    phone2: "",
-    email: "",
-    address: "",
-    city: "",
-    emergencyContactName: "",
-    emergencyContactPhone: "",
-    emergencyRelation: "",
-    departmentId: "",
-    sectionId: "",
-    jobTitleId: "",
-    specialtyId: "",
-    staffCategory: "ADMINISTRATIVE" as StaffCategory,
-    medicalRank: "",
-    hireDate: new Date().toISOString().slice(0, 10),
-    contractType: "PERMANENT" as ContractType,
-    contractStartDate: "",
-    contractEndDate: "",
-    status: "ACTIVE" as EmployeeStatus,
-    payBasis: "MONTHLY",
-    basicSalary: "0",
-    housingAllowance: "0",
-    transportAllowance: "0",
-    otherAllowance: "0",
-    hourlyRate: "0",
-    fixedShift6hRate: "0",
-    fixedShift12hRate: "0",
-    fixedShift24hRate: "0",
-    onCallDailyRate: "0",
-    standardMonthlyHours: "160",
-    currency: "LYD",
-    bankName: "",
-    bankAccountNo: "",
-    iban: "",
-    socialInsuranceNo: "",
-    medicalInsuranceNo: "",
-    medicalInsuranceClass: "",
-    isTaxExempt: false,
-    isSocialInsuranceExempt: false,
-    payrollExemptionReason: "",
-    annualLeaveBalance: "21",
-  });
+  const [initialForm] = useState(() => initialEmployeeForm(existingEmployee));
+  const [form, setForm] = useState(initialForm);
 
   // Buffered qualifications & courses in create mode
   const [pendingQuals, setPendingQuals] = useState<PendingQual[]>([]);
@@ -173,15 +216,6 @@ export default function EmployeeFormPage() {
     queryFn: hrService.listJobTitles,
   });
 
-  const {
-    data: existingEmployee,
-    refetch: refetchEmployee,
-  } = useQuery({
-    queryKey: ["hr-employee", employeeId],
-    queryFn: () => hrService.getEmployee(employeeId!),
-    enabled: isEdit && Boolean(employeeId),
-  });
-
   useEffect(() => {
     if (!isEdit && config?.defaultCurrency) {
       setForm((prev) => ({
@@ -190,88 +224,6 @@ export default function EmployeeFormPage() {
       }));
     }
   }, [isEdit, config]);
-
-  useEffect(() => {
-    if (!existingEmployee) return;
-    setForm({
-      employeeNo: existingEmployee.employeeNo || "",
-      altamamEmployeeNo: existingEmployee.altamamEmployeeNo || "",
-      biometricId: existingEmployee.biometricId || "",
-      firstNameAr: existingEmployee.firstNameAr || "",
-      secondNameAr: existingEmployee.secondNameAr || "",
-      thirdNameAr: existingEmployee.thirdNameAr || "",
-      lastNameAr: existingEmployee.lastNameAr || "",
-      firstNameEn: existingEmployee.firstNameEn || "",
-      secondNameEn: existingEmployee.secondNameEn || "",
-      thirdNameEn: existingEmployee.thirdNameEn || "",
-      lastNameEn: existingEmployee.lastNameEn || "",
-      gender: existingEmployee.gender || "MALE",
-      dateOfBirth: existingEmployee.dateOfBirth?.slice(0, 10) || "",
-      nationality: existingEmployee.nationality || "ليبي",
-      maritalStatus: existingEmployee.maritalStatus || "SINGLE",
-      dependentsCount: String(existingEmployee.dependentsCount ?? 0),
-      nationalId: existingEmployee.nationalId || "",
-      nationalIdExpiry: existingEmployee.nationalIdExpiry?.slice(0, 10) || "",
-      passportNo: existingEmployee.passportNo || "",
-      passportExpiry: existingEmployee.passportExpiry?.slice(0, 10) || "",
-      residenceNo: existingEmployee.residenceNo || "",
-      residenceExpiry: existingEmployee.residenceExpiry?.slice(0, 10) || "",
-      phone: existingEmployee.phone || "",
-      phone2: existingEmployee.phone2 || "",
-      email: existingEmployee.email || "",
-      address: existingEmployee.address || "",
-      city: existingEmployee.city || "",
-      emergencyContactName: existingEmployee.emergencyContactName || "",
-      emergencyContactPhone: existingEmployee.emergencyContactPhone || "",
-      emergencyRelation: existingEmployee.emergencyRelation || "",
-      departmentId: existingEmployee.departmentId
-        ? String(existingEmployee.departmentId)
-        : "",
-      sectionId: existingEmployee.sectionId
-        ? String(existingEmployee.sectionId)
-        : "",
-      jobTitleId: existingEmployee.jobTitleId
-        ? String(existingEmployee.jobTitleId)
-        : "",
-      specialtyId: existingEmployee.specialtyId
-        ? String(existingEmployee.specialtyId)
-        : "",
-      staffCategory: existingEmployee.staffCategory || "ADMINISTRATIVE",
-      medicalRank: existingEmployee.medicalRank || "",
-      hireDate: existingEmployee.hireDate?.slice(0, 10) || "",
-      contractType: existingEmployee.contractType || "PERMANENT",
-      contractStartDate:
-        existingEmployee.contractStartDate?.slice(0, 10) || "",
-      contractEndDate: existingEmployee.contractEndDate?.slice(0, 10) || "",
-      status: existingEmployee.status || "ACTIVE",
-      payBasis: existingEmployee.payBasis || "MONTHLY",
-      basicSalary: String(existingEmployee.basicSalary ?? "0"),
-      housingAllowance: String(existingEmployee.housingAllowance ?? "0"),
-      transportAllowance: String(existingEmployee.transportAllowance ?? "0"),
-      otherAllowance: String(existingEmployee.otherAllowance ?? "0"),
-      hourlyRate: String(existingEmployee.hourlyRate ?? "0"),
-      fixedShift6hRate: String(existingEmployee.fixedShift6hRate ?? "0"),
-      fixedShift12hRate: String(existingEmployee.fixedShift12hRate ?? "0"),
-      fixedShift24hRate: String(existingEmployee.fixedShift24hRate ?? "0"),
-      onCallDailyRate: String(existingEmployee.onCallDailyRate ?? "0"),
-      standardMonthlyHours: String(
-        existingEmployee.standardMonthlyHours ?? 160,
-      ),
-      currency: existingEmployee.currency || "LYD",
-      bankName: existingEmployee.bankName || "",
-      bankAccountNo: existingEmployee.bankAccountNo || "",
-      iban: existingEmployee.iban || "",
-      socialInsuranceNo: existingEmployee.socialInsuranceNo || "",
-      medicalInsuranceNo: existingEmployee.medicalInsuranceNo || "",
-      medicalInsuranceClass: existingEmployee.medicalInsuranceClass || "",
-      isTaxExempt: Boolean(existingEmployee.isTaxExempt),
-      isSocialInsuranceExempt: Boolean(
-        existingEmployee.isSocialInsuranceExempt,
-      ),
-      payrollExemptionReason: existingEmployee.payrollExemptionReason || "",
-      annualLeaveBalance: String(existingEmployee.annualLeaveBalance ?? 21),
-    });
-  }, [existingEmployee]);
 
   const altamamEnabled = Boolean(config?.altamamIntegrationEnabled);
 
@@ -410,6 +362,11 @@ export default function EmployeeFormPage() {
       setActiveTab("basic");
       return;
     }
+    if (isEdit && !form.hireDate) {
+      toast.warning("تاريخ التعيين مطلوب.");
+      setActiveTab("basic");
+      return;
+    }
     if (
       (form.isTaxExempt || form.isSocialInsuranceExempt) &&
       !form.payrollExemptionReason.trim()
@@ -428,9 +385,9 @@ export default function EmployeeFormPage() {
           : {}),
       biometricId: form.biometricId.trim() || undefined,
       firstNameAr: form.firstNameAr.trim(),
-      secondNameAr: form.secondNameAr.trim() || undefined,
-      thirdNameAr: form.thirdNameAr.trim() || undefined,
-      lastNameAr: form.lastNameAr.trim() || undefined,
+      secondNameAr: form.secondNameAr.trim() || (isEdit ? "" : undefined),
+      thirdNameAr: form.thirdNameAr.trim() || (isEdit ? "" : undefined),
+      lastNameAr: form.lastNameAr.trim() || (isEdit ? "" : undefined),
       firstNameEn: form.firstNameEn.trim() || undefined,
       secondNameEn: form.secondNameEn.trim() || undefined,
       thirdNameEn: form.thirdNameEn.trim() || undefined,
@@ -486,7 +443,7 @@ export default function EmployeeFormPage() {
       isTaxExempt: form.isTaxExempt,
       isSocialInsuranceExempt: form.isSocialInsuranceExempt,
       payrollExemptionReason: form.payrollExemptionReason.trim() || undefined,
-      annualLeaveBalance: Number(form.annualLeaveBalance) || 21,
+      annualLeaveBalance: Number(form.annualLeaveBalance || 21),
     };
 
     if (!isEdit) {
@@ -512,10 +469,19 @@ export default function EmployeeFormPage() {
 
     setSaving(true);
     try {
-      const saved =
-        isEdit && employeeId
-          ? await hrService.updateEmployee(employeeId, payload)
-          : await hrService.createEmployee(payload);
+      let saved: EmployeeDetail;
+      if (employeeId !== undefined) {
+        const changes: Record<string, unknown> = {};
+        for (const field of Object.keys(form) as (keyof typeof form)[]) {
+          if (form[field] !== initialForm[field] && field in payload) {
+            changes[field] = payload[field] ?? null;
+          }
+        }
+        saved = await hrService.updateEmployee(employeeId, changes);
+        void queryClient.invalidateQueries({ queryKey: ["hr-employee", employeeId] });
+      } else {
+        saved = await hrService.createEmployee(payload);
+      }
       toast.success(isEdit ? "تم تحديث ملف الموظف بنجاح." : "تم إنشاء ملف الموظف بنجاح.");
       queryClient.invalidateQueries({ queryKey: ["hr-employees"] });
       queryClient.invalidateQueries({ queryKey: ["hr-employees-stats"] });

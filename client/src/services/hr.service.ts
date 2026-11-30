@@ -440,6 +440,16 @@ export const hrService = {
   getEmployee: async (id: number): Promise<EmployeeDetail> =>
     (await apiClient.get<EmployeeDetail>(`/hr/employees/${id}`)).data,
 
+  getEmployeeForEdit: async (id: number): Promise<EmployeeDetail> => {
+    const { data } = await apiClient.get<EmployeeDetail>(`/hr/employees/${id}`, {
+      params: { bypassLocalize: true },
+    });
+    if (data?.id !== id || typeof data.firstNameAr !== "string") {
+      throw new Error("تعذّر التحقق من بيانات ملف الموظف المطلوب.");
+    }
+    return data;
+  },
+
   createEmployee: async (payload: Record<string, unknown>): Promise<EmployeeDetail> =>
     (await apiClient.post<EmployeeDetail>("/hr/employees", payload)).data,
 
