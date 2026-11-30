@@ -88,7 +88,7 @@ mkdir -p "${INSTALL_DIR}"/{production/nginx,scripts,data/license,data/keys,data/
 for req_file in \
   "${SOURCE_DIR}/docker-compose.demo.yml" \
   "${SOURCE_DIR}/production/nginx/nginx.demo.conf" \
-  "${SOURCE_DIR}/scripts/reset-demo.sh"; do
+  "${SOURCE_DIR}"/scripts/{reset-demo,backup-worker,backup,restore,verify-backup}.sh; do
   if [ ! -f "$req_file" ]; then
     echo -e "${RED}Error: Required file not found: ${req_file}${NC}"
     echo "Run this script from a cloned SarayaERP repository directory."
@@ -98,14 +98,14 @@ done
 
 cp "${SOURCE_DIR}/docker-compose.demo.yml" "${INSTALL_DIR}/docker-compose.demo.yml"
 cp "${SOURCE_DIR}/production/nginx/nginx.demo.conf" "${INSTALL_DIR}/production/nginx/nginx.demo.conf"
-cp "${SOURCE_DIR}/scripts/reset-demo.sh" "${INSTALL_DIR}/scripts/reset-demo.sh"
+cp "${SOURCE_DIR}"/scripts/{reset-demo,backup-worker,backup,restore,verify-backup}.sh "${INSTALL_DIR}/scripts/"
 if [ -f "${SOURCE_DIR}/docker-compose.demo.build.yml" ]; then
   cp "${SOURCE_DIR}/docker-compose.demo.build.yml" "${INSTALL_DIR}/docker-compose.demo.build.yml"
 fi
 sed -i 's/\r$//' \
   "${INSTALL_DIR}/docker-compose.demo.yml" \
   "${INSTALL_DIR}/production/nginx/nginx.demo.conf" \
-  "${INSTALL_DIR}/scripts/reset-demo.sh"
+  "${INSTALL_DIR}"/scripts/{reset-demo,backup-worker,backup,restore,verify-backup}.sh
 chmod +x "${INSTALL_DIR}/scripts/reset-demo.sh"
 
 # Ensure node user (UID 1000) can read/write license, keys, uploads, backups
@@ -264,7 +264,7 @@ if [ "$LOCAL_BUILD" != "true" ]; then
   if [ "$DEMO_USE_TUNNEL" = "true" ]; then
     docker compose -f docker-compose.demo.yml --env-file .env.demo pull
   else
-    docker compose -f docker-compose.demo.yml --env-file .env.demo pull postgres redis orthanc backend frontend nginx
+    docker compose -f docker-compose.demo.yml --env-file .env.demo pull postgres redis orthanc backup backend frontend nginx
   fi
 fi
 
@@ -272,7 +272,7 @@ if [ "$DEMO_USE_TUNNEL" = "true" ]; then
   docker compose -f docker-compose.demo.yml --env-file .env.demo up -d
 else
   docker compose -f docker-compose.demo.yml --env-file .env.demo stop tunnel >/dev/null 2>&1 || true
-  docker compose -f docker-compose.demo.yml --env-file .env.demo up -d postgres redis orthanc backend frontend nginx
+  docker compose -f docker-compose.demo.yml --env-file .env.demo up -d postgres redis orthanc backup backend frontend nginx
 fi
 
 echo -e "${YELLOW}[7/7] Waiting for backend readiness (/api/health/ready — DB + Redis + Seed)...${NC}"

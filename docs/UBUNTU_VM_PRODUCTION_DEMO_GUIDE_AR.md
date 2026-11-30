@@ -131,6 +131,21 @@ sudo docker compose -f docker-compose.demo.yml --env-file .env.demo ps
 
 في حالة تعثر صحة الخادم أو البوابة، افحص حالة ترحيلات قاعدة البيانات ونسخة ما قبل الترقية قبل الرجوع. بعد نجاح التشغيل اختبر الدخول والتمريض وبنك الدم وقائمة الانتظار من رابط الديمو الفعلي. قد تحتاج وحدات الدم والمطابقات التجريبية القديمة التي تفتقد مراجع تقارير إلى إنشاء حالات عرض جديدة ببيانات اصطناعية. يحافظ هذا المسار على قاعدة البيانات الحالية. سكربت `reset-demo.sh` مخصص للتصفير.
 
+### تشغيل النسخ الاحتياطي من واجهة الديمو
+
+عند تحديث موقع قائم، ثبّت `docker-compose.demo.yml` في مجلد الموقع، وضع `backup-worker.sh` و`backup.sh` و`restore.sh` و`verify-backup.sh` في `scripts/` بصيغة أسطر Linux. خذ الملفات وصورة الواجهة من الالتزام نفسه. نفّذ الأوامر من مجلد التثبيت الحالي وباسم مشروع Compose الحالي. أوقف الخطوات إذا وُجد `backups/trigger_restore` وراجع طلب الاستعادة المعلق قبل تشغيل العامل. سيعالج العامل طلب النسخ المعلق في `backups/trigger_backup` عند بدء التشغيل.
+
+```bash
+test ! -e backups/trigger_restore &&
+  docker compose -p saraya-demo -f docker-compose.demo.yml --env-file .env.demo config --quiet &&
+  docker compose -p saraya-demo -f docker-compose.demo.yml --env-file .env.demo up -d --no-deps backup
+docker compose -p saraya-demo -f docker-compose.demo.yml --env-file .env.demo logs --tail=30 backup
+```
+
+بعد تحديث صورة الواجهة، افتح إعدادات النسخ الاحتياطي واضغط «نسخ احتياطي فورًا». تحقق من ظهور ملف جديد في الجدول ومن نجاح فحص الأرشيف باستخدام `bash /opt/saraya-erp/scripts/verify-backup.sh /backups/<اسم-الأرشيف>` داخل خدمة `backup`.
+
+تظهر نسخ الواجهة المحفوظة في مجلد `backups/` المربوط بالخادم وعامل النسخ. تبقى النسخ الإدارية المحفوظة خارج هذا المجلد، مثل `/root/saraya-demo-before-*`، على المضيف وتُراجع من خلال أدوات التشغيل. النسخة من الواجهة تشمل قاعدة البيانات والمرفقات. تظل حزمة التعافي التي تشمل الترخيص والمفاتيح وأرشيف Orthanc جزءًا من النسخ التشغيلي على المضيف.
+
 ### ترقية ديمو قائم لإدراج قسم الأشعة (Orthanc PACS + OHIF)
 إذا كان الديمو شغّالاً بالفعل على الـ VM وتريد تفعيل حاوية `orthanc` والدراسات الطبية التجريبية (`DX / CT 24-slice / MRI 16-slice`) مباشرةً:
 

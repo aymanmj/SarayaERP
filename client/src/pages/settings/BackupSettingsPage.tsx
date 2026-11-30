@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { apiClient } from "../../api/apiClient";
 import { toast } from "sonner";
 import {
@@ -204,8 +204,6 @@ export default function BackupSettingsPage() {
   const isRtl = i18n.language === "ar";
   const queryClient = useQueryClient();
 
-  const [polling, setPolling] = useState(true);
-
   // إعدادات المسار التلقائي
   const [autoPath, setAutoPath] = useState("/backups");
   const [secondaryPath, setSecondaryPath] = useState<string | null>(null);
@@ -228,18 +226,16 @@ export default function BackupSettingsPage() {
       const res = await apiClient.get<BackupFile[]>("/backup");
       return res.data;
     },
-    refetchInterval: polling ? 5000 : false,
+    refetchInterval: 5000,
   });
 
-  const { data: status = { status: "idle" as const } } = useQuery({
+  const { data: status = { status: "unknown" as const }, isError: statusError, isPending: loadingStatus } = useQuery({
     queryKey: ["backupStatus"],
     queryFn: async () => {
       const res = await apiClient.get<WorkerStatus>("/backup/status");
-      if (res.data.status === "busy") setPolling(true);
-      else if (res.data.status === "idle" || res.data.status === "error") setPolling(false);
       return res.data;
     },
-    refetchInterval: polling ? 5000 : false,
+    refetchInterval: 5000,
   });
 
   const { data: storagePaths = [], isLoading: loadingPaths, refetch: refetchPaths } = useQuery({
@@ -248,7 +244,7 @@ export default function BackupSettingsPage() {
       try {
         const res = await apiClient.get<StoragePath[]>("/backup/storage-paths");
         return res.data;
-      } catch (err) {
+      } catch {
         return [{
           path: "/backups",
           label: t("settings.backup.defaultPath", "المسار الافتراضي"),
@@ -298,22 +294,19 @@ export default function BackupSettingsPage() {
   // ==========================================
 
   const createBackupMutation = useMutation({
-    mutationFn: async (body: any) => apiClient.post("/backup", body),
+    mutationFn: async (body: { targetPath: string; secondaryPath?: string }) => apiClient.post("/backup", body),
     onSuccess: (_, variables) => {
       const msg = variables.secondaryPath
-        ? t("settings.backup.duplexStartedManualpathSecondarypath", "تم بدء النسخ المزدوج: ${manualPath} + ${secondaryPath}")
-        : t("settings.backup.backupStartedToManualpath", "تم بدء النسخ الاحتياطي إلى: ${manualPath}");
+        ? t("settings.backup.duplexStartedManualpathSecondarypath", { defaultValue: "أُرسل طلب النسخ المزدوج إلى {{primary}} و{{secondary}}", primary: variables.targetPath, secondary: variables.secondaryPath })
+        : t("settings.backup.backupStartedToManualpath", { defaultValue: "أُرسل طلب النسخ إلى {{path}}", path: variables.targetPath });
       toast.success(msg);
-      setPolling(true);
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: ["backups"] });
-        queryClient.invalidateQueries({ queryKey: ["backupStatus"] });
-      }, 3000);
     },
     onError: (err: any) => {
       toast.error(err?.response?.data?.message || t("settings.backup.backupFailedToStart", "فشل بدء النسخ الاحتياطي"));
     }
   });
+
+  const workerAvailable = !statusError && (status.status === "idle" || status.status === "busy");
 
   const handleCreateBackup = () => {
     if (status.status === "busy") {
@@ -321,11 +314,11 @@ export default function BackupSettingsPage() {
       return;
     }
 
-    const body: any = { targetPath: manualPath };
+    const body: { targetPath: string; secondaryPath?: string } = { targetPath: manualPath };
     if (dualBackupEnabled && secondaryPath && secondaryPath !== manualPath) {
       body.secondaryPath = secondaryPath;
     }
-    createBackupMutation.mutate(body);
+    if (workerAvailable) createBackupMutation.mutate(body);
   };
 
   const restoreMutation = useMutation({
@@ -334,7 +327,6 @@ export default function BackupSettingsPage() {
     }),
     onSuccess: () => {
       toast.success(t("settings.backup.theRestoreProcessHasBeenStarted", "تم بدء عملية الاستعادة. النظام قد يتوقف قليلاً."));
-      setPolling(true);
     },
     onError: (err: any) => {
       toast.error(err?.response?.data?.message || t("settings.backup.failedToStartRestore", "فشل بدء الاستعادة"));
@@ -342,9 +334,14 @@ export default function BackupSettingsPage() {
   });
 
   const handleRestore = (backup: BackupFile) => {
+    if (status.status !== "idle" || !workerAvailable) return;
     if (
       !confirm(
-        t("settings.backup.dangerousWarningnnareYouSureToRestoreThe", "⚠️ تحذير خطير!\n\nهل أنت متأكد من استعادة النسخة: ${backup.filename}؟\n\nالمسار: ${backup.storagePath}\n\nسيتم مسح جميع البيانات الحالية واستبدالها بالنسخة الاحتياطية!\nلا يمكن التراجع عن هذا الإجراء!")
+        t("settings.backup.dangerousWarningnnareYouSureToRestoreThe", {
+          defaultValue: "هل أنت متأكد من استعادة النسخة {{filename}} من {{path}}؟ ستستبدل الاستعادة قاعدة البيانات الحالية.",
+          filename: backup.filename,
+          path: backup.storagePath,
+        })
       )
     )
       return;
@@ -369,7 +366,7 @@ export default function BackupSettingsPage() {
   });
 
   const handleDelete = (backup: BackupFile) => {
-    if (!confirm(t("settings.backup.areYouSureYouWantToDeleteTheCopyBackupfi", "هل أنت متأكد من حذف النسخة: ${backup.filename}؟"))) return;
+    if (!confirm(t("settings.backup.areYouSureYouWantToDeleteTheCopyBackupfi", { defaultValue: "هل أنت متأكد من حذف النسخة {{filename}}؟", filename: backup.filename }))) return;
     deleteMutation.mutate(backup);
   };
 
@@ -377,7 +374,12 @@ export default function BackupSettingsPage() {
     mutationFn: async () => apiClient.post<BackupFile[]>("/backup/scan"),
     onSuccess: (res) => {
       queryClient.setQueryData(["backups"], res.data);
-      toast.success(t("settings.backup.resdatalengthBackupFound", "تم العثور على ${res.data.length} نسخة احتياطية"));
+      const count = res.data.length;
+      if (count === 0) {
+        toast.info(t("settings.backup.noBackupsFound", "لم يعثر البحث على نسخ احتياطية."));
+      } else {
+        toast.success(t("settings.backup.resdatalengthBackupFound", { defaultValue: "عدد النسخ الاحتياطية التي عُثر عليها: {{count}}", count }));
+      }
     },
     onError: () => {
       toast.error(t("settings.backup.searchFailed", "فشل البحث"));
@@ -481,7 +483,7 @@ export default function BackupSettingsPage() {
             </div>
             <div className="flex-1">
               <h3 className="text-slate-200 font-semibold">{t("settings.backup.autoCopySettings", "إعدادات النسخ التلقائي")}</h3>
-              <p className="text-xs text-slate-500">{t("settings.backup.copyingIsDoneAutomaticallyEveryDayAt0300", "يتم النسخ تلقائياً كل يوم الساعة 03:00 صباحاً")}</p>
+              <p className="text-xs text-slate-500">{t("settings.backup.scheduledBackupManagedOnServer", "يُضبط موعد النسخ التلقائي على الخادم.")}</p>
             </div>
           </div>
 
@@ -573,9 +575,11 @@ export default function BackupSettingsPage() {
             <div>
               <h3 className="text-slate-400 text-xs">{t("settings.backup.lastCopyOperation", "آخر عملية نسخ")}</h3>
               <p className="text-slate-200 font-semibold text-sm">
-                {status.lastOperation === "backup" && status.lastResult === "success"
-                  ? new Date(parseInt(status.timestamp || "0") * 1000).toLocaleString("ar-LY")
-                  : t("settings.backup.unavailable", "غير متوفر")}
+                {status.lastOperation === "backup" && status.lastResult === "error"
+                  ? t("settings.backup.lastBackupFailed", "فشلت آخر عملية نسخ احتياطي.")
+                  : status.lastOperation === "backup" && status.lastResult === "success" && status.timestamp
+                    ? new Date(Number(status.timestamp) * 1000).toLocaleString(isRtl ? "ar-LY" : "en")
+                    : t("settings.backup.unavailable", "غير متوفر")}
               </p>
             </div>
           </div>
@@ -608,6 +612,11 @@ export default function BackupSettingsPage() {
           <HardDriveDownload className="w-5 h-5 text-sky-500" />
          {t("settings.backupSettings.key_2079232850", "نسخ احتياطي يدوي")}
         </h3>
+        {!loadingStatus && !workerAvailable && (
+          <p role="status" className="mb-3 text-sm text-amber-600">
+            {t("settings.backup.workerUnavailable", "خدمة النسخ الاحتياطي غير متاحة حاليًا.")}
+          </p>
+        )}
         <div className="flex items-end gap-3 flex-wrap">
           <div className="flex-1 min-w-[250px]">
             <StoragePathDropdown
@@ -621,7 +630,7 @@ export default function BackupSettingsPage() {
           </div>
           <button
             onClick={handleCreateBackup}
-            disabled={createBackupMutation.isPending || status.status === "busy"}
+            disabled={createBackupMutation.isPending || status.status === "busy" || !workerAvailable}
             className="flex items-center gap-2 px-6 py-2.5 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:opacity-50 text-white rounded-xl shadow-lg transition-all font-medium"
           >
             <HardDriveDownload className="w-5 h-5" />
@@ -674,7 +683,7 @@ export default function BackupSettingsPage() {
               {backups.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="p-8 text-center text-slate-500">
-                   {t("settings.backupSettings.key_1395305350", "لا توجد نسخ احتياطية. اضغط t(\"settings.backup.searchDisks\", \"بحث في الأقراص\") للبحث في جميع الأماكن.")}
+                   {t("settings.backup.noBackupsListed", "لا توجد نسخ احتياطية في مواقع التخزين المتاحة. يمكنك البحث في الأقراص أو إنشاء نسخة جديدة.")}
                   </td>
                 </tr>
               ) : (
@@ -711,6 +720,7 @@ export default function BackupSettingsPage() {
                       <div className="flex items-center justify-center gap-2 opacity-60 group-hover:opacity-100 transition-opacity">
                         <button
                           onClick={() => handleRestore(backup)}
+                          disabled={status.status !== "idle" || !workerAvailable || restoreMutation.isPending}
                           title={t("settings.backup.restore", "استعادة (Restore)")}
                           className="p-2 hover:bg-amber-500/10 text-slate-400 hover:text-amber-500 rounded-lg transition-colors"
                         >
