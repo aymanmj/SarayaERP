@@ -115,7 +115,23 @@ node scripts/smoke-demo.cjs http://<VM_IP>
 sudo /opt/saraya-demo/scripts/reset-demo.sh
 ```
 
-### 3) ترقية سيرفر VM قائم لإدراج قسم الأشعة (Orthanc PACS + OHIF) دون تصفير البيانات
+### ترقية ديمو قائم مع الحفاظ على بيانات العرض
+
+يرفع GitHub Actions صور الخادم والواجهة إلى GHCR بعد نجاح فحوص الالتزام. انتظر نجاح مهمتي بناء الصورتين ونشرهما، واستخدم وسمهما المشترك `sha-<full-commit>`. يجلب السيرفر الصور من GHCR وملف Compose من الالتزام نفسه. يتضمن ملف Compose الحالي تعريف `SARAYA_DEPLOYMENT_MODE=demo` الذي يحتاجه الخادم الجديد لتشغيل تعبئة الديمو.
+
+قبل الترقية احفظ وسم الإصدار الجاري ونسخة من قاعدة الديمو قابلة للتحقق، والمرفقات والترخيص وملفات التهيئة والمفاتيح وأرشيف Orthanc إذا كان جزءًا من العرض. نفّذ الترقية من مجلد التثبيت نفسه وباسم مشروع Compose نفسه حفاظًا على وحدات التخزين. اضبط `IMAGE_TAG` في `.env.demo` على الوسم المنشور بعد تنزيل ملف Compose المطابق. ثم نفّذ من داخل مجلد الديمو:
+
+```bash
+sudo docker compose -f docker-compose.demo.yml --env-file .env.demo config --quiet
+sudo docker compose -f docker-compose.demo.yml --env-file .env.demo pull backend frontend
+sudo docker compose -f docker-compose.demo.yml --env-file .env.demo up -d --wait --wait-timeout 300 backend frontend
+sudo docker compose -f docker-compose.demo.yml --env-file .env.demo restart nginx
+sudo docker compose -f docker-compose.demo.yml --env-file .env.demo ps
+```
+
+في حالة تعثر صحة الخادم أو البوابة، افحص حالة ترحيلات قاعدة البيانات ونسخة ما قبل الترقية قبل الرجوع. بعد نجاح التشغيل اختبر الدخول والتمريض وبنك الدم وقائمة الانتظار من رابط الديمو الفعلي. قد تحتاج وحدات الدم والمطابقات التجريبية القديمة التي تفتقد مراجع تقارير إلى إنشاء حالات عرض جديدة ببيانات اصطناعية. يحافظ هذا المسار على قاعدة البيانات الحالية. سكربت `reset-demo.sh` مخصص للتصفير.
+
+### ترقية ديمو قائم لإدراج قسم الأشعة (Orthanc PACS + OHIF)
 إذا كان الديمو شغّالاً بالفعل على الـ VM وتريد تفعيل حاوية `orthanc` والدراسات الطبية التجريبية (`DX / CT 24-slice / MRI 16-slice`) مباشرةً:
 
 ```bash

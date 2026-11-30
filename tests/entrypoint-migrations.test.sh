@@ -30,6 +30,22 @@ for command in sleep mkdir; do
 done
 chmod +x "$WORK/bin/"*
 
+export SCENARIO=success CALLS="$WORK/production.calls"
+: > "$CALLS"
+(cd "$WORK" && PATH="$WORK/bin:$PATH" NODE_ENV=production \
+  SARAYA_DEPLOYMENT_MODE=production bash "$ROOT/server/docker-entrypoint.sh") > "$WORK/output" 2>&1
+grep -q '^node dist/prisma/seed.js$' "$CALLS"
+grep -q '^node dist/src/main.js$' "$CALLS"
+
+: > "$CALLS"
+if (cd "$WORK" && PATH="$WORK/bin:$PATH" NODE_ENV=production \
+  SARAYA_DEPLOYMENT_MODE=production RUN_DEMO_SEED=true bash "$ROOT/server/docker-entrypoint.sh") > "$WORK/output" 2>&1; then
+  echo 'FAIL: Production startup accepted demo data'
+  exit 1
+fi
+test ! -s "$CALLS"
+echo 'PASS production bootstrap selection and demo refusal'
+
 for scenario in P3005 P3009 P3018 P3014 P3004 success transient; do
   export CALLS="$WORK/$scenario.calls" SCENARIO="$scenario"
   : > "$CALLS"

@@ -170,24 +170,76 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
         encounterId: encounter.id,
         bloodUnitId: unit1.id,
         patientBloodGroup: 'O-',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+        antibodyScreen: 'NEGATIVE',
       })
       .expect(409);
 
-    // Clear serology on both units
+    await request(server)
+      .post(`/blood-bank/units/${unit1.id}/screen`)
+      .set('Authorization', `Bearer ${labTech1.accessToken}`)
+      .send({ screeningStatus: 'CLEARED', screeningReportReference: '   ' })
+      .expect(400);
+    await expect(
+      prisma.bloodUnit.update({
+        where: { id: unit1.id },
+        data: {
+          status: 'AVAILABLE',
+          screeningStatus: 'CLEARED',
+          screenedAt: new Date(),
+          screenedById: labTech1.user.id,
+        },
+      }),
+    ).rejects.toThrow('requires a screening report reference');
+
+    // Clear serology on both units using synthetic report references.
     const screened1 = await request(server)
       .post(`/blood-bank/units/${unit1.id}/screen`)
       .set('Authorization', `Bearer ${labTech1.accessToken}`)
       .send({
         screeningStatus: 'CLEARED',
-        screeningNotes: 'HBV/HCV/HIV/Syphilis Negative',
+        screeningReportReference: 'SYN-SEROLOGY-001',
       })
       .expect(201);
     expect((screened1.body as UnitRes).status).toBe('AVAILABLE');
+    expect(screened1.body).toMatchObject({
+      screeningReportReference: 'SYN-SEROLOGY-001',
+    });
+
+    const reactiveUnit = await prisma.bloodUnit.create({
+      data: {
+        hospitalId: hospA.id,
+        unitNumber: 'SYN-BLOOD-REACTIVE',
+        componentType: 'PRBC',
+        bloodGroup: 'O-',
+        volumeMl: 350,
+        collectedAt: new Date(collectedAt),
+        expiresAt: new Date(expiresFuture),
+        receivedById: labTech1.user.id,
+      },
+    });
+    const reactive = await request(server)
+      .post(`/blood-bank/units/${reactiveUnit.id}/screen`)
+      .set('Authorization', `Bearer ${labTech1.accessToken}`)
+      .send({
+        screeningStatus: 'REACTIVE_QUARANTINED',
+        screeningReportReference: 'SYN-SEROLOGY-REACTIVE',
+      })
+      .expect(201);
+    expect(reactive.body).toMatchObject({
+      screeningStatus: 'REACTIVE_QUARANTINED',
+      screeningReportReference: 'SYN-SEROLOGY-REACTIVE',
+      status: 'QUARANTINED',
+    });
 
     await request(server)
       .post(`/blood-bank/units/${unit2.id}/screen`)
       .set('Authorization', `Bearer ${labTech1.accessToken}`)
-      .send({ screeningStatus: 'CLEARED' })
+      .send({
+        screeningStatus: 'CLEARED',
+        screeningReportReference: 'SYN-SEROLOGY-002',
+      })
       .expect(201);
 
     // 3. ABO/Rh INCOMPATIBLE crossmatch (A+ PRBC -> O- patient) MUST fail (409)
@@ -199,8 +251,40 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
         encounterId: encounter.id,
         bloodUnitId: unit2.id,
         patientBloodGroup: 'O-',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+        antibodyScreen: 'NEGATIVE',
       })
       .expect(409);
+
+    const matchedEncounter = await request(server)
+      .get(`/blood-bank/crossmatch-encounters/${encounter.id}`)
+      .set('Authorization', `Bearer ${labTech1.accessToken}`)
+      .expect(200);
+    expect(matchedEncounter.body).toMatchObject({
+      id: encounter.id,
+      patient: { id: patient.id },
+    });
+    await request(server)
+      .get(`/blood-bank/crossmatch-encounters/${encounter.id}`)
+      .set('Authorization', `Bearer ${nurse1.accessToken}`)
+      .expect(403);
+    await request(server)
+      .get(`/blood-bank/crossmatch-encounters/${encounter.id}`)
+      .set('Authorization', `Bearer ${otherUser.accessToken}`)
+      .expect(404);
+    await request(server)
+      .post('/blood-bank/crossmatches')
+      .set('Authorization', `Bearer ${labTech1.accessToken}`)
+      .send({
+        patientId: patient.id,
+        encounterId: encounter.id,
+        bloodUnitId: unit1.id,
+        patientBloodGroup: 'O-',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+      })
+      .expect(400);
 
     // 4. Compatible crossmatch (O- PRBC -> O- patient) succeeds
     const cmRes = await request(server)
@@ -211,11 +295,16 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
         encounterId: encounter.id,
         bloodUnitId: unit1.id,
         patientBloodGroup: 'O-',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
         antibodyScreen: 'NEGATIVE',
       })
       .expect(201);
     const cm = cmRes.body as CrossmatchRes;
     expect(cm.status).toBe('ACTIVE');
+    expect(cmRes.body).toMatchObject({
+      crossmatchReportReference: 'SYN-CROSSMATCH-001',
+    });
 
     // Cannot issue before 4-eyes crossmatch verification (409)
     await request(server)
@@ -311,24 +400,103 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
       .expect(201);
     expect((check2Res.body as TransfusionRes).status).toBe('VERIFIED_BEDSIDE');
 
-    // 7. Start transfusion & record pre-transfusion + 15-min vitals
-    const startRes = await request(server)
+    await prisma.bloodUnit.update({
+      where: { id: unit1.id },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    await request(server)
       .post(`/blood-bank/transfusions/${transfusion.id}/start`)
       .set('Authorization', `Bearer ${nurse1.accessToken}`)
+      .expect(409);
+    await expect(
+      prisma.bloodTransfusion.update({
+        where: { id: transfusion.id },
+        data: { status: 'IN_PROGRESS', startedAt: new Date() },
+      }),
+    ).rejects.toThrow('requires an issued, documented, unexpired blood unit');
+    await prisma.bloodUnit.update({
+      where: { id: unit1.id },
+      data: { expiresAt: new Date(expiresFuture) },
+    });
+
+    const vitalsPath = `/blood-bank/transfusions/${transfusion.id}/vitals`;
+    const nurseToken = `Bearer ${nurse1.accessToken}`;
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'PRE_TRANSFUSION_VITALS' })
+      .expect(400);
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'FIFTEEN_MIN_VITALS', heartRate: 78 })
+      .expect(409);
+    const baselineReading = {
+      requestId: '68d81307-0756-45e5-8c6c-b7616cd33b0c',
+      eventType: 'PRE_TRANSFUSION_VITALS',
+      temperatureC: 36.8,
+      heartRate: 78,
+      systolicBp: 120,
+      diastolicBp: 78,
+      spo2: 99,
+    };
+    const sendReading = () =>
+      request(server)
+        .post(vitalsPath)
+        .set('Authorization', nurseToken)
+        .send(baselineReading)
+        .expect(201);
+    const [firstReading, concurrentRetry] = await Promise.all([
+      sendReading(),
+      sendReading(),
+    ]);
+    const persisted = firstReading.body as { id: number };
+    expect(concurrentRetry.body).toEqual(firstReading.body);
+    expect(firstReading.body).not.toHaveProperty('requestKey');
+    expect(firstReading.body).not.toHaveProperty('requestFingerprint');
+
+    const startRes = await request(server)
+      .post(`/blood-bank/transfusions/${transfusion.id}/start`)
+      .set('Authorization', nurseToken)
       .expect(201);
     expect((startRes.body as TransfusionRes).status).toBe('IN_PROGRESS');
-
+    const afterStart = await sendReading();
+    expect(afterStart.body).toEqual(firstReading.body);
     await request(server)
-      .post(`/blood-bank/transfusions/${transfusion.id}/vitals`)
-      .set('Authorization', `Bearer ${nurse1.accessToken}`)
-      .send({
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ ...baselineReading, heartRate: 79 })
+      .expect(409);
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', `Bearer ${nurse2.accessToken}`)
+      .send(baselineReading)
+      .expect(409);
+    const eventCount = await prisma.bloodTransfusionEvent.count({
+      where: {
+        transfusionId: transfusion.id,
         eventType: 'PRE_TRANSFUSION_VITALS',
-        temperatureC: 36.8,
-        heartRate: 78,
-        systolicBp: 120,
-        diastolicBp: 78,
-        spo2: 99,
-      })
+      },
+    });
+    expect(eventCount).toBe(1);
+    expect(
+      await prisma.auditLog.count({
+        where: {
+          hospitalId: hospA.id,
+          action: 'BLOOD_TRANSFUSION_VITALS_RECORDED',
+          entityId: persisted.id,
+        },
+      }),
+    ).toBe(1);
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'PRE_TRANSFUSION_VITALS', heartRate: 78 })
+      .expect(409);
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'FIFTEEN_MIN_VITALS', heartRate: 78 })
       .expect(201);
 
     // 8. Report acute transfusion reaction -> halts transfusion, quarantines unit, auto-creates ClinicalIncident!
@@ -338,7 +506,7 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
       .send({
         reactionType: 'FEBRILE_NON_HEMOLYTIC',
         severity: 'MODERATE',
-        reactionSymptoms: 'ارتفاع حرارة 38.9 وقشعريرة بعد 15 دقيقة',
+        reactionSymptoms: 'س'.repeat(500),
         actionTaken:
           'إيقاف النقل فورًا، الحفاظ على الخط الوريدي بمحلول ملحي، وإبلاغ الطبيب وبنك الدم',
         volumeTransfusedMl: 75,
@@ -353,6 +521,105 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
     expect(reacted.clinicalIncident).not.toBeNull();
     expect(reacted.clinicalIncident?.severity).toBe('MODERATE');
     expect(reacted.events.length).toBeGreaterThanOrEqual(2);
+
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'POST_TRANSFUSION_VITALS', heartRate: 87 })
+      .expect(201);
+    await request(server)
+      .post(vitalsPath)
+      .set('Authorization', nurseToken)
+      .send({ eventType: 'HOURLY_VITALS', heartRate: 87 })
+      .expect(409);
+
+    const followupUnit = await prisma.bloodUnit.create({
+      data: {
+        hospitalId: hospA.id,
+        unitNumber: 'SYN-BLOOD-COMPLETED',
+        componentType: 'PRBC',
+        bloodGroup: 'O-',
+        volumeMl: 350,
+        collectedAt: new Date(collectedAt),
+        expiresAt: new Date(expiresFuture),
+        receivedById: labTech1.user.id,
+        screeningStatus: 'CLEARED',
+        screeningReportReference: 'SYN-FOLLOWUP-SCREEN',
+        screenedById: labTech1.user.id,
+        screenedAt: new Date(),
+        status: 'ISSUED',
+      },
+    });
+    const followupMatch = await prisma.bloodCrossmatch.create({
+      data: {
+        hospitalId: hospA.id,
+        encounterId: encounter.id,
+        patientId: patient.id,
+        bloodUnitId: followupUnit.id,
+        patientBloodGroup: 'O-',
+        antibodyScreen: 'NEGATIVE',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-FOLLOWUP-CROSSMATCH',
+        validUntil: new Date(expiresFuture),
+        performedById: labTech1.user.id,
+        verifiedById: labTech2.user.id,
+        verifiedAt: new Date(),
+        status: 'ISSUED',
+      },
+    });
+    const completedPath = await prisma.bloodTransfusion.create({
+      data: {
+        hospitalId: hospA.id,
+        encounterId: encounter.id,
+        patientId: patient.id,
+        bloodUnitId: followupUnit.id,
+        crossmatchId: followupMatch.id,
+        issuedById: labTech1.user.id,
+        status: 'IN_PROGRESS',
+        startedAt: new Date(),
+        bedsideVerifier1Id: nurse1.user.id,
+        bedsideVerifier2Id: nurse2.user.id,
+        bedsideVerified1At: new Date(),
+        bedsideVerified2At: new Date(),
+        patientBandScanned: true,
+        bagBarcodeScanned: true,
+      },
+    });
+    const followupPath = `/blood-bank/transfusions/${completedPath.id}`;
+    const completed = await request(server)
+      .post(`${followupPath}/complete`)
+      .set('Authorization', nurseToken)
+      .send({ volumeTransfusedMl: 200 })
+      .expect(201);
+    expect(completed.body).toMatchObject({
+      status: 'COMPLETED',
+      volumeTransfusedMl: 200,
+      stoppedAt: null,
+    });
+    const lateReaction = {
+      reactionType: 'SYNTHETIC_FOLLOWUP',
+      severity: 'MINOR',
+      reactionSymptoms: 'Synthetic symptoms',
+      actionTaken: 'Synthetic action',
+      volumeTransfusedMl: 100,
+    };
+    const reported = await request(server)
+      .post(`${followupPath}/reaction`)
+      .set('Authorization', nurseToken)
+      .send(lateReaction)
+      .expect(201);
+    expect(reported.body).toMatchObject({
+      status: 'COMPLETED',
+      volumeTransfusedMl: 200,
+      stoppedAt: null,
+      hasReaction: true,
+      bloodUnit: { status: 'REACTED_QUARANTINED' },
+    });
+    await request(server)
+      .post(`${followupPath}/reaction`)
+      .set('Authorization', nurseToken)
+      .send(lateReaction)
+      .expect(409);
 
     // 9. PostgreSQL immutability guards: cannot DELETE BloodUnit or mutate BloodTransfusionEvent
     await expect(

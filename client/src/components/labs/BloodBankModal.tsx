@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiClient } from "../../api/apiClient";
 import { toast } from "sonner";
+import { useAuth } from "../../hooks/useAuth";
+import { useIdempotentPost } from "../../hooks/useIdempotentPost";
+import { BedsideScanForm, CrossmatchForm } from "./BloodBankForms";
+import { BLOOD_GROUPS } from "./blood-bank.constants";
+import {
+  TransfusionEventHistory,
+  TransfusionMonitoringForm,
+  type MonitoringAction,
+  type TransfusionEvent,
+} from "./TransfusionMonitoring";
 
 interface BloodUnitRow {
   id: number;
@@ -13,6 +23,7 @@ interface BloodUnitRow {
   expiresAt: string;
   storageLocation: string | null;
   screeningStatus: string;
+  screeningReportReference?: string | null;
   status: string;
 }
 
@@ -34,6 +45,8 @@ interface CrossmatchRow {
   status: string;
   validUntil: string;
   verifiedById: number | null;
+  performedById?: number;
+  crossmatchReportReference?: string | null;
   patient: { id: number; fullName: string; mrn: string };
   bloodUnit: {
     id: number;
@@ -46,6 +59,8 @@ interface CrossmatchRow {
 interface TransfusionRow {
   id: number;
   status: string;
+  volumeTransfusedMl?: number | null;
+  events?: TransfusionEvent[];
   bedsideVerifier1Id: number | null;
   bedsideVerifier2Id: number | null;
   hasReaction: boolean;
@@ -68,9 +83,9 @@ interface TransfusionRow {
 interface BloodBankModalProps {
   open: boolean;
   onClose: () => void;
+  bedsideEncounterId?: number;
+  onPendingChange?: (pending: boolean) => void;
 }
-
-const BLOOD_GROUPS = ["O-", "O+", "A-", "A+", "B-", "B+", "AB-", "AB+"] as const;
 
 const COMPONENT_LABELS: Record<string, string> = {
   PRBC: "كريات دم حمراء مكدّسة (PRBC)",
@@ -80,10 +95,45 @@ const COMPONENT_LABELS: Record<string, string> = {
   CRYOPRECIPITATE: "راسب قري",
 };
 
-export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
+export function BloodBankModal(props: BloodBankModalProps) {
+  const { user, hasPermission } = useAuth();
+  if (!props.open || !user || !hasPermission("blood-bank:view")) return null;
+  return (
+    <BloodBankContents
+      key={`${user.id}:${user.hospitalId}:${props.bedsideEncounterId ?? "lab"}`}
+      {...props}
+    />
+  );
+}
+
+function BloodBankContents({
+  onClose,
+  bedsideEncounterId,
+  onPendingChange,
+}: BloodBankModalProps) {
+  const { user, hasPermission } = useAuth();
+  const vitalsRequest = useIdempotentPost(
+    `transfusion-vitals:${user?.hospitalId}:${user?.id}:${bedsideEncounterId ?? "lab"}`,
+    onPendingChange,
+  );
+  const pendingRequest = vitalsRequest.pending;
+  const pendingVitals = pendingRequest !== null;
+  useEffect(() => () => onPendingChange?.(false), [onPendingChange]);
+  const canInventory = hasPermission("blood-bank:inventory:manage");
+  const canCrossmatch = hasPermission("blood-bank:crossmatch:manage");
+  const canTransfuse = hasPermission("blood-bank:transfusion:manage");
+  const bedsideOnly = bedsideEncounterId !== undefined;
+  const [scanningId, setScanningId] = useState<number | null>(null);
+  const [monitoring, setMonitoring] = useState<{
+    transfusionId: number;
+    action: MonitoringAction;
+  } | null>(null);
+  const [screeningUnitId, setScreeningUnitId] = useState<number | null>(null);
+  const [screeningReportReference, setScreeningReportReference] = useState("");
+  const [screeningStatus, setScreeningStatus] = useState("");
   const [activeTab, setActiveTab] = useState<
     "inventory" | "crossmatch" | "transfusion"
-  >("inventory");
+  >(bedsideOnly ? "transfusion" : "inventory");
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
@@ -108,6 +158,14 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
+      if (bedsideEncounterId !== undefined) {
+        const { data } = await apiClient.get<TransfusionRow[]>(
+          `/blood-bank/transfusions?encounterId=${bedsideEncounterId}`,
+        );
+        setTransfusions(data);
+        return;
+      }
+
       const [invRes, cmRes, trRes] = await Promise.all([
         apiClient.get<{ units: BloodUnitRow[]; summary: InventorySummary }>(
           "/blood-bank/inventory",
@@ -120,19 +178,42 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
       setCrossmatches(cmRes.data || []);
       setTransfusions(trRes.data || []);
     } catch {
+      setUnits([]);
+      setSummary(null);
+      setCrossmatches([]);
+      setTransfusions([]);
       toast.error("تعذر تحميل بيانات بنك الدم");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [bedsideEncounterId]);
 
   useEffect(() => {
-    if (open) {
-      void loadData();
-    }
-  }, [open, loadData]);
+    void loadData();
+  }, [loadData]);
 
-  if (!open) return null;
+  const handleBedsideScan = async (id: number, mrn: string, bag: string) => {
+    setBusyAction(`bedside-${id}`);
+    try {
+      await apiClient.post(`/blood-bank/transfusions/${id}/bedside-verify`, {
+        scannedPatientMrn: mrn,
+        scannedUnitNumber: bag,
+        patientBandScanned: true,
+        bagBarcodeScanned: true,
+      });
+      toast.success("تم تسجيل التحقق لهذا المستخدم");
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg || "تعذر تأكيد النتيجة. تحقق من حالة السجل قبل المسح مجددًا.",
+      );
+    } finally {
+      setScanningId(null);
+      await loadData();
+      setBusyAction(null);
+    }
+  };
 
   const handleRegisterUnit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,14 +241,22 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
     }
   };
 
-  const handleScreenClear = async (unitId: number) => {
+  const handleScreening = async (e: React.FormEvent, unitId: number) => {
+    e.preventDefault();
+    const reportReference = screeningReportReference.trim();
+    if (!reportReference || !screeningStatus) return;
     setBusyAction(`screen-${unitId}`);
     try {
       await apiClient.post(`/blood-bank/units/${unitId}/screen`, {
-        screeningStatus: "CLEARED",
-        screeningNotes: "سلبية الفحوصات المصلية (HBV/HCV/HIV/Syphilis)",
+        screeningStatus,
+        screeningReportReference: reportReference,
       });
-      toast.success("تمت إجازة وحدة الدم وإتاحتها للصرف");
+      toast.success(
+        screeningStatus === "CLEARED"
+          ? "تمت إجازة وحدة الدم وإتاحتها للصرف"
+          : "تم تسجيل النتيجة والإبقاء على الوحدة في الحجر",
+      );
+      setScreeningUnitId(null);
       await loadData();
     } catch (err: unknown) {
       const msg =
@@ -199,7 +288,9 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
     setBusyAction(`issue-cm-${cmId}`);
     try {
       await apiClient.post(`/blood-bank/crossmatches/${cmId}/issue`);
-      toast.success("تم صرف وحدة الدم إلى القسم؛ يلزم التحقق المزدوج بجانب السرير");
+      toast.success(
+        "تم صرف وحدة الدم إلى القسم؛ يلزم التحقق المزدوج بجانب السرير",
+      );
       await loadData();
     } catch (err: unknown) {
       const msg =
@@ -227,6 +318,70 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
     }
   };
 
+  const saveMonitoring = async (
+    endpoint: string,
+    action: MonitoringAction,
+    payload: Record<string, string | number>,
+    retry = false,
+  ) => {
+    if (busyAction !== null || (action === "vitals" && pendingVitals && !retry))
+      return;
+    setBusyAction(action);
+    let refresh = true;
+    try {
+      if (retry) await vitalsRequest.retry();
+      else if (action === "vitals")
+        await vitalsRequest.submit(endpoint, payload);
+      else await apiClient.post(endpoint, payload);
+      toast.success(
+        action === "reaction"
+          ? "حُفظ بلاغ التفاعل وحادثة اليقظة"
+          : action === "complete"
+            ? "حُفظ إنهاء النقل"
+            : "حُفظ قياس المراقبة",
+      );
+    } catch (error: unknown) {
+      const response = (
+        error as {
+          response?: { status?: number; data?: { message?: unknown } };
+        }
+      )?.response;
+      const message = response?.data?.message;
+      if (retry && response?.status === 409) {
+        vitalsRequest.clearPending();
+      } else if (
+        action === "vitals" &&
+        (retry ||
+          !response?.status ||
+          ![400, 401, 403, 404, 409, 422].includes(response.status))
+      ) {
+        refresh = false;
+        toast.error("تعذر تأكيد حفظ القياس. أعد إرسال القياس نفسه.");
+        return;
+      }
+      if (response?.status === 400 || response?.status === 422) {
+        refresh = false;
+        toast.error(
+          typeof message === "string"
+            ? message
+            : "راجع القيم المدخلة في النموذج.",
+        );
+        return;
+      }
+      toast.error(
+        response?.status && response.status < 500 && typeof message === "string"
+          ? message
+          : "تعذر تأكيد الحفظ. راجع حالة السجل وسجل المراقبة قبل إعادة الإدخال.",
+      );
+    } finally {
+      if (refresh) {
+        setMonitoring(null);
+        await loadData();
+      }
+      setBusyAction(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
@@ -241,35 +396,49 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
               بنك الدم وسلامة نقل الدم واليقظة الدموية (CAP04)
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              مخزون الفصائل (ABO/Rh)، الفحص المصلي، فحص التوافق (4 عيون)، والتحقق المزدوج بجانب السرير وتصعيد تفاعلات النقل
+              مخزون الفصائل (ABO/Rh)، الفحص المصلي، فحص التوافق (4 عيون)،
+              والتحقق المزدوج بجانب السرير وتصعيد تفاعلات النقل
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab("inventory")}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border ${
-                activeTab === "inventory"
-                  ? "bg-rose-700 border-rose-500 text-white"
-                  : "bg-slate-900 border-slate-700 text-slate-300"
-              }`}
-            >
-              المخزون ({units.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab("crossmatch")}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border ${
-                activeTab === "crossmatch"
-                  ? "bg-sky-700 border-sky-500 text-white"
-                  : "bg-slate-900 border-slate-700 text-slate-300"
-              }`}
-            >
-              التوافق ({crossmatches.length})
-            </button>
+            {!bedsideOnly && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScanningId(null);
+                    setActiveTab("inventory");
+                  }}
+                  disabled={busyAction !== null}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+                    activeTab === "inventory"
+                      ? "bg-rose-700 border-rose-500 text-white"
+                      : "bg-slate-900 border-slate-700 text-slate-300"
+                  }`}
+                >
+                  المخزون ({units.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScanningId(null);
+                    setActiveTab("crossmatch");
+                  }}
+                  disabled={busyAction !== null}
+                  className={`px-3 py-2 rounded-xl text-xs font-bold border ${
+                    activeTab === "crossmatch"
+                      ? "bg-sky-700 border-sky-500 text-white"
+                      : "bg-slate-900 border-slate-700 text-slate-300"
+                  }`}
+                >
+                  التوافق ({crossmatches.length})
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab("transfusion")}
+              disabled={busyAction !== null}
               className={`px-3 py-2 rounded-xl text-xs font-bold border ${
                 activeTab === "transfusion"
                   ? "bg-emerald-700 border-emerald-500 text-white"
@@ -280,13 +449,41 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
             </button>
             <button
               type="button"
+              onClick={() => {
+                setScanningId(null);
+                void loadData();
+              }}
+              disabled={loading || busyAction !== null}
+              className="px-3 py-2 rounded-xl bg-slate-800 text-xs"
+            >
+              تحديث القائمة
+            </button>
+            <button
+              type="button"
               onClick={onClose}
+              disabled={busyAction !== null || pendingVitals}
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300"
             >
               إغلاق
             </button>
           </div>
         </div>
+
+        {pendingRequest && (
+          <div className="flex flex-wrap items-center gap-3 rounded border border-amber-700 bg-amber-950/40 p-3">
+            <span role="status">لم يُؤكَّد حفظ قياس المراقبة.</span>
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              className="rounded border border-amber-600 px-3 py-1"
+              onClick={() =>
+                void saveMonitoring(pendingRequest.url, "vitals", {}, true)
+              }
+            >
+              إعادة إرسال القياس نفسه
+            </button>
+          </div>
+        )}
 
         {/* KPI Cards */}
         {summary && (
@@ -332,76 +529,78 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
 
         {!loading && activeTab === "inventory" && (
           <div className="space-y-5">
-            <form
-              onSubmit={handleRegisterUnit}
-              className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs"
-            >
-              <input
-                value={unitNumber}
-                onChange={(e) => setUnitNumber(e.target.value)}
-                placeholder="رقم/باركود الوحدة (ISBT-128)"
-                required
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono"
-              />
-              <select
-                value={componentType}
-                onChange={(e) => setComponentType(e.target.value)}
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
+            {canInventory && (
+              <form
+                onSubmit={handleRegisterUnit}
+                className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs"
               >
-                {Object.entries(COMPONENT_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={bloodGroup}
-                onChange={(e) => setBloodGroup(e.target.value)}
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono font-bold"
-              >
-                {BLOOD_GROUPS.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                min={10}
-                max={2000}
-                value={volumeMl}
-                onChange={(e) => setVolumeMl(Number(e.target.value))}
-                placeholder="الحجم (مل)"
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono"
-              />
-              <input
-                type="date"
-                value={collectedDate}
-                onChange={(e) => setCollectedDate(e.target.value)}
-                title="تاريخ السحب"
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
-              />
-              <input
-                type="date"
-                value={expiryDate}
-                onChange={(e) => setExpiryDate(e.target.value)}
-                title="تاريخ الانتهاء"
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
-              />
-              <input
-                value={storageLocation}
-                onChange={(e) => setStorageLocation(e.target.value)}
-                placeholder="موقع الحفظ (ثلاجة)"
-                className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
-              />
-              <button
-                type="submit"
-                disabled={busyAction === "register-unit"}
-                className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-bold"
-              >
-                + استلام وحدة دم جديدة
-              </button>
-            </form>
+                <input
+                  value={unitNumber}
+                  onChange={(e) => setUnitNumber(e.target.value)}
+                  placeholder="رقم/باركود الوحدة (ISBT-128)"
+                  required
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono"
+                />
+                <select
+                  value={componentType}
+                  onChange={(e) => setComponentType(e.target.value)}
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
+                >
+                  {Object.entries(COMPONENT_LABELS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={bloodGroup}
+                  onChange={(e) => setBloodGroup(e.target.value)}
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono font-bold"
+                >
+                  {BLOOD_GROUPS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={10}
+                  max={2000}
+                  value={volumeMl}
+                  onChange={(e) => setVolumeMl(Number(e.target.value))}
+                  placeholder="الحجم (مل)"
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 font-mono"
+                />
+                <input
+                  type="date"
+                  value={collectedDate}
+                  onChange={(e) => setCollectedDate(e.target.value)}
+                  title="تاريخ السحب"
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
+                />
+                <input
+                  type="date"
+                  value={expiryDate}
+                  onChange={(e) => setExpiryDate(e.target.value)}
+                  title="تاريخ الانتهاء"
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
+                />
+                <input
+                  value={storageLocation}
+                  onChange={(e) => setStorageLocation(e.target.value)}
+                  placeholder="موقع الحفظ (ثلاجة)"
+                  className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2"
+                />
+                <button
+                  type="submit"
+                  disabled={busyAction === "register-unit"}
+                  className="px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-bold"
+                >
+                  + استلام وحدة دم جديدة
+                </button>
+              </form>
+            )}
 
             <div className="overflow-x-auto rounded-2xl border border-slate-800">
               <table className="w-full text-right text-xs">
@@ -433,26 +632,102 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
                       <td className="p-3 font-mono">
                         {u.expiresAt.slice(0, 10)}
                       </td>
-                      <td className="p-3">{u.screeningStatus}</td>
+                      <td className="p-3">
+                        {u.screeningStatus}
+                        {u.screeningReportReference && (
+                          <div className="text-xs">
+                            {u.screeningReportReference}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3">{u.status}</td>
                       <td className="p-3">
-                        {u.status === "QUARANTINED" &&
-                          u.screeningStatus === "PENDING" && (
-                            <button
-                              type="button"
-                              onClick={() => handleScreenClear(u.id)}
-                              disabled={busyAction === `screen-${u.id}`}
-                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                        {canInventory &&
+                          (screeningUnitId === u.id ? (
+                            <form
+                              onSubmit={(e) => void handleScreening(e, u.id)}
                             >
-                              إجازة الفحص المصلي
-                            </button>
-                          )}
+                              <fieldset
+                                disabled={busyAction === `screen-${u.id}`}
+                                className="grid gap-2"
+                              >
+                                <label className="grid gap-1">
+                                  مرجع تقرير الفحص المعتمد
+                                  <input
+                                    required
+                                    maxLength={100}
+                                    value={screeningReportReference}
+                                    onChange={(e) =>
+                                      setScreeningReportReference(
+                                        e.target.value,
+                                      )
+                                    }
+                                    className="rounded border px-2 py-1"
+                                  />
+                                </label>
+                                <label className="grid gap-1">
+                                  قرار الفحص المصلي
+                                  <select
+                                    required
+                                    value={screeningStatus}
+                                    onChange={(e) =>
+                                      setScreeningStatus(e.target.value)
+                                    }
+                                    className="rounded border px-2 py-1"
+                                  >
+                                    <option value="">اختر قرار التقرير</option>
+                                    <option value="CLEARED">
+                                      إجازة الوحدة
+                                    </option>
+                                    <option value="REACTIVE_QUARANTINED">
+                                      نتيجة تفاعلية · إبقاء في الحجر
+                                    </option>
+                                  </select>
+                                </label>
+                                <button
+                                  type="submit"
+                                  disabled={
+                                    !screeningReportReference.trim() ||
+                                    !screeningStatus
+                                  }
+                                  className="rounded bg-indigo-600 px-2 py-1 text-white disabled:opacity-50"
+                                >
+                                  حفظ نتيجة الفحص
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setScreeningUnitId(null)}
+                                >
+                                  إلغاء
+                                </button>
+                              </fieldset>
+                            </form>
+                          ) : (
+                            u.status === "QUARANTINED" &&
+                            u.screeningStatus === "PENDING" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setScreeningReportReference("");
+                                  setScreeningStatus("");
+                                  setScreeningUnitId(u.id);
+                                }}
+                                disabled={busyAction === `screen-${u.id}`}
+                                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                              >
+                                تسجيل نتيجة الفحص المصلي
+                              </button>
+                            )
+                          ))}
                       </td>
                     </tr>
                   ))}
                   {units.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="p-6 text-center text-slate-500">
+                      <td
+                        colSpan={8}
+                        className="p-6 text-center text-slate-500"
+                      >
                         لا توجد وحدات دم مسجلة في المخزون بعد
                       </td>
                     </tr>
@@ -464,67 +739,95 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
         )}
 
         {!loading && activeTab === "crossmatch" && (
-          <div className="overflow-x-auto rounded-2xl border border-slate-800">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-900 text-slate-400">
-                <tr>
-                  <th className="p-3">المريض</th>
-                  <th className="p-3">فصيلة المريض</th>
-                  <th className="p-3">الوحدة / الفصيلة</th>
-                  <th className="p-3">النتيجة</th>
-                  <th className="p-3">الحالة</th>
-                  <th className="p-3">إجراء</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {crossmatches.map((cm) => (
-                  <tr key={cm.id}>
-                    <td className="p-3 font-bold text-white">
-                      {cm.patient.fullName} ({cm.patient.mrn})
-                    </td>
-                    <td className="p-3 font-mono text-rose-300">
-                      {cm.patientBloodGroup}
-                    </td>
-                    <td className="p-3 font-mono">
-                      {cm.bloodUnit.unitNumber} ({cm.bloodUnit.bloodGroup})
-                    </td>
-                    <td className="p-3 text-emerald-400">
-                      {cm.crossmatchResult}
-                    </td>
-                    <td className="p-3">{cm.status}</td>
-                    <td className="p-3 flex gap-2">
-                      {cm.status === "ACTIVE" && !cm.verifiedById && (
-                        <button
-                          type="button"
-                          onClick={() => handleVerifyCrossmatch(cm.id)}
-                          disabled={busyAction === `verify-cm-${cm.id}`}
-                          className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold"
-                        >
-                          اعتماد التوافق (4 عيون)
-                        </button>
-                      )}
-                      {cm.status === "ACTIVE" && cm.verifiedById && (
-                        <button
-                          type="button"
-                          onClick={() => handleIssueUnit(cm.id)}
-                          disabled={busyAction === `issue-cm-${cm.id}`}
-                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
-                        >
-                          صرف للقسم
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {crossmatches.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-500">
-                      لا توجد فحوصات توافق مسجلة
-                    </td>
-                  </tr>
+          <div className="space-y-3">
+            {canCrossmatch && (
+              <CrossmatchForm
+                units={units.filter(
+                  (unit) =>
+                    unit.status === "AVAILABLE" &&
+                    unit.screeningStatus === "CLEARED" &&
+                    !!unit.screeningReportReference &&
+                    Date.parse(unit.expiresAt) > Date.now(),
                 )}
-              </tbody>
-            </table>
+                onSaved={loadData}
+              />
+            )}
+            <div className="overflow-x-auto rounded-2xl border border-slate-800">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-900 text-slate-400">
+                  <tr>
+                    <th className="p-3">المريض</th>
+                    <th className="p-3">فصيلة المريض</th>
+                    <th className="p-3">الوحدة / الفصيلة</th>
+                    <th className="p-3">النتيجة</th>
+                    <th className="p-3">الحالة</th>
+                    <th className="p-3">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {crossmatches.map((cm) => (
+                    <tr key={cm.id}>
+                      <td className="p-3 font-bold text-white">
+                        {cm.patient.fullName} ({cm.patient.mrn})
+                      </td>
+                      <td className="p-3 font-mono text-rose-300">
+                        {cm.patientBloodGroup}
+                      </td>
+                      <td className="p-3 font-mono">
+                        {cm.bloodUnit.unitNumber} ({cm.bloodUnit.bloodGroup})
+                      </td>
+                      <td className="p-3 text-emerald-400">
+                        {cm.crossmatchResult}
+                        <div>
+                          {cm.crossmatchReportReference ||
+                            "مرجع المطابقة غير مسجل"}
+                        </div>
+                      </td>
+                      <td className="p-3">{cm.status}</td>
+                      <td className="p-3 flex gap-2">
+                        {canCrossmatch &&
+                          cm.crossmatchReportReference &&
+                          cm.status === "ACTIVE" &&
+                          !cm.verifiedById &&
+                          cm.performedById !== user?.id && (
+                            <button
+                              type="button"
+                              onClick={() => handleVerifyCrossmatch(cm.id)}
+                              disabled={busyAction !== null}
+                              className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold"
+                            >
+                              اعتماد التوافق (4 عيون)
+                            </button>
+                          )}
+                        {canCrossmatch &&
+                          cm.crossmatchReportReference &&
+                          cm.status === "ACTIVE" &&
+                          cm.verifiedById && (
+                            <button
+                              type="button"
+                              onClick={() => handleIssueUnit(cm.id)}
+                              disabled={busyAction !== null}
+                              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+                            >
+                              صرف للقسم
+                            </button>
+                          )}
+                      </td>
+                    </tr>
+                  ))}
+                  {crossmatches.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="p-6 text-center text-slate-500"
+                      >
+                        لا توجد فحوصات توافق مسجلة
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
@@ -557,7 +860,13 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
                           ? "التحقق الأول مكتمل — بانتظار الممرض الثاني"
                           : "بانتظار التحقق المزدوج"}
                     </td>
-                    <td className="p-3">{tr.status}</td>
+                    <td className="p-3">
+                      {tr.status}
+                      {tr.volumeTransfusedMl != null && (
+                        <div>الحجم المنقول {tr.volumeTransfusedMl} مل</div>
+                      )}
+                      <TransfusionEventHistory events={tr.events ?? []} />
+                    </td>
                     <td className="p-3">
                       {tr.hasReaction ? (
                         <span className="px-2 py-0.5 rounded-lg bg-rose-950/70 text-rose-300 border border-rose-500/50">
@@ -569,15 +878,112 @@ export function BloodBankModal({ open, onClose }: BloodBankModalProps) {
                       )}
                     </td>
                     <td className="p-3">
-                      {tr.status === "VERIFIED_BEDSIDE" && (
+                      {canTransfuse &&
+                        tr.status === "ISSUED" &&
+                        tr.bedsideVerifier1Id !== user?.id &&
+                        (scanningId === tr.id ? (
+                          <BedsideScanForm
+                            disabled={busyAction !== null}
+                            onVerify={(mrn, bag) =>
+                              void handleBedsideScan(tr.id, mrn, bag)
+                            }
+                            onCancel={() => setScanningId(null)}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            className="rounded-lg bg-sky-700 px-3 py-1"
+                            onClick={() => setScanningId(tr.id)}
+                          >
+                            {tr.bedsideVerifier1Id
+                              ? "إجراء التحقق الثاني"
+                              : "إجراء التحقق الأول"}
+                          </button>
+                        ))}
+                      {canTransfuse && tr.status === "VERIFIED_BEDSIDE" && (
                         <button
                           type="button"
                           onClick={() => handleStartTransfusion(tr.id)}
-                          disabled={busyAction === `start-tr-${tr.id}`}
+                          disabled={busyAction !== null}
                           className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
                         >
                           بدء نقل الدم
                         </button>
+                      )}
+                      {canTransfuse && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {[
+                            "VERIFIED_BEDSIDE",
+                            "IN_PROGRESS",
+                            "COMPLETED",
+                            "STOPPED_REACTION",
+                          ].includes(tr.status) && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null || pendingVitals}
+                              className="rounded border border-slate-600 px-2 py-1"
+                              onClick={() =>
+                                setMonitoring({
+                                  transfusionId: tr.id,
+                                  action: "vitals",
+                                })
+                              }
+                            >
+                              تسجيل المراقبة
+                            </button>
+                          )}
+                          {tr.status === "IN_PROGRESS" && (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              className="rounded border border-emerald-600 px-2 py-1"
+                              onClick={() =>
+                                setMonitoring({
+                                  transfusionId: tr.id,
+                                  action: "complete",
+                                })
+                              }
+                            >
+                              إنهاء النقل
+                            </button>
+                          )}
+                          {["IN_PROGRESS", "COMPLETED"].includes(tr.status) &&
+                            !tr.hasReaction && (
+                              <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                className="rounded border border-rose-500 px-2 py-1 text-rose-300"
+                                onClick={() =>
+                                  setMonitoring({
+                                    transfusionId: tr.id,
+                                    action: "reaction",
+                                  })
+                                }
+                              >
+                                الإبلاغ عن تفاعل
+                              </button>
+                            )}
+                        </div>
+                      )}
+                      {canTransfuse && monitoring?.transfusionId === tr.id && (
+                        <TransfusionMonitoringForm
+                          key={`${tr.id}:${tr.status}:${monitoring.action}`}
+                          action={monitoring.action}
+                          status={tr.status}
+                          disabled={
+                            busyAction !== null ||
+                            (pendingVitals && monitoring.action === "vitals")
+                          }
+                          onSave={(payload) =>
+                            void saveMonitoring(
+                              `/blood-bank/transfusions/${tr.id}/${monitoring.action}`,
+                              monitoring.action,
+                              payload,
+                            )
+                          }
+                          onCancel={() => setMonitoring(null)}
+                        />
                       )}
                     </td>
                   </tr>

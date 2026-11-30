@@ -7051,6 +7051,7 @@ model ResourceBooking {
 
   resource  Resource   @relation(fields: [resourceId], references: [id], onDelete: Cascade)
   encounter Encounter? @relation(fields: [encounterId], references: [id])
+  waitlistFollowUp Waitlist?
 
   @@index([resourceId, scheduledStart])
 }
@@ -7064,8 +7065,12 @@ model Waitlist {
   doctorId      Int?
   priority      Int       @default(3) // 1: High, 3: Normal
   requestedDate DateTime?
-  status        String    @default("WAITING") // WAITING, NOTIFIED, BOOKED, CANCELLED
+  status        String    @default("WAITING") // WAITING, FOLLOW_UP_REQUIRED, NOTIFIED, BOOKED, CANCELLED
   notes         String?
+  followUpBookingId Int? @unique
+  notificationChannel String? @db.VarChar(16)
+  notificationReference String? @db.VarChar(160)
+  notifiedAt DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 
@@ -7074,6 +7079,7 @@ model Waitlist {
   resource   Resource?   @relation(fields: [resourceId], references: [id])
   department Department? @relation(fields: [departmentId], references: [id])
   doctor     User?       @relation(fields: [doctorId], references: [id])
+  followUpBooking ResourceBooking? @relation(fields: [followUpBookingId], references: [id], onDelete: Restrict)
 
   @@index([hospitalId, status, priority])
   @@index([resourceId, status])
@@ -7991,6 +7997,7 @@ model BloodUnit {
   storageLocation String?   @db.VarChar(100)
   screeningStatus String    @default("PENDING")
   screeningNotes  String?   @db.VarChar(500)
+  screeningReportReference String? @db.VarChar(100)
   status          String    @default("QUARANTINED")
   discardReason   String?   @db.VarChar(500)
   receivedById    Int
@@ -8017,8 +8024,9 @@ model BloodCrossmatch {
   encounterId       Int
   bloodUnitId       Int
   patientBloodGroup String    @db.VarChar(4)
-  antibodyScreen    String    @default("NEGATIVE")
-  crossmatchResult  String    @default("COMPATIBLE")
+  antibodyScreen    String
+  crossmatchResult  String
+  crossmatchReportReference String? @db.VarChar(100)
   status            String    @default("ACTIVE")
   validUntil        DateTime
   performedById     Int
@@ -8102,6 +8110,8 @@ model BloodTransfusionEvent {
   severity         String?   @db.VarChar(32)
   actionTaken      String?   @db.VarChar(500)
   notes            String?   @db.VarChar(500)
+  requestKey       String?   @db.Uuid
+  requestFingerprint String?
 
   hospital    Hospital         @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
   transfusion BloodTransfusion @relation(fields: [transfusionId], references: [id], onDelete: Restrict)
@@ -8109,6 +8119,7 @@ model BloodTransfusionEvent {
 
   @@index([transfusionId, recordedAt])
   @@index([hospitalId, eventType])
+  @@unique([hospitalId, requestKey])
 }
 
 // =========================================================================

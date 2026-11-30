@@ -5525,6 +5525,20 @@
     "upcomingBookings": "Upcoming Bookings"
   },
   "waitlist": {
+    "contact": {
+      "failed": "Could not confirm that contact was recorded. Check the entry status before retrying.",
+      "loadFailed": "Could not load the waitlist",
+      "freedSlot": "Cancelled time slot",
+      "channel": "Contact channel",
+      "selectChannel": "Choose a channel",
+      "phone": "Phone",
+      "sms": "Text message",
+      "email": "Email",
+      "inPerson": "In person",
+      "reference": "Reference for contact already made",
+      "confirm": "Confirm contact record",
+      "record": "Document completed contact"
+    },
     "title": "Smart Waitlists",
     "subtitle": "Monitor patients waiting for clinical resources prioritized by urgency and department.",
     "btn": {
@@ -5549,6 +5563,7 @@
       "normal": "Normal"
     },
     "status": {
+      "followUpRequired": "Follow-up required",
       "notified": "Notified",
       "booked": "Booked",
       "cancelled": "Cancelled",

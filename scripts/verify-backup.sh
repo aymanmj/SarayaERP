@@ -1,18 +1,23 @@
-#!/bin/sh
+#!/bin/bash
 # ==============================================================================
 # SarayaERP — Offline Backup & Archive Integrity Verifier
-# Checks SHA-256 checksums and gzip/tar archive integrity without network access.
+# Checks SHA-256 and parses PostgreSQL and attachment archives without a database.
 # Usage:
 #   ./scripts/verify-backup.sh                         # verifies latest in /backups
 #   ./scripts/verify-backup.sh /backups/file.sql.gz    # verifies a specific file
 # ==============================================================================
-set -eu
+set -euo pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 TARGET="${1:-}"
 
 if [ -z "$TARGET" ]; then
-    TARGET=$(ls -1t "${BACKUP_DIR}"/saraya_backup_*.sql.gz 2>/dev/null | head -n 1 || true)
+    shopt -s nullglob
+    for candidate in "$BACKUP_DIR"/saraya_backup_*.sql.gz; do
+        if [[ -z "$TARGET" || "$candidate" -nt "$TARGET" ]]; then
+            TARGET=$candidate
+        fi
+    done
     if [ -z "$TARGET" ]; then
         echo "ERROR: No saraya_backup_*.sql.gz archive found in ${BACKUP_DIR}" >&2
         exit 1
@@ -32,11 +37,11 @@ if [ -f "${TARGET}.sha256" ]; then
     (cd "$DIR_NAME" && sha256sum -c "${BASE_NAME}.sha256")
     echo "PASS: SHA-256 checksum verified"
 else
-    echo "WARN: Checksum file missing (${TARGET}.sha256); checking archive stream only"
+    echo "WARN: Checksum file missing (${TARGET}.sha256); checking archive content only" >&2
 fi
 
-gzip -t "$TARGET"
-echo "PASS: gzip SQL backup archive stream valid"
+gzip -dc -- "$TARGET" | pg_restore --file=/dev/null
+echo "PASS: PostgreSQL archive can be decoded"
 
 UPLOADS_ARCHIVE=""
 case "$(basename "$TARGET")" in
@@ -45,6 +50,9 @@ case "$(basename "$TARGET")" in
         CANDIDATE="$(dirname "$TARGET")/saraya_uploads_${STAMP}.tar.gz"
         if [ -f "$CANDIDATE" ]; then
             UPLOADS_ARCHIVE="$CANDIDATE"
+        elif [ -f "${CANDIDATE}.sha256" ]; then
+            echo "ERROR: Expected uploads archive is missing: $CANDIDATE" >&2
+            exit 1
         fi
         ;;
 esac

@@ -11,12 +11,12 @@
 #   echo "0 3 * * * root /opt/saraya-erp/scripts/auto-update.sh" | sudo tee /etc/cron.d/saraya-update
 # ============================================
 
-set -e
+set -eo pipefail
 
 # Configuration
 INSTALL_DIR="${INSTALL_DIR:-/opt/saraya-erp}"
 LOG_FILE="/var/log/saraya-update.log"
-LOCK_FILE="/tmp/saraya-update.lock"
+LOCK_FILE="/run/lock/saraya-update.lock"
 MAX_LOG_SIZE=10485760  # 10MB
 
 # ============================================
@@ -38,25 +38,11 @@ rotate_log() {
     fi
 }
 
-cleanup() {
-    rm -f "$LOCK_FILE"
-}
-
-# ============================================
-# Pre-flight checks
-# ============================================
-
-# Prevent concurrent runs
-if [ -f "$LOCK_FILE" ]; then
-    PID=$(cat "$LOCK_FILE")
-    if ps -p "$PID" > /dev/null 2>&1; then
-        log_error "Another update is already running (PID: $PID)"
-        exit 1
-    fi
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    log_error "Another update is already running."
+    exit 1
 fi
-
-echo $$ > "$LOCK_FILE"
-trap cleanup EXIT
 
 # Check if install directory exists
 if [ ! -d "$INSTALL_DIR" ]; then
@@ -82,120 +68,58 @@ log "=========================================="
 
 rotate_log
 
-# Step 1: Load environment
-if [ -f ".env.production" ]; then
-    export $(grep -v '^#' .env.production | xargs)
-    log "Environment loaded"
-else
-    log_error ".env.production not found"
+unset IMAGE_TAG GITHUB_REPOSITORY_OWNER
+compose=(docker compose -f docker-compose.production.yml --env-file .env.production)
+images=$("${compose[@]}" config --format json | jq -er '.services.backend.image, .services.frontend.image')
+mapfile -t image_pair <<< "$images"
+backend_image=${image_pair[0]}
+frontend_image=${image_pair[1]}
+if [[ ! "$backend_image" =~ ^ghcr\.io/[a-zA-Z0-9_-]+/saraya-backend:(sha-[0-9a-f]{7,40})$ ]] ||
+   [[ "$frontend_image" != "${backend_image/\/saraya-backend:/\/saraya-frontend:}" ]]; then
+    log_error "Set the backend and frontend to the same explicit published Saraya commit tag."
     exit 1
 fi
-
-OWNER="${GITHUB_REPOSITORY_OWNER:-aymanmj}"
-TAG="${IMAGE_TAG:-latest}"
 
 # Step 2: Check for new images
 log "Checking for updates..."
 
 # Pull new images
-BACKEND_PULL=$(docker pull "ghcr.io/${OWNER}/saraya-backend:${TAG}" 2>&1)
-FRONTEND_PULL=$(docker pull "ghcr.io/${OWNER}/saraya-frontend:${TAG}" 2>&1)
+docker pull "$backend_image"
+docker pull "$frontend_image"
 
-# Check if images were updated
-BACKEND_UPDATED=false
-FRONTEND_UPDATED=false
-
-if echo "$BACKEND_PULL" | grep -q "Downloaded newer image\|Pull complete"; then
-    BACKEND_UPDATED=true
-    log "Backend: New image available"
-else
-    log "Backend: Already up to date"
+backend_id=$(docker image inspect --format '{{.Id}}' "$backend_image")
+frontend_id=$(docker image inspect --format '{{.Id}}' "$frontend_image")
+running_backend=$("${compose[@]}" ps -q backend)
+running_frontend=$("${compose[@]}" ps -q frontend)
+if [[ -z "$running_backend" || -z "$running_frontend" ]]; then
+    log_error "An existing running application is required for a controlled upgrade."
+    exit 1
 fi
+current_backend=$(docker inspect --format '{{.Image}}' "$running_backend")
+current_frontend=$(docker inspect --format '{{.Image}}' "$running_frontend")
 
-if echo "$FRONTEND_PULL" | grep -q "Downloaded newer image\|Pull complete"; then
-    FRONTEND_UPDATED=true
-    log "Frontend: New image available"
-else
-    log "Frontend: Already up to date"
-fi
-
-# Step 3: Restart services if updates found
-if [ "$BACKEND_UPDATED" = true ] || [ "$FRONTEND_UPDATED" = true ]; then
-    log "Applying updates..."
-    
-    # Create backup marker
-    BACKUP_MARKER="/tmp/saraya-update-$(date +%Y%m%d-%H%M%S)"
-    touch "$BACKUP_MARKER"
-    
-    # Restart updated services
-    if [ "$BACKEND_UPDATED" = true ]; then
-        log "Restarting backend..."
-        docker compose -f docker-compose.production.yml --env-file .env.production up -d backend
-        
-        # Wait for backend to be healthy
-        RETRIES=0
-        MAX_RETRIES=30
-        while [ $RETRIES -lt $MAX_RETRIES ]; do
-            if docker exec saraya_backend curl -sf http://localhost:3000/api/health > /dev/null 2>&1; then
-                log "Backend is healthy"
-                break
-            fi
-            sleep 2
-            RETRIES=$((RETRIES + 1))
-        done
-        
-        if [ $RETRIES -eq $MAX_RETRIES ]; then
-            log_error "Backend health check failed after update"
-            # Consider rollback here
-        fi
+if [[ "$backend_id" != "$current_backend" || "$frontend_id" != "$current_frontend" ]]; then
+    log "Taking a verified backup before updating."
+    "${compose[@]}" exec -T backup bash /opt/saraya-erp/scripts/backup.sh
+    if ! "${compose[@]}" up -d --pull never --wait --wait-timeout 300 backend frontend; then
+        log_error "Release did not become healthy. Review migrations and the verified backup before recovery."
+        exit 1
     fi
-    
-    if [ "$FRONTEND_UPDATED" = true ]; then
-        log "Restarting frontend..."
-        docker compose -f docker-compose.production.yml --env-file .env.production up -d frontend
+    if ! "${compose[@]}" restart nginx ||
+       ! "${compose[@]}" up -d --pull never --wait --wait-timeout 120 nginx; then
+        log_error "The gateway could not reach the updated backend."
+        exit 1
     fi
-    
-    # Restart nginx to pick up any proxy changes
-    docker compose -f docker-compose.production.yml --env-file .env.production restart nginx
-    
-    log "Update completed successfully!"
-    
-    # Cleanup old images
-    log "Cleaning up old images..."
-    docker image prune -f >> "$LOG_FILE" 2>&1 || true
-    
 else
-    log "No updates available"
+    log "The configured release is already running."
 fi
 
 # Step 4: Health check
 log "Running health check..."
 
-HEALTH_OK=true
-
-if ! docker ps --format "{{.Names}}" | grep -q "saraya_backend"; then
-    log_error "Backend container not running"
-    HEALTH_OK=false
+if ! "${compose[@]}" exec -T nginx wget -qO /dev/null http://127.0.0.1/api/health; then
+    log_error "The gateway health check failed."
+    exit 1
 fi
-
-if ! docker ps --format "{{.Names}}" | grep -q "saraya_frontend"; then
-    log_error "Frontend container not running"
-    HEALTH_OK=false
-fi
-
-if ! docker ps --format "{{.Names}}" | grep -q "saraya_nginx"; then
-    log_error "Nginx container not running"
-    HEALTH_OK=false
-fi
-
-if [ "$HEALTH_OK" = true ]; then
-    log "All services are running"
-else
-    log_error "Some services are not running - check logs"
-fi
-
-log "=========================================="
-log "Update process finished"
-log "=========================================="
-
-exit 0
+log "Gateway health check passed."
+log "Update process completed successfully."

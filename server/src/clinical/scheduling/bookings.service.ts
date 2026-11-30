@@ -4,13 +4,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { WaitlistService } from './waitlist.service';
 
 @Injectable()
 export class BookingsService {
   constructor(
     private prisma: PrismaService,
-    private eventEmitter: EventEmitter2,
+    private waitlistService: WaitlistService,
   ) {}
 
   /**
@@ -104,34 +104,25 @@ export class BookingsService {
   }
 
   async cancelBooking(hospitalId: number, bookingId: number) {
-    const booking = await this.prisma.resourceBooking.findFirst({
-      where: { id: bookingId, resource: { hospitalId } },
-      include: { resource: true },
+    return this.prisma.$transaction(async (tx) => {
+      const booking = await tx.resourceBooking.findFirst({
+        where: { id: bookingId, resource: { hospitalId } },
+        include: { resource: true },
+      });
+      if (!booking)
+        throw new NotFoundException(`Booking ${bookingId} not found`);
+
+      const changed = await tx.resourceBooking.updateMany({
+        where: { id: bookingId, resource: { hospitalId }, status: 'CONFIRMED' },
+        data: { status: 'CANCELLED' },
+      });
+      if (changed.count !== 1) {
+        throw new ConflictException(
+          `Booking ${bookingId} is no longer confirmed`,
+        );
+      }
+      await this.waitlistService.queueFollowUp(tx, hospitalId, booking);
+      return tx.resourceBooking.findUniqueOrThrow({ where: { id: bookingId } });
     });
-
-    if (!booking) {
-      throw new NotFoundException(`Booking ${bookingId} not found`);
-    }
-
-    if (booking.status === 'CANCELLED') {
-      throw new ConflictException(`Booking ${bookingId} is already cancelled`);
-    }
-
-    const updatedBooking = await this.prisma.resourceBooking.update({
-      where: { id: bookingId },
-      data: { status: 'CANCELLED' },
-    });
-
-    // Emit event so the waitlist listener can pick it up
-    this.eventEmitter.emit('booking.cancelled', {
-      bookingId: booking.id,
-      resourceId: booking.resourceId,
-      departmentId: booking.resource.departmentId,
-      hospitalId: booking.resource.hospitalId,
-      freedSlotStart: booking.scheduledStart,
-      freedSlotEnd: booking.scheduledEnd,
-    });
-
-    return updatedBooking;
   }
 }

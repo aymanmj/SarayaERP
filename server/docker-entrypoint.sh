@@ -6,6 +6,12 @@ set -e
 
 echo "🚀 Starting Saraya ERP Container..."
 
+if [ "$NODE_ENV" = "production" ] && [ "$SARAYA_DEPLOYMENT_MODE" != "demo" ] &&
+   [ "$RUN_DEMO_SEED" = "true" ]; then
+    echo "Demo data requires explicit demo deployment mode." >&2
+    exit 1
+fi
+
 # --------------------------------------------
 # 1. انتظار قاعدة البيانات (Wait for DB)
 # --------------------------------------------
@@ -61,43 +67,48 @@ fi
 # --------------------------------------------
 # إذا تم تمرير متغير SKIP_SEED=true نتجاوز هذه الخطوة
 if [ "$SKIP_SEED" != "true" ]; then
-    echo "🔍 Checking if database needs seeding..."
-    
-    # نتحقق من وجود المستخدم 'admin'
-    # ملاحظة: نستخدم node مباشرة لتجنب overhead الخاص بـ npx
-    SEED_CHECK=$(node -e "
-    const { PrismaClient } = require('@prisma/client');
-    const prisma = new PrismaClient();
-    prisma.user.findFirst({ where: { username: 'admin' } })
-      .then(user => {
-        console.log(user ? 'SEEDED' : 'NEEDS_SEED');
-        prisma.\$disconnect();
-      })
-      .catch(err => {
-        console.error('Check Error:', err.message);
-        console.log('ERROR');
-        prisma.\$disconnect();
-        process.exit(1);
-      });
-    ")
-
-    if [ "$SEED_CHECK" = "NEEDS_SEED" ]; then
-        echo "🌱 Fresh database detected. Running seed script..."
-        
-        # تشغيل ملف JS المترجم مباشرة للأداء
-        if [ -f "dist/prisma/seed.js" ]; then
-            node dist/prisma/seed.js
-        else
-            # Fallback في حالة عدم وجود الملف المترجم
-            echo "⚠️  Compiled seed not found, falling back to npx..."
-            npx prisma db seed
-        fi
-        
-        echo "✅ Seeding completed."
-    elif [ "$SEED_CHECK" = "ERROR" ]; then
-        echo "⚠️  Could not verify seed status. Skipping to be safe."
+    if [ "$NODE_ENV" = "production" ] && [ "$SARAYA_DEPLOYMENT_MODE" != "demo" ]; then
+        node dist/prisma/seed.js
     else
-        echo "✅ Database already contains data. Skipping seed."
+        echo "🔍 Checking if database needs seeding..."
+
+        # نتحقق من وجود المستخدم 'admin'
+        # ملاحظة: نستخدم node مباشرة لتجنب overhead الخاص بـ npx
+        SEED_CHECK=$(node -e "
+        const { PrismaClient } = require('@prisma/client');
+        const prisma = new PrismaClient();
+        prisma.user.findFirst({ where: { username: 'admin' } })
+          .then(user => {
+            console.log(user ? 'SEEDED' : 'NEEDS_SEED');
+            prisma.\$disconnect();
+          })
+          .catch(err => {
+            console.error('Check Error:', err.message);
+            console.log('ERROR');
+            prisma.\$disconnect();
+            process.exit(1);
+          });
+        ")
+
+        if [ "$SEED_CHECK" = "NEEDS_SEED" ]; then
+            echo "🌱 Fresh database detected. Running seed script..."
+
+            # تشغيل ملف JS المترجم مباشرة للأداء
+            if [ -f "dist/prisma/seed.js" ]; then
+                node dist/prisma/seed.js
+            else
+                # Fallback في حالة عدم وجود الملف المترجم
+                echo "⚠️  Compiled seed not found, falling back to npx..."
+                npx prisma db seed
+            fi
+
+            echo "✅ Seeding completed."
+        elif [ "$SEED_CHECK" = "ERROR" ]; then
+            echo "⚠️  Could not verify seed status. Skipping to be safe."
+        else
+            echo "✅ Database already contains data. Skipping seed."
+        fi
+
     fi
 
     # --------------------------------------------

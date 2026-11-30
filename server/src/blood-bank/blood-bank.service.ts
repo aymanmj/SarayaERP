@@ -5,6 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import {
   IncidentSeverity,
   IncidentStatus,
@@ -191,6 +192,13 @@ export class BloodBankService {
     dto: ScreenBloodUnitDto,
     meta?: BloodBankAuditMeta,
   ) {
+    const reportReference = dto.screeningReportReference?.trim();
+    if (!reportReference) {
+      throw new BadRequestException(
+        'يلزم تسجيل مرجع تقرير الفحص المصلي المعتمد',
+      );
+    }
+
     const { unit, audit } = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "BloodUnit" WHERE "id" = ${unitId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
       const existing = await tx.bloodUnit.findFirst({
@@ -222,6 +230,7 @@ export class BloodBankService {
         where: { id: existing.id },
         data: {
           screeningStatus: dto.screeningStatus,
+          screeningReportReference: reportReference,
           screeningNotes: dto.screeningNotes?.trim() || null,
           screenedById: userId,
           screenedAt: now,
@@ -241,6 +250,7 @@ export class BloodBankService {
         details: {
           unitNumber: updated.unitNumber,
           screeningStatus: updated.screeningStatus,
+          screeningReportReference: reportReference,
           status: updated.status,
         },
       });
@@ -354,12 +364,45 @@ export class BloodBankService {
   // 2. Crossmatch & 4-Eyes Verification
   // =========================================================================
 
+  async getCrossmatchEncounter(hospitalId: number, id: number) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: {
+        id,
+        hospitalId,
+        patient: {
+          hospitalId,
+          isDeleted: false,
+          isDeceased: false,
+          mergedIntoPatientId: null,
+        },
+      },
+      select: {
+        id: true,
+        patient: { select: { id: true, fullName: true, mrn: true } },
+      },
+    });
+    if (!encounter) {
+      throw new NotFoundException('لا توجد زيارة مطابقة لمريض في هذه المنشأة');
+    }
+    return encounter;
+  }
+
   async createCrossmatch(
     hospitalId: number,
     userId: number,
     dto: CreateCrossmatchDto,
     meta?: BloodBankAuditMeta,
   ) {
+    const reportReference = dto.crossmatchReportReference?.trim();
+    if (
+      !reportReference ||
+      dto.crossmatchResult !== 'COMPATIBLE' ||
+      !['NEGATIVE', 'POSITIVE'].includes(dto.antibodyScreen)
+    ) {
+      throw new BadRequestException(
+        'يلزم توثيق نتيجة توافق معتمدة ونتيجة فحص الأجسام المضادة ومرجع التقرير',
+      );
+    }
     const validHours = dto.validHours ?? 72;
 
     const { crossmatch, audit } = await this.prisma.$transaction(async (tx) => {
@@ -397,6 +440,11 @@ export class BloodBankService {
       if (unit.screeningStatus !== 'CLEARED') {
         throw new ConflictException(
           `حظر سلامة دموية: لا يجوز حجز أو نقل وحدة لم تجتز الفحص المصلي (${unit.screeningStatus})`,
+        );
+      }
+      if (!unit.screeningReportReference) {
+        throw new ConflictException(
+          'يلزم توثيق مرجع تقرير الفحص المصلي قبل حجز الوحدة',
         );
       }
       if (unit.status !== 'AVAILABLE') {
@@ -440,8 +488,9 @@ export class BloodBankService {
           encounterId: encounter.id,
           bloodUnitId: unit.id,
           patientBloodGroup: dto.patientBloodGroup,
-          antibodyScreen: dto.antibodyScreen ?? 'NEGATIVE',
-          crossmatchResult: 'COMPATIBLE',
+          antibodyScreen: dto.antibodyScreen,
+          crossmatchResult: dto.crossmatchResult,
+          crossmatchReportReference: reportReference,
           status: 'ACTIVE',
           validUntil,
           performedById: userId,
@@ -465,6 +514,7 @@ export class BloodBankService {
           patientBloodGroup: dto.patientBloodGroup,
           donorBloodGroup: unit.bloodGroup,
           componentType: unit.componentType,
+          crossmatchReportReference: reportReference,
         },
       });
 
@@ -482,6 +532,7 @@ export class BloodBankService {
     meta?: BloodBankAuditMeta,
   ) {
     const { crossmatch, audit } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "BloodCrossmatch" WHERE "id" = ${crossmatchId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
       const existing = await tx.bloodCrossmatch.findFirst({
         where: { id: crossmatchId, hospitalId },
       });
@@ -495,6 +546,11 @@ export class BloodBankService {
       }
       if (existing.verifiedById) {
         throw new ConflictException('تم اعتماد سجل التوافق مسبقًا');
+      }
+      if (!existing.crossmatchReportReference) {
+        throw new ConflictException(
+          'يلزم توثيق مرجع تقرير التوافق قبل الاعتماد',
+        );
       }
       if (existing.performedById === verifierId) {
         throw new ForbiddenException(
@@ -572,6 +628,11 @@ export class BloodBankService {
             'حظر سلامة: يجب اعتماد فحص التوافق (4 عيون) قبل صرف وحدة الدم من بنك الدم',
           );
         }
+        if (!crossmatch.crossmatchReportReference) {
+          throw new ConflictException(
+            'يلزم توثيق مرجع تقرير التوافق قبل الصرف',
+          );
+        }
 
         const now = new Date();
         if (crossmatch.validUntil.getTime() <= now.getTime()) {
@@ -582,6 +643,11 @@ export class BloodBankService {
         if (crossmatch.bloodUnit.expiresAt.getTime() <= now.getTime()) {
           throw new ConflictException(
             'حظر سلامة دموية: انتهت صلاحية كيس الدم قبل الصرف',
+          );
+        }
+        if (!crossmatch.bloodUnit.screeningReportReference) {
+          throw new ConflictException(
+            'يلزم توثيق مرجع تقرير الفحص المصلي قبل الصرف',
           );
         }
 
@@ -759,7 +825,10 @@ export class BloodBankService {
         await tx.$queryRaw`SELECT "id" FROM "BloodTransfusion" WHERE "id" = ${transfusionId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
         const existing = await tx.bloodTransfusion.findFirst({
           where: { id: transfusionId, hospitalId },
-          include: { bloodUnit: true },
+          include: {
+            bloodUnit: true,
+            crossmatch: { select: { crossmatchReportReference: true } },
+          },
         });
         if (!existing) {
           throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
@@ -770,11 +839,24 @@ export class BloodBankService {
           );
         }
 
+        const startedAt = new Date();
+        if (
+          existing.bloodUnit.status !== 'ISSUED' ||
+          existing.bloodUnit.screeningStatus !== 'CLEARED' ||
+          !existing.bloodUnit.screeningReportReference ||
+          !existing.crossmatch.crossmatchReportReference ||
+          existing.bloodUnit.expiresAt <= startedAt
+        ) {
+          throw new ConflictException(
+            'حظر سلامة: يلزم كيس دم مصروف وساري الصلاحية مع فحص مصلي معتمد وموثق عند بدء النقل',
+          );
+        }
+
         const updated = await tx.bloodTransfusion.update({
           where: { id: existing.id },
           data: {
             status: 'IN_PROGRESS',
-            startedAt: new Date(),
+            startedAt,
           },
           include: TRANSFUSION_INCLUDE,
         });
@@ -808,34 +890,70 @@ export class BloodBankService {
     dto: RecordTransfusionVitalsDto,
     meta?: BloodBankAuditMeta,
   ) {
+    const notes = dto.notes?.trim() || null;
+    const readings = {
+      temperatureC: dto.temperatureC?.toFixed(1) ?? null,
+      heartRate: dto.heartRate ?? null,
+      systolicBp: dto.systolicBp ?? null,
+      diastolicBp: dto.diastolicBp ?? null,
+      respiratoryRate: dto.respiratoryRate ?? null,
+      spo2: dto.spo2 ?? null,
+    };
+    if (!notes && Object.values(readings).every((value) => value === null)) {
+      throw new BadRequestException('يلزم إدخال قراءة أو ملاحظة للمراقبة');
+    }
+    const payload = {
+      hospitalId,
+      transfusionId,
+      recordedById: userId,
+      eventType: dto.eventType,
+      ...readings,
+      notes,
+    };
+    const requestKey = dto.requestId?.toLowerCase() ?? null;
+    const requestFingerprint = requestKey
+      ? createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+      : null;
     const { event, audit } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "BloodTransfusion" WHERE "id" = ${transfusionId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
       const existing = await tx.bloodTransfusion.findFirst({
         where: { id: transfusionId, hospitalId },
       });
       if (!existing) {
         throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
       }
-      if (['RETURNED_UNUSED'].includes(existing.status)) {
+      if (requestKey) {
+        const lockKey = `blood-transfusion-vitals:${hospitalId}:${requestKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        const previous = await tx.bloodTransfusionEvent.findFirst({
+          where: { hospitalId, requestKey },
+          select: { id: true, requestFingerprint: true },
+        });
+        if (previous) {
+          if (previous.requestFingerprint !== requestFingerprint) {
+            throw new ConflictException('معرّف الطلب مستخدم لقياس مختلف');
+          }
+          const event = await tx.bloodTransfusionEvent.findUniqueOrThrow({
+            where: { id: previous.id, hospitalId },
+            include: { recordedBy: { select: USER_LITE } },
+          });
+          return { event, audit: null };
+        }
+      }
+      const allowedPhase = {
+        PRE_TRANSFUSION_VITALS: ['VERIFIED_BEDSIDE'],
+        FIFTEEN_MIN_VITALS: ['IN_PROGRESS'],
+        HOURLY_VITALS: ['IN_PROGRESS'],
+        POST_TRANSFUSION_VITALS: ['COMPLETED', 'STOPPED_REACTION'],
+      }[dto.eventType];
+      if (!allowedPhase?.includes(existing.status)) {
         throw new ConflictException(
-          'لا يمكن تسجيل علامات حيوية لوحدة أُعيدت دون نقل',
+          'مرحلة القياس لا تطابق حالة سجل نقل الدم الحالية',
         );
       }
 
       const created = await tx.bloodTransfusionEvent.create({
-        data: {
-          hospitalId,
-          transfusionId: existing.id,
-          eventType: dto.eventType,
-          recordedById: userId,
-          temperatureC:
-            dto.temperatureC !== undefined ? dto.temperatureC.toFixed(1) : null,
-          heartRate: dto.heartRate ?? null,
-          systolicBp: dto.systolicBp ?? null,
-          diastolicBp: dto.diastolicBp ?? null,
-          respiratoryRate: dto.respiratoryRate ?? null,
-          spo2: dto.spo2 ?? null,
-          notes: dto.notes?.trim() || null,
-        },
+        data: { ...payload, requestKey, requestFingerprint },
         include: { recordedBy: { select: USER_LITE } },
       });
 
@@ -858,7 +976,7 @@ export class BloodBankService {
       return { event: created, audit: auditLog };
     });
 
-    publishCommittedCriticalAudit(audit);
+    if (audit) publishCommittedCriticalAudit(audit);
     return event;
   }
 
@@ -934,6 +1052,14 @@ export class BloodBankService {
     dto: ReportTransfusionReactionDto,
     meta?: BloodBankAuditMeta,
   ) {
+    const reactionType = dto.reactionType.trim();
+    const symptoms = dto.reactionSymptoms.trim();
+    const action = dto.actionTaken.trim();
+    if (!reactionType || !symptoms || !action) {
+      throw new BadRequestException(
+        'يلزم توثيق نوع التفاعل والأعراض والإجراء المتخذ',
+      );
+    }
     const { transfusion, audit } = await this.prisma.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT "id" FROM "BloodTransfusion" WHERE "id" = ${transfusionId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
@@ -970,9 +1096,9 @@ export class BloodBankService {
             reportedById: userId,
             incidentType: IncidentType.BLOOD_TRANSFUSION_REACTION,
             severity: dto.severity as IncidentSeverity,
-            description: `Transfusion reaction (${dto.reactionType}) on Blood Unit ${existing.bloodUnit.unitNumber}: ${dto.reactionSymptoms}`,
-            descriptionAr: `تفاعل نقل دم (${dto.reactionType}) على وحدة الدم ${existing.bloodUnit.unitNumber}: ${dto.reactionSymptoms}`,
-            immediateAction: dto.actionTaken.trim(),
+            description: `Transfusion reaction (${reactionType}) on Blood Unit ${existing.bloodUnit.unitNumber}: ${symptoms}`,
+            descriptionAr: `تفاعل نقل دم (${reactionType}) على وحدة الدم ${existing.bloodUnit.unitNumber}: ${symptoms}`,
+            immediateAction: action,
             patientId: existing.patientId,
             status: IncidentStatus.REPORTED,
           },
@@ -995,30 +1121,33 @@ export class BloodBankService {
             transfusionId: existing.id,
             eventType: 'REACTION_REPORTED',
             recordedById: userId,
-            temperatureC:
-              dto.temperatureC !== undefined
-                ? dto.temperatureC.toFixed(1)
-                : null,
+            temperatureC: dto.temperatureC?.toFixed(1) ?? null,
             heartRate: dto.heartRate ?? null,
             systolicBp: dto.systolicBp ?? null,
             diastolicBp: dto.diastolicBp ?? null,
             spo2: dto.spo2 ?? null,
-            reactionSymptoms: dto.reactionSymptoms.trim(),
+            reactionSymptoms: symptoms,
             severity: dto.severity,
-            actionTaken: dto.actionTaken.trim(),
+            actionTaken: action,
           },
         });
 
         const updated = await tx.bloodTransfusion.update({
           where: { id: existing.id },
           data: {
-            status: 'STOPPED_REACTION',
-            stoppedAt: now,
-            stopReason: `${dto.reactionType}: ${dto.reactionSymptoms.trim()}`,
-            volumeTransfusedMl:
-              dto.volumeTransfusedMl ?? existing.volumeTransfusedMl,
+            ...(existing.status === 'IN_PROGRESS'
+              ? {
+                  status: 'STOPPED_REACTION',
+                  stoppedAt: now,
+                  stopReason: symptoms,
+                }
+              : {}),
+            ...(existing.status === 'IN_PROGRESS' &&
+            dto.volumeTransfusedMl != null
+              ? { volumeTransfusedMl: dto.volumeTransfusedMl }
+              : {}),
             hasReaction: true,
-            reactionType: dto.reactionType.trim(),
+            reactionType,
             reactionSeverity: dto.severity,
             clinicalIncidentId: incident.id,
           },

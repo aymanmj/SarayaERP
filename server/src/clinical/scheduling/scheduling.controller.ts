@@ -17,6 +17,8 @@ import { PermissionsGuard } from '../../auth/permissions.guard';
 import { Permissions } from '../../auth/permissions.decorator';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { JwtPayload } from '../../auth/jwt-payload.type';
+import { AuditInTransaction } from '../../audit/audit.decorator';
+import { ConfirmWaitlistContactDto, JoinWaitlistDto } from './waitlist.dto';
 
 @Controller('clinical/scheduling')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -110,12 +112,25 @@ export class SchedulingController {
   @Post('waitlist')
   @Permissions('scheduling:manage')
   async joinWaitlist(
-    @Body() data: Record<string, unknown>,
+    @Body() data: JoinWaitlistDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.waitlistService.joinWaitlist({
-      ...(data as Parameters<WaitlistService['joinWaitlist']>[0]),
-      hospitalId: user.hospitalId,
-    });
+    return this.waitlistService.joinWaitlist(user.hospitalId, data);
+  }
+
+  @Post('waitlist/:id/confirm-contact')
+  @Permissions('scheduling:manage')
+  @AuditInTransaction()
+  async confirmWaitlistContact(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: ConfirmWaitlistContactDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.waitlistService.confirmContact(
+      user.hospitalId,
+      id,
+      user.sub,
+      data,
+    );
   }
 }

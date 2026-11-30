@@ -60,7 +60,7 @@ while true; do
             
             # النسخ الأساسي
             BACKUP_OK=true
-            if /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
+            if bash /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
                 log "✅ النسخ الأساسي تم بنجاح: ${PRIMARY_PATH}"
             else
                 log "❌ فشل النسخ الأساسي"
@@ -69,7 +69,7 @@ while true; do
 
             # النسخ الثانوي
             SECONDARY_OK=true
-            if /opt/saraya-erp/scripts/backup.sh "$SECONDARY_PATH"; then
+            if bash /opt/saraya-erp/scripts/backup.sh "$SECONDARY_PATH"; then
                 log "✅ النسخ الثانوي تم بنجاح: ${SECONDARY_PATH}"
             else
                 log "⚠️ فشل النسخ الثانوي (القرص الخارجي قد لا يكون متصلاً)"
@@ -92,7 +92,7 @@ while true; do
             log "📂 نسخ عادي — المسار: ${PRIMARY_PATH}"
             echo "{\"status\": \"busy\", \"operation\": \"backup\", \"message\": \"جاري النسخ الاحتياطي إلى ${PRIMARY_PATH}...\"}" > "$STATUS_FILE"
             
-            if /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
+            if bash /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
                 echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"targetPath\": \"${PRIMARY_PATH}\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
                 log "✅ تم النسخ الاحتياطي بنجاح"
             else
@@ -127,7 +127,7 @@ while true; do
         log "📂 ملف الاستعادة: ${RESTORE_PATH}"
         echo "{\"status\": \"busy\", \"operation\": \"restore\", \"message\": \"جاري استعادة ${FILENAME}...\"}" > "$STATUS_FILE"
         
-        if /opt/saraya-erp/scripts/restore.sh "$RESTORE_PATH"; then
+        if bash /opt/saraya-erp/scripts/restore.sh "$RESTORE_PATH"; then
             echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"restore\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
             log "✅ تمت الاستعادة بنجاح"
         else

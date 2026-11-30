@@ -84,6 +84,7 @@ services:
       VAULT_CACERT: ${VAULT_CACERT:-}
       VAULT_TOKEN: ${VAULT_TOKEN:?VAULT_TOKEN is required}
       NODE_ENV: production
+      SARAYA_DEPLOYMENT_MODE: production
       PORT: 3000
       TZ: Africa/Tripoli
       LICENSE_PATH: /app/data/license/saraya.lic
@@ -304,7 +305,7 @@ services:
     command:
       - |
         echo "⏳ Backup worker started..."
-        /opt/saraya-erp/scripts/backup-worker.sh
+        bash /opt/saraya-erp/scripts/backup-worker.sh
     depends_on:
       postgres:
         condition: service_healthy

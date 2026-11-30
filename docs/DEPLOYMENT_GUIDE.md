@@ -35,9 +35,8 @@
 # Update system
 sudo apt update && sudo apt upgrade -y
 
-# Create installation directory
-sudo mkdir -p /opt/saraya-erp
-cd /opt/saraya-erp
+# Keep the installer outside /opt/saraya-erp
+cd /tmp
 ```
 
 ### Step 2: Download and Run Installer
@@ -49,8 +48,8 @@ sudo curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts
 # Make executable
 sudo chmod +x install.sh
 
-# Run installer
-sudo ./install.sh
+# Use the full commit SHA from a successful release build
+sudo ./install.sh FULL_RELEASE_COMMIT_SHA
 ```
 
 ### Step 3: Follow Interactive Prompts
@@ -61,6 +60,13 @@ The installer will ask for:
 3. **Tailscale Hostname** - Optional, custom hostname
 4. **GitHub Token** - For pulling private images
 5. **License File Path** - Optional, skip if activating later
+6. **Vault token** - Provide the token for the configured Vault when prompted.
+
+The installer uses the selected commit for the configuration files and the matching `sha-<full-commit>` tag for both images. Use it for a fresh site. An existing directory with files or existing Saraya Docker resources stops the installer before site configuration is written.
+
+On a fresh production database the backend creates one `admin` account. The installer writes its random initial password to `/opt/saraya-erp/data/keys/bootstrap-admin-password` with mode `0400` and ownership matching the backend container user. For a manual Compose deployment, provision the file in the same mounted directory before starting the backend. Use a generated password of 20 to 72 UTF-8 bytes without whitespace. Give it only to the designated administrator through the site's credential handoff. After verifying the administrator can sign in, replace the initial password and remove the bootstrap file through the site's credential procedure. A restart of a database with users leaves their credentials intact. Sites initialized by earlier releases need a separate inventory and remediation of any legacy demo accounts before use with patient data.
+
+For a controlled application update on an existing site, set `IMAGE_TAG=sha-<full-commit>` in the site's `.env.production` and run `sudo bash /opt/saraya-erp/scripts/update.sh` during the maintenance window. The command checks both images, requires a successful backup when the images change, and checks gateway health. If an update fails, review applied database migrations and the verified backup before recovery.
 
 ### Step 4: Verify Installation
 
@@ -84,59 +90,14 @@ curl -s http://localhost:3000/api/health | jq .
 
 ## 🔄 Manual Updates
 
-### Method 1: SSH + update.sh (Recommended)
+Set the site's `.env.production` to the published `IMAGE_TAG=sha-<full-commit>` and run the controlled update over SSH during the maintenance window.
 
 ```bash
-# Connect to server
-ssh ubuntu@<SERVER_IP>
-
-# Navigate to installation
-cd /opt/saraya-erp
-
-# Run interactive update menu
-./scripts/update.sh
-
-# Or run immediate update
-./scripts/update.sh update
+sudo bash /opt/saraya-erp/scripts/update.sh
 ```
 
-### Method 2: Portainer Web UI
+The update checks both application images and requires a verified backup before changing them. If it reports a failure, review gateway health, migrations and the recovery procedure before restarting or rolling back.
 
-1. Open `http://<SERVER_IP>:9000`
-2. Go to **Containers**
-3. Select container (e.g., `saraya_backend`)
-4. Click **Recreate**
-5. Check ✓ **Pull latest image**
-6. Click **Recreate**
-
-Repeat for: `saraya_backend`, `saraya_frontend`
-
-### Method 3: Watchtower API
-
-```bash
-# Trigger immediate update via API
-curl -X POST "http://<SERVER_IP>:8080/v1/update" \
-     -H "Authorization: Bearer <WATCHTOWER_TOKEN>"
-```
-
-> **Note:** Get WATCHTOWER_TOKEN from `/opt/saraya-erp/.env.production`
-
-### Method 4: Direct Docker Commands
-
-```bash
-cd /opt/saraya-erp
-
-# Pull latest images
-docker compose -f docker-compose.production.yml --env-file .env.production pull backend frontend
-
-# Recreate containers with new images
-docker compose -f docker-compose.production.yml --env-file .env.production up -d backend frontend
-
-# Verify
-docker compose -f docker-compose.production.yml ps
-```
-
----
 
 ## ⏰ Automatic Updates
 

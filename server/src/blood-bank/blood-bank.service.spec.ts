@@ -109,6 +109,9 @@ describe('BloodBankService & Compatibility Engine (CAP04)', () => {
         encounterId: 20,
         bloodUnitId: 30,
         patientBloodGroup: 'A+',
+        antibodyScreen: 'NEGATIVE',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
       }),
     ).rejects.toThrow(ConflictException);
 
@@ -120,6 +123,7 @@ describe('BloodBankService & Compatibility Engine (CAP04)', () => {
       componentType: 'PRBC',
       bloodGroup: 'A+',
       screeningStatus: 'CLEARED',
+      screeningReportReference: 'SYN-SEROLOGY-001',
       status: 'AVAILABLE',
       expiresAt: new Date(Date.now() + 10 * 86_400_000),
     });
@@ -130,6 +134,9 @@ describe('BloodBankService & Compatibility Engine (CAP04)', () => {
         encounterId: 20,
         bloodUnitId: 30,
         patientBloodGroup: 'O-',
+        antibodyScreen: 'NEGATIVE',
+        crossmatchResult: 'COMPATIBLE',
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
       }),
     ).rejects.toThrow(ConflictException);
   });

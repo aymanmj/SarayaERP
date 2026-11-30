@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { LabSpecimenCultureModal } from "../components/labs/LabSpecimenCultureModal";
 import { BloodBankModal } from "../components/labs/BloodBankModal";
+import { useAuth } from "../hooks/useAuth";
 import { LabQcModal } from "../components/labs/LabQcModal";
 import {
   LabResultEntryModal,
@@ -87,6 +88,7 @@ export default function LabWorklistPage() {
   const [resultModalItem, setResultModalItem] =
     useState<LabWorklistItem | null>(null);
   const [bloodBankOpen, setBloodBankOpen] = useState(false);
+  const { hasPermission } = useAuth();
   const [qcOpen, setQcOpen] = useState(false);
 
   const {
@@ -208,14 +210,14 @@ export default function LabWorklistPage() {
               <ShieldCheck className="w-4 h-4" />
               {t("lab.qc.button", "ضبط الجودة (Westgard QC)")}
             </button>
-            <button
+            {hasPermission("blood-bank:view") && <button
               type="button"
               onClick={() => setBloodBankOpen(true)}
               className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
             >
               <Droplets className="w-4 h-4" />
               {t("lab.bloodBank", "بنك الدم وسلامة النقل")}
-            </button>
+            </button>}
             <div className="relative min-w-[200px]">
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-2.5" />
               <input

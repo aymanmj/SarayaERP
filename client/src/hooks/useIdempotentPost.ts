@@ -71,5 +71,10 @@ export function useIdempotentPost(
     if (!request) throw new Error("لا يوجد طلب لإعادة المحاولة");
     return submit(request.url, request.body);
   }
-  return { pending, busy, submit, retry };
+  function clearPending() {
+    if (flight.current) return;
+    ref.current = null;
+    setPending(null);
+  }
+  return { pending, busy, submit, retry, clearPending };
 }

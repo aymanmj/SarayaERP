@@ -1,12 +1,14 @@
 import {
   IsBoolean,
   IsDateString,
+  Equals,
   IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -77,6 +79,11 @@ export class ScreenBloodUnitDto {
   @IsIn(SCREENING_RESULTS)
   screeningStatus!: ScreeningResult;
 
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  screeningReportReference!: string;
+
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -106,9 +113,16 @@ export class CreateCrossmatchDto {
   @IsIn(BLOOD_GROUPS)
   patientBloodGroup!: BloodGroup;
 
-  @IsOptional()
   @IsIn(ANTIBODY_SCREENS)
-  antibodyScreen?: AntibodyScreen;
+  antibodyScreen!: AntibodyScreen;
+
+  @Equals('COMPATIBLE')
+  crossmatchResult!: 'COMPATIBLE';
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  crossmatchReportReference!: string;
 
   @IsOptional()
   @IsInt()
@@ -153,6 +167,10 @@ export class CompleteTransfusionDto {
 }
 
 export class RecordTransfusionVitalsDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsIn(TRANSFUSION_EVENT_TYPES)
   eventType!: (typeof TRANSFUSION_EVENT_TYPES)[number];
 

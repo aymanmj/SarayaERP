@@ -33,7 +33,7 @@
 ## 🚀 الطريقة السريعة (سطر واحد)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash -s -- FULL_RELEASE_COMMIT_SHA
 ```
 
 ---
@@ -177,8 +177,8 @@ ssh user@saraya-amal-clinic
 # Portainer
 http://saraya-amal-clinic:9000
 
-# تحديث عبر Watchtower API
-curl -H "Authorization: Bearer $TOKEN" http://saraya-amal-clinic:8080/v1/update
+# بعد ضبط IMAGE_TAG في ملف البيئة على الالتزام المنشور
+sudo bash /opt/saraya-erp/scripts/update.sh
 ```
 
 ---
@@ -204,10 +204,6 @@ ping SERVER_IP
 curl http://SERVER_IP:3000/api/health
 ```
 
-### إعادة تثبيت كامل
+### استعادة موقع قائم
 
-```bash
-# إزالة ثم تثبيت
-sudo ./scripts/uninstall.sh
-sudo ./scripts/install.sh
-```
+يُشخّص سبب العطل وتُتحقق النسخة الاحتياطية قبل اتخاذ قرار الاستعادة. راجع [دليل التعافي](disaster-recovery.md).

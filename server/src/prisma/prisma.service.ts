@@ -38,6 +38,7 @@ export class PrismaService
     super({
       omit: {
         vitalSign: { requestKey: true, requestFingerprint: true },
+        bloodTransfusionEvent: { requestKey: true, requestFingerprint: true },
         user: { passwordHash: true, mfaSecret: true },
       },
       datasources: {

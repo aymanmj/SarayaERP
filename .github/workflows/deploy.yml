@@ -44,6 +44,33 @@ jobs:
       - name: Verify safe migration startup
         run: bash tests/entrypoint-migrations.test.sh
 
+      - name: Verify installer and upgrade safety
+        run: |
+          docker run --rm --network none \
+            --mount "type=bind,source=$PWD,target=/review,readonly" \
+            --entrypoint bash postgres:15-alpine /review/tests/install-upgrade-safety.test.sh
+
+      - name: Verify backup failure handling and recovery
+        run: |
+          docker run --rm --network none \
+            --tmpfs /backups --tmpfs /uploads --tmpfs /var/lib/postgresql/data \
+            --mount "type=bind,source=$PWD/scripts,target=/opt/saraya-erp/scripts,readonly" \
+            --mount "type=bind,source=$PWD/tests,target=/review-tests,readonly" \
+            --env POSTGRES_DB=saraya_backup_review \
+            --env POSTGRES_USER=review_user \
+            --env POSTGRES_PASSWORD=synthetic_backup_review \
+            --entrypoint bash postgres:15-alpine -c '
+              set -eu
+              docker-entrypoint.sh postgres &
+              for attempt in $(seq 1 30); do
+                if pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; then
+                  bash /review-tests/backup-recovery.test.sh
+                  exit
+                fi
+                sleep 1
+              done
+              exit 1'
+
       - name: Verify production preflight checks
         working-directory: ./server
         run: npm run preflight:prod
@@ -238,6 +265,7 @@ jobs:
           tags: |
             type=raw,value=latest
             type=sha,format=short
+            type=sha,format=long
             type=raw,value={{date 'YYYYMMDD-HHmmss'}}
 
       - name: Build and push Docker image

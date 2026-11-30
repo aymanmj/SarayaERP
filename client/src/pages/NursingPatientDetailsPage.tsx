@@ -9,6 +9,8 @@ import { MedicationAdministrationPane } from "../components/nursing/MedicationAd
 import { toast } from "sonner";
 import { useNursingWebSocket } from "../hooks/useNursingWebSocket";
 import { NursingNotificationCenter } from "../components/nursing/NursingNotificationCenter";
+import { BloodBankModal } from "../components/labs/BloodBankModal";
+import { useAuth } from "../hooks/useAuth";
 
 type NursingNote = {
   id: number;
@@ -32,10 +34,14 @@ export default function NursingPatientDetailsPage() {
   const { id } = useParams<{ id: string }>(); // encounterId
   const encounterId = Number(id);
   const navigate = useNavigate();
+  const { hasPermission } = useAuth();
+  const [bloodBankOpen, setBloodBankOpen] = useState(false);
 
   const [header, setHeader] = useState<PatientHeader | null>(null);
   const [activeTab, setActiveTab] = useState<"VITALS" | "MAR" | "NOTES">("MAR");
-  const [hasPendingClinicalWrite, setHasPendingClinicalWrite] = useState(false);
+  const [hasPendingPaneWrite, setHasPendingClinicalWrite] = useState(false);
+  const [hasPendingBloodWrite, setHasPendingBloodWrite] = useState(false);
+  const hasPendingClinicalWrite = hasPendingPaneWrite || hasPendingBloodWrite;
 
   // Notes State
   const [notes, setNotes] = useState<NursingNote[]>([]);
@@ -147,6 +153,25 @@ export default function NursingPatientDetailsPage() {
           </div>
         </div>
         <div className="flex gap-2 items-center">
+          {hasPermission("blood-bank:view") &&
+            hasPermission("blood-bank:transfusion:manage") && (
+              <>
+                <button
+                  type="button"
+                  disabled={hasPendingClinicalWrite}
+                  onClick={() => setBloodBankOpen(true)}
+                  className="rounded-lg bg-rose-700 px-3 py-2 text-sm text-white disabled:opacity-50"
+                >
+                  التحقق ونقل الدم
+                </button>
+                <BloodBankModal
+                  open={bloodBankOpen && header.id === encounterId}
+                  onClose={() => setBloodBankOpen(false)}
+                  bedsideEncounterId={encounterId}
+                  onPendingChange={setHasPendingBloodWrite}
+                />
+              </>
+            )}
           {/* Connection Status */}
           <div className="flex items-center gap-2">
             <div className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500' : 'bg-red-500'}`}></div>

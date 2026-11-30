@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BookingsService } from './bookings.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { WaitlistService } from './waitlist.service';
 import { ConflictException, NotFoundException } from '@nestjs/common';
 
 describe('BookingsService', () => {
@@ -14,10 +14,11 @@ describe('BookingsService', () => {
       create: jest.Mock;
       findMany: jest.Mock;
       findUnique: jest.Mock;
-      update: jest.Mock;
+      updateMany: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
     };
   };
-  let eventEmitter: { emit: jest.Mock };
+  let waitlistService: { queueFollowUp: jest.Mock };
 
   beforeEach(async () => {
     prismaService = {
@@ -32,19 +33,25 @@ describe('BookingsService', () => {
         create: jest.fn(),
         findMany: jest.fn(),
         findUnique: jest.fn(),
-        update: jest.fn(),
+        updateMany: jest.fn(),
+        findUniqueOrThrow: jest.fn(),
       },
     };
 
-    eventEmitter = {
-      emit: jest.fn(),
-    };
+    waitlistService = { queueFollowUp: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         BookingsService,
-        { provide: PrismaService, useValue: prismaService },
-        { provide: EventEmitter2, useValue: eventEmitter },
+        {
+          provide: PrismaService,
+          useValue: {
+            ...prismaService,
+            $transaction: (operation: (tx: typeof prismaService) => unknown) =>
+              operation(prismaService),
+          },
+        },
+        { provide: WaitlistService, useValue: waitlistService },
       ],
     }).compile();
 
@@ -122,7 +129,7 @@ describe('BookingsService', () => {
       );
     });
 
-    it('should emit booking.cancelled event upon cancellation', async () => {
+    it('queues follow-up inside the cancellation transaction', async () => {
       prismaService.resourceBooking.findFirst.mockResolvedValue({
         id: 100,
         resourceId: 1,
@@ -131,19 +138,21 @@ describe('BookingsService', () => {
         scheduledEnd: new Date('2026-05-01T11:00:00Z'),
         resource: { hospitalId: 1, departmentId: 2 },
       });
-      prismaService.resourceBooking.update.mockResolvedValue({
+      prismaService.resourceBooking.updateMany.mockResolvedValue({ count: 1 });
+      prismaService.resourceBooking.findUniqueOrThrow.mockResolvedValue({
         id: 100,
         status: 'CANCELLED',
       });
 
       await service.cancelBooking(1, 100);
 
-      expect(eventEmitter.emit).toHaveBeenCalledWith(
-        'booking.cancelled',
-        expect.any(Object),
+      expect(waitlistService.queueFollowUp).toHaveBeenCalledWith(
+        prismaService,
+        1,
+        expect.objectContaining({ id: 100 }),
       );
-      expect(prismaService.resourceBooking.update).toHaveBeenCalledWith({
-        where: { id: 100 },
+      expect(prismaService.resourceBooking.updateMany).toHaveBeenCalledWith({
+        where: { id: 100, resource: { hospitalId: 1 }, status: 'CONFIRMED' },
         data: { status: 'CANCELLED' },
       });
     });

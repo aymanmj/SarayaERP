@@ -5,9 +5,9 @@
 # ╚════════════════════════════════════════════════════════════════════════════╝
 #
 # الاستخدام:
-#   curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash -s -- <full-release-commit>
 #   أو
-#   sudo ./install.sh
+#   sudo ./install.sh <full-release-commit>
 #
 # ════════════════════════════════════════════════════════════════════════════════
 
@@ -301,6 +301,7 @@ download_files() {
     gh_download "scripts/auto-update.sh" "scripts/auto-update.sh"
     gh_download "scripts/backup-worker.sh" "scripts/backup-worker.sh"
     gh_download "scripts/restore.sh" "scripts/restore.sh"
+    gh_download "scripts/verify-backup.sh" "scripts/verify-backup.sh"
     gh_download "scripts/reset.sh" "scripts/reset.sh"
     gh_download "scripts/health-check.sh" "scripts/health-check.sh"
     gh_download "scripts/uninstall.sh" "scripts/uninstall.sh"
@@ -393,13 +394,12 @@ generate_env_file() {
     #   - No default/shared passwords
     #   - Cryptographically random values
     # ════════════════════════════════════════
-    POSTGRES_PASSWORD=$(openssl rand -base64 32 | tr -dc 'a-zA-Z0-9' | head -c 32)
+    POSTGRES_PASSWORD=$(openssl rand -hex 32)
     JWT_SECRET=$(openssl rand -hex 32)
-    WATCHTOWER_TOKEN=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)
-    REDIS_PASSWORD=$(openssl rand -base64 16 | tr -dc 'a-zA-Z0-9' | head -c 16)
+    REDIS_PASSWORD=$(openssl rand -hex 24)
     ENCRYPTION_KEY=$(openssl rand -base64 32)
-    ENCRYPTION_SALT="saraya-${CLIENT_NAME}-salt-$(openssl rand -hex 4)"
-    GRAFANA_PASSWORD=$(openssl rand -base64 16 | tr -dc 'a-zA-Z0-9' | head -c 16)
+    ENCRYPTION_SALT=$(openssl rand -hex 32)
+    GRAFANA_PASSWORD=$(openssl rand -hex 24)
 
     # Determine CORS origins based on domain/IP
     SERVER_IP=$(hostname -I | awk '{print $1}')
@@ -409,6 +409,8 @@ generate_env_file() {
         CORS_VALUE="https://${SERVER_IP},http://${SERVER_IP}"
     fi
 
+    (umask 077
+    set -o noclobber
     cat > "$INSTALL_DIR/.env.production" << EOF
 # ════════════════════════════════════════════════════════════════════════════════
 # Saraya ERP - Production Environment (Auto-generated)
@@ -483,13 +485,15 @@ TAILSCALE_HOSTNAME=$TAILSCALE_HOSTNAME
 
 # ═══════ GHCR ═══════
 GITHUB_REPOSITORY_OWNER=$GITHUB_OWNER
-IMAGE_TAG=latest
+IMAGE_TAG=$RELEASE_TAG
 
 # ═══════ Gemini AI ═══════
 GEMINI_API_KEY=$GEMINI_API_KEY
 
-# ═══════ Watchtower ═══════
-WATCHTOWER_TOKEN=$WATCHTOWER_TOKEN
+# ═══════ Vault ═══════
+VAULT_TOKEN=$VAULT_TOKEN
+VAULT_ADDR=${VAULT_ADDR:-http://vault:8200}
+VAULT_CACERT=${VAULT_CACERT:-}
 
 # ═══════ المراقبة ═══════
 GRAFANA_PASSWORD=$GRAFANA_PASSWORD
@@ -506,26 +510,13 @@ LOG_FORMAT=json
 BACKUP_SCHEDULE="0 2,14 * * *"
 BACKUP_RETENTION_DAYS=30
 EOF
+    )
 
     # Create symlink for default .env (important for docker-compose)
     ln -sf .env.production "$INSTALL_DIR/.env"
 
-    print_status ".env.production created with auto-generated secrets"
-    echo ""
-    echo -e "  ${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
-    echo -e "  ${CYAN}║   🔐 Auto-Generated Secrets (Save these securely!)      ║${NC}"
-    echo -e "  ${CYAN}╠══════════════════════════════════════════════════════════╣${NC}"
-    echo -e "  ${CYAN}║${NC} POSTGRES_PASSWORD: ${YELLOW}${POSTGRES_PASSWORD:0:8}...${NC}                        ${CYAN}║${NC}"
-    echo -e "  ${CYAN}║${NC} REDIS_PASSWORD:    ${YELLOW}${REDIS_PASSWORD:0:8}...${NC}                        ${CYAN}║${NC}"
-    echo -e "  ${CYAN}║${NC} JWT_SECRET:        ${YELLOW}${JWT_SECRET:0:8}...${NC}                        ${CYAN}║${NC}"
-    echo -e "  ${CYAN}║${NC} ENCRYPTION_KEY:    ${YELLOW}${ENCRYPTION_KEY:0:8}...${NC}                        ${CYAN}║${NC}"
-    echo -e "  ${CYAN}║${NC} GRAFANA_PASSWORD:  ${YELLOW}${GRAFANA_PASSWORD}${NC}                   ${CYAN}║${NC}"
-    echo -e "  ${CYAN}╠══════════════════════════════════════════════════════════╣${NC}"
-    echo -e "  ${CYAN}║${NC} ${RED}⚠️  ENCRYPTION_KEY must NEVER be changed after data${NC}   ${CYAN}║${NC}"
-    echo -e "  ${CYAN}║${NC} ${RED}   is stored! Patient data will become unreadable!${NC}   ${CYAN}║${NC}"
-    echo -e "  ${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
-    echo ""
-    print_warning "Keep a secure backup of .env.production!"
+    print_status ".env.production created with restricted permissions"
+    print_warning "Keep a secure backup of .env.production."
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
@@ -926,62 +917,45 @@ collect_client_info() {
 # تنظيف الحاويات القديمة (لتجنب التعارض)
 # ════════════════════════════════════════════════════════════════════════════════
 
-cleanup_containers() {
-    print_info "Cleaning up existing containers..."
-    
-    # List of known container names to remove
-    CONTAINERS=(
-        "saraya_db"
-        "saraya_redis"
-        "saraya_backend"
-        "saraya_frontend"
-        "saraya_nginx"
-        "saraya_kong"
-        "saraya_tunnel"
-        "saraya_tailscale"
-        "saraya_vault"
-        "saraya_backup"
-        "saraya_node_exporter"
-        "saraya_postgres_exporter"
-        "saraya_redis_exporter"
-        "saraya_prometheus"
-        "saraya_grafana"
-        "saraya_alertmanager"
-        "saraya_loki"
-        "saraya_promtail"
-        "saraya_tempo"
-        "saraya_otel_collector"
-        "saraya_watchtower"
-        "saraya_portainer"
-        "saraya_dns"
-    )
-
-    for container in "${CONTAINERS[@]}"; do
-        print_info "Removing container if exists: $container"
-        docker rm -f "$container" > /dev/null 2>&1 || true
-    done
-    
-    # Also try down if compose file exists
-    if [ -f "docker-compose.production.yml" ]; then
-        docker compose -f docker-compose.production.yml down -v --remove-orphans >> "$LOG_FILE" 2>&1 || true
+require_unused_install_directory() {
+    if [[ -L "$INSTALL_DIR" || ( -e "$INSTALL_DIR" && ! -d "$INSTALL_DIR" ) ]]; then
+        print_error "Installation path is not a safe directory: $INSTALL_DIR"
+        return 1
     fi
+    [[ -d "$INSTALL_DIR" ]] || return 0
 
-    # Clean up stale Docker volumes (prevents auth mismatch on reinstall)
-    print_info "Cleaning up old Docker volumes..."
-    docker volume ls --filter "name=saraya" -q | xargs -r docker volume rm 2>/dev/null || true
-    docker volume ls --filter "name=opt_saraya" -q | xargs -r docker volume rm 2>/dev/null || true
-    print_status "Old volumes cleaned"
+    local existing
+    existing=$(find "$INSTALL_DIR" -mindepth 1 -maxdepth 1 -print -quit) || return 1
+    if [[ -n "$existing" ]]; then
+        print_error "Installation directory already contains files: $INSTALL_DIR"
+        return 1
+    fi
 }
 
-# ════════════════════════════════════════════════════════════════════════════════
-# سحب الصور وتشغيل النظام
-# ════════════════════════════════════════════════════════════════════════════════
+require_unused_docker_storage() {
+    local containers volumes
+    containers=$(docker ps -a --format '{{.Names}}') || return 1
+    volumes=$(docker volume ls --format '{{.Name}}') || return 1
+
+    if grep -Eq '^saraya[-_]' <<< "$containers" ||
+        grep -Eq '(^|_)saraya[-_]' <<< "$volumes"; then
+        print_error "Existing Saraya Docker resources detected. Review the installation and use a controlled upgrade."
+        return 1
+    fi
+}
+
+select_install_release() {
+    local commit=${1:-${SARAYA_RELEASE_COMMIT:-}}
+    if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+        print_error 'Provide the full Git commit SHA of a published Saraya release.'
+        return 1
+    fi
+    BRANCH=$commit
+    RELEASE_TAG="sha-$commit"
+}
 
 pull_and_start() {
     cd "$INSTALL_DIR"
-
-    # Clean up old containers first
-    cleanup_containers
 
     # 🌐 OFFLINE-FIX: إجبار Docker على استخدام IPv4 فقط
     # بعض الشبكات لا تدعم IPv6 مما يسبب فشل سحب الصور
@@ -1001,49 +975,17 @@ pull_and_start() {
     done
     
     if [ "$PULL_SUCCESS" = false ]; then
-        print_warning "Some images may not have pulled. Continuing with cached images..."
+        print_error "Image pull failed for the selected release."
+        return 1
     fi
     print_status "Images pulled"
 
-    print_info "Starting core services..."
-    
-    # Start core services first (in order)
-    if ! docker compose -f docker-compose.production.yml --env-file .env.production up -d postgres redis >> "$LOG_FILE" 2>&1; then
-        print_error "Failed to start database services!"
-        echo -e "${YELLOW}Last 20 lines of log:${NC}"
-        tail -n 20 "$LOG_FILE"
-        exit 1
+    print_info "Starting core services and waiting for health checks..."
+    if ! docker compose -f docker-compose.production.yml --env-file .env.production up -d \
+        --pull never --wait --wait-timeout 300 backend frontend nginx backup >> "$LOG_FILE" 2>&1; then
+        print_error "Core services failed to start or become healthy. Review $LOG_FILE."
+        return 1
     fi
-    
-    print_info "Waiting for PostgreSQL and Redis..."
-    sleep 15
-    
-    # Start backend
-    if ! docker compose -f docker-compose.production.yml --env-file .env.production up -d backend >> "$LOG_FILE" 2>&1; then
-        print_error "Failed to start Backend service!"
-        echo -e "${YELLOW}Last 20 lines of log:${NC}"
-        tail -n 30 "$LOG_FILE"
-        exit 1
-    fi
-    
-    print_info "Waiting for Backend..."
-    sleep 30
-    
-    # Start frontend and nginx
-    if ! docker compose -f docker-compose.production.yml --env-file .env.production up -d frontend nginx >> "$LOG_FILE" 2>&1; then
-        print_error "Failed to start Frontend/Nginx!"
-        echo -e "${YELLOW}Last 30 lines of log:${NC}"
-        tail -n 30 "$LOG_FILE"
-        exit 1
-    fi
-    
-    print_info "Waiting for Frontend and Nginx..."
-    sleep 10
-    
-    # Start Vault (needed by backend for secret management)
-    print_info "Starting Vault..."
-    docker compose -f docker-compose.production.yml --env-file .env.production up -d vault >> "$LOG_FILE" 2>&1 || true
-    sleep 5
 
     # Start Local DNS (Offline-First)
     if [ -n "$CLIENT_DOMAIN" ]; then
@@ -1052,8 +994,8 @@ pull_and_start() {
         print_status "Local DNS started (offline domain resolution)"
     fi
 
-    # Start optional services (portainer, watchtower, kong)
-    docker compose -f docker-compose.production.yml --env-file .env.production up -d portainer watchtower >> "$LOG_FILE" 2>&1 || true
+    # Start optional services (portainer and kong)
+    docker compose -f docker-compose.production.yml --env-file .env.production up -d portainer >> "$LOG_FILE" 2>&1 || true
     docker compose -f docker-compose.production.yml --env-file .env.production up -d kong >> "$LOG_FILE" 2>&1 || true
 
     # Start Monitoring Stack
@@ -1063,9 +1005,6 @@ pull_and_start() {
         prometheus grafana alertmanager \
         loki promtail tempo otel-collector >> "$LOG_FILE" 2>&1 || true
     print_status "Monitoring stack started"
-
-    # Start Backup Worker
-    docker compose -f docker-compose.production.yml --env-file .env.production up -d backup >> "$LOG_FILE" 2>&1 || true
 
     # Start Cloudflare Tunnel ONLY if token was provided
     if [ -n "$CF_TUNNEL_TOKEN" ]; then
@@ -1137,20 +1076,8 @@ EOF
 # ════════════════════════════════════════════════════════════════════════════════
 
 setup_cron_jobs() {
-    print_info "Setting up automatic updates..."
-    
-    # Create cron job for auto-update at 3 AM daily
-    cat > /etc/cron.d/saraya-update << EOF
-# Saraya ERP - Automatic Update
-# Runs daily at 3:00 AM
-SHELL=/bin/bash
-PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
+    print_info "Setting up scheduled backups..."
 
-0 3 * * * root $INSTALL_DIR/scripts/auto-update.sh >> /var/log/saraya-update.log 2>&1
-EOF
-
-    chmod 644 /etc/cron.d/saraya-update
-    
     # Create cron job for daily backup at 2 AM
     cat > /etc/cron.d/saraya-backup << EOF
 # Saraya ERP - Automatic Backup
@@ -1158,7 +1085,7 @@ EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
 
-0 2 * * * root $INSTALL_DIR/scripts/backup.sh >> /var/log/saraya-backup.log 2>&1
+0 2 * * * root docker compose --project-directory "$INSTALL_DIR" -f "$INSTALL_DIR/docker-compose.production.yml" --env-file "$INSTALL_DIR/.env.production" exec -T backup bash /opt/saraya-erp/scripts/backup.sh >> /var/log/saraya-backup.log 2>&1
 EOF
 
     chmod 644 /etc/cron.d/saraya-backup
@@ -1273,6 +1200,26 @@ show_summary() {
 # ════════════════════════════════════════════════════════════════════════════════
 
 main() {
+    check_root
+    select_install_release "${1:-}"
+    exec 9>/run/lock/saraya-install.lock
+    if ! flock -n 9; then
+        print_error 'Another Saraya installation is running.'
+        return 1
+    fi
+    require_unused_install_directory
+    if command -v docker >/dev/null 2>&1; then
+        require_unused_docker_storage
+    fi
+    if [[ -z "${VAULT_TOKEN:-}" ]]; then
+        read -r -s -p 'Vault token for this installation: ' VAULT_TOKEN </dev/tty
+        echo
+    fi
+    if [[ ! "$VAULT_TOKEN" =~ ^[a-zA-Z0-9._-]{16,}$ ]]; then
+        print_error 'Provide a valid token for the configured Vault.'
+        return 1
+    fi
+
     # إنشاء ملف السجل
     mkdir -p "$(dirname "$LOG_FILE")"
     touch "$LOG_FILE"
@@ -1282,7 +1229,6 @@ main() {
 
     # Step 1: Check requirements
     print_step "1" "Checking Requirements"
-    check_root
     check_os
     check_resources
 
@@ -1294,6 +1240,7 @@ main() {
     print_step "3" "Installing Dependencies"
     install_dependencies
     install_docker
+    require_unused_docker_storage
 
     # Step 4: Setup GHCR (BEFORE download - PAT needed for private repo)
     print_step "4" "GitHub Container Registry Setup"
@@ -1301,6 +1248,7 @@ main() {
 
     # Step 5: Setup directories and download files
     print_step "5" "Setting Up Directories & Downloading Files"
+    require_unused_install_directory
     setup_directories
     download_files
 
@@ -1308,6 +1256,11 @@ main() {
     print_step "6" "Creating Environment Files"
     generate_env_file
     generate_frontend_env
+    bootstrap_file="$INSTALL_DIR/data/keys/bootstrap-admin-password"
+    (umask 077; set -o noclobber; openssl rand -hex 24 > "$bootstrap_file")
+    chmod 400 "$bootstrap_file"
+    chown 1000:1000 "$bootstrap_file"
+    print_info "The first administrator credential is in $bootstrap_file."
 
     # Step 6.5: Setup SSL Certificates
     print_step "6.5" "SSL Certificate Setup"
@@ -1320,12 +1273,6 @@ main() {
     # Step 7: License file
     print_step "7" "License File"
     
-    # Clean up legacy saraya.lic if it exists (fix for EISDIR error)
-    if [ -e "$INSTALL_DIR/saraya.lic" ]; then
-        print_info "Removing legacy license file/directory..."
-        rm -rf "$INSTALL_DIR/saraya.lic"
-    fi
-
     echo ""
     echo -e "  ${YELLOW}Do you have a license file (saraya.lic)?${NC}"
     read -p "  Enter full path to license file (or press Enter to skip): " LICENSE_INPUT_PATH < /dev/tty
@@ -1369,8 +1316,8 @@ main() {
     print_step "9" "Auto-Start Setup"
     create_systemd_service
 
-    # Step 10: Setup automatic updates
-    print_step "10" "Auto-Update and Backup Setup"
+    # Step 10: Schedule backups
+    print_step "10" "Scheduled Backup Setup"
     setup_cron_jobs
 
     # Show summary
@@ -1380,4 +1327,6 @@ main() {
 }
 
 # تشغيل البرنامج
-main "$@"
+if [[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

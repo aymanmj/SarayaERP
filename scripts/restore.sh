@@ -4,7 +4,7 @@
 # يقبل المسار الكامل لملف النسخة أو اسم الملف فقط
 # ============================================
 
-set -e
+set -eo pipefail
 
 # Configuration
 DEFAULT_BACKUP_DIR="/backups"
@@ -60,15 +60,19 @@ fi
 FILE_SIZE=$(ls -lh "$BACKUP_FILE" | awk '{print $5}')
 log "📦 حجم ملف النسخة: $FILE_SIZE"
 
-log "جاري استعادة قاعدة البيانات saraya_erp..."
+verifier="$(dirname -- "${BASH_SOURCE[0]}")/verify-backup.sh"
+if ! bash "$verifier" "$BACKUP_FILE" >> "$LOG_FILE" 2>&1; then
+    log_error "فشل فحص النسخة قبل الاستعادة — راجع السجلات"
+    exit 1
+fi
 
-export PGPASSWORD=${POSTGRES_PASSWORD}
+log "جاري استعادة قاعدة البيانات ${POSTGRES_DB:-saraya_erp}..."
 
-if gunzip -c "$BACKUP_FILE" | pg_restore \
-    -h ${POSTGRES_HOST:-postgres} \
-    -U ${POSTGRES_USER:-admin} \
-    -d ${POSTGRES_DB:-saraya_erp} \
-    -c --if-exists \
+if gzip -dc -- "$BACKUP_FILE" | PGPASSWORD=${POSTGRES_PASSWORD:-} pg_restore \
+    -h "${POSTGRES_HOST:-postgres}" \
+    -U "${POSTGRES_USER:-admin}" \
+    -d "${POSTGRES_DB:-saraya_erp}" \
+    --clean --if-exists --single-transaction \
     -v >> "$LOG_FILE" 2>&1; then
     
     log "✅ تمت الاستعادة بنجاح"

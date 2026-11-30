@@ -117,6 +117,15 @@ export class BloodBankController {
   // Crossmatch & 4-Eyes Verification
   // =========================================================
 
+  @Get('crossmatch-encounters/:id')
+  @Permissions('blood-bank:crossmatch:manage')
+  getCrossmatchEncounter(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.bloodBank.getCrossmatchEncounter(user.hospitalId, id);
+  }
+
   @Get('crossmatches')
   @Permissions('blood-bank:view')
   listCrossmatches(

@@ -109,7 +109,7 @@ export const auditExtension = (cls: ClsService, rootPrisma: PrismaClient) => {
           const data = args.data as Record<string, unknown>;
           if (
             // The clinical endpoint appends its audit row in the same transaction.
-            (model === 'VitalSign' &&
+            ((model === 'VitalSign' || model === 'BloodTransfusionEvent') &&
               Object.hasOwn(data, 'requestFingerprint')) ||
             (model === 'MedicationAdministration' &&
               typeof data.requestKey === 'string' &&

@@ -100,6 +100,7 @@ services:
     user: "node"
     environment:
       NODE_ENV: production
+      SARAYA_DEPLOYMENT_MODE: demo
       PORT: 3000
       TZ: Africa/Tripoli
       DATABASE_URL: "postgresql://${POSTGRES_USER:-saraya_demo}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-saraya_demo}?schema=public"

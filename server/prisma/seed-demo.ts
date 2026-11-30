@@ -486,6 +486,12 @@ async function ensureDemoHrAndArchiveUpgrades(
 }
 
 async function main() {
+  if (
+    process.env.NODE_ENV === 'production' &&
+    process.env.SARAYA_DEPLOYMENT_MODE !== 'demo'
+  ) {
+    throw new Error('Demo seeding requires explicit demo deployment mode.');
+  }
   const hospital = await prisma.hospital.findUnique({
     where: { code: 'MAIN' },
   });
@@ -1926,6 +1932,7 @@ async function main() {
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
       storageLocation: 'Fridge 1 - Shelf A',
       screeningStatus: 'CLEARED',
+      screeningReportReference: 'DEMO-SEROLOGY-101',
       screeningNotes: 'HIV/HBV/HCV/Syphilis Negative',
       status: 'CROSSMATCHED',
       receivedById: labUser.id,
@@ -1946,6 +1953,7 @@ async function main() {
         expiresAt: new Date(Date.now() + 35 * 24 * 60 * 60 * 1000),
         storageLocation: 'Fridge 1 - Shelf B',
         screeningStatus: 'CLEARED',
+        screeningReportReference: 'DEMO-SEROLOGY-102',
         status: 'AVAILABLE',
         receivedById: labUser.id,
         screenedById: drAhmed.id,
@@ -1962,6 +1970,7 @@ async function main() {
         expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000),
         storageLocation: 'Freezer -30C',
         screeningStatus: 'CLEARED',
+        screeningReportReference: 'DEMO-SEROLOGY-103',
         status: 'AVAILABLE',
         receivedById: labUser.id,
         screenedById: drAhmed.id,
@@ -1979,6 +1988,7 @@ async function main() {
       patientBloodGroup: 'A+',
       antibodyScreen: 'NEGATIVE',
       crossmatchResult: 'COMPATIBLE',
+      crossmatchReportReference: 'DEMO-CROSSMATCH-101',
       status: 'ACTIVE',
       validUntil: new Date(Date.now() + 72 * 60 * 60 * 1000),
       performedById: labUser.id,

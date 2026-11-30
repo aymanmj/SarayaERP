@@ -105,7 +105,7 @@ sudo ufw enable
 ### الطريقة 1: التثبيت عن بُعد (من GitHub)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/install.sh | sudo bash -s -- FULL_RELEASE_COMMIT_SHA
 ```
 
 ### الطريقة 2: التثبيت من ملفات محلية (USB/مجلد مشترك)
@@ -115,7 +115,7 @@ curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/scripts/inst
 scp -r ./SarayaERP username@SERVER_IP:/tmp/SarayaERP
 
 # على السيرفر:
-sudo bash /tmp/SarayaERP/scripts/install.sh
+sudo bash /tmp/SarayaERP/scripts/install.sh FULL_RELEASE_COMMIT_SHA
 ```
 
 ### مراحل السكربت التلقائي
@@ -584,45 +584,13 @@ sudo ./scripts/restore.sh /opt/saraya-erp/backups/saraya_backup_20260404_020000.
 
 ## 10. تحديث النظام
 
-### التحديث التلقائي (Watchtower)
-- **Watchtower** يفحص كل ساعة إذا كانت هناك صور Docker جديدة في GHCR.
-- إذا وُجدت، يسحبها ويُعيد تشغيل الخدمة تلقائياً.
-
-### التحديث اليدوي
+اضبط `IMAGE_TAG=sha-<full-commit>` في ملف `.env.production` بإصدار منشور، ثم نفّذ التحديث أثناء نافذة صيانة.
 
 ```bash
-cd /opt/saraya-erp
-sudo ./scripts/update.sh
+sudo bash /opt/saraya-erp/scripts/update.sh
 ```
 
-يقدم لك قائمة:
-```
-1) عرض حالة النظام
-2) تحديث فوري (Watchtower)
-3) سحب أحدث الصور
-4) إعادة تشغيل الخدمات
-5) التراجع لإصدار سابق
-6) عرض سجلات التحديث
-```
-
-### التحديث الفوري
-
-```bash
-cd /opt/saraya-erp
-
-# سحب الصور الجديدة
-docker compose -f docker-compose.production.yml --env-file .env.production pull
-
-# إعادة التشغيل
-docker compose -f docker-compose.production.yml --env-file .env.production up -d
-```
-
-### التراجع لإصدار سابق (Rollback)
-
-```bash
-cd /opt/saraya-erp
-sudo ./scripts/update.sh rollback
-```
+يتحقق التحديث من الصورتين، ويطلب نسخة احتياطية قبل تغييرهما، ويقيس صحة الخدمات والبوابة. عند الفشل تُراجَع الترحيلات وحالة النسخة الاحتياطية قبل قرار الرجوع.
 
 ---
 

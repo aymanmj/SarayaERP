@@ -9,6 +9,7 @@ import {
   ShiftType,
   TerminologySystem,
 } from '@prisma/client';
+import { readFile } from 'node:fs/promises';
 import * as bcrypt from 'bcrypt';
 
 import { seedCDSS } from './seeds/seed-cdss';
@@ -17,6 +18,61 @@ import { seedLabRadiology } from './seeds/seed-lab-radiology';
 import { seedTerminology } from './seed-terminology';
 
 const prisma = new PrismaClient();
+const isProduction =
+  process.env.NODE_ENV === 'production' &&
+  process.env.SARAYA_DEPLOYMENT_MODE !== 'demo';
+
+async function bootstrapProduction() {
+  await prisma.$transaction(
+    async (tx) => {
+      // Serialize first boot across application instances. A populated database
+      // keeps its existing accounts and does not require the bootstrap secret.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended('saraya.production-bootstrap', 0))`;
+      if (await tx.user.findFirst({ select: { id: true } })) {
+        return;
+      }
+
+      const passwordPath =
+        process.env.SARAYA_BOOTSTRAP_PASSWORD_FILE ||
+        '/app/data/keys/bootstrap-admin-password';
+      let password: string;
+      try {
+        password = (await readFile(passwordPath, 'utf8')).trim();
+      } catch {
+        throw new Error(
+          'First production startup requires a readable bootstrap password file.',
+        );
+      }
+      if (
+        Buffer.byteLength(password, 'utf8') < 20 ||
+        Buffer.byteLength(password, 'utf8') > 72 ||
+        /\s/.test(password)
+      ) {
+        throw new Error(
+          'Bootstrap password must contain 20 to 72 UTF-8 bytes without whitespace.',
+        );
+      }
+      const passwordHash = await bcrypt.hash(password, 12);
+      const hospital = await main();
+      const adminRole = await tx.role.findUniqueOrThrow({
+        where: { name: 'ADMIN' },
+        select: { id: true },
+      });
+      await tx.user.create({
+        data: {
+          hospitalId: hospital.id,
+          fullName: 'System Administrator',
+          username: 'admin',
+          passwordHash,
+          isActive: true,
+          userRoles: { create: { roleId: adminRole.id } },
+        },
+      });
+      console.log('Production bootstrap administrator created.');
+    },
+    { timeout: 600_000, maxWait: 10_000 },
+  );
+}
 
 async function main() {
   console.log('🌱 Starting Enterprise Seeding for Saraya ERP...');
@@ -975,92 +1031,94 @@ async function main() {
   // ✅ 1.5 إنشاء المستخدمين (Users) - الجزء المضاف
   // ====================================================
 
-  // كلمة المرور الموحدة للتجربة: 123456
-  // للأدمن: admin123
-  const adminPass = await bcrypt.hash('admin123', 10);
-  const userPass = await bcrypt.hash('123456', 10);
+  if (!isProduction) {
+    // كلمة المرور الموحدة للتجربة: 123456
+    // للأدمن: admin123
+    const adminPass = await bcrypt.hash('admin123', 10);
+    const userPass = await bcrypt.hash('123456', 10);
 
-  const createUser = async (
-    username: string,
-    name: string,
-    roles: string[],
-    passwordHash: string,
-    isDoctor = false,
-  ) => {
-    const user = await prisma.user.upsert({
-      where: { username },
-      update: { passwordHash },
-      create: {
-        hospitalId: hospital.id,
-        fullName: name,
-        username,
-        passwordHash,
-        isDoctor,
-        isActive: true,
-        basicSalary: 3000,
-        email: `${username}@saraya.ly`, // بريد افتراضي
-      },
-    });
-
-    for (const r of roles) {
-      const roleObj = await prisma.role.findUnique({ where: { name: r } });
-      if (roleObj) {
-        await prisma.userRole.upsert({
-          where: { userId_roleId: { userId: user.id, roleId: roleObj.id } },
-          update: {},
-          create: { userId: user.id, roleId: roleObj.id },
-        });
-      }
-    }
-
-    // إذا كان طبيباً، ننشئ له جدول مواعيد افتراضي
-    if (isDoctor) {
-      await prisma.doctorSchedule.upsert({
-        where: { doctorId: user.id },
+    const createUser = async (
+      username: string,
+      name: string,
+      roles: string[],
+      passwordHash: string,
+      isDoctor = false,
+    ) => {
+      const user = await prisma.user.upsert({
+        where: { username },
         update: {},
         create: {
           hospitalId: hospital.id,
-          doctorId: user.id,
-          maxPerDay: 20,
+          fullName: name,
+          username,
+          passwordHash,
+          isDoctor,
+          isActive: true,
+          basicSalary: 3000,
+          email: `${username}@saraya.ly`, // بريد افتراضي
         },
       });
-    }
-  };
 
-  // إنشاء حساب الأدمن الرئيسي
-  await createUser(
-    'admin',
-    'System Administrator',
-    ['ADMIN', 'IT_ADMIN'],
-    adminPass,
-  );
+      for (const r of roles) {
+        const roleObj = await prisma.role.findUnique({ where: { name: r } });
+        if (roleObj) {
+          await prisma.userRole.upsert({
+            where: { userId_roleId: { userId: user.id, roleId: roleObj.id } },
+            update: {},
+            create: { userId: user.id, roleId: roleObj.id },
+          });
+        }
+      }
 
-  // إنشاء حسابات الأطباء والموظفين للتجربة
-  await createUser(
-    'dr_ahmed',
-    'د. أحمد علي (باطنة)',
-    ['DOCTOR'],
-    userPass,
-    true,
-  );
-  await createUser(
-    'dr_sara',
-    'د. سارة محمد (جراحة)',
-    ['DOCTOR'],
-    userPass,
-    true,
-  );
-  await createUser('nurse_laila', 'الممرضة ليلى', ['NURSE'], userPass);
-  await createUser('reception_user', 'موظف الاستقبال', ['RECEPTION'], userPass);
-  await createUser('pharm_ali', 'د. علي (صيدلي)', ['PHARMACIST'], userPass);
-  await createUser('cashier_mo', 'محمد (كاشير)', ['CASHIER'], userPass);
-  await createUser('acc_samir', 'سمير (محاسب)', ['ACCOUNTANT'], userPass);
-  await createUser('hr_muna', 'منى (HR)', ['HR'], userPass);
-  await createUser('lab_user', 'فني مختبر', ['LAB_TECH'], userPass);
-  await createUser('rad_user', 'فني أشعة', ['RAD_TECH'], userPass);
-  await createUser('store_keeper', 'أمين المخزن', ['STORE_KEEPER'], userPass);
+      // إذا كان طبيباً، ننشئ له جدول مواعيد افتراضي
+      if (isDoctor) {
+        await prisma.doctorSchedule.upsert({
+          where: { doctorId: user.id },
+          update: {},
+          create: {
+            hospitalId: hospital.id,
+            doctorId: user.id,
+            maxPerDay: 20,
+          },
+        });
+      }
+    };
 
-  console.log('👥 Users & Roles: Done.');
+    // إنشاء حساب الأدمن الرئيسي
+    await createUser(
+      'admin',
+      'System Administrator',
+      ['ADMIN', 'IT_ADMIN'],
+      adminPass,
+    );
+
+    // إنشاء حسابات الأطباء والموظفين للتجربة
+    await createUser(
+      'dr_ahmed',
+      'د. أحمد علي (باطنة)',
+      ['DOCTOR'],
+      userPass,
+      true,
+    );
+    await createUser(
+      'dr_sara',
+      'د. سارة محمد (جراحة)',
+      ['DOCTOR'],
+      userPass,
+      true,
+    );
+    await createUser('nurse_laila', 'الممرضة ليلى', ['NURSE'], userPass);
+    await createUser('reception_user', 'موظف الاستقبال', ['RECEPTION'], userPass);
+    await createUser('pharm_ali', 'د. علي (صيدلي)', ['PHARMACIST'], userPass);
+    await createUser('cashier_mo', 'محمد (كاشير)', ['CASHIER'], userPass);
+    await createUser('acc_samir', 'سمير (محاسب)', ['ACCOUNTANT'], userPass);
+    await createUser('hr_muna', 'منى (HR)', ['HR'], userPass);
+    await createUser('lab_user', 'فني مختبر', ['LAB_TECH'], userPass);
+    await createUser('rad_user', 'فني أشعة', ['RAD_TECH'], userPass);
+    await createUser('store_keeper', 'أمين المخزن', ['STORE_KEEPER'], userPass);
+
+    console.log('👥 Users & Roles: Done.');
+  }
 
   // ====================================================
   // 2. المخازن والمنتجات (أدوية شاملة)
@@ -1875,25 +1933,27 @@ async function main() {
     });
   }
 
-  // 9. شركات التأمين
-  const provider = await prisma.insuranceProvider.upsert({
-    where: { code: 'INS-LIBYA' },
-    update: {},
-    create: {
-      hospitalId: hospital.id,
-      code: 'INS-LIBYA',
-      name: 'Libya Insurance Co.',
-    },
-  });
+  if (!isProduction) {
+    // 9. شركات التأمين
+    const provider = await prisma.insuranceProvider.upsert({
+      where: { code: 'INS-LIBYA' },
+      update: {},
+      create: {
+        hospitalId: hospital.id,
+        code: 'INS-LIBYA',
+        name: 'Libya Insurance Co.',
+      },
+    });
 
-  await prisma.insurancePolicy.create({
-    data: {
-      insuranceProviderId: provider.id,
-      name: 'Gold Policy',
-      priceListId: insuranceList.id,
-      patientCopayRate: 0.1, // 10%
-    },
-  });
+    await prisma.insurancePolicy.create({
+      data: {
+        insuranceProviderId: provider.id,
+        name: 'Gold Policy',
+        priceListId: insuranceList.id,
+        patientCopayRate: 0.1, // 10%
+      },
+    });
+  }
 
   // 10. العنابر وغرف العمليات
   const wardExists = await prisma.ward.findFirst({
@@ -2343,13 +2403,14 @@ async function main() {
 
   console.log('🏥 ICU & OBGYN Service Items: Done.');
 
-  console.log('✅ ALL SEEDS COMPLETED SUCCESSFULLY! System is ready.');
+  console.log('✅ Base seeding completed.');
+  return hospital;
 }
 
-main()
+(isProduction ? bootstrapProduction() : main())
   .catch((e) => {
     console.error(e);
-    process.exit(1);
+    process.exitCode = 1;
   })
   .finally(async () => {
     await prisma.$disconnect();
