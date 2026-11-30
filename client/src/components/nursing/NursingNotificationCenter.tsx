@@ -2,7 +2,7 @@
 import { useState, useEffect } from 'react';
 import { useNursingWebSocket } from '../../hooks/useNursingWebSocket';
 import { apiClient } from '../../api/apiClient';
-import { format } from 'date-fns';
+import { format, parseISO } from 'date-fns';
 import { ar } from 'date-fns/locale';
 import {
   BellIcon,
@@ -17,6 +17,28 @@ import {
 
 interface NotificationCenterProps {
   className?: string;
+}
+
+interface OverdueEncounter {
+  encounterId: number;
+  overdueItems: {
+    prescriptionItemId: number;
+    scheduledSlot: string;
+    scheduledTime?: string | null;
+    drugName: string;
+    dose: string;
+    route: string;
+  }[];
+}
+
+function timestampValue(value?: string | null): number | null {
+  if (typeof value !== 'string') return null;
+  const time = parseISO(value).getTime();
+  return Number.isFinite(time) ? time : null;
+}
+
+function formatTimestamp(time: number | null) {
+  return time === null ? 'الوقت غير متاح' : format(time, 'HH:mm', { locale: ar });
 }
 
 const medicationStatusLabels: Record<string, string> = {
@@ -39,11 +61,11 @@ export function NursingNotificationCenter({ className = '' }: NotificationCenter
   } = useNursingWebSocket();
 
    
-  const [fetchedOverdue, setFetchedOverdue] = useState<any[]>([]);
+  const [fetchedOverdue, setFetchedOverdue] = useState<OverdueEncounter[]>([]);
 
   useEffect(() => {
     // Fetch initial overdue medications
-    apiClient.get('/nursing/overdue-medications')
+    apiClient.get<OverdueEncounter[]>('/nursing/overdue-medications')
       .then(res => setFetchedOverdue(res.data))
       .catch(err => console.error('Failed to fetch overdue meds:', err));
   }, []);
@@ -55,7 +77,7 @@ export function NursingNotificationCenter({ className = '' }: NotificationCenter
       priority: alert.type,
       title: `تنبيه مريض: ${alert.patientName}`,
       message: alert.message,
-      timestamp: alert.timestamp,
+      timestamp: timestampValue(alert.timestamp),
       encounterId: alert.encounterId,
     })),
     ...medicationUpdates.map(update => ({
@@ -66,7 +88,7 @@ export function NursingNotificationCenter({ className = '' }: NotificationCenter
       message: update.type === 'administered' && update.administeredBy
         ? `تم الإعطاء بواسطة: ${update.administeredBy}`
         : medicationStatusLabels[update.status] ?? `الحالة: ${update.status}`,
-      timestamp: update.timestamp,
+      timestamp: timestampValue(update.timestamp),
       encounterId: update.encounterId,
     })),
     ...vitalsUpdates.map(update => ({
@@ -75,19 +97,24 @@ export function NursingNotificationCenter({ className = '' }: NotificationCenter
       priority: 'WARNING' as const,
       title: `تحديث العلامات الحيوية`,
       message: `تم تحديث العلامات الحيوية بواسطة: ${update.nurseName}`,
-      timestamp: update.timestamp,
+      timestamp: timestampValue(update.timestamp),
       encounterId: update.encounterId,
     })),
-    ...fetchedOverdue.map(med => ({
-      id: `fetched-overdue-${med.prescriptionItemId}-${med.scheduledTime}`,
-      type: 'medication' as const,
-      priority: 'CRITICAL' as const,
-      title: `تأخير دواء: ${med.medicationName}`,
-      message: `كان مجدولاً في: ${format(new Date(med.scheduledTime), 'HH:mm', { locale: ar })} - ${med.dose} ${med.route}`,
-      timestamp: med.scheduledTime,
-      encounterId: med.encounterId || 0,
-    })),
-  ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    ...fetchedOverdue.flatMap(({ encounterId, overdueItems }) =>
+      overdueItems.map(med => {
+        const timestamp = timestampValue(med.scheduledTime);
+        return {
+          id: `fetched-overdue-${encounterId}-${med.prescriptionItemId}-${med.scheduledSlot}`,
+          type: 'medication' as const,
+          priority: 'CRITICAL' as const,
+          title: `تأخير دواء: ${med.drugName}`,
+          message: `الحالة #${encounterId} · ${med.dose} ${med.route} · موعد الجرعة: ${formatTimestamp(timestamp)}`,
+          timestamp,
+          encounterId,
+        };
+      }),
+    ),
+  ].sort((a, b) => (b.timestamp ?? Number.MIN_SAFE_INTEGER) - (a.timestamp ?? Number.MIN_SAFE_INTEGER));
 
   const filteredNotifications = showCriticalOnly 
     ? allNotifications.filter(n => n.priority === 'CRITICAL')
@@ -129,14 +156,6 @@ export function NursingNotificationCenter({ className = '' }: NotificationCenter
       case 'INFO':
       default:
         return 'border-blue-500 bg-blue-500/10';
-    }
-  };
-
-  const formatTimestamp = (timestamp: string) => {
-    try {
-      return format(new Date(timestamp), 'HH:mm', { locale: ar });
-    } catch {
-      return timestamp;
     }
   };
 
