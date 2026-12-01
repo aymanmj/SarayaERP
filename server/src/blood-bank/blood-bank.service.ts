@@ -719,6 +719,13 @@ export class BloodBankService {
             bloodUnit: {
               select: { id: true, unitNumber: true, expiresAt: true },
             },
+            crossmatch: {
+              select: {
+                id: true,
+                validUntil: true,
+                crossmatchReportReference: true,
+              },
+            },
           },
         });
         if (!existing) {
@@ -746,13 +753,20 @@ export class BloodBankService {
             `تعارض هوية المريض! إسوارة المريض (${dto.scannedPatientMrn}) لا تطابق ملف المريض (${existing.patient.mrn})`,
           );
         }
-        if (existing.bloodUnit.expiresAt.getTime() <= Date.now()) {
+        const now = new Date();
+        if (existing.bloodUnit.expiresAt.getTime() <= now.getTime()) {
           throw new ConflictException(
             'حظر سلامة: انتهت صلاحية كيس الدم قبل التحقق بجانب السرير',
           );
         }
-
-        const now = new Date();
+        if (
+          !existing.crossmatch?.crossmatchReportReference ||
+          existing.crossmatch.validUntil.getTime() <= now.getTime()
+        ) {
+          throw new ConflictException(
+            'حظر سلامة: انتهت صلاحية فحص التوافق (Crossmatch) قبل التحقق بجانب السرير — يلزم إعادة التوافق',
+          );
+        }
         let updateData: Prisma.BloodTransfusionUncheckedUpdateInput;
         let stepLabel: string;
 
@@ -827,7 +841,9 @@ export class BloodBankService {
           where: { id: transfusionId, hospitalId },
           include: {
             bloodUnit: true,
-            crossmatch: { select: { crossmatchReportReference: true } },
+            crossmatch: {
+              select: { crossmatchReportReference: true, validUntil: true },
+            },
           },
         });
         if (!existing) {
@@ -849,6 +865,11 @@ export class BloodBankService {
         ) {
           throw new ConflictException(
             'حظر سلامة: يلزم كيس دم مصروف وساري الصلاحية مع فحص مصلي معتمد وموثق عند بدء النقل',
+          );
+        }
+        if (existing.crossmatch.validUntil <= startedAt) {
+          throw new ConflictException(
+            'حظر سلامة: انتهت صلاحية فحص التوافق (Crossmatch) قبل بدء النقل — يلزم إعادة التوافق',
           );
         }
 

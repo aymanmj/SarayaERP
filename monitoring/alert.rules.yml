@@ -66,6 +66,24 @@ groups:
           summary: "عامل النسخ الاحتياطي غير متاح"
           description: "The backup worker heartbeat or status has been unavailable for more than 1 minute."
 
+      - alert: BackupLastRunFailed
+        expr: saraya_backup_last_result_ok{job="saraya-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "فشل آخر نسخ احتياطي للنظام"
+          description: "The most recent backup job reported an error status."
+
+      - alert: BackupRpoBreached
+        expr: saraya_backup_rpo_compliant{job="saraya-backend"} == 0
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "تجاوز هدف نقطة الاستعادة للنسخ الاحتياطي (RPO)"
+          description: "No valid backup exists within the configured RPO target window."
+
       # قاعدة البيانات لا تعمل
       - alert: PostgresDown
         expr: up{job="postgres-exporter"} == 0 or pg_up == 0

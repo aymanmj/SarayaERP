@@ -1,284 +1,204 @@
-import { useTranslation } from "react-i18next";
-
 import { useEffect, useState } from "react";
-import { apiClient } from "../../api/apiClient";
+import { useTranslation } from "react-i18next";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  Archive,
-  RotateCcw,
-  Trash2,
-  HardDriveDownload,
-  Clock,
+  Activity,
   AlertTriangle,
-  RefreshCw,
-  HardDrive,
-  Usb,
-  Globe,
+  Archive,
+  CalendarClock,
+  CheckCircle2,
+  Clock,
+  Database,
+  Download,
   FolderOpen,
-  Settings2,
+  HardDrive,
+  HardDriveDownload,
+  History,
+  RefreshCw,
+  RotateCcw,
   Save,
   Search,
-  ChevronDown,
-  Check,
-  Database,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
 } from "lucide-react";
+import { apiClient } from "../../api/apiClient";
+import {
+  DeleteConfirmModal,
+  RestoreConfirmModal,
+  StoragePathDropdown,
+} from "./BackupModalsAndPaths";
+import {
+  DEFAULT_BACKUP_CONFIG,
+  formatBytesStatic,
+  formatTime,
+  type BackupConfig,
+  type BackupFile,
+  type BackupHealthSummary,
+  type BackupHistoryEntry,
+  type PruneResult,
+  type RetentionPolicyMode,
+  type ScheduleFrequency,
+  type StoragePath,
+  type WorkerStatus,
+} from "./backupTypes";
 
-// ==========================================
-// Types
-// ==========================================
-
-interface BackupFile {
-  filename: string;
-  size: number;
-  createdAt: string;
-  storagePath: string;
-}
-
-interface WorkerStatus {
-  status: "idle" | "busy" | "error" | "unknown";
-  operation?: string;
-  message?: string;
-  lastResult?: "success" | "error";
-  lastOperation?: string;
-  timestamp?: string;
-  targetPath?: string;
-}
-
-interface StoragePath {
-  path: string;
-  label: string;
-  type: "default" | "usb" | "disk" | "network" | "custom";
-  totalSpace: number;
-  freeSpace: number;
-  usedPercent: number;
-  isWritable: boolean;
-  backupCount: number;
-}
-
-// ==========================================
-// Storage Path Dropdown Component
-// ==========================================
-
-function StoragePathDropdown({
-  paths,
-  selected,
-  onSelect,
-  loading,
-  label,
-  t,
-}: {
-  paths: StoragePath[];
-  selected: string;
-  onSelect: (path: string) => void;
-  loading: boolean;
-  label: string;
-  t: any;
-}) {
-  const [open, setOpen] = useState(false);
-
-  const selectedInfo = paths.find((p) => p.path === selected);
-
-  const getTypeIcon = (type: StoragePath["type"]) => {
-    switch (type) {
-      case "usb":
-        return <Usb className="w-4 h-4" />;
-      case "network":
-        return <Globe className="w-4 h-4" />;
-      case "disk":
-        return <HardDrive className="w-4 h-4" />;
-      default:
-        return <FolderOpen className="w-4 h-4" />;
-    }
-  };
-
-  return (
-    <div className="relative">
-      <label className="block text-xs text-slate-400 mb-1.5">{label}</label>
-      <button
-        onClick={() => setOpen(!open)}
-        disabled={loading}
-        className="w-full flex items-center justify-between gap-2 px-4 py-2.5 bg-slate-900/70 border border-slate-700 rounded-xl text-slate-200 hover:border-sky-600 transition-colors text-right disabled:opacity-50"
-      >
-        <div className="flex items-center gap-2 flex-1">
-          {selectedInfo ? getTypeIcon(selectedInfo.type) : <FolderOpen className="w-4 h-4" />}
-          <span className="text-sm truncate">
-            {selectedInfo?.label || selected || t("settings.backup.defaultPath", "المسار الافتراضي")}
-          </span>
-          {selectedInfo && (
-            <span className="text-xs text-slate-500 mr-auto" dir="ltr">
-              {formatBytesStatic(selectedInfo.freeSpace)} {t("settings.backupSettings.key_49381419", "متاح")}
-            </span>
-          )}
-        </div>
-        <ChevronDown className={`w-4 h-4 text-slate-500 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-
-      {open && (
-        <div className="absolute z-50 top-full mt-1 w-full bg-slate-800 border border-slate-700 rounded-xl shadow-2xl overflow-hidden">
-          {paths.length === 0 ? (
-            <div className="p-4 text-center text-slate-500 text-sm">
-             {t("settings.backupSettings.key_2016078546", "لا توجد أماكن تخزين متاحة")}
-            </div>
-          ) : (
-            paths.map((p) => (
-              <button
-                key={p.path}
-                onClick={() => {
-                  onSelect(p.path);
-                  setOpen(false);
-                }}
-                disabled={!p.isWritable}
-                className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-slate-700/50 transition-colors text-right ${
-                  p.path === selected ? "bg-sky-900/30 border-r-2 border-sky-500" : ""
-                } ${!p.isWritable ? "opacity-40 cursor-not-allowed" : ""}`}
-              >
-                <div className="text-slate-400">{getTypeIcon(p.type)}</div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm text-slate-200 truncate">{p.label}</div>
-                  <div className="text-xs text-slate-500 flex items-center gap-2" dir="ltr">
-                    <span>{p.path}</span>
-                    {p.backupCount > 0 && (
-                      <span className="text-sky-500">• {p.backupCount} {t("settings.backupSettings.key_49420072", "نسخة")}</span>
-                    )}
-                  </div>
-                  {/* شريط المساحة */}
-                  {p.totalSpace > 0 && (
-                    <div className="mt-1.5 flex items-center gap-2">
-                      <div className="flex-1 h-1.5 bg-slate-700 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            p.usedPercent > 90
-                              ? "bg-rose-500"
-                              : p.usedPercent > 70
-                              ? "bg-amber-500"
-                              : "bg-emerald-500"
-                          }`}
-                          style={{ width: `${p.usedPercent}%` }}
-                        />
-                      </div>
-                      <span className="text-[10px] text-slate-500" dir="ltr">
-                        {formatBytesStatic(p.freeSpace)} / {formatBytesStatic(p.totalSpace)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                {p.path === selected && <Check className="w-4 h-4 text-sky-500 shrink-0" />}
-                {!p.isWritable && (
-                  <span className="text-[10px] text-rose-400">{t("settings.backup.readonly", "للقراءة فقط")}</span>
-                )}
-              </button>
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ==========================================
-// Helpers
-// ==========================================
-
-function formatBytesStatic(bytes: number) {
-  if (!bytes || bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB", "TB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
-}
-
-function formatTime(seconds: number) {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins}:${secs.toString().padStart(2, "0")}`;
-}
-
-// ==========================================
-// Main Page
-// ==========================================
-
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+type ActiveTab = "backups" | "schedule" | "history";
 
 export default function BackupSettingsPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
+  const locale = isRtl ? "ar-LY" : "en-GB";
   const queryClient = useQueryClient();
 
-  // إعدادات المسار التلقائي
-  const [autoPath, setAutoPath] = useState("/backups");
-  const [secondaryPath, setSecondaryPath] = useState<string | null>(null);
-  const [dualBackupEnabled, setDualBackupEnabled] = useState(false);
-  const [configDirty, setConfigDirty] = useState(false);
-
-  // مسار النسخ اليدوي
-  const [manualPath, setManualPath] = useState("/backups");
-
-  // مؤقت
+  const [activeTab, setActiveTab] = useState<ActiveTab>("backups");
+  const [draftConfig, setDraftConfig] = useState<Partial<BackupConfig>>({});
+  const [manualPathOverride, setManualPathOverride] = useState<string | null>(
+    null,
+  );
+  const [manualUploadsOverride, setManualUploadsOverride] = useState<
+    boolean | null
+  >(null);
   const [elapsed, setElapsed] = useState(0);
+  const [restoreTarget, setRestoreTarget] = useState<BackupFile | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<BackupFile | null>(null);
+  const [prunePreview, setPrunePreview] = useState<PruneResult | null>(null);
+
+  const updateDraft = (patch: Partial<BackupConfig>) => {
+    setDraftConfig((prev) => ({ ...prev, ...patch }));
+  };
 
   // ==========================================
   // Queries
   // ==========================================
 
-  const { data: backups = [], isLoading: loadingBackups, refetch: refetchBackups } = useQuery({
+  const {
+    data: backups = [],
+    isLoading: loadingBackups,
+    refetch: refetchBackups,
+  } = useQuery({
     queryKey: ["backups"],
     queryFn: async () => {
       const res = await apiClient.get<BackupFile[]>("/backup");
-      return res.data;
+      return Array.isArray(res.data) ? res.data : [];
     },
     refetchInterval: 5000,
   });
 
-  const { data: status = { status: "unknown" as const }, isError: statusError, isPending: loadingStatus } = useQuery({
+  const {
+    data: status = { status: "unknown" as const },
+    isError: statusError,
+    isPending: loadingStatus,
+  } = useQuery({
     queryKey: ["backupStatus"],
     queryFn: async () => {
       const res = await apiClient.get<WorkerStatus>("/backup/status");
-      return res.data;
+      return res.data && typeof res.data === "object"
+        ? res.data
+        : ({ status: "unknown" as const } as WorkerStatus);
     },
     refetchInterval: 5000,
   });
 
-  const { data: storagePaths = [], isLoading: loadingPaths, refetch: refetchPaths } = useQuery({
+  const {
+    data: storagePaths = [],
+    isLoading: loadingPaths,
+    refetch: refetchPaths,
+  } = useQuery({
     queryKey: ["storagePaths"],
     queryFn: async () => {
       try {
         const res = await apiClient.get<StoragePath[]>("/backup/storage-paths");
-        return res.data;
+        return Array.isArray(res.data) && res.data.length > 0
+          ? res.data
+          : [
+              {
+                path: "/backups",
+                label: t("settings.backup.defaultPath", "المسار الافتراضي"),
+                type: "default",
+                totalSpace: 0,
+                freeSpace: 0,
+                usedPercent: 0,
+                isWritable: true,
+                backupCount: 0,
+              } as StoragePath,
+            ];
       } catch {
-        return [{
-          path: "/backups",
-          label: t("settings.backup.defaultPath", "المسار الافتراضي"),
-          type: "default",
-          totalSpace: 0,
-          freeSpace: 0,
-          usedPercent: 0,
-          isWritable: true,
-          backupCount: 0,
-        } as StoragePath];
+        return [
+          {
+            path: "/backups",
+            label: t("settings.backup.defaultPath", "المسار الافتراضي"),
+            type: "default",
+            totalSpace: 0,
+            freeSpace: 0,
+            usedPercent: 0,
+            isWritable: true,
+            backupCount: 0,
+          } as StoragePath,
+        ];
       }
-    }
+    },
   });
 
-  useQuery({
+  const { data: rawServerConfig } = useQuery({
     queryKey: ["backupConfig"],
     queryFn: async () => {
-      const res = await apiClient.get<{
-        autoBackupPath: string;
-        secondaryPath: string | null;
-        dualBackupEnabled: boolean;
-      }>("/backup/auto-path");
-      
-      setAutoPath(res.data.autoBackupPath);
-      setManualPath(res.data.autoBackupPath);
-      setSecondaryPath(res.data.secondaryPath);
-      setDualBackupEnabled(res.data.dualBackupEnabled);
-      
-      return res.data;
+      const res = await apiClient.get<Partial<BackupConfig>>(
+        "/backup/auto-path",
+      );
+      return res.data ?? {};
     },
-    refetchOnWindowFocus: false, // Don't override local un-saved state when refocusing
+    refetchOnWindowFocus: false,
   });
 
-  // مؤقت العملية الجارية
+  const { data: health } = useQuery({
+    queryKey: ["backupHealth"],
+    queryFn: async () => {
+      try {
+        const res = await apiClient.get<BackupHealthSummary>("/backup/health");
+        if (
+          res.data &&
+          typeof res.data === "object" &&
+          !Array.isArray(res.data) &&
+          "rpoTargetHours" in res.data
+        ) {
+          return res.data;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    refetchInterval: 15000,
+  });
+
+  const { data: history = [], refetch: refetchHistory } = useQuery({
+    queryKey: ["backupHistory"],
+    queryFn: async () => {
+      try {
+        const res = await apiClient.get<BackupHistoryEntry[]>("/backup/history");
+        return Array.isArray(res.data) ? res.data : [];
+      } catch {
+        return [];
+      }
+    },
+    refetchInterval: 10000,
+  });
+
+  const serverConfig: BackupConfig = {
+    ...DEFAULT_BACKUP_CONFIG,
+    ...(rawServerConfig && !Array.isArray(rawServerConfig)
+      ? rawServerConfig
+      : {}),
+  };
+  const effectiveConfig: BackupConfig = { ...serverConfig, ...draftConfig };
+  const configDirty = Object.keys(draftConfig).length > 0;
+  const manualPath = manualPathOverride ?? effectiveConfig.autoBackupPath;
+  const manualIncludeUploads =
+    manualUploadsOverride ?? effectiveConfig.includeUploads;
+
   useEffect(() => {
     let timer: ReturnType<typeof setInterval>;
     if (status.status === "busy") {
@@ -293,127 +213,281 @@ export default function BackupSettingsPage() {
   // Mutations
   // ==========================================
 
+  const workerAvailable =
+    !statusError && (status.status === "idle" || status.status === "busy");
+
   const createBackupMutation = useMutation({
-    mutationFn: async (body: { targetPath: string; secondaryPath?: string }) => apiClient.post("/backup", body),
+    mutationFn: async (body: {
+      targetPath: string;
+      secondaryPath?: string;
+      includeUploads?: boolean;
+    }) => apiClient.post("/backup", body),
     onSuccess: (_, variables) => {
       const msg = variables.secondaryPath
-        ? t("settings.backup.duplexStartedManualpathSecondarypath", { defaultValue: "أُرسل طلب النسخ المزدوج إلى {{primary}} و{{secondary}}", primary: variables.targetPath, secondary: variables.secondaryPath })
-        : t("settings.backup.backupStartedToManualpath", { defaultValue: "أُرسل طلب النسخ إلى {{path}}", path: variables.targetPath });
+        ? t("settings.backup.duplexStartedManualpathSecondarypath", {
+            defaultValue:
+              "أُرسل طلب النسخ المزدوج إلى {{primary}} و{{secondary}}",
+            primary: variables.targetPath,
+            secondary: variables.secondaryPath,
+          })
+        : t("settings.backup.backupStartedToManualpath", {
+            defaultValue: "أُرسل طلب النسخ إلى {{path}}",
+            path: variables.targetPath,
+          });
       toast.success(msg);
+      queryClient.invalidateQueries({ queryKey: ["backupStatus"] });
     },
-    onError: (err: any) => {
-      toast.error(err?.response?.data?.message || t("settings.backup.backupFailedToStart", "فشل بدء النسخ الاحتياطي"));
-    }
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg ||
+          t("settings.backup.backupFailedToStart", "فشل بدء النسخ الاحتياطي"),
+      );
+    },
   });
-
-  const workerAvailable = !statusError && (status.status === "idle" || status.status === "busy");
 
   const handleCreateBackup = () => {
     if (status.status === "busy") {
-      toast.error(t("settings.backup.thereIsAProcessAlreadyUnderway", "هناك عملية جارية بالفعل"));
+      toast.error(
+        t(
+          "settings.backup.thereIsAProcessAlreadyUnderway",
+          "هناك عملية جارية بالفعل",
+        ),
+      );
       return;
     }
 
-    const body: { targetPath: string; secondaryPath?: string } = { targetPath: manualPath };
-    if (dualBackupEnabled && secondaryPath && secondaryPath !== manualPath) {
-      body.secondaryPath = secondaryPath;
+    const body: {
+      targetPath: string;
+      secondaryPath?: string;
+      includeUploads?: boolean;
+    } = { targetPath: manualPath };
+
+    if (
+      effectiveConfig.dualBackupEnabled &&
+      effectiveConfig.secondaryPath &&
+      effectiveConfig.secondaryPath !== manualPath
+    ) {
+      body.secondaryPath = effectiveConfig.secondaryPath;
+    }
+    if (manualUploadsOverride !== null) {
+      body.includeUploads = manualUploadsOverride;
     }
     if (workerAvailable) createBackupMutation.mutate(body);
   };
 
-  const restoreMutation = useMutation({
-    mutationFn: async (backup: BackupFile) => apiClient.post(`/backup/${backup.filename}/restore`, {
-      storagePath: backup.storagePath,
-    }),
-    onSuccess: () => {
-      toast.success(t("settings.backup.theRestoreProcessHasBeenStarted", "تم بدء عملية الاستعادة. النظام قد يتوقف قليلاً."));
+  const verifyMutation = useMutation({
+    mutationFn: async (backup: BackupFile) =>
+      apiClient.post(`/backup/${backup.filename}/verify`, {
+        storagePath: backup.storagePath,
+      }),
+    onSuccess: (_, backup) => {
+      toast.success(
+        t("settings.backup.verifyQueued", {
+          defaultValue: "أُرسل طلب فحص سلامة النسخة {{filename}}",
+          filename: backup.filename,
+        }),
+      );
+      queryClient.invalidateQueries({ queryKey: ["backupStatus"] });
+      queryClient.invalidateQueries({ queryKey: ["backupHistory"] });
     },
-    onError: (err: any) => {
-      toast.error(err?.response?.data?.message || t("settings.backup.failedToStartRestore", "فشل بدء الاستعادة"));
-    }
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg || t("settings.backup.verifyFailed", "تعذر بدء فحص السلامة"),
+      );
+    },
   });
 
-  const handleRestore = (backup: BackupFile) => {
-    if (status.status !== "idle" || !workerAvailable) return;
-    if (
-      !confirm(
-        t("settings.backup.dangerousWarningnnareYouSureToRestoreThe", {
-          defaultValue: "هل أنت متأكد من استعادة النسخة {{filename}} من {{path}}؟ ستستبدل الاستعادة قاعدة البيانات الحالية.",
-          filename: backup.filename,
-          path: backup.storagePath,
-        })
-      )
-    )
-      return;
-
-    const input = prompt(t("settings.backupSettings.key_1285058332", "للتأكيد، اكتب \"RESTORE\" في المربع أدناه:"));
-    if (input !== "RESTORE") return;
-
-    restoreMutation.mutate(backup);
+  const handleDownload = async (backup: BackupFile) => {
+    try {
+      const res = await apiClient.get<Blob>(
+        `/backup/${backup.filename}/download`,
+        {
+          params: { storagePath: backup.storagePath },
+          responseType: "blob",
+        },
+      );
+      const blob =
+        res.data instanceof Blob
+          ? res.data
+          : new Blob([res.data as unknown as BlobPart]);
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = backup.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      toast.error(
+        t(
+          "settings.backup.downloadFailed",
+          "تعذر تنزيل ملف النسخة الاحتياطية",
+        ),
+      );
+    }
   };
 
-  const deleteMutation = useMutation({
-    mutationFn: async (backup: BackupFile) => apiClient.delete(`/backup/${backup.filename}`, {
-      data: { storagePath: backup.storagePath },
-    }),
+  const restoreMutation = useMutation({
+    mutationFn: async ({
+      backup,
+      preRestoreBackup,
+    }: {
+      backup: BackupFile;
+      preRestoreBackup: boolean;
+    }) =>
+      apiClient.post(`/backup/${backup.filename}/restore`, {
+        storagePath: backup.storagePath,
+        preRestoreBackup,
+        confirmText: "RESTORE",
+      }),
     onSuccess: () => {
-      toast.success(t("settings.backup.deletedSuccessfully", "تم الحذف بنجاح"));
+      setRestoreTarget(null);
+      toast.success(
+        t(
+          "settings.backup.theRestoreProcessHasBeenStarted",
+          "تم بدء عملية الاستعادة. النظام قد يتوقف قليلاً.",
+        ),
+      );
+      queryClient.invalidateQueries({ queryKey: ["backupStatus"] });
+      queryClient.invalidateQueries({ queryKey: ["backupHistory"] });
+    },
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg || t("settings.backup.failedToStartRestore", "فشل بدء الاستعادة"),
+      );
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (backup: BackupFile) =>
+      apiClient.delete(`/backup/${backup.filename}`, {
+        data: { storagePath: backup.storagePath },
+      }),
+    onSuccess: () => {
+      setDeleteTarget(null);
+      toast.success(
+        t("settings.backup.deletedSuccessfully", "تم الحذف بنجاح"),
+      );
       queryClient.invalidateQueries({ queryKey: ["backups"] });
+      queryClient.invalidateQueries({ queryKey: ["backupHealth"] });
     },
     onError: () => {
       toast.error(t("settings.backup.deletionFailed", "فشل الحذف"));
-    }
+    },
   });
-
-  const handleDelete = (backup: BackupFile) => {
-    if (!confirm(t("settings.backup.areYouSureYouWantToDeleteTheCopyBackupfi", { defaultValue: "هل أنت متأكد من حذف النسخة {{filename}}؟", filename: backup.filename }))) return;
-    deleteMutation.mutate(backup);
-  };
 
   const scanMutation = useMutation({
     mutationFn: async () => apiClient.post<BackupFile[]>("/backup/scan"),
     onSuccess: (res) => {
-      queryClient.setQueryData(["backups"], res.data);
-      const count = res.data.length;
+      const found = Array.isArray(res.data) ? res.data : [];
+      queryClient.setQueryData(["backups"], found);
+      const count = found.length;
       if (count === 0) {
-        toast.info(t("settings.backup.noBackupsFound", "لم يعثر البحث على نسخ احتياطية."));
+        toast.info(
+          t(
+            "settings.backup.noBackupsFound",
+            "لم يعثر البحث على نسخ احتياطية.",
+          ),
+        );
       } else {
-        toast.success(t("settings.backup.resdatalengthBackupFound", { defaultValue: "عدد النسخ الاحتياطية التي عُثر عليها: {{count}}", count }));
+        toast.success(
+          t("settings.backup.resdatalengthBackupFound", {
+            defaultValue: "عدد النسخ الاحتياطية التي عُثر عليها: {{count}}",
+            count,
+          }),
+        );
       }
     },
     onError: () => {
       toast.error(t("settings.backup.searchFailed", "فشل البحث"));
-    }
+    },
   });
-
-  const handleScanAll = () => scanMutation.mutate();
 
   const saveConfigMutation = useMutation({
-    mutationFn: async () => apiClient.post("/backup/config", {
-      autoBackupPath: autoPath,
-      secondaryPath: dualBackupEnabled ? secondaryPath : null,
-      dualBackupEnabled,
-    }),
+    mutationFn: async () => apiClient.post("/backup/config", effectiveConfig),
     onSuccess: () => {
-      toast.success(t("settings.backup.yourBackupSettingsHaveBeenSavedSuccessfu", "تم حفظ إعدادات النسخ الاحتياطي بنجاح"));
-      setConfigDirty(false);
+      toast.success(
+        t(
+          "settings.backup.yourBackupSettingsHaveBeenSavedSuccessfu",
+          "تم حفظ إعدادات النسخ الاحتياطي بنجاح",
+        ),
+      );
+      setDraftConfig({});
+      queryClient.invalidateQueries({ queryKey: ["backupConfig"] });
+      queryClient.invalidateQueries({ queryKey: ["backupHealth"] });
     },
-    onError: (err: any) => {
-      toast.error(err?.response?.data?.message || t("settings.backup.failedToSaveSettings", "فشل حفظ الإعدادات"));
-    }
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg ||
+          t("settings.backup.failedToSaveSettings", "فشل حفظ الإعدادات"),
+      );
+    },
   });
 
-  const handleSaveConfig = () => saveConfigMutation.mutate();
+  const pruneMutation = useMutation({
+    mutationFn: async (dryRun: boolean) =>
+      apiClient.post<PruneResult>("/backup/prune", { dryRun }),
+    onSuccess: (res, dryRun) => {
+      if (dryRun) {
+        setPrunePreview(res.data);
+      } else {
+        setPrunePreview(null);
+        toast.success(
+          t("settings.backup.pruneExecuted", {
+            defaultValue: "تم تنظيف {{count}} نسخة قديمة بنجاح",
+            count: res.data?.deletedCount ?? 0,
+          }),
+        );
+        queryClient.invalidateQueries({ queryKey: ["backups"] });
+        queryClient.invalidateQueries({ queryKey: ["backupHealth"] });
+        queryClient.invalidateQueries({ queryKey: ["backupHistory"] });
+      }
+    },
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { message?: string } } })
+        ?.response?.data?.message;
+      toast.error(
+        msg || t("settings.backup.pruneFailed", "تعذر تنفيذ تنظيف النسخ"),
+      );
+    },
+  });
 
   const getPathLabel = (storagePath: string) => {
     const found = storagePaths.find((p) => p.path === storagePath);
     return found?.label || storagePath;
   };
 
+  const lastBackupFailed =
+    (status.lastOperation === "backup" && status.lastResult === "error") ||
+    status.lastBackupResult === "error" ||
+    health?.lastBackupResult === "error";
+
+  const totalSizeBytes =
+    health?.totalBackupsBytes ??
+    backups.reduce((sum, b) => sum + b.size + (b.uploadsSize ?? 0), 0);
+
+  const dayOptions = [
+    { value: 0, label: t("settings.backup.daySun", "الأحد") },
+    { value: 1, label: t("settings.backup.dayMon", "الإثنين") },
+    { value: 2, label: t("settings.backup.dayTue", "الثلاثاء") },
+    { value: 3, label: t("settings.backup.dayWed", "الأربعاء") },
+    { value: 4, label: t("settings.backup.dayThu", "الخميس") },
+    { value: 5, label: t("settings.backup.dayFri", "الجمعة") },
+    { value: 6, label: t("settings.backup.daySat", "السبت") },
+  ];
+
   // ==========================================
   // Render
   // ==========================================
-
 
   return (
     <div className="p-6 max-w-6xl mx-auto space-y-6">
@@ -422,25 +496,97 @@ export default function BackupSettingsPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-100 flex items-center gap-2">
             <Archive className="text-sky-500 w-8 h-8" />
-           {t("settings.backupSettings.key_192885658", "النسخ الاحتياطي والاستعادة")}
+            {t(
+              "settings.backupSettings.key_192885658",
+              "النسخ الاحتياطي والاستعادة",
+            )}
           </h1>
-          <p className="text-slate-400 mt-1">
-           {t("settings.backupSettings.key_692550525", "إدارة النسخ الاحتياطية لقاعدة البيانات وأماكن التخزين")}
+          <p className="text-slate-400 mt-1 text-sm">
+            {t(
+              "settings.backup.drSubtitle",
+              "إدارة النسخ الاحتياطي المجدول، سياسات الاحتفاظ، التحقق من السلامة، والتعافي من الكوارث",
+            )}
           </p>
         </div>
 
-        {status.status === "busy" && (
-          <div className="flex items-center gap-3 px-6 py-3 bg-amber-500/10 text-amber-500 rounded-xl border border-amber-500/20 shadow-lg animate-pulse">
-            <RefreshCw className="w-5 h-5 animate-spin" />
-            <div className="flex flex-col">
-              <span className="text-sm font-bold">{status.message || t("settings.backup.processing", "جارِ المعالجة...")}</span>
-              <span className="text-xs opacity-80 font-mono" dir="ltr">
-                {formatTime(elapsed)} elapsed
-              </span>
-            </div>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {!loadingStatus && (
+            <span
+              className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
+                status.status === "busy"
+                  ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+                  : workerAvailable
+                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                    : "bg-rose-500/10 text-rose-400 border-rose-500/30"
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              {status.status === "busy"
+                ? t("settings.backup.workerBusy", "قيد التنفيذ")
+                : workerAvailable
+                  ? t("settings.backup.workerOnline", "العامل متصل")
+                  : t("settings.backup.workerOffline", "العامل غير متصل")}
+            </span>
+          )}
+        </div>
       </div>
+
+      {/* RPO / Health Status Alert Banner */}
+      {lastBackupFailed ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-center gap-3 text-rose-200 text-sm"
+        >
+          <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+          <span>
+            {t(
+              "settings.backup.lastBackupFailed",
+              "فشلت آخر عملية نسخ احتياطي.",
+            )}
+          </span>
+        </div>
+      ) : health && !health.autoBackupEnabled ? (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center gap-3 text-amber-200 text-sm"
+        >
+          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+          <span>
+            {t(
+              "settings.backup.autoBackupDisabledBanner",
+              "النسخ الاحتياطي التلقائي معطل حالياً — يرجى تفعيله لضمان استمرارية الأعمال",
+            )}
+          </span>
+        </div>
+      ) : health && !health.rpoCompliant ? (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 flex items-center gap-3 text-rose-200 text-sm"
+        >
+          <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
+          <span>
+            {t("settings.backup.rpoBreachedBanner", {
+              defaultValue:
+                "تحذير: تجاوز هدف نقطة الاستعادة (RPO: {{hours}} ساعة) — يلزم التحقق أو إنشاء نسخة فورية",
+              hours: health.rpoTargetHours,
+            })}
+          </span>
+        </div>
+      ) : health ? (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 flex items-center gap-3 text-emerald-200 text-sm"
+        >
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+          <span>
+            {t("settings.backup.rpoCompliantBanner", {
+              defaultValue:
+                "النسخ الاحتياطي متوافق مع هدف نقطة الاستعادة (RPO: {{hours}} ساعة)",
+              hours: health.rpoTargetHours,
+            })}
+          </span>
+        </div>
+      ) : null}
 
       {/* Progress Bar */}
       {status.status === "busy" && (
@@ -454,17 +600,31 @@ export default function BackupSettingsPage() {
             </div>
             <div>
               <h3 className="text-lg font-bold text-slate-100">
-                {status.operation === "backup" ? t("settings.backup.creatingABackup", "جاري إنشاء نسخة احتياطية...") : t("settings.backup.systemIsBeingRestored", "جاري استعادة النظام...")}
+                {status.operation === "backup"
+                  ? t(
+                      "settings.backup.creatingABackup",
+                      "جاري إنشاء نسخة احتياطية...",
+                    )
+                  : status.operation === "verify"
+                    ? t("settings.backup.verifyAction", "فحص السلامة")
+                    : t(
+                        "settings.backup.systemIsBeingRestored",
+                        "جاري استعادة النظام...",
+                      )}
               </h3>
               <p className="text-slate-400 text-sm">
-               {t("settings.backupSettings.key_746981527", "يرجى الانتظار، هذه العملية قد تستغرق عدة دقائق حسب حجم البيانات.")}
+                {status.message ||
+                  t(
+                    "settings.backupSettings.key_746981527",
+                    "يرجى الانتظار، هذه العملية قد تستغرق عدة دقائق حسب حجم البيانات.",
+                  )}
               </p>
             </div>
           </div>
           <div className="space-y-2">
             <div className="flex justify-between text-xs text-slate-400">
               <span>{t("settings.backup.progress", "التقدم")}</span>
-              <span>{formatTime(elapsed)}</span>
+              <span dir="ltr">{formatTime(elapsed)}</span>
             </div>
             <div className="w-full bg-slate-700/50 rounded-full h-3 overflow-hidden">
               <div className="bg-gradient-to-r from-amber-600 to-amber-400 h-full rounded-full animate-pulse w-full" />
@@ -473,290 +633,1171 @@ export default function BackupSettingsPage() {
         </div>
       )}
 
-      {/* بطاقات الإحصائيات + الإعدادات */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* بطاقة 1: إعدادات النسخ التلقائي */}
-        <div className="lg:col-span-2 bg-slate-800/50 p-5 rounded-2xl border border-slate-700">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="p-2 bg-sky-500/10 rounded-lg text-sky-500">
-              <Settings2 className="w-5 h-5" />
-            </div>
-            <div className="flex-1">
-              <h3 className="text-slate-200 font-semibold">{t("settings.backup.autoCopySettings", "إعدادات النسخ التلقائي")}</h3>
-              <p className="text-xs text-slate-500">{t("settings.backup.scheduledBackupManagedOnServer", "يُضبط موعد النسخ التلقائي على الخادم.")}</p>
-            </div>
+      {/* Top KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex items-center gap-3">
+          <div className="p-2.5 bg-emerald-500/10 rounded-xl text-emerald-400">
+            <Clock className="w-5 h-5" />
           </div>
-
-          {/* المسار الأساسي */}
-          <div className="mb-4">
-            <StoragePathDropdown
-              paths={storagePaths}
-              selected={autoPath}
-              onSelect={(p) => {
-                setAutoPath(p);
-                setConfigDirty(true);
-              }}
-              loading={loadingPaths}
-              label={t("settings.backup.primaryPath", "المسار الأساسي")}
-              t={t}
-            />
+          <div className="min-w-0">
+            <h3 className="text-slate-400 text-xs">
+              {t("settings.backup.lastCopyOperation", "آخر عملية نسخ")}
+            </h3>
+            <p className="text-slate-200 font-semibold text-sm truncate">
+              {lastBackupFailed
+                ? t(
+                    "settings.backup.lastBackupFailed",
+                    "فشلت آخر عملية نسخ احتياطي.",
+                  )
+                : status.lastBackupTimestamp
+                  ? new Date(Number(status.lastBackupTimestamp) * 1000).toLocaleString(locale)
+                  : status.lastOperation === "backup" &&
+                      status.lastResult === "success" &&
+                      status.timestamp
+                    ? new Date(Number(status.timestamp) * 1000).toLocaleString(locale)
+                    : health?.latestBackupAt
+                      ? new Date(health.latestBackupAt).toLocaleString(locale)
+                      : t("settings.backup.unavailable", "غير متوفر")}
+            </p>
           </div>
+        </div>
 
-          {/* تفعيل النسخ المزدوج */}
-          <div className="mb-4 p-4 bg-slate-900/50 rounded-xl border border-slate-700/50">
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 bg-amber-500/10 rounded-lg text-amber-500">
-                  <HardDrive className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-sm text-slate-200 font-medium">{t("settings.backup.dualBackup", "النسخ المزدوج (Dual Backup)")}</h4>
-                  <p className="text-[11px] text-slate-500">
-                   {t("settings.backupSettings.key_758057121", "حفظ النسخة في مكانين مختلفين لضمان الأمان")}
-                  </p>
-                </div>
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex items-center gap-3">
+          <div className="p-2.5 bg-sky-500/10 rounded-xl text-sky-400">
+            <CalendarClock className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-slate-400 text-xs">
+              {t("settings.backup.nextScheduledRun", "الموعد المجدول القادم")}
+            </h3>
+            <p className="text-slate-200 font-semibold text-sm truncate">
+              {!effectiveConfig.autoBackupEnabled
+                ? t("settings.backup.disabled", "معطل")
+                : health?.nextScheduledRunAt
+                  ? new Date(health.nextScheduledRunAt).toLocaleString(locale)
+                  : `${effectiveConfig.scheduleTime}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex items-center gap-3">
+          <div className="p-2.5 bg-purple-500/10 rounded-xl text-purple-400">
+            <Database className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-slate-400 text-xs">
+              {t("settings.backup.totalCopies", "إجمالي النسخ")}
+            </h3>
+            <p className="text-slate-200 font-semibold text-sm">
+              {backups.length}{" "}
+              {t("settings.backupSettings.key_49420072", "نسخة")}{" "}
+              <span className="text-xs text-slate-400" dir="ltr">
+                ({formatBytesStatic(totalSizeBytes)})
+              </span>
+            </p>
+          </div>
+        </div>
+
+        <div className="bg-slate-800/50 p-4 rounded-2xl border border-slate-700 flex items-center gap-3">
+          <div className="p-2.5 bg-blue-500/10 rounded-xl text-blue-400">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-slate-400 text-xs">
+              {t("settings.backup.retentionSummary", "سياسة الاحتفاظ")}
+            </h3>
+            <p className="text-slate-200 font-semibold text-sm truncate">
+              {t("settings.backup.retentionSummaryValue", {
+                defaultValue: "{{days}} يوم · حد أمان {{min}} نسخ",
+                days: effectiveConfig.retentionDays,
+                min: effectiveConfig.minBackupCount,
+              })}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div
+        role="tablist"
+        className="flex flex-wrap gap-2 border-b border-slate-800 pb-2"
+      >
+        {(
+          [
+            {
+              id: "backups" as const,
+              icon: Archive,
+              label: t(
+                "settings.backup.tabBackups",
+                "النسخ الاحتياطي والأرشيفات",
+              ),
+            },
+            {
+              id: "schedule" as const,
+              icon: Settings2,
+              label: t(
+                "settings.backup.tabSchedule",
+                "الجدولة والاحتفاظ والتعافي",
+              ),
+            },
+            {
+              id: "history" as const,
+              icon: History,
+              label: t(
+                "settings.backup.tabHistory",
+                "سجل العمليات وجاهزية التعافي",
+              ),
+            },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              role="tab"
+              type="button"
+              aria-selected={active}
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors ${
+                active
+                  ? "bg-sky-600 text-white shadow"
+                  : "bg-slate-800/60 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ========================================== */}
+      {/* Tab 1: Backups & Archives                  */}
+      {/* ========================================== */}
+      {activeTab === "backups" && (
+        <div className="space-y-6">
+          {/* Manual Backup Card */}
+          <div className="bg-slate-800/50 p-5 rounded-2xl border border-slate-700 space-y-4">
+            <h3 className="text-slate-200 font-semibold flex items-center gap-2">
+              <HardDriveDownload className="w-5 h-5 text-sky-500" />
+              {t(
+                "settings.backupSettings.key_2079232850",
+                "نسخ احتياطي يدوي",
+              )}
+            </h3>
+            {!loadingStatus && !workerAvailable && (
+              <p role="status" className="text-sm text-amber-400">
+                {t(
+                  "settings.backup.workerUnavailable",
+                  "خدمة النسخ الاحتياطي غير متاحة حاليًا.",
+                )}
+              </p>
+            )}
+            <div className="flex items-end gap-3 flex-wrap">
+              <div className="flex-1 min-w-[250px]">
+                <StoragePathDropdown
+                  paths={storagePaths}
+                  selected={manualPath}
+                  onSelect={(p) => setManualPathOverride(p)}
+                  loading={loadingPaths}
+                  label={t("settings.backup.savePath", "مسار الحفظ")}
+                  t={t}
+                />
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
+              <button
+                type="button"
+                onClick={handleCreateBackup}
+                disabled={
+                  createBackupMutation.isPending ||
+                  status.status === "busy" ||
+                  !workerAvailable
+                }
+                className="flex items-center gap-2 px-6 py-2.5 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:opacity-50 text-white rounded-xl shadow-lg transition-all font-medium"
+              >
+                <HardDriveDownload className="w-5 h-5" />
+                {status.status === "busy"
+                  ? t(
+                      "settings.backup.theProcessIsInProgress",
+                      "العملية جارية...",
+                    )
+                  : t("settings.backup.backUpInstantly", "نسخ احتياطي فوراً")}
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={manualIncludeUploads}
+                onChange={(e) => setManualUploadsOverride(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-sky-500"
+              />
+              <span>
+                {t(
+                  "settings.backup.includeUploadsLabel",
+                  "تضمين أرشيف المرفقات (/uploads)",
+                )}
+              </span>
+            </label>
+          </div>
+
+          {/* Backups Table */}
+          <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700 flex-wrap gap-2">
+              <h3 className="text-slate-200 font-semibold flex items-center gap-2">
+                <Archive className="w-5 h-5 text-sky-500" />
+                {t("settings.backupSettings.key_312162735", "النسخ المتوفرة")}
+              </h3>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => scanMutation.mutate()}
+                  disabled={scanMutation.isPending || loadingBackups}
+                  className="flex items-center gap-2 px-3 py-1.5 text-sm bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors"
+                >
+                  <Search className="w-4 h-4" />
+                  {t("settings.backup.searchDisks", "بحث في الأقراص")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    refetchBackups();
+                    refetchPaths();
+                  }}
+                  className="flex items-center gap-2 px-3 py-1.5 text-sm bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  {t("settings.backupSettings.key_1505988461", "تحديث")}
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-right">
+                <thead className="bg-slate-800/60 text-slate-300 text-sm">
+                  <tr>
+                    <th className="p-4 font-medium">
+                      {t("settings.backup.fileName", "اسم الملف")}
+                    </th>
+                    <th className="p-4 font-medium">
+                      {t("settings.backup.storagePlace", "مكان التخزين")}
+                    </th>
+                    <th className="p-4 font-medium">
+                      {t("settings.backup.size", "الحجم")}
+                    </th>
+                    <th className="p-4 font-medium">
+                      {t(
+                        "settings.backup.integrityColumn",
+                        "السلامة والمحتوى",
+                      )}
+                    </th>
+                    <th className="p-4 font-medium">
+                      {t("settings.backup.creationDate", "تاريخ الإنشاء")}
+                    </th>
+                    <th className="p-4 font-medium text-center">
+                      {t("settings.backup.procedures", "إجراءات")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-700/50">
+                  {backups.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="p-8 text-center text-slate-500"
+                      >
+                        {t(
+                          "settings.backup.noBackupsListed",
+                          "لا توجد نسخ احتياطية في مواقع التخزين المتاحة. يمكنك البحث في الأقراص أو إنشاء نسخة جديدة.",
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    backups.map((backup, idx) => (
+                      <tr
+                        key={`${backup.storagePath}-${backup.filename}-${idx}`}
+                        className="hover:bg-slate-800/40 transition-colors group"
+                      >
+                        <td
+                          className="p-4 text-slate-200 font-mono text-sm"
+                          dir="ltr"
+                        >
+                          {backup.filename}
+                        </td>
+                        <td className="p-4">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-700/50 text-slate-300 rounded-lg text-xs">
+                            {backup.storagePath === "/backups" ? (
+                              <>
+                                <FolderOpen className="w-3 h-3" />
+                                {t(
+                                  "settings.backupSettings.key_2050656218",
+                                  "افتراضي",
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <HardDrive className="w-3 h-3" />
+                                {getPathLabel(backup.storagePath)}
+                              </>
+                            )}
+                          </span>
+                        </td>
+                        <td className="p-4 text-slate-300 text-sm" dir="ltr">
+                          {formatBytesStatic(backup.size)}
+                          {backup.uploadsSize ? (
+                            <span className="block text-[11px] text-slate-400">
+                              + {formatBytesStatic(backup.uploadsSize)}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="p-4">
+                          <div className="flex flex-wrap gap-1.5">
+                            {backup.lastVerification?.status === "passed" ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                {t("settings.backup.verifiedBadge", "تم التحقق")}
+                              </span>
+                            ) : backup.lastVerification?.status === "failed" ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                                {t(
+                                  "settings.backup.verifyFailedBadge",
+                                  "فشل التحقق",
+                                )}
+                              </span>
+                            ) : backup.hasSha256File ? (
+                              <span className="px-2 py-0.5 rounded-full text-[11px] bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                                {t(
+                                  "settings.backup.checksumReady",
+                                  "بصمة SHA-256",
+                                )}
+                              </span>
+                            ) : null}
+                            <span className="px-2 py-0.5 rounded-full text-[11px] bg-slate-700/70 text-slate-300">
+                              {backup.hasUploadsArchive
+                                ? t(
+                                    "settings.backup.withUploads",
+                                    "شامل المرفقات",
+                                  )
+                                : t(
+                                    "settings.backup.dbOnlyBadge",
+                                    "قاعدة البيانات فقط",
+                                  )}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-4 text-slate-300 text-sm">
+                          {new Date(backup.createdAt).toLocaleString(locale)}
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => verifyMutation.mutate(backup)}
+                              disabled={
+                                status.status !== "idle" ||
+                                !workerAvailable ||
+                                verifyMutation.isPending
+                              }
+                              title={t(
+                                "settings.backup.verifyAction",
+                                "فحص السلامة",
+                              )}
+                              aria-label={`${t("settings.backup.verifyAction", "فحص السلامة")} ${backup.filename}`}
+                              className="p-2 hover:bg-emerald-500/10 text-slate-400 hover:text-emerald-400 disabled:opacity-40 rounded-lg transition-colors"
+                            >
+                              <ShieldCheck className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownload(backup)}
+                              title={t("settings.backup.downloadAction", "تنزيل")}
+                              aria-label={`${t("settings.backup.downloadAction", "تنزيل")} ${backup.filename}`}
+                              className="p-2 hover:bg-sky-500/10 text-slate-400 hover:text-sky-400 rounded-lg transition-colors"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRestoreTarget(backup)}
+                              disabled={
+                                status.status !== "idle" ||
+                                !workerAvailable ||
+                                restoreMutation.isPending
+                              }
+                              title={t(
+                                "settings.backup.restore",
+                                "استعادة (Restore)",
+                              )}
+                              aria-label={`${t("settings.backup.restore", "استعادة (Restore)")} ${backup.filename}`}
+                              className="p-2 hover:bg-amber-500/10 text-slate-400 hover:text-amber-500 disabled:opacity-40 rounded-lg transition-colors"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(backup)}
+                              title={t("settings.backup.delete", "حذف")}
+                              aria-label={`${t("settings.backup.delete", "حذف")} ${backup.filename}`}
+                              className="p-2 hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 rounded-lg transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="bg-amber-900/10 border border-amber-900/20 p-4 rounded-xl flex gap-3">
+            <AlertTriangle className="w-6 h-6 text-amber-500 shrink-0" />
+            <div className="space-y-1">
+              <h4 className="text-amber-500 font-semibold text-sm">
+                {t("settings.backup.importantWarning", "تنبيه هام")}
+              </h4>
+              <p className="text-amber-400/80 text-xs leading-relaxed">
+                {t(
+                  "settings.backupSettings.key_2096262403",
+                  "• عملية الاستعادة ستمسح قاعدة البيانات الحالية بالكامل واستبدالها بالنسخة المختارة.",
+                )}
+                <br />
+                {t(
+                  "settings.backupSettings.key_80341442",
+                  "• عند النسخ إلى قرص خارجي، يتم حفظ نسخة ثانية في المسار الافتراضي تلقائياً (للأمان).",
+                )}
+                <br />
+                {t(
+                  "settings.backupSettings.key_163834957",
+                  "• لاستخدام أقراص خارجية، تأكد من توصيلها وتركيبها (mount) على السيرفر أولاً.",
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================== */}
+      {/* Tab 2: Schedule, Retention & DR Policy     */}
+      {/* ========================================== */}
+      {activeTab === "schedule" && (
+        <div className="space-y-6">
+          <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700 space-y-6">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div>
+                <h3 className="text-slate-100 font-semibold">
+                  {t(
+                    "settings.backup.scheduleSectionTitle",
+                    "الجدولة والوجهة",
+                  )}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {t(
+                    "settings.backup.autoCopySettings",
+                    "إعدادات النسخ التلقائي",
+                  )}
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-sm text-slate-200">
                 <input
                   type="checkbox"
-                  className="sr-only peer"
-                  checked={dualBackupEnabled}
-                  onChange={(e) => {
-                    setDualBackupEnabled(e.target.checked);
-                    setConfigDirty(true);
-                  }}
+                  checked={effectiveConfig.autoBackupEnabled}
+                  onChange={(e) =>
+                    updateDraft({ autoBackupEnabled: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
                 />
-                <div className="w-11 h-6 bg-slate-700/50 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-sky-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
+                <span>
+                  {t(
+                    "settings.backup.autoBackupEnabledLabel",
+                    "تفعيل النسخ الاحتياطي التلقائي المجدول",
+                  )}
+                </span>
               </label>
             </div>
 
-            {dualBackupEnabled && (
-              <div className="mt-3 pt-3 border-t border-slate-700/50">
-                <StoragePathDropdown
-                  paths={storagePaths.filter((p) => p.path !== autoPath)}
-                  selected={secondaryPath || ""}
-                  onSelect={(p) => {
-                    setSecondaryPath(p);
-                    setConfigDirty(true);
-                  }}
-                  loading={loadingPaths}
-                  label={t("settings.backup.secondaryPathExternalDiskusb", "المسار الثانوي (قرص خارجي / USB)")}
-                  t={t}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label
+                  htmlFor="backup-frequency"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t("settings.backup.frequencyLabel", "تكرار النسخ")}
+                </label>
+                <select
+                  id="backup-frequency"
+                  value={effectiveConfig.scheduleFrequency}
+                  onChange={(e) =>
+                    updateDraft({
+                      scheduleFrequency: e.target.value as ScheduleFrequency,
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                >
+                  <option value="DAILY">
+                    {t("settings.backup.freqDaily", "يومياً")}
+                  </option>
+                  <option value="TWICE_DAILY">
+                    {t("settings.backup.freqTwiceDaily", "مرتين يومياً")}
+                  </option>
+                  <option value="WEEKLY">
+                    {t("settings.backup.freqWeekly", "أسبوعياً")}
+                  </option>
+                  <option value="CUSTOM_HOURS">
+                    {t(
+                      "settings.backup.freqCustomHours",
+                      "كل عدد محدد من الساعات",
+                    )}
+                  </option>
+                </select>
+              </div>
+
+              {effectiveConfig.scheduleFrequency !== "CUSTOM_HOURS" && (
+                <div>
+                  <label
+                    htmlFor="backup-schedule-time"
+                    className="block text-xs text-slate-400 mb-1.5"
+                  >
+                    {t(
+                      "settings.backup.scheduleTimeLabel",
+                      "وقت التنفيذ الأساسي",
+                    )}
+                  </label>
+                  <input
+                    id="backup-schedule-time"
+                    type="time"
+                    value={effectiveConfig.scheduleTime}
+                    onChange={(e) =>
+                      updateDraft({ scheduleTime: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                    dir="ltr"
+                  />
+                </div>
+              )}
+
+              {effectiveConfig.scheduleFrequency === "TWICE_DAILY" && (
+                <div>
+                  <label
+                    htmlFor="backup-secondary-time"
+                    className="block text-xs text-slate-400 mb-1.5"
+                  >
+                    {t(
+                      "settings.backup.scheduleSecondaryTimeLabel",
+                      "وقت التنفيذ الثانوي",
+                    )}
+                  </label>
+                  <input
+                    id="backup-secondary-time"
+                    type="time"
+                    value={effectiveConfig.scheduleSecondaryTime ?? "14:00"}
+                    onChange={(e) =>
+                      updateDraft({ scheduleSecondaryTime: e.target.value })
+                    }
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                    dir="ltr"
+                  />
+                </div>
+              )}
+
+              {effectiveConfig.scheduleFrequency === "WEEKLY" && (
+                <div>
+                  <label
+                    htmlFor="backup-day-of-week"
+                    className="block text-xs text-slate-400 mb-1.5"
+                  >
+                    {t("settings.backup.scheduleDayLabel", "يوم التنفيذ الأسبوعي")}
+                  </label>
+                  <select
+                    id="backup-day-of-week"
+                    value={effectiveConfig.scheduleDayOfWeek}
+                    onChange={(e) =>
+                      updateDraft({
+                        scheduleDayOfWeek: Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  >
+                    {dayOptions.map((d) => (
+                      <option key={d.value} value={d.value}>
+                        {d.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {effectiveConfig.scheduleFrequency === "CUSTOM_HOURS" && (
+                <div>
+                  <label
+                    htmlFor="backup-interval-hours"
+                    className="block text-xs text-slate-400 mb-1.5"
+                  >
+                    {t("settings.backup.scheduleIntervalLabel", "الفاصل بالساعات")}
+                  </label>
+                  <input
+                    id="backup-interval-hours"
+                    type="number"
+                    min={1}
+                    max={24}
+                    value={effectiveConfig.scheduleIntervalHours}
+                    onChange={(e) =>
+                      updateDraft({
+                        scheduleIntervalHours: Math.max(
+                          1,
+                          Math.min(24, Number(e.target.value) || 12),
+                        ),
+                      })
+                    }
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                    dir="ltr"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="backup-timezone"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t("settings.backup.timezoneLabel", "المنطقة الزمنية")}
+                </label>
+                <input
+                  id="backup-timezone"
+                  type="text"
+                  value={effectiveConfig.timezone}
+                  onChange={(e) => updateDraft({ timezone: e.target.value })}
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200 font-mono"
+                  dir="ltr"
                 />
-                {!secondaryPath && storagePaths.length <= 1 && (
-                  <p className="mt-2 text-xs text-amber-400/80 flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3" />
-                   {t("settings.backupSettings.key_1370866011", "لا توجد أقراص خارجية متصلة. قم بتوصيل قرص USB ثم اضغط تحديث.")}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <StoragePathDropdown
+                paths={storagePaths}
+                selected={effectiveConfig.autoBackupPath}
+                onSelect={(p) => updateDraft({ autoBackupPath: p })}
+                loading={loadingPaths}
+                label={t("settings.backup.primaryPath", "المسار الأساسي")}
+                t={t}
+              />
+
+              <div className="p-4 bg-slate-900/50 rounded-xl border border-slate-700/50 space-y-3">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-sm text-slate-200 font-medium">
+                    {t(
+                      "settings.backup.dualBackup",
+                      "النسخ المزدوج (Dual Backup)",
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={effectiveConfig.dualBackupEnabled}
+                    onChange={(e) =>
+                      updateDraft({ dualBackupEnabled: e.target.checked })
+                    }
+                    className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                  />
+                </label>
+                {effectiveConfig.dualBackupEnabled && (
+                  <StoragePathDropdown
+                    paths={storagePaths.filter(
+                      (p) => p.path !== effectiveConfig.autoBackupPath,
+                    )}
+                    selected={effectiveConfig.secondaryPath || ""}
+                    onSelect={(p) => updateDraft({ secondaryPath: p })}
+                    loading={loadingPaths}
+                    label={t(
+                      "settings.backup.secondaryPathExternalDiskusb",
+                      "المسار الثانوي (قرص خارجي / USB)",
+                    )}
+                    t={t}
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Retention Policy Card */}
+          <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <h3 className="text-slate-100 font-semibold">
+                {t(
+                  "settings.backup.retentionSectionTitle",
+                  "سياسة الاحتفاظ والتنظيف التلقائي",
+                )}
+              </h3>
+              <button
+                type="button"
+                onClick={() => pruneMutation.mutate(true)}
+                disabled={pruneMutation.isPending}
+                className="px-3 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-medium"
+              >
+                {t("settings.backup.previewPrune", "معاينة التنظيف")}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label
+                  htmlFor="retention-mode"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t("settings.backup.retentionModeLabel", "معيار التنظيف")}
+                </label>
+                <select
+                  id="retention-mode"
+                  value={effectiveConfig.retentionPolicyMode}
+                  onChange={(e) =>
+                    updateDraft({
+                      retentionPolicyMode: e.target
+                        .value as RetentionPolicyMode,
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                >
+                  <option value="BOTH">
+                    {t(
+                      "settings.backup.retentionModeBoth",
+                      "حسب العمر أو العدد الأقصى (الأسبق)",
+                    )}
+                  </option>
+                  <option value="DAYS">
+                    {t(
+                      "settings.backup.retentionModeDays",
+                      "حسب مدة الاحتفاظ بالأيام فقط",
+                    )}
+                  </option>
+                  <option value="COUNT">
+                    {t(
+                      "settings.backup.retentionModeCount",
+                      "حسب الحد الأقصى لعدد النسخ فقط",
+                    )}
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="retention-days"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t(
+                    "settings.backup.retentionDaysLabel",
+                    "مدة الاحتفاظ (بالأيام)",
+                  )}
+                </label>
+                <input
+                  id="retention-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={effectiveConfig.retentionDays}
+                  onChange={(e) =>
+                    updateDraft({
+                      retentionDays: Math.max(1, Number(e.target.value) || 30),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  dir="ltr"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="max-backup-count"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t(
+                    "settings.backup.maxBackupCountLabel",
+                    "الحد الأقصى للنسخ المحفوظة",
+                  )}
+                </label>
+                <input
+                  id="max-backup-count"
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={effectiveConfig.maxBackupCount}
+                  onChange={(e) =>
+                    updateDraft({
+                      maxBackupCount: Math.max(1, Number(e.target.value) || 30),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  dir="ltr"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="min-backup-count"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t(
+                    "settings.backup.minBackupCountLabel",
+                    "حد الأمان الأدنى (لا يُحذف أبداً)",
+                  )}
+                </label>
+                <input
+                  id="min-backup-count"
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={effectiveConfig.minBackupCount}
+                  onChange={(e) =>
+                    updateDraft({
+                      minBackupCount: Math.max(1, Number(e.target.value) || 3),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  dir="ltr"
+                />
+              </div>
+            </div>
+
+            {prunePreview && (
+              <div className="rounded-xl border border-slate-700 bg-slate-900/70 p-4 space-y-3">
+                {prunePreview.candidates.length === 0 ? (
+                  <p className="text-xs text-emerald-300">
+                    {t("settings.backup.prunePreviewNone", {
+                      defaultValue:
+                        "لا توجد نسخ مستحقة للحذف وفق السياسة الحالية (يتم حماية أحدث {{min}} نسخ دائماً).",
+                      min: prunePreview.minBackupCount,
+                    })}
                   </p>
+                ) : (
+                  <>
+                    <p className="text-xs text-amber-300">
+                      {t("settings.backup.prunePreviewFound", {
+                        defaultValue:
+                          "سيتم حذف {{count}} نسخة قديمة وتحرير {{size}} (مع الإبقاء على {{kept}} نسخة).",
+                        count: prunePreview.candidates.length,
+                        size: formatBytesStatic(prunePreview.reclaimedBytes),
+                        kept: prunePreview.keptCount,
+                      })}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => pruneMutation.mutate(false)}
+                      disabled={pruneMutation.isPending}
+                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium"
+                    >
+                      {t(
+                        "settings.backup.executePrune",
+                        "تنفيذ التنظيف وحذف المنتهية",
+                      )}
+                    </button>
+                  </>
                 )}
               </div>
             )}
           </div>
 
-          {/* زر الحفظ */}
-          <div className="flex justify-end">
-            <button
-              onClick={handleSaveConfig}
-              disabled={!configDirty || saveConfigMutation.isPending}
-              className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:opacity-50 text-white rounded-xl shadow-lg transition-all text-sm font-medium"
-            >
-              <Save className="w-4 h-4" />
-              {saveConfigMutation.isPending ? t("settings.backup.save", "حفظ...") : t("settings.backup.saveSettings", "حفظ الإعدادات")}
-            </button>
-          </div>
-        </div>
-
-        {/* بطاقة 2: إحصائيات مختصرة */}
-        <div className="bg-slate-800/50 p-5 rounded-2xl border border-slate-700 space-y-4">
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-emerald-500/10 rounded-lg text-emerald-500">
-              <Clock className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-slate-400 text-xs">{t("settings.backup.lastCopyOperation", "آخر عملية نسخ")}</h3>
-              <p className="text-slate-200 font-semibold text-sm">
-                {status.lastOperation === "backup" && status.lastResult === "error"
-                  ? t("settings.backup.lastBackupFailed", "فشلت آخر عملية نسخ احتياطي.")
-                  : status.lastOperation === "backup" && status.lastResult === "success" && status.timestamp
-                    ? new Date(Number(status.timestamp) * 1000).toLocaleString(isRtl ? "ar-LY" : "en")
-                    : t("settings.backup.unavailable", "غير متوفر")}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-purple-500/10 rounded-lg text-purple-500">
-              <Database className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-slate-400 text-xs">{t("settings.backup.totalCopies", "إجمالي النسخ")}</h3>
-              <p className="text-slate-200 font-semibold text-sm">{backups.length} {t("settings.backupSettings.key_49420072", "نسخة")}</p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-500/10 rounded-lg text-blue-500">
-              <HardDrive className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-slate-400 text-xs">{t("settings.backup.storagePlaces", "أماكن التخزين")}</h3>
-              <p className="text-slate-200 font-semibold text-sm">{storagePaths.length} {t("settings.backupSettings.key_49405469", "مكان")}</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* قسم النسخ اليدوي */}
-      <div className="bg-slate-800/50 p-5 rounded-2xl border border-slate-700">
-        <h3 className="text-slate-200 font-semibold mb-4 flex items-center gap-2">
-          <HardDriveDownload className="w-5 h-5 text-sky-500" />
-         {t("settings.backupSettings.key_2079232850", "نسخ احتياطي يدوي")}
-        </h3>
-        {!loadingStatus && !workerAvailable && (
-          <p role="status" className="mb-3 text-sm text-amber-600">
-            {t("settings.backup.workerUnavailable", "خدمة النسخ الاحتياطي غير متاحة حاليًا.")}
-          </p>
-        )}
-        <div className="flex items-end gap-3 flex-wrap">
-          <div className="flex-1 min-w-[250px]">
-            <StoragePathDropdown
-              paths={storagePaths}
-              selected={manualPath}
-              onSelect={setManualPath}
-              loading={loadingPaths}
-              label={t("settings.backup.savePath", "مسار الحفظ")}
-              t={t}
-            />
-          </div>
-          <button
-            onClick={handleCreateBackup}
-            disabled={createBackupMutation.isPending || status.status === "busy" || !workerAvailable}
-            className="flex items-center gap-2 px-6 py-2.5 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:opacity-50 text-white rounded-xl shadow-lg transition-all font-medium"
-          >
-            <HardDriveDownload className="w-5 h-5" />
-            {status.status === "busy" ? t("settings.backup.theProcessIsInProgress", "العملية جارية...") : t("settings.backup.backUpInstantly", "نسخ احتياطي فوراً")}
-          </button>
-        </div>
-      </div>
-
-      {/* قائمة النسخ الاحتياطية */}
-      <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700">
-          <h3 className="text-slate-200 font-semibold flex items-center gap-2">
-            <Archive className="w-5 h-5 text-sky-500" />
-           {t("settings.backupSettings.key_312162735", "النسخ المتوفرة")}
-          </h3>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleScanAll}
-              disabled={scanMutation.isPending || loadingBackups}
-              className="flex items-center gap-2 px-3 py-1.5 text-sm bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors"
-            >
-              <Search className="w-4 h-4" />
-              {t("settings.backup.searchDisks", "بحث في الأقراص")}
-            </button>
-            <button
-              onClick={() => {
-                refetchBackups();
-                refetchPaths();
-              }}
-              className="flex items-center gap-2 px-3 py-1.5 text-sm bg-slate-700 hover:bg-slate-600 text-slate-300 rounded-lg transition-colors"
-            >
-              <RefreshCw className="w-4 h-4" />
-             {t("settings.backupSettings.key_1505988461", "تحديث")}
-            </button>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-right">
-            <thead className="bg-slate-800/60 text-slate-300 text-sm">
-              <tr>
-                <th className="p-4 font-medium">{t("settings.backup.fileName", "اسم الملف")}</th>
-                <th className="p-4 font-medium">{t("settings.backup.storagePlace", "مكان التخزين")}</th>
-                <th className="p-4 font-medium">{t("settings.backup.size", "الحجم")}</th>
-                <th className="p-4 font-medium">{t("settings.backup.creationDate", "تاريخ الإنشاء")}</th>
-                <th className="p-4 font-medium text-center">{t("settings.backup.procedures", "إجراءات")}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-700/50">
-              {backups.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="p-8 text-center text-slate-500">
-                   {t("settings.backup.noBackupsListed", "لا توجد نسخ احتياطية في مواقع التخزين المتاحة. يمكنك البحث في الأقراص أو إنشاء نسخة جديدة.")}
-                  </td>
-                </tr>
-              ) : (
-                backups.map((backup, idx) => (
-                  <tr
-                    key={`${backup.storagePath}-${backup.filename}-${idx}`}
-                    className="hover:bg-slate-800/40 transition-colors group"
-                  >
-                    <td className="p-4 text-slate-200 font-mono text-sm" dir="ltr">
-                      {backup.filename}
-                    </td>
-                    <td className="p-4">
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-700/50 text-slate-300 rounded-lg text-xs">
-                        {backup.storagePath === "/backups" ? (
-                          <>
-                            <FolderOpen className="w-3 h-3" />
-                           {t("settings.backupSettings.key_2050656218", "افتراضي")}
-                          </>
-                        ) : (
-                          <>
-                            <HardDrive className="w-3 h-3" />
-                            {getPathLabel(backup.storagePath)}
-                          </>
-                        )}
-                      </span>
-                    </td>
-                    <td className="p-4 text-slate-300 text-sm" dir="ltr">
-                      {formatBytesStatic(backup.size)}
-                    </td>
-                    <td className="p-4 text-slate-300 text-sm">
-                      {new Date(backup.createdAt).toLocaleString("ar-LY")}
-                    </td>
-                    <td className="p-4">
-                      <div className="flex items-center justify-center gap-2 opacity-60 group-hover:opacity-100 transition-opacity">
-                        <button
-                          onClick={() => handleRestore(backup)}
-                          disabled={status.status !== "idle" || !workerAvailable || restoreMutation.isPending}
-                          title={t("settings.backup.restore", "استعادة (Restore)")}
-                          className="p-2 hover:bg-amber-500/10 text-slate-400 hover:text-amber-500 rounded-lg transition-colors"
-                        >
-                          <RotateCcw className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(backup)}
-                          title={t("settings.backup.delete", "حذف")}
-                          className="p-2 hover:bg-rose-500/10 text-slate-400 hover:text-rose-500 rounded-lg transition-colors"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+          {/* DR Objectives & Safeguards */}
+          <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700 space-y-4">
+            <h3 className="text-slate-100 font-semibold">
+              {t(
+                "settings.backup.drObjectivesTitle",
+                "أهداف التعافي وضوابط السلامة",
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </h3>
 
-      {/* تنبيه */}
-      <div className="bg-amber-900/10 border border-amber-900/20 p-4 rounded-xl flex gap-3">
-        <AlertTriangle className="w-6 h-6 text-amber-500 shrink-0" />
-        <div className="space-y-1">
-          <h4 className="text-amber-500 font-semibold text-sm">{t("settings.backup.importantWarning", "تنبيه هام")}</h4>
-          <p className="text-amber-400/80 text-xs leading-relaxed">
-           {t("settings.backupSettings.key_2096262403", "• عملية الاستعادة ستمسح قاعدة البيانات الحالية بالكامل واستبدالها بالنسخة المختارة.")}
-            <br />
-           {t("settings.backupSettings.key_80341442", "• عند النسخ إلى قرص خارجي، يتم حفظ نسخة ثانية في المسار الافتراضي تلقائياً (للأمان).")}
-            <br />
-           {t("settings.backupSettings.key_163834957", "• لاستخدام أقراص خارجية، تأكد من توصيلها وتركيبها (mount) على السيرفر أولاً.")}
-          </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="rpo-target"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t(
+                    "settings.backup.rpoTargetLabel",
+                    "هدف نقطة الاستعادة RPO (ساعات)",
+                  )}
+                </label>
+                <input
+                  id="rpo-target"
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={effectiveConfig.rpoTargetHours}
+                  onChange={(e) =>
+                    updateDraft({
+                      rpoTargetHours: Math.max(1, Number(e.target.value) || 24),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  dir="ltr"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="rto-target"
+                  className="block text-xs text-slate-400 mb-1.5"
+                >
+                  {t(
+                    "settings.backup.rtoTargetLabel",
+                    "هدف زمن التعافي RTO (دقائق)",
+                  )}
+                </label>
+                <input
+                  id="rto-target"
+                  type="number"
+                  min={5}
+                  max={1440}
+                  value={effectiveConfig.rtoTargetMinutes}
+                  onChange={(e) =>
+                    updateDraft({
+                      rtoTargetMinutes: Math.max(
+                        5,
+                        Number(e.target.value) || 120,
+                      ),
+                    })
+                  }
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-sm text-slate-200"
+                  dir="ltr"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={effectiveConfig.verifyAfterBackup}
+                  onChange={(e) =>
+                    updateDraft({ verifyAfterBackup: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+                <span>
+                  {t(
+                    "settings.backup.verifyAfterBackupLabel",
+                    "التحقق التلقائي من السلامة بعد كل نسخ",
+                  )}
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={effectiveConfig.includeUploads}
+                  onChange={(e) =>
+                    updateDraft({ includeUploads: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+                <span>
+                  {t(
+                    "settings.backup.includeUploadsLabel",
+                    "تضمين أرشيف المرفقات (/uploads)",
+                  )}
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={effectiveConfig.preRestoreSafetyBackup}
+                  onChange={(e) =>
+                    updateDraft({ preRestoreSafetyBackup: e.target.checked })
+                  }
+                  className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                />
+                <span>
+                  {t(
+                    "settings.backup.preRestoreSafetyLabel",
+                    "إنشاء نسخة أمان تلقائية قبل أي استعادة",
+                  )}
+                </span>
+              </label>
+            </div>
+
+            <div className="flex justify-end pt-3">
+              <button
+                type="button"
+                onClick={() => saveConfigMutation.mutate()}
+                disabled={!configDirty || saveConfigMutation.isPending}
+                className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:opacity-50 text-white rounded-xl shadow-lg transition-all text-sm font-medium"
+              >
+                <Save className="w-4 h-4" />
+                {saveConfigMutation.isPending
+                  ? t("settings.backup.save", "حفظ...")
+                  : t("settings.backup.saveSettings", "حفظ الإعدادات")}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* ========================================== */}
+      {/* Tab 3: Execution History & DR Readiness    */}
+      {/* ========================================== */}
+      {activeTab === "history" && (
+        <div className="space-y-6">
+          <div className="bg-slate-800/50 p-6 rounded-2xl border border-slate-700 space-y-3">
+            <h3 className="text-slate-100 font-semibold flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              {t(
+                "settings.backup.drReadinessTitle",
+                "دليل جاهزية التعافي من الكوارث (DR Readiness)",
+              )}
+            </h3>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {t(
+                "settings.backup.drReadinessDesc",
+                "تتبع المنظومة فحص التوقيع وبصمة SHA-256 وبنية pg_restore قبل نشر أي نسخة، وتفصل بين استعادة قاعدة البيانات عبر الواجهة وبروفة التعافي الكامل للمضيف.",
+              )}
+            </p>
+            <div className="flex flex-wrap gap-3 text-xs text-slate-300 pt-1">
+              <span className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700">
+                RPO: {effectiveConfig.rpoTargetHours}h
+              </span>
+              <span className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700">
+                RTO: {effectiveConfig.rtoTargetMinutes}m
+              </span>
+              <span className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700">
+                Retention: {effectiveConfig.retentionDays}d / max{" "}
+                {effectiveConfig.maxBackupCount} / min{" "}
+                {effectiveConfig.minBackupCount}
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-slate-800/40 rounded-2xl border border-slate-700 overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700">
+              <h3 className="text-slate-200 font-semibold flex items-center gap-2">
+                <History className="w-5 h-5 text-sky-500" />
+                {t(
+                  "settings.backup.historyTitle",
+                  "سجل عمليات النسخ والتحقق والاستعادة",
+                )}
+              </h3>
+              <button
+                type="button"
+                onClick={() => refetchHistory()}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t("settings.backupSettings.key_1505988461", "تحديث")}
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-right text-sm">
+                <thead className="bg-slate-800/60 text-slate-300">
+                  <tr>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyTime", "الوقت")}
+                    </th>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyOp", "العملية")}
+                    </th>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyStatus", "الحالة")}
+                    </th>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyFile", "الملف")}
+                    </th>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyDuration", "المدة")}
+                    </th>
+                    <th className="p-3 font-medium">
+                      {t("settings.backup.historyMessage", "التفاصيل")}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-700/50">
+                  {history.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="p-8 text-center text-slate-500"
+                      >
+                        {t(
+                          "settings.backup.historyEmpty",
+                          "لا توجد عمليات مسجلة بعد في سجل العامل.",
+                        )}
+                      </td>
+                    </tr>
+                  ) : (
+                    history.map((entry, idx) => (
+                      <tr key={`${entry.timestamp}-${idx}`}>
+                        <td className="p-3 text-slate-300 text-xs">
+                          {new Date(entry.timestamp).toLocaleString(locale)}
+                        </td>
+                        <td className="p-3 text-slate-200">
+                          {entry.operation === "backup"
+                            ? t("settings.backup.opBackup", "نسخ احتياطي")
+                            : entry.operation === "verify"
+                              ? t("settings.backup.opVerify", "فحص سلامة")
+                              : entry.operation === "restore"
+                                ? t("settings.backup.opRestore", "استعادة")
+                                : t("settings.backup.opPrune", "تنظيف دوري")}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] ${
+                              entry.status === "success"
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : entry.status === "warning"
+                                  ? "bg-amber-500/15 text-amber-300"
+                                  : "bg-rose-500/15 text-rose-300"
+                            }`}
+                          >
+                            {entry.status === "success"
+                              ? t("settings.backup.statusSuccess", "ناجحة")
+                              : entry.status === "warning"
+                                ? t(
+                                    "settings.backup.statusWarning",
+                                    "ناجحة جزئياً",
+                                  )
+                                : t("settings.backup.statusError", "فاشلة")}
+                          </span>
+                        </td>
+                        <td
+                          className="p-3 text-slate-300 font-mono text-xs"
+                          dir="ltr"
+                        >
+                          {entry.filename || "-"}
+                        </td>
+                        <td className="p-3 text-slate-300 text-xs" dir="ltr">
+                          {entry.durationSec}s
+                        </td>
+                        <td className="p-3 text-slate-300 text-xs">
+                          {entry.message}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {restoreTarget && (
+        <RestoreConfirmModal
+          backup={restoreTarget}
+          defaultPreRestoreBackup={effectiveConfig.preRestoreSafetyBackup}
+          isPending={restoreMutation.isPending}
+          t={t}
+          onConfirm={(preRestoreBackup) =>
+            restoreMutation.mutate({ backup: restoreTarget, preRestoreBackup })
+          }
+          onClose={() => setRestoreTarget(null)}
+        />
+      )}
+
+      {deleteTarget && (
+        <DeleteConfirmModal
+          backup={deleteTarget}
+          isPending={deleteMutation.isPending}
+          t={t}
+          onConfirm={() => deleteMutation.mutate(deleteTarget)}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
     </div>
   );
 }

@@ -286,7 +286,7 @@ services:
     image: postgres:15-alpine
     container_name: saraya_backup
     restart: always
-    user: root
+    user: "1000:1000" # Same UID/GID as backend (node); /backups and /uploads are chowned 1000:1000 by install.sh. External drives must grant write access to UID 1000.
     mem_limit: 512m
     volumes:
       - ${BACKUP_PATH:-./backups}:/backups

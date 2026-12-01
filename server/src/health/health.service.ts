@@ -189,12 +189,10 @@ export class HealthService implements OnModuleDestroy {
    * Prometheus metrics format
    */
   async metrics(): Promise<string> {
-    const [health, backupWorker] = await Promise.all([
+    const [health, backupMetrics] = await Promise.all([
       this.detailed(),
-      this.backup.getStatus(),
+      this.backup.getObservabilityMetrics(),
     ]);
-    const backupWorkerUp =
-      backupWorker.status === 'idle' || backupWorker.status === 'busy';
     const memTotal = os.totalmem();
     const memUsed = memTotal - os.freemem();
 
@@ -213,7 +211,27 @@ saraya_database_up ${health.services.database.status === 'up' ? 1 : 0}
 
 # HELP saraya_backup_worker_up Backup worker status and heartbeat are current (1=up, 0=down)
 # TYPE saraya_backup_worker_up gauge
-saraya_backup_worker_up ${backupWorkerUp ? 1 : 0}
+saraya_backup_worker_up ${backupMetrics.workerUp}
+
+# HELP saraya_backup_last_result_ok Last backup job result (1=ok, 0=failed)
+# TYPE saraya_backup_last_result_ok gauge
+saraya_backup_last_result_ok ${backupMetrics.lastResultOk}
+
+# HELP saraya_backup_last_success_timestamp_seconds Unix timestamp of latest available backup
+# TYPE saraya_backup_last_success_timestamp_seconds gauge
+saraya_backup_last_success_timestamp_seconds ${backupMetrics.lastSuccessTimestampSec}
+
+# HELP saraya_backup_latest_age_seconds Age in seconds of latest backup (-1 if none)
+# TYPE saraya_backup_latest_age_seconds gauge
+saraya_backup_latest_age_seconds ${backupMetrics.latestAgeSeconds}
+
+# HELP saraya_backup_rpo_compliant Latest backup is within configured RPO target (1=yes, 0=breached)
+# TYPE saraya_backup_rpo_compliant gauge
+saraya_backup_rpo_compliant ${backupMetrics.rpoCompliant}
+
+# HELP saraya_backup_count Number of available database backup archives
+# TYPE saraya_backup_count gauge
+saraya_backup_count ${backupMetrics.backupCount}
 
 # HELP saraya_memory_used_bytes Memory used in bytes
 # TYPE saraya_memory_used_bytes gauge

@@ -61,6 +61,24 @@ for ((attempt = 0; attempt < 15; attempt++)); do
     sleep 1
 done
 grep '"lastResult": "success"' /backups/worker_status.json
+grep '"operation":"backup"' /backups/backup_history.jsonl
+grep '"status":"success"' /backups/backup_history.jsonl
+
+set -- /backups/saraya_backup_*.sql.gz
+[[ "$#" == 1 && -f "$1" ]]
+archive=$1
+archive_name=${archive##*/}
+printf '{"filePath":"%s","filename":"%s"}\n' "$archive" "$archive_name" > /backups/trigger_verify
+for ((attempt = 0; attempt < 20; attempt++)); do
+    if grep -q '"lastOperation": "verify"' /backups/worker_status.json; then break; fi
+    sleep 0.5
+done
+grep '"lastOperation": "verify"' /backups/worker_status.json
+grep '"lastResult": "success"' /backups/worker_status.json
+grep '"lastBackupResult": "success"' /backups/worker_status.json
+grep '"status":"passed"' /backups/verify_results.json
+grep '"operation":"verify"' /backups/backup_history.jsonl
+
 kill "$worker"
 wait "$worker" || true
 trap - EXIT
@@ -69,9 +87,6 @@ sleep 6
 [[ "$(stat -c '%Y' "$heartbeat")" -eq "$stopped_heartbeat" ]]
 echo 'PASS: heartbeat continued while pg_dump was blocked and stopped with the worker.'
 
-set -- /backups/saraya_backup_*.sql.gz
-[[ "$#" == 1 && -f "$1" ]]
-archive=$1
 [[ "$(stat -c '%u:%g:%a' "$archive")" == 1000:1000:600 ]]
 stamp=${archive#/backups/saraya_backup_}
 stamp=${stamp%.sql.gz}
@@ -86,6 +101,7 @@ bash "$scripts/verify-backup.sh" "/backups/secondary path/${archive##*/}"
 )
 if bash "$scripts/verify-backup.sh" /backups/empty.sql.gz; then exit 1; fi
 
+orig_db=$POSTGRES_DB
 createdb -h "$POSTGRES_HOST" -U "$POSTGRES_USER" saraya_restore_review
 export POSTGRES_DB=saraya_restore_review
 sql "$POSTGRES_DB" 'CREATE TABLE fixture (value integer NOT NULL); INSERT INTO fixture VALUES (99);'
@@ -93,4 +109,23 @@ if gosu 1000:1000 bash "$scripts/restore.sh" /backups/empty.sql.gz; then exit 1;
 [[ "$(sql "$POSTGRES_DB" 'SELECT value FROM fixture')" == 99 ]]
 gosu 1000:1000 bash "$scripts/restore.sh" "$archive"
 [[ "$(sql "$POSTGRES_DB" 'SELECT value FROM fixture')" == 42 ]]
-echo 'PASS: Failed dump and empty archive rejected, worker backup and database restore verified.'
+
+# Verify retention pruning respects BACKUP_MIN_KEEP=3 and removes paired uploads + sha256 sidecars
+export POSTGRES_DB=$orig_db
+for old_stamp in 2025-01-01_00-00-00 2025-01-02_00-00-00 2025-01-03_00-00-00; do
+    touch -d '2025-01-01 00:00:00' "/backups/saraya_backup_${old_stamp}.sql.gz"
+    touch -d '2025-01-01 00:00:00' "/backups/saraya_backup_${old_stamp}.sql.gz.sha256"
+    touch -d '2025-01-01 00:00:00' "/backups/saraya_uploads_${old_stamp}.tar.gz"
+    touch -d '2025-01-01 00:00:00' "/backups/saraya_uploads_${old_stamp}.tar.gz.sha256"
+done
+chown 1000:1000 /backups/saraya_*_2025-01-*
+sleep 2
+BACKUP_RETENTION_MODE=COUNT BACKUP_MAX_COUNT=2 BACKUP_MIN_KEEP=3 \
+    gosu 1000:1000 bash "$scripts/backup.sh" /backups
+set -- /backups/saraya_backup_*.sql.gz
+[[ "$#" == 3 ]]
+[[ ! -e /backups/saraya_backup_2025-01-01_00-00-00.sql.gz ]]
+[[ ! -e /backups/saraya_uploads_2025-01-01_00-00-00.tar.gz ]]
+[[ ! -e /backups/saraya_uploads_2025-01-02_00-00-00.tar.gz ]]
+[[ -f /backups/saraya_backup_2025-01-03_00-00-00.sql.gz ]]
+echo 'PASS: Failed dump and empty archive rejected, worker verify/history, retention floor, and database restore verified.'

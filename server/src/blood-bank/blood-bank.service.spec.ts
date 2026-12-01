@@ -156,6 +156,11 @@ describe('BloodBankService & Compatibility Engine (CAP04)', () => {
         unitNumber: 'BB-2026-001',
         expiresAt: new Date(Date.now() + 86_400_000),
       },
+      crossmatch: {
+        id: 40,
+        validUntil: new Date(Date.now() + 86_400_000),
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+      },
     });
 
     await expect(
@@ -166,5 +171,60 @@ describe('BloodBankService & Compatibility Engine (CAP04)', () => {
         scannedPatientMrn: 'MRN-1001',
       }),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('rejects bedsideVerify and startTransfusion when crossmatch validUntil has expired even if blood unit is unexpired', async () => {
+    const { service, tx } = buildService();
+    const expiredAt = new Date(Date.now() - 60_000);
+    const unitExpiresFuture = new Date(Date.now() + 10 * 86_400_000);
+
+    tx.bloodTransfusion.findFirst.mockResolvedValue({
+      id: 51,
+      hospitalId: 1,
+      status: 'ISSUED',
+      bedsideVerifier1Id: null,
+      bedsideVerifier2Id: null,
+      patient: { id: 10, mrn: 'MRN-1001' },
+      bloodUnit: {
+        id: 30,
+        unitNumber: 'BB-2026-001',
+        expiresAt: unitExpiresFuture,
+      },
+      crossmatch: {
+        id: 41,
+        validUntil: expiredAt,
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+      },
+    });
+
+    await expect(
+      service.bedsideVerify(1, 51, 77, {
+        patientBandScanned: true,
+        bagBarcodeScanned: true,
+        scannedUnitNumber: 'BB-2026-001',
+        scannedPatientMrn: 'MRN-1001',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    tx.bloodTransfusion.findFirst.mockResolvedValue({
+      id: 51,
+      hospitalId: 1,
+      status: 'VERIFIED_BEDSIDE',
+      bloodUnit: {
+        id: 30,
+        status: 'ISSUED',
+        screeningStatus: 'CLEARED',
+        screeningReportReference: 'SYN-SEROLOGY-001',
+        expiresAt: unitExpiresFuture,
+      },
+      crossmatch: {
+        crossmatchReportReference: 'SYN-CROSSMATCH-001',
+        validUntil: expiredAt,
+      },
+    });
+
+    await expect(service.startTransfusion(1, 51, 88)).rejects.toThrow(
+      ConflictException,
+    );
   });
 });

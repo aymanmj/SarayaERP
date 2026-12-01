@@ -1,14 +1,14 @@
 # ABAC & Tenant Isolation Coverage Report
 
-**Generated:** 2026-11-27
+**Generated:** 2026-12-01
 
 | Metric | Count | Percentage |
 |--------|-------|------------|
-| Total Controllers | 113 | — |
-| ABAC Guarded | 113 | 100% |
-| Tenant Isolated | 113 | 100% |
+| Total Controllers | 115 | — |
+| ABAC Guarded | 115 | 100% |
+| Tenant Isolated | 115 | 100% |
 | Exempt (Auth/Health/FHIR) | 12 | — |
-| **Effective ABAC Coverage** | **101/101** | **100%** |
+| **Effective ABAC Coverage** | **103/103** | **100%** |
 
 ## Compliant Controllers
 
@@ -20,6 +20,7 @@
 | AnalyticsController | ✅ | ✅ |
 | AntenatalCareController | ✅ | ✅ |
 | AppointmentsController | ✅ | ✅ |
+| ArchiveController | ✅ | ✅ |
 | AssetsController | ✅ | ✅ |
 | AttendanceController | ✅ | ✅ |
 | AuditController | ✅ | ✅ |
@@ -45,6 +46,7 @@
 | DeveloperController | ✅ | ✅ |
 | DiagnosisController | ✅ | ✅ |
 | DischargeSummaryController | ✅ | ✅ |
+| EmployeesController | ✅ | ✅ |
 | EncountersController | ✅ | ✅ |
 | FertilityController | ✅ | ✅ |
 | FinancialYearsController | ✅ | ✅ |

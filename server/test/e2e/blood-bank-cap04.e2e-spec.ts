@@ -359,6 +359,26 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
       })
       .expect(409);
 
+    // Expired crossmatch blocks bedside verification (409)
+    await prisma.bloodCrossmatch.update({
+      where: { id: cm.id },
+      data: { validUntil: new Date(Date.now() - 60_000) },
+    });
+    await request(server)
+      .post(`/blood-bank/transfusions/${transfusion.id}/bedside-verify`)
+      .set('Authorization', `Bearer ${nurse1.accessToken}`)
+      .send({
+        patientBandScanned: true,
+        bagBarcodeScanned: true,
+        scannedUnitNumber: 'ISBT-2026-0001',
+        scannedPatientMrn: 'MRN-BB-1001',
+      })
+      .expect(409);
+    await prisma.bloodCrossmatch.update({
+      where: { id: cm.id },
+      data: { validUntil: new Date(Date.now() + 72 * 3_600_000) },
+    });
+
     // Nurse 1 completes Bedside Verification #1
     const check1Res = await request(server)
       .post(`/blood-bank/transfusions/${transfusion.id}/bedside-verify`)
@@ -417,6 +437,26 @@ describe('E2E Tests - Blood Bank & Transfusion Safety (CAP04)', () => {
     await prisma.bloodUnit.update({
       where: { id: unit1.id },
       data: { expiresAt: new Date(expiresFuture) },
+    });
+
+    // Expired crossmatch blocks starting transfusion both via HTTP and DB trigger
+    await prisma.bloodCrossmatch.update({
+      where: { id: cm.id },
+      data: { validUntil: new Date(Date.now() - 60_000) },
+    });
+    await request(server)
+      .post(`/blood-bank/transfusions/${transfusion.id}/start`)
+      .set('Authorization', `Bearer ${nurse1.accessToken}`)
+      .expect(409);
+    await expect(
+      prisma.bloodTransfusion.update({
+        where: { id: transfusion.id },
+        data: { status: 'IN_PROGRESS', startedAt: new Date() },
+      }),
+    ).rejects.toThrow('requires an unexpired, documented crossmatch');
+    await prisma.bloodCrossmatch.update({
+      where: { id: cm.id },
+      data: { validUntil: new Date(Date.now() + 72 * 3_600_000) },
     });
 
     const vitalsPath = `/blood-bank/transfusions/${transfusion.id}/vitals`;

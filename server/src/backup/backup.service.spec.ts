@@ -1,12 +1,14 @@
 import * as path from 'node:path';
 import { tmpdir } from 'node:os';
-import { mkdtemp, rm, utimes, writeFile, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import {
   BadRequestException,
   ConflictException,
+  NotFoundException,
   ServiceUnavailableException,
+  StreamableFile,
 } from '@nestjs/common';
-import { BackupService } from './backup.service';
+import { BackupService, DEFAULT_BACKUP_CONFIG } from './backup.service';
 
 describe('BackupService security hardening', () => {
   let service: BackupService;
@@ -48,6 +50,8 @@ describe('BackupService worker availability', () => {
   let statusFile: string;
   let triggerBackupFile: string;
   let triggerRestoreFile: string;
+  let triggerVerifyFile: string;
+  let configFile: string;
 
   beforeEach(async () => {
     dir = await mkdtemp(path.join(tmpdir(), 'saraya-backup-status-'));
@@ -55,11 +59,17 @@ describe('BackupService worker availability', () => {
     statusFile = path.join(dir, 'worker_status.json');
     triggerBackupFile = path.join(dir, 'trigger_backup');
     triggerRestoreFile = path.join(dir, 'trigger_restore');
+    triggerVerifyFile = path.join(dir, 'trigger_verify');
+    configFile = path.join(dir, 'backup_config.json');
     service = Object.assign(new BackupService(), {
+      defaultBackupDir: dir,
+      ALLOWED_BASE_PATHS: [dir],
       heartbeatFile,
       statusFile,
       triggerBackupFile,
       triggerRestoreFile,
+      triggerVerifyFile,
+      configFile,
     });
   });
 
@@ -109,7 +119,259 @@ describe('BackupService worker availability', () => {
     });
     await service.createBackup();
     await expect(readFile(triggerBackupFile, 'utf8')).resolves.toContain(
-      '"primaryPath":"/backups"',
+      `"primaryPath":${JSON.stringify(path.resolve(dir))}`,
     );
+  });
+});
+
+describe('BackupService enterprise scheduling, retention, verification & observability', () => {
+  let service: BackupService;
+  let dir: string;
+  let heartbeatFile: string;
+  let statusFile: string;
+  let triggerBackupFile: string;
+  let triggerRestoreFile: string;
+  let triggerVerifyFile: string;
+  let configFile: string;
+  let historyFile: string;
+  let verifyResultsFile: string;
+  let scheduleCheckpointFile: string;
+
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'saraya-backup-ent-'));
+    heartbeatFile = path.join(dir, 'worker_heartbeat');
+    statusFile = path.join(dir, 'worker_status.json');
+    triggerBackupFile = path.join(dir, 'trigger_backup');
+    triggerRestoreFile = path.join(dir, 'trigger_restore');
+    triggerVerifyFile = path.join(dir, 'trigger_verify');
+    configFile = path.join(dir, 'backup_config.json');
+    historyFile = path.join(dir, 'backup_history.jsonl');
+    verifyResultsFile = path.join(dir, 'verify_results.json');
+    scheduleCheckpointFile = path.join(dir, 'schedule_checkpoint.json');
+    service = Object.assign(new BackupService(), {
+      defaultBackupDir: dir,
+      ALLOWED_BASE_PATHS: [dir],
+      heartbeatFile,
+      statusFile,
+      triggerBackupFile,
+      triggerRestoreFile,
+      triggerVerifyFile,
+      configFile,
+      historyFile,
+      verifyResultsFile,
+      scheduleCheckpointFile,
+    });
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it('merges legacy 3-field config cleanly and validates bounds & timezone', async () => {
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        autoBackupPath: dir,
+        secondaryPath: null,
+        dualBackupEnabled: false,
+      }),
+    );
+    const loaded = await service.getConfig();
+    expect(loaded.retentionDays).toBe(30);
+    expect(loaded.minBackupCount).toBe(3);
+
+    await expect(
+      service.setConfig({ timezone: 'Invalid/Zone_XYZ' }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.setConfig({
+        retentionPolicyMode: 'COUNT',
+        maxBackupCount: 2,
+        minBackupCount: 5,
+      }),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      service.setConfig({
+        scheduleFrequency: 'TWICE_DAILY',
+        scheduleTime: '02:00',
+        scheduleSecondaryTime: '02:00',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const saved = await service.setConfig({
+      autoBackupPath: dir,
+      scheduleFrequency: 'TWICE_DAILY',
+      scheduleTime: '02:00',
+      scheduleSecondaryTime: '14:00',
+      retentionDays: 45,
+      maxBackupCount: 20,
+      minBackupCount: 3,
+      rpoTargetHours: 12,
+      rtoTargetMinutes: 60,
+    });
+    expect(saved.retentionDays).toBe(45);
+    expect(saved.rpoTargetHours).toBe(12);
+  });
+
+  it('computes schedule slots across DAILY, TWICE_DAILY, WEEKLY, and CUSTOM_HOURS and avoids duplicate triggers', async () => {
+    const daily = {
+      ...DEFAULT_BACKUP_CONFIG,
+      autoBackupPath: dir,
+      timezone: 'UTC',
+      scheduleTime: '02:00',
+    };
+    expect(
+      service.computeScheduleSlot(daily, new Date('2026-12-01T02:05:00Z')),
+    ).toBe('daily:2026-12-01@02:00');
+    expect(
+      service.computeScheduleSlot(daily, new Date('2026-12-01T01:55:00Z')),
+    ).toBe('daily:2026-11-30@02:00');
+
+    const twice = {
+      ...daily,
+      scheduleFrequency: 'TWICE_DAILY' as const,
+      scheduleSecondaryTime: '14:00',
+    };
+    expect(
+      service.computeScheduleSlot(twice, new Date('2026-12-01T15:00:00Z')),
+    ).toBe('twice:2026-12-01@14:00');
+
+    const weekly = {
+      ...daily,
+      scheduleFrequency: 'WEEKLY' as const,
+      scheduleDayOfWeek: 2, // Tuesday 2026-12-01
+    };
+    expect(
+      service.computeScheduleSlot(weekly, new Date('2026-12-01T03:00:00Z')),
+    ).toBe('weekly:2026-12-01@02:00');
+
+    await writeFile(heartbeatFile, '');
+    await writeFile(statusFile, '{"status":"idle"}');
+    await service.setConfig({
+      autoBackupPath: dir,
+      scheduleFrequency: 'CUSTOM_HOURS',
+      scheduleIntervalHours: 6,
+    });
+    await service.handleScheduledBackupTick();
+    const firstTrigger = await readFile(triggerBackupFile, 'utf8');
+    expect(firstTrigger).toContain('"verifyAfterBackup":true');
+
+    // Clear trigger file and tick again in same 6h window: checkpoint must prevent duplicate run
+    await rm(triggerBackupFile, { force: true });
+    await service.handleScheduledBackupTick();
+    await expect(readFile(triggerBackupFile)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('prunes backups respecting minBackupCount safety floor and removes paired sidecars', async () => {
+    await service.setConfig({
+      autoBackupPath: dir,
+      retentionPolicyMode: 'DAYS',
+      retentionDays: 1,
+      maxBackupCount: 10,
+      minBackupCount: 3,
+    });
+
+    const stamps = [
+      '2026-11-01_01-00-00',
+      '2026-11-02_02-00-00',
+      '2026-11-03_03-00-00',
+      '2026-11-04_04-00-00',
+      '2026-11-05_05-00-00',
+    ];
+    for (let i = 0; i < stamps.length; i++) {
+      const s = stamps[i];
+      const dbFile = path.join(dir, `saraya_backup_${s}.sql.gz`);
+      const dbSha = `${dbFile}.sha256`;
+      const upFile = path.join(dir, `saraya_uploads_${s}.tar.gz`);
+      const upSha = `${upFile}.sha256`;
+      await writeFile(dbFile, `db-${i}`);
+      await writeFile(dbSha, `${'a'.repeat(64)}  saraya_backup_${s}.sql.gz`);
+      await writeFile(upFile, `up-${i}`);
+      await writeFile(upSha, `${'b'.repeat(64)}  saraya_uploads_${s}.tar.gz`);
+      // Make all 5 archives older than retentionDays (1 day)
+      const mtime = new Date(Date.now() - (10 - i) * 86_400_000);
+      await utimes(dbFile, mtime, mtime);
+    }
+
+    const dry = await service.pruneBackups({ dryRun: true });
+    expect(dry.totalCount).toBe(5);
+    // All 5 are expired by age, yet minBackupCount=3 protects newest 3 -> only 2 candidates!
+    expect(dry.candidates).toHaveLength(2);
+    expect(dry.keptCount).toBe(3);
+
+    const exec = await service.pruneBackups({ dryRun: false });
+    expect(exec.deletedCount).toBe(2);
+    // Verify oldest two sets (including uploads + sha256) were removed and newest 3 kept
+    await expect(
+      readFile(path.join(dir, `saraya_uploads_${stamps[0]}.tar.gz`)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      readFile(path.join(dir, `saraya_backup_${stamps[2]}.sql.gz`), 'utf8'),
+    ).resolves.toBe('db-2');
+  });
+
+  it('queues verify, validates restore confirmation, streams download, and reports observability metrics', async () => {
+    const filename = 'saraya_backup_2026-12-01_10-00-00.sql.gz';
+    const filePath = path.join(dir, filename);
+    await writeFile(filePath, 'synthetic-gz');
+    await writeFile(`${filePath}.sha256`, `${'c'.repeat(64)}  ${filename}`);
+    await writeFile(heartbeatFile, '');
+    await writeFile(
+      statusFile,
+      JSON.stringify({
+        status: 'idle',
+        lastOperation: 'backup',
+        lastResult: 'error',
+        lastBackupResult: 'error',
+      }),
+    );
+
+    await service.verifyBackup(filename, dir);
+    await expect(readFile(triggerVerifyFile, 'utf8')).resolves.toContain(
+      filename,
+    );
+
+    await expect(
+      service.restoreBackup(filename, { storagePath: dir, confirmText: 'NO' }),
+    ).rejects.toThrow(BadRequestException);
+
+    await service.restoreBackup(filename, {
+      storagePath: dir,
+      confirmText: 'RESTORE',
+      preRestoreBackup: true,
+    });
+    const restoreTrigger = JSON.parse(
+      await readFile(triggerRestoreFile, 'utf8'),
+    ) as { filePath: string; preRestoreBackup: boolean };
+    expect(restoreTrigger.filePath).toBe(
+      path.join(path.resolve(dir), filename),
+    );
+    expect(restoreTrigger.preRestoreBackup).toBe(true);
+
+    const { stream } = await service.getBackupDownloadStream(filename, dir);
+    expect(stream).toBeInstanceOf(StreamableFile);
+    await expect(
+      service.getBackupDownloadStream(
+        'saraya_backup_2026-12-01_99-99-99.sql.gz',
+        dir,
+      ),
+    ).rejects.toThrow(NotFoundException);
+
+    const metrics = await service.getObservabilityMetrics();
+    expect(metrics.workerUp).toBe(1);
+    expect(metrics.lastResultOk).toBe(0);
+    expect(metrics.backupCount).toBe(1);
+    expect(metrics.rpoCompliant).toBe(1);
+
+    const oldTime = new Date(Date.now() - 48 * 3_600_000);
+    await utimes(filePath, oldTime, oldTime);
+    const staleMetrics = await service.getObservabilityMetrics();
+    expect(staleMetrics.rpoCompliant).toBe(0);
+
+    const summary = await service.getHealthSummary();
+    expect(summary.rpoCompliant).toBe(false);
+    expect(summary.lastBackupResult).toBe('error');
   });
 });
