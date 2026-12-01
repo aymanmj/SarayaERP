@@ -74,8 +74,11 @@ export class AntenatalCareController {
   /** جلب سجلات حمل لمريضة */
   @Permissions('obgyn:view')
   @Get('patient/:patientId')
-  async getByPatient(@Param('patientId', ParseIntPipe) patientId: number) {
-    return this.ancService.findByPatient(patientId);
+  async getByPatient(
+    @Param('patientId', ParseIntPipe) patientId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.ancService.findByPatient(user.hospitalId, patientId);
   }
 
   /** جلب سجل حمل معين مع الزيارات */

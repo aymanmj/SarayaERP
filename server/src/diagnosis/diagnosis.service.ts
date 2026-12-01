@@ -38,6 +38,7 @@ export class DiagnosisService {
 
   // ➕ إضافة تشخيص لحالة (Encounter)
   async addDiagnosisToEncounter(params: {
+    hospitalId: number;
     encounterId: number;
     codeId?: number;
     type: DiagnosisType;
@@ -47,6 +48,7 @@ export class DiagnosisService {
     terminologyCode?: string;
   }) {
     const {
+      hospitalId,
       encounterId,
       codeId,
       type,
@@ -55,6 +57,14 @@ export class DiagnosisService {
       terminologySystem,
       terminologyCode,
     } = params;
+
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+    }
 
     let selectedCodeId = codeId;
     if (!selectedCodeId && terminologySystem && terminologyCode) {
@@ -126,9 +136,20 @@ export class DiagnosisService {
   }
 
   // 📋 جلب تشخيصات حالة معينة
-  async getEncounterDiagnoses(encounterId: number) {
+  async getEncounterDiagnoses(hospitalId: number, encounterId: number) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+    }
+
     return this.prisma.encounterDiagnosis.findMany({
-      where: { encounterId },
+      where: {
+        encounterId,
+        encounter: { hospitalId, isDeleted: false },
+      },
       include: {
         diagnosisCode: {
           include: {
@@ -142,9 +163,20 @@ export class DiagnosisService {
   }
 
   // ❌ حذف تشخيص
-  async removeEncounterDiagnosis(id: number) {
+  async removeEncounterDiagnosis(hospitalId: number, id: number) {
+    const existing = await this.prisma.encounterDiagnosis.findFirst({
+      where: {
+        id,
+        encounter: { hospitalId, isDeleted: false },
+      },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('التشخيص غير موجود في هذه المنشأة');
+    }
+
     return this.prisma.encounterDiagnosis.delete({
-      where: { id },
+      where: { id: existing.id },
     });
   }
 }

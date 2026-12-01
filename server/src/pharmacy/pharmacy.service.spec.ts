@@ -798,4 +798,121 @@ describe('PharmacyService', () => {
       expect(result[0].items[1].totalAmount).toBe(0.2);
     });
   });
+
+  describe('verifyOrder (CDSS override continuity)', () => {
+    const activeRx = {
+      id: 77,
+      hospitalId: 1,
+      encounterId: 55,
+      patientId: 10,
+      doctorId: 12,
+      status: 'ACTIVE',
+      items: [
+        {
+          productId: 100,
+          dose: '500mg',
+          route: 'ORAL',
+          product: { genericName: 'Amoxicillin', name: 'Amoxil' },
+        },
+      ],
+      patient: { allergies: [] },
+    };
+
+    it('passes prescribingDoctorId and accepts already-overridden autoSuppressed CRITICAL alerts', async () => {
+      prisma.prescription.findUnique.mockResolvedValue(activeRx);
+      prisma.prescription.update.mockResolvedValue({
+        id: 77,
+        pharmacistVerificationStatus: 'VERIFIED',
+      });
+      cdss.checkPrescription.mockResolvedValueOnce({
+        passed: false,
+        canProceed: true,
+        alerts: [
+          {
+            type: 'DRUG_INTERACTION',
+            severity: 'CRITICAL',
+            message: 'Major DDI (Auto-Suppressed)',
+            requiresOverride: false,
+            context: { autoSuppressed: true },
+          },
+        ],
+      });
+
+      const verified = await service.verifyOrder(77, 99, 1);
+      expect(cdss.checkPrescription).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 99,
+          prescribingDoctorId: 12,
+        }),
+      );
+      expect(verified).toEqual({
+        id: 77,
+        pharmacistVerificationStatus: 'VERIFIED',
+      });
+    });
+
+    it('requires overrideReason for un-overridden CRITICAL alerts and verifies cleanly once supplied', async () => {
+      const blockingAlert = {
+        type: 'DRUG_ALLERGY',
+        severity: 'CRITICAL',
+        message: 'Penicillin anaphylaxis risk',
+        requiresOverride: true,
+        context: { drug: 'Amoxicillin', allergen: 'Penicillin' },
+      };
+
+      prisma.prescription.findUnique.mockResolvedValue(activeRx);
+      cdss.checkPrescription.mockResolvedValueOnce({
+        passed: false,
+        canProceed: false,
+        alerts: [blockingAlert],
+      });
+
+      await expect(service.verifyOrder(77, 99, 1)).rejects.toThrow(
+        BadRequestException,
+      );
+
+      prisma.prescription.findUnique.mockResolvedValue(activeRx);
+      prisma.prescription.update.mockResolvedValue({
+        id: 77,
+        pharmacistVerificationStatus: 'VERIFIED',
+      });
+      cdss.checkPrescription.mockResolvedValueOnce({
+        passed: false,
+        canProceed: false,
+        alerts: [blockingAlert],
+      });
+
+      const verified = await service.verifyOrder(
+        77,
+        99,
+        1,
+        'Verified tolerant on previous dose per attending physician',
+      );
+      expect(prisma.cDSSAlert.create).toHaveBeenCalledTimes(1);
+      const alertCalls = (
+        prisma.cDSSAlert.create as unknown as {
+          mock: {
+            calls: Array<
+              Array<{
+                data: {
+                  status: string;
+                  acknowledgedById: number;
+                  prescriptionId: number;
+                };
+              }>
+            >;
+          };
+        }
+      ).mock.calls;
+      expect(alertCalls[0]?.[0]?.data).toMatchObject({
+        status: 'OVERRIDDEN',
+        acknowledgedById: 99,
+        prescriptionId: 77,
+      });
+      expect(verified).toEqual({
+        id: 77,
+        pharmacistVerificationStatus: 'VERIFIED',
+      });
+    });
+  });
 });

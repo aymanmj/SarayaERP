@@ -257,10 +257,7 @@ export default function DischargePlanningPage() {
         const confirmMsg = t("dischargePlanning.confirmCompleted", "هل أنت متأكد من إنهاء خطة التخريج وإخلاء المريض نهائياً؟\nتأكد من توقيع ملخص الخروج السريري وتصفية الحساب المالي.");
         if (!confirm(confirmMsg)) return;
 
-        await apiClient.patch(`/admissions/discharge-planning/${planId}/status`, {
-          status: 'COMPLETED'
-        });
-        
+        // Backend marks DischargePlanning as COMPLETED atomically inside /discharge transaction
         await apiClient.post(`/admissions/${admissionId}/discharge`, {});
         toast.success(t("dischargePlanning.completeSuccess", "تم إكمال الخطة وإجراء الخروج بنجاح. السرير الآن متاح للتنظيف."), { duration: 8000 });
       } else {
@@ -290,27 +287,37 @@ export default function DischargePlanningPage() {
   };
 
   const getDispositionLabel = (disposition: string) => {
-    const labels = {
-      'HOME': t("dischargePlanning.dispositions.home", '{t("dischargePlanning.dispositions.home")}'),
-      'TRANSFER': t("dischargePlanning.dispositions.transfer", '{t("dischargePlanning.dispositions.transfer")}'),
-      'REHAB': t("dischargePlanning.dispositions.rehab", '{t("dischargePlanning.dispositions.rehab")}'),
-      'LTC': t("dischargePlanning.dispositions.ltc", '{t("dischargePlanning.dispositions.ltc")}'),
-      'AMA': t("dischargePlanning.dispositions.ama", 'مغادرة برغبة المريض'),
-      'EXPIRED': t("dischargePlanning.dispositions.expired", '{t("dischargePlanning.dispositions.expired")}')
+    const labels: Record<string, string> = {
+      'HOME': t("dischargePlanning.dispositions.home", 'العودة إلى المنزل'),
+      'HOME_WITH_CARE': t("dischargePlanning.dispositions.homeWithCare", 'المنزل مع رعاية منزلية'),
+      'TRANSFER': t("dischargePlanning.dispositions.transfer", 'نقل إلى منشأة أخرى'),
+      'TRANSFER_TO_ANOTHER_FACILITY': t("dischargePlanning.dispositions.transfer", 'نقل إلى منشأة أخرى'),
+      'REHAB': t("dischargePlanning.dispositions.rehab", 'مركز تأهيل'),
+      'REHABILITATION': t("dischargePlanning.dispositions.rehab", 'مركز تأهيل'),
+      'LTC': t("dischargePlanning.dispositions.ltc", 'رعاية طويلة الأمد'),
+      'LONG_TERM_CARE': t("dischargePlanning.dispositions.ltc", 'رعاية طويلة الأمد'),
+      'AMA': t("dischargePlanning.dispositions.ama", 'مغادرة برغبة المريض (AMA)'),
+      'LEFT_AGAINST_MEDICAL_ADVICE': t("dischargePlanning.dispositions.ama", 'مغادرة برغبة المريض (AMA)'),
+      'EXPIRED': t("dischargePlanning.dispositions.expired", 'متوفى'),
     };
-    return labels[disposition as keyof typeof labels] || disposition;
+    return labels[disposition] || disposition;
   };
 
   const getDispositionColor = (disposition: string) => {
-    const colors = {
+    const colors: Record<string, string> = {
       'HOME': 'bg-green-100 text-green-800',
+      'HOME_WITH_CARE': 'bg-emerald-100 text-emerald-800',
       'TRANSFER': 'bg-blue-100 text-blue-800',
+      'TRANSFER_TO_ANOTHER_FACILITY': 'bg-blue-100 text-blue-800',
       'REHAB': 'bg-purple-100 text-purple-800',
+      'REHABILITATION': 'bg-purple-100 text-purple-800',
       'LTC': 'bg-orange-100 text-orange-800',
+      'LONG_TERM_CARE': 'bg-orange-100 text-orange-800',
       'AMA': 'bg-yellow-100 text-yellow-800',
-      'EXPIRED': 'bg-gray-100 text-gray-800'
+      'LEFT_AGAINST_MEDICAL_ADVICE': 'bg-yellow-100 text-yellow-800',
+      'EXPIRED': 'bg-gray-100 text-gray-800',
     };
-    return colors[disposition as keyof typeof colors] || 'bg-gray-100 text-gray-800';
+    return colors[disposition] || 'bg-gray-100 text-gray-800';
   };
 
   const getStatusColor = (status: string) => {

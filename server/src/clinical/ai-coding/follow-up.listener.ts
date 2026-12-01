@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { AiCodingService, FollowUpExtraction } from './ai-coding.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { isHospitalAiEnabled, redactClinicalPhi } from './phi-redactor.util';
 
 /**
  * يستمع لحدث حفظ حقل Plan في الملاحظات السريرية (SOAP)
@@ -32,13 +33,35 @@ export class FollowUpListener {
       return;
     }
 
+    // Fail-Closed privacy governance gate: require explicit per-hospital opt-in before external AI calls.
+    if (!(await isHospitalAiEnabled(this.prisma, payload.hospitalId))) {
+      this.logger.debug(
+        `🔒 External AI follow-up extraction skipped: AI privacy gate is disabled for hospital #${payload.hospitalId}`,
+      );
+      return;
+    }
+
     this.logger.log(
       `🤖 Processing follow-up extraction for note #${payload.noteId}, encounter #${payload.encounterId}`,
     );
 
     try {
+      const patientPhi = await this.prisma.patient.findFirst({
+        where: { id: payload.patientId, hospitalId: payload.hospitalId },
+        select: {
+          fullName: true,
+          mrn: true,
+          nationalId: true,
+          identityNumber: true,
+          phone: true,
+          email: true,
+        },
+      });
+      const sanitizedPlanText = redactClinicalPhi(payload.planText, patientPhi);
+
       const followUps = await this.aiService.extractFollowUpPlan(
-        payload.planText,
+        sanitizedPlanText,
+        payload.hospitalId,
       );
 
       if (followUps.length === 0) {

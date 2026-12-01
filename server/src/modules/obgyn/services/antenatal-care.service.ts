@@ -293,9 +293,9 @@ export class AntenatalCareService {
   /**
    * جلب سجلات الحمل لمريضة
    */
-  async findByPatient(patientId: number) {
+  async findByPatient(hospitalId: number, patientId: number) {
     return this.prisma.antenatalCare.findMany({
-      where: { patientId },
+      where: { hospitalId, patientId },
       include: {
         doctor: { select: { fullName: true } },
         visits: { orderBy: { visitDate: 'desc' } },

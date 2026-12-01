@@ -23,54 +23,22 @@ export class DeliveryService {
     private notifications: NotificationsService,
   ) {}
 
-  async create(dto: CreateDeliveryDto, userId: number) {
-    // 1. Validate Encounter
-    const encounter = await this.prisma.encounter.findUnique({
-      where: { id: dto.encounterId },
+  async create(hospitalId: number, dto: CreateDeliveryDto, userId: number) {
+    // 1. Validate Encounter within Hospital
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: dto.encounterId, hospitalId, isDeleted: false },
       include: { patient: true },
     });
 
-    if (!encounter) throw new NotFoundException('Encounter not found');
-
-    // Ensure encounter is IPD
-    if (encounter.type !== EncounterType.IPD) {
-      // ✅ [FIX] Check if Doctor has a department, and assign to encounter
-      let deptId = encounter.departmentId;
-      if (!deptId && encounter.doctorId) {
-        const doc = await this.prisma.user.findUnique({
-          where: { id: encounter.doctorId },
-          select: { departmentId: true },
-        });
-        if (doc?.departmentId) deptId = doc.departmentId;
-      }
-
-      await this.prisma.encounter.update({
-        where: { id: dto.encounterId },
-        data: {
-          type: EncounterType.IPD,
-          ...(deptId ? { departmentId: deptId } : {}),
-        },
-      });
+    if (!encounter) {
+      throw new NotFoundException('الزيارة غير موجودة في هذه المنشأة');
     }
-
-    if (!encounter) throw new NotFoundException('Encounter not found');
     if (
       encounter.status === EncounterStatus.CLOSED ||
       encounter.status === EncounterStatus.CANCELLED
     ) {
-      this.logger.warn(
-        `Creating delivery for closed encounter #${encounter.id}`,
-      );
-    }
-
-    // Check if delivery already exists
-    const existingDelivery = await this.prisma.deliveryAdmission.findUnique({
-      where: { encounterId: dto.encounterId },
-    });
-
-    if (existingDelivery) {
       throw new BadRequestException(
-        'تم تسجيل ولادة لهذه الزيارة مسبقاً. يرجى تعديل السجل الموجود بدلاً من إنشاء جديد.',
+        'لا يمكن تسجيل ولادة لزيارة مغلقة أو ملغاة',
       );
     }
 
@@ -79,68 +47,102 @@ export class DeliveryService {
       encounter.patientId,
     );
 
-    // 3. Create Delivery Admission Record
-    const delivery = await this.prisma.deliveryAdmission.create({
-      data: {
-        encounterId: dto.encounterId,
-        deliveryMethod: dto.deliveryMethod,
-        inductionMethod: dto.inductionMethod,
-        placentaDelivery: dto.placentaDelivery,
-        episiotomy: dto.episiotomy,
-        perinealTear: dto.perinealTear,
-        bloodLoss: dto.bloodLoss,
-        babyCount: dto.babyCount,
-        notes: dto.notes,
-        babies: {
-          create: dto.babies.map((baby) => ({
-            gender: baby.gender,
-            weight: baby.weight,
-            length: baby.length,
-            headCircumference: baby.headCircumference,
-            birthTime: baby.birthTime,
-            apgarScore1: baby.apgarScore1,
-            apgarScore5: baby.apgarScore5,
-            apgarScore10: baby.apgarScore10,
-            status: baby.status || 'ALIVE',
-            vitaminKGiven: baby.vitaminKGiven ?? false,
-            bcgVaccineGiven: baby.bcgVaccineGiven ?? false,
-            notes: baby.notes,
-          })),
+    // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records
+    const delivery = await this.prisma.$transaction(async (tx) => {
+      const existingDelivery = await tx.deliveryAdmission.findUnique({
+        where: { encounterId: dto.encounterId },
+      });
+
+      if (existingDelivery) {
+        throw new BadRequestException(
+          'تم تسجيل ولادة لهذه الزيارة مسبقاً. يرجى تعديل السجل الموجود بدلاً من إنشاء جديد.',
+        );
+      }
+
+      if (encounter.type !== EncounterType.IPD) {
+        let deptId = encounter.departmentId;
+        if (!deptId && encounter.doctorId) {
+          const doc = await tx.user.findUnique({
+            where: { id: encounter.doctorId },
+            select: { departmentId: true },
+          });
+          if (doc?.departmentId) deptId = doc.departmentId;
+        }
+
+        await tx.encounter.update({
+          where: { id: dto.encounterId },
+          data: {
+            type: EncounterType.IPD,
+            ...(deptId ? { departmentId: deptId } : {}),
+          },
+        });
+      }
+
+      const createdDelivery = await tx.deliveryAdmission.create({
+        data: {
+          encounterId: dto.encounterId,
+          deliveryMethod: dto.deliveryMethod,
+          inductionMethod: dto.inductionMethod,
+          placentaDelivery: dto.placentaDelivery,
+          episiotomy: dto.episiotomy,
+          perinealTear: dto.perinealTear,
+          bloodLoss: dto.bloodLoss,
+          babyCount: dto.babyCount,
+          notes: dto.notes,
+          babies: {
+            create: dto.babies.map((baby) => ({
+              gender: baby.gender,
+              weight: baby.weight,
+              length: baby.length,
+              headCircumference: baby.headCircumference,
+              birthTime: baby.birthTime,
+              apgarScore1: baby.apgarScore1,
+              apgarScore5: baby.apgarScore5,
+              apgarScore10: baby.apgarScore10,
+              status: baby.status || 'ALIVE',
+              vitaminKGiven: baby.vitaminKGiven ?? false,
+              bcgVaccineGiven: baby.bcgVaccineGiven ?? false,
+              notes: baby.notes,
+            })),
+          },
         },
-      },
-      include: { babies: true },
+        include: { babies: true },
+      });
+
+      // Create Patient Records for Babies (atomically inside transaction)
+      for (let i = 0; i < createdDelivery.babies.length; i++) {
+        const babyProfile = createdDelivery.babies[i];
+        const babyIndex = createdDelivery.babyCount > 1 ? ` (${i + 1})` : '';
+        const babyName = `مولود ${encounter.patient.fullName}${babyIndex}`;
+
+        const now = new Date();
+        const dateStr = `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+        const safeMrn = `NB-${encounter.hospitalId}-${dateStr}-${createdDelivery.id}-${i + 1}`;
+        const isStillborn = babyProfile.status === 'STILLBORN';
+
+        const newPatient = await tx.patient.create({
+          data: {
+            hospitalId: encounter.hospitalId,
+            fullName: babyName,
+            gender: babyProfile.gender,
+            dateOfBirth: babyProfile.birthTime,
+            mrn: safeMrn,
+            motherId: encounter.patientId,
+            isDeceased: isStillborn,
+            isActive: !isStillborn,
+          },
+        });
+
+        await tx.babyProfile.update({
+          where: { id: babyProfile.id },
+          data: { generatedPatientId: newPatient.id },
+        });
+      }
+
+      return createdDelivery;
     });
 
-    // 4. Create Patient Records for Babies
-    for (let i = 0; i < delivery.babies.length; i++) {
-      const babyProfile = delivery.babies[i];
-      const babyIndex = delivery.babyCount > 1 ? ` (${i + 1})` : '';
-      const babyName = `مولود ${encounter.patient.fullName}${babyIndex}`;
-
-      // MRN آمن: NB-{hospitalId}-{YYMMDD}-{deliveryId}-{index}
-      const now = new Date();
-      const dateStr = `${String(now.getFullYear()).slice(2)}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-      const safeMrn = `NB-${encounter.hospitalId}-${dateStr}-${delivery.id}-${i + 1}`;
-
-      const newPatient = await this.prisma.patient.create({
-        data: {
-          hospitalId: encounter.hospitalId,
-          fullName: babyName,
-          gender: babyProfile.gender,
-          dateOfBirth: babyProfile.birthTime,
-          mrn: safeMrn,
-          motherId: encounter.patientId,
-        },
-      });
-
-      // Link back to BabyProfile
-      await this.prisma.babyProfile.update({
-        where: { id: babyProfile.id },
-        data: { generatedPatientId: newPatient.id },
-      });
-    }
-
-    // 5. Apply Pricing / Charges
+    // 4. Apply Pricing / Charges
     await this.applyDeliveryCharges(
       delivery,
       history,
@@ -271,11 +273,13 @@ export class DeliveryService {
     // TODO: Add Epidural charge if applicable (need to add field to DTO first)
   }
 
-  async findAllByPatient(patientId: number) {
+  async findAllByPatient(hospitalId: number, patientId: number) {
     return this.prisma.deliveryAdmission.findMany({
       where: {
         encounter: {
-          patientId: patientId,
+          hospitalId,
+          patientId,
+          isDeleted: false,
         },
       },
       include: {

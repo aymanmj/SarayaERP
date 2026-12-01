@@ -10,8 +10,10 @@ import { PrismaService } from '../prisma/prisma.service';
 import { enqueueConsumptionIntent } from '../inventory/consumption-intent';
 import {
   ChargeSource,
+  EncounterType,
   OrderStatus,
   OrderType,
+  PaymentStatus,
   Prisma,
   RadiologyStatus,
   RadiologyOrder,
@@ -567,6 +569,11 @@ export class RadiologyService {
       const created: (RadiologyOrder & { studyName: string })[] = [];
       const chargeIds: number[] = [];
       let totalAmountDec = Money.roundDecimal(0, 3);
+      const isUpfrontPaymentRequired =
+        (encounterInfo.type ?? EncounterType.OPD) === EncounterType.OPD;
+      const initialPaymentStatus = isUpfrontPaymentRequired
+        ? PaymentStatus.PENDING
+        : PaymentStatus.WAIVED;
       const policyId = encounterInfo.patient.insurancePolicy?.isActive
         ? encounterInfo.patient.insurancePolicy.id
         : null;
@@ -579,6 +586,7 @@ export class RadiologyService {
             orderedById: doctorId,
             type: OrderType.RADIOLOGY,
             status: OrderStatus.NEW,
+            paymentStatus: initialPaymentStatus,
             notes: notes ?? null,
           },
         });
@@ -628,25 +636,23 @@ export class RadiologyService {
         created.push({ ...radOrder, studyName: study.name });
       }
 
-      // ✅ إنشاء فاتورة تلقائية لطلبات الأشعة باستخدام مكتبة الأموال (Money — ROUND_HALF_EVEN)
-      if (chargeIds.length > 0 && Money.isPositive(totalAmountDec)) {
+      // ✅ إنشاء فاتورة تلقائية فورية لطلبات الأشعة الخارجية OPD باستخدام مكتبة الأموال (أما الطوارئ والإيواء فتُحسَم عند الخروج)
+      if (
+        isUpfrontPaymentRequired &&
+        chargeIds.length > 0 &&
+        Money.isPositive(totalAmountDec)
+      ) {
         let patientShareDec = totalAmountDec;
         let insuranceShareDec = Money.roundDecimal(0, 3);
         let insuranceProviderId: number | null = null;
 
         if (encounterInfo.patient.insurancePolicy?.isActive) {
-          const copayRatio = Money.divide(
-            encounterInfo.patient.insurancePolicy.patientCopayRate ?? 0,
-            100,
-          );
-          patientShareDec = Money.roundDecimal(
-            Money.multiply(totalAmountDec, copayRatio),
-            3,
-          );
-          insuranceShareDec = Money.subtractDecimal(
+          const split = Money.splitShareDecimal(
             totalAmountDec,
-            patientShareDec,
+            encounterInfo.patient.insurancePolicy.patientCopayRate ?? 0,
           );
+          patientShareDec = split.patientShare;
+          insuranceShareDec = split.insuranceShare;
           insuranceProviderId =
             encounterInfo.patient.insurancePolicy.insuranceProviderId;
         }

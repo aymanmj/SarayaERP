@@ -29,15 +29,18 @@ export class DiagnosisController {
 
   @Permissions('diagnosis:view')
   @Get('encounter/:id')
-  async listForEncounter(@Param('id', ParseIntPipe) id: number) {
-    return this.diagnosisService.getEncounterDiagnoses(id);
+  async listForEncounter(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: { hospitalId: number },
+  ) {
+    return this.diagnosisService.getEncounterDiagnoses(user.hospitalId, id);
   }
 
   @Permissions('diagnosis:manage')
   @Post('encounter/:id')
   async addDiagnosis(
     @Param('id', ParseIntPipe) encounterId: number,
-    @CurrentUser() user: any,
+    @CurrentUser() user: { sub: number; hospitalId: number },
     @Body()
     body: {
       codeId?: number;
@@ -48,6 +51,7 @@ export class DiagnosisController {
     },
   ) {
     return this.diagnosisService.addDiagnosisToEncounter({
+      hospitalId: user.hospitalId,
       encounterId,
       userId: user.sub,
       codeId: body.codeId,
@@ -60,7 +64,10 @@ export class DiagnosisController {
 
   @Permissions('diagnosis:manage')
   @Delete(':id')
-  async remove(@Param('id', ParseIntPipe) id: number) {
-    return this.diagnosisService.removeEncounterDiagnosis(id);
+  async remove(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: { hospitalId: number },
+  ) {
+    return this.diagnosisService.removeEncounterDiagnosis(user.hospitalId, id);
   }
 }

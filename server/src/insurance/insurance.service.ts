@@ -90,7 +90,7 @@ export class InsuranceService {
       );
     }
     const fraction = raw.gt(1) ? raw.div(100) : raw;
-    return fraction.toFixed(4);
+    return Money.toRateDbString(fraction);
   }
 
   // 1. القائمة الكاملة لشركات التأمين
@@ -373,8 +373,15 @@ export class InsuranceService {
     if (rawCopay.lt(0)) {
       throw new BadRequestException('قيمة التحمل لا يمكن أن تكون سالبة');
     }
-    if (copayType === CopayType.PERCENTAGE && rawCopay.gt(100)) {
-      throw new BadRequestException('نسبة التحمل لا يمكن أن تتجاوز 100%');
+    let persistedCopayValue: string;
+    if (copayType === CopayType.PERCENTAGE) {
+      if (rawCopay.gt(100)) {
+        throw new BadRequestException('نسبة التحمل لا يمكن أن تتجاوز 100%');
+      }
+      const normalizedRate = rawCopay.gt(1) ? rawCopay.div(100) : rawCopay;
+      persistedCopayValue = Money.toRateDbString(normalizedRate);
+    } else {
+      persistedCopayValue = Money.toDbString(rawCopay);
     }
 
     return this.prisma.coverageRule.create({
@@ -384,7 +391,7 @@ export class InsuranceService {
         serviceItemId,
         ruleType: data.ruleType || CoverageRuleType.INCLUSION,
         copayType,
-        copayValue: Money.toDbString(rawCopay),
+        copayValue: persistedCopayValue,
         requiresApproval: Boolean(data.requiresApproval),
       },
     });

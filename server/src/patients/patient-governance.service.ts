@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import {
   AppointmentStatus,
+  BedStatus,
+  DischargeDisposition,
   EncounterStatus,
   EncounterType,
   Prisma,
@@ -1030,6 +1032,106 @@ export class PatientGovernanceService {
         },
       });
 
+      // Close open encounters, stop active ICU support/drips, release occupied beds, and mark active admissions expired
+      const openEncounters = await tx.encounter.findMany({
+        where: {
+          hospitalId,
+          patientId,
+          status: EncounterStatus.OPEN,
+          isDeleted: false,
+        },
+        select: { id: true },
+      });
+      const closedEncounterIds = openEncounters.map((enc) => enc.id);
+      const closedAdmissionIds: number[] = [];
+      const releasedBedIds: number[] = [];
+
+      if (closedEncounterIds.length > 0) {
+        await tx.iCUEquipmentUsage.updateMany({
+          where: {
+            hospitalId,
+            encounterId: { in: closedEncounterIds },
+            stoppedAt: null,
+          },
+          data: { stoppedAt: now },
+        });
+
+        await tx.iCUMedicationDrip.updateMany({
+          where: {
+            hospitalId,
+            encounterId: { in: closedEncounterIds },
+            status: { in: ['RUNNING', 'PAUSED', 'TITRATED'] },
+          },
+          data: { status: 'STOPPED', stoppedAt: now },
+        });
+
+        const openAssignments = await tx.bedAssignment.findMany({
+          where: {
+            hospitalId,
+            encounterId: { in: closedEncounterIds },
+            to: null,
+          },
+          select: { id: true, bedId: true },
+        });
+        if (openAssignments.length > 0) {
+          await tx.bedAssignment.updateMany({
+            where: {
+              id: { in: openAssignments.map((a) => a.id) },
+            },
+            data: { to: now },
+          });
+          const uniqueBedIds = [
+            ...new Set(openAssignments.map((a) => a.bedId)),
+          ];
+          for (const bedId of uniqueBedIds) {
+            const conflicting = await tx.bedAssignment.count({
+              where: {
+                hospitalId,
+                bedId,
+                to: null,
+              },
+            });
+            if (conflicting === 0) {
+              await tx.bed.updateMany({
+                where: { id: bedId, hospitalId },
+                data: { status: BedStatus.CLEANING },
+              });
+              releasedBedIds.push(bedId);
+            }
+          }
+        }
+
+        const activeAdmissions = await tx.admission.findMany({
+          where: {
+            hospitalId,
+            encounterId: { in: closedEncounterIds },
+            admissionStatus: {
+              in: ['ADMITTED', 'IN_PROGRESS', 'DISCHARGE_PENDING'],
+            },
+          },
+          select: { id: true },
+        });
+        if (activeAdmissions.length > 0) {
+          closedAdmissionIds.push(...activeAdmissions.map((a) => a.id));
+          await tx.admission.updateMany({
+            where: { id: { in: closedAdmissionIds } },
+            data: {
+              admissionStatus: 'DISCHARGED',
+              dischargeDate: dateOfDeath,
+              dischargeDisposition: DischargeDisposition.EXPIRED,
+            },
+          });
+        }
+
+        await tx.encounter.updateMany({
+          where: { id: { in: closedEncounterIds }, hospitalId },
+          data: {
+            status: EncounterStatus.CLOSED,
+            dischargeDate: dateOfDeath,
+          },
+        });
+      }
+
       const deathEvent = await tx.patientDeathEvent.create({
         data: {
           hospitalId,
@@ -1060,6 +1162,9 @@ export class PatientGovernanceService {
           dateOfDeath: dateOfDeath.toISOString(),
           deathCertificateNumber,
           cancelledAppointmentsCount: cancelledAppointmentIds.length,
+          closedEncounterIds,
+          closedAdmissionIds,
+          releasedBedIds,
         },
       });
 
@@ -1067,6 +1172,9 @@ export class PatientGovernanceService {
         patient: updatedPatient,
         deathEvent,
         cancelledAppointmentIds,
+        closedEncounterIds,
+        closedAdmissionIds,
+        releasedBedIds,
       };
     });
 

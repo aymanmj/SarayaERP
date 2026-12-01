@@ -3,9 +3,11 @@ import {
   Logger,
   InternalServerErrorException,
   BadRequestException,
+  ForbiddenException,
   ServiceUnavailableException,
   OnModuleInit,
 } from '@nestjs/common';
+import { isHospitalAiEnabled, redactClinicalPhi } from './phi-redactor.util';
 import { ConfigService } from '@nestjs/config';
 import {
   GoogleGenerativeAI,
@@ -280,13 +282,25 @@ export class AiCodingService implements OnModuleInit {
   async suggestCodes(
     clinicalNote: string,
     patientDemographics?: string,
+    hospitalId?: number,
   ): Promise<AiCodingSuggestion> {
+    if (!(await isHospitalAiEnabled(this.prisma, hospitalId))) {
+      throw new ForbiddenException(
+        'ميزة المساعد الذكي للترميز غير مفعّلة لهذه المنشأة — يلزم اعتماد سياسة الخصوصية على مستوى المنشأة أولاً.',
+      );
+    }
+
     const ready = await this.ensureModelLoaded();
     if (!ready || !this.model) {
       throw new InternalServerErrorException(
         'AI Model is not configured (Missing GEMINI_API_KEY)',
       );
     }
+
+    const sanitizedDemographics = patientDemographics
+      ? redactClinicalPhi(patientDemographics)
+      : 'Not Provided';
+    const sanitizedClinicalNote = redactClinicalPhi(clinicalNote);
 
     const prompt = `
 You are an expert medical coder (HIM / AAPC certified) and a senior physician. 
@@ -312,9 +326,9 @@ IMPORTANT: You MUST write the "reasoning" key BEFORE the "diagnoses" and "proced
 
 Ensure the output is ONLY valid JSON, without markdown formatting like \`\`\`json.
 
-Patient Context: ${patientDemographics || 'Not Provided'}
+Patient Context: ${sanitizedDemographics}
 Clinical Note:
-${clinicalNote}
+${sanitizedClinicalNote}
 `;
 
     try {
@@ -651,7 +665,14 @@ ${clinicalNote}
    * استخراج خطط المتابعة من ملاحظات الطبيب (حقل Plan في SOAP Note)
    * يُرجع قائمة بالإجراءات/المواعيد الموصى بها مع الإطار الزمني
    */
-  async extractFollowUpPlan(planText: string): Promise<FollowUpExtraction[]> {
+  async extractFollowUpPlan(
+    planText: string,
+    hospitalId?: number,
+  ): Promise<FollowUpExtraction[]> {
+    if (!(await isHospitalAiEnabled(this.prisma, hospitalId))) {
+      return [];
+    }
+
     const isReady = await this.ensureModelLoaded();
     if (!isReady) {
       this.logger.warn('AI Model not loaded. Cannot extract follow-up plan.');
@@ -662,11 +683,13 @@ ${clinicalNote}
       return [];
     }
 
+    const sanitizedPlan = redactClinicalPhi(planText);
+
     const prompt = `You are a medical follow-up extraction system. Analyze the following physician's "Plan" section from a clinical SOAP note and extract any follow-up appointments, procedures, or tests that need to be scheduled.
 
 Plan text:
 """
-${planText}
+${sanitizedPlan}
 """
 
 Return a JSON array of follow-up items. Each item should have:

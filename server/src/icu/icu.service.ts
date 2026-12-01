@@ -18,6 +18,24 @@ export class IcuService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  private async assertEncounterInHospital(
+    hospitalId: number,
+    encounterId: number,
+    requireOpen = false,
+  ) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      select: { id: true, status: true },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+    }
+    if (requireOpen && encounter.status !== 'OPEN') {
+      throw new BadRequestException('لا يمكن تعديل بيانات حالة مغلقة أو ملغاة');
+    }
+    return encounter;
+  }
+
   // ==========================================
   // BILLING HELPER
   // ==========================================
@@ -186,6 +204,7 @@ export class IcuService {
     userId: number,
     dto: RecordVitalsDto,
   ) {
+    await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
@@ -241,6 +260,7 @@ export class IcuService {
   }
 
   async getFlowsheet(hospitalId: number, encounterId: number, date: string) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     const shiftDate = new Date(date);
     shiftDate.setHours(0, 0, 0, 0);
 
@@ -259,6 +279,7 @@ export class IcuService {
   }
 
   async getCumulativeIO(hospitalId: number, encounterId: number, date: string) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     const shiftDate = new Date(date);
     shiftDate.setHours(0, 0, 0, 0);
 
@@ -442,6 +463,7 @@ export class IcuService {
       notes?: string;
     },
   ) {
+    await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
     // Get or create equipment usage for ventilator
     let ventUsage = await this.prisma.iCUEquipmentUsage.findFirst({
       where: {
@@ -548,6 +570,7 @@ export class IcuService {
    * Get ventilator settings history (trending)
    */
   async getVentilatorHistory(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     const entries = await this.prisma.iCUFlowsheetEntry.findMany({
       where: {
         flowsheet: { hospitalId, encounterId },
@@ -599,6 +622,7 @@ export class IcuService {
     userId: number,
     dto: DailyAssessmentDto,
   ) {
+    await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
     const assessmentDate = new Date(dto.assessmentDate);
     assessmentDate.setHours(0, 0, 0, 0);
 
@@ -624,6 +648,7 @@ export class IcuService {
   }
 
   async getDailyAssessments(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     return this.prisma.iCUDailyAssessment.findMany({
       where: { hospitalId, encounterId },
       orderBy: { assessmentDate: 'desc' },
@@ -640,6 +665,7 @@ export class IcuService {
     userId: number,
     dto: CreateMedicationDripDto,
   ) {
+    await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
     const drip = await this.prisma.iCUMedicationDrip.create({
       data: {
         hospitalId,
@@ -740,6 +766,7 @@ export class IcuService {
   }
 
   async getActiveDrips(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     return this.prisma.iCUMedicationDrip.findMany({
       where: { hospitalId, encounterId, status: 'RUNNING' },
       orderBy: { startedAt: 'desc' },
@@ -752,6 +779,7 @@ export class IcuService {
   // ==========================================
 
   async createEquipmentUsage(hospitalId: number, dto: CreateEquipmentUsageDto) {
+    await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
     const usage = await this.prisma.iCUEquipmentUsage.create({
       data: {
         hospitalId,
@@ -825,6 +853,7 @@ export class IcuService {
   }
 
   async getEquipmentUsage(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId, false);
     return this.prisma.iCUEquipmentUsage.findMany({
       where: { hospitalId, encounterId },
       orderBy: { startedAt: 'desc' },

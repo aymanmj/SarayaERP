@@ -223,18 +223,12 @@ export class LabOrdersService {
         let insuranceProviderId: number | null = null;
 
         if (patientData?.insurancePolicy?.isActive) {
-          const copayRatio = Money.divide(
-            patientData.insurancePolicy.patientCopayRate ?? 0,
-            100,
-          );
-          patientShareDec = Money.roundDecimal(
-            Money.multiply(totalAmountDec, copayRatio),
-            3,
-          );
-          insuranceShareDec = Money.subtractDecimal(
+          const split = Money.splitShareDecimal(
             totalAmountDec,
-            patientShareDec,
+            patientData.insurancePolicy.patientCopayRate ?? 0,
           );
+          patientShareDec = split.patientShare;
+          insuranceShareDec = split.insuranceShare;
           insuranceProviderId = patientData.insurancePolicy.insuranceProviderId;
         }
 

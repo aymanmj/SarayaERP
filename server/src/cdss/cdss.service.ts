@@ -32,6 +32,7 @@ export interface PrescriptionCheckInput {
   hospitalId: number;
   drugs: DrugCheckInput[];
   userId?: number;
+  prescribingDoctorId?: number;
 }
 
 export interface CDSSCheckResult {
@@ -808,17 +809,25 @@ export class CDSSService {
     patientId: number,
     userId: number,
     alerts: CDSSAlertResult[],
+    prescribingDoctorId?: number,
   ): Promise<CDSSAlertResult[]> {
-    if (!userId) return alerts;
+    const actorIds = [
+      ...new Set(
+        [userId, prescribingDoctorId].filter(
+          (id): id is number => typeof id === 'number' && id > 0,
+        ),
+      ),
+    ];
+    if (actorIds.length === 0) return alerts;
 
     const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    // جلب جميع التنبيهات التي تم تجاوزها لهذا المريض من قبل هذا المستخدم في آخر 24 ساعة
+    // جلب جميع التنبيهات التي تم تجاوزها لهذا المريض من قبل هذا المستخدم أو الطبيب الواصف في آخر 24 ساعة
     const recentOverrides = await this.prisma.cDSSAlert.findMany({
       where: {
         hospitalId,
         patientId,
-        acknowledgedById: userId,
+        acknowledgedById: { in: actorIds },
         status: CDSSAlertStatus.OVERRIDDEN,
         createdAt: { gte: last24Hours },
       },
@@ -1005,12 +1014,13 @@ export class CDSSService {
 
     // تطبيق آلية إخماد التكرار القريب
     let finalAlerts = allAlerts;
-    if (input.userId) {
+    if (input.userId || input.prescribingDoctorId) {
       finalAlerts = await this.applyFrequencySuppression(
         input.hospitalId,
         input.patientId,
-        input.userId,
+        input.userId ?? 0,
         allAlerts,
+        input.prescribingDoctorId,
       );
     }
 

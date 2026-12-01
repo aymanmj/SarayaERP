@@ -105,4 +105,19 @@ describe('financial precision and compatibility boundaries', () => {
     expect(Money.from('125').div('300').toUnitDbString()).toBe('0.4167');
     expect(Money.from('1').div('3').toRateDbString()).toBe('0.333333');
   });
+
+  it('splits patient copay and insurance shares cleanly for both 6dp fractional and >1 percentage inputs', () => {
+    const frac20 = Money.splitShareDecimal('100.000', '0.200000');
+    expect(Money.toDbString(frac20.patientShare)).toBe('20.000');
+    expect(Money.toDbString(frac20.insuranceShare)).toBe('80.000');
+
+    const pct20 = Money.splitShareDecimal('100.000', '20');
+    expect(Money.toDbString(pct20.patientShare)).toBe('20.000');
+    expect(Money.toDbString(pct20.insuranceShare)).toBe('80.000');
+
+    // 2.34% saved at 6 decimal places (0.023400) on 1000.000 LYD preserves the 400 dirham share accurately
+    const fineRate = Money.splitShareDecimal('1000.000', '0.023400');
+    expect(Money.toDbString(fineRate.patientShare)).toBe('23.400');
+    expect(Money.toDbString(fineRate.insuranceShare)).toBe('976.600');
+  });
 });

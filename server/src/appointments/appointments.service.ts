@@ -596,14 +596,12 @@ export class AppointmentsService {
           let insuranceProviderId: number | null = null;
 
           if (patientWithInsurance?.insurancePolicy?.isActive) {
-            const copayRateDec = Money.decimal(
-              patientWithInsurance.insurancePolicy.patientCopayRate || 0,
-            ).div(100);
-            patientShareDec = Money.roundDecimal(totalDec.mul(copayRateDec));
-            insuranceShareDec = Money.subtractDecimal(
+            const split = Money.splitShareDecimal(
               totalDec,
-              patientShareDec,
+              patientWithInsurance.insurancePolicy.patientCopayRate ?? 0,
             );
+            patientShareDec = split.patientShare;
+            insuranceShareDec = split.insuranceShare;
             insuranceProviderId =
               patientWithInsurance.insurancePolicy.insuranceProviderId;
           }
@@ -937,11 +935,12 @@ export class AppointmentsService {
         let insuranceProviderId: number | null = null;
 
         if (patientData?.insurancePolicy?.isActive) {
-          const copayRateDec = Money.decimal(
-            patientData.insurancePolicy.patientCopayRate || 0,
-          ).div(100);
-          patientShareDec = Money.roundDecimal(totalDec.mul(copayRateDec));
-          insuranceShareDec = Money.subtractDecimal(totalDec, patientShareDec);
+          const split = Money.splitShareDecimal(
+            totalDec,
+            patientData.insurancePolicy.patientCopayRate ?? 0,
+          );
+          patientShareDec = split.patientShare;
+          insuranceShareDec = split.insuranceShare;
           insuranceProviderId = patientData.insurancePolicy.insuranceProviderId;
         }
 
@@ -1103,41 +1102,43 @@ export class AppointmentsService {
       select: { code: true, defaultPrice: true },
     });
 
-    const priceMap: Record<string, number> = {};
+    const priceMap: Record<string, ReturnType<typeof Money.decimal>> = {};
     for (const item of priceItems) {
-      if (item.code) priceMap[item.code] = Number(item.defaultPrice);
+      if (item.code) {
+        priceMap[item.code] = Money.roundDecimal(item.defaultPrice ?? 0);
+      }
     }
 
     // 3. حساب السعر الفعلي لكل طبيب
     return schedules.map((s) => {
-      let calculatedPrice = 0;
+      let calculatedPriceDec = Money.roundDecimal(0);
 
       // الأولوية 1: السعر المخصص
-      if (s.consultationPrice && Number(s.consultationPrice) > 0) {
-        calculatedPrice = Number(s.consultationPrice);
+      if (s.consultationPrice && Money.decimal(s.consultationPrice).gt(0)) {
+        calculatedPriceDec = Money.roundDecimal(s.consultationPrice);
       } else if (s.doctor?.jobRank) {
         // الأولوية 2: السعر حسب الرتبة
         switch (s.doctor.jobRank) {
           case 'CONSULTANT':
-            calculatedPrice = priceMap['CONSULT-CONS'] || 0;
+            calculatedPriceDec = priceMap['CONSULT-CONS'] ?? Money.decimal(0);
             break;
           case 'SPECIALIST':
-            calculatedPrice = priceMap['CONSULT-SPEC'] || 0;
+            calculatedPriceDec = priceMap['CONSULT-SPEC'] ?? Money.decimal(0);
             break;
           case 'GENERAL_PRACTITIONER':
-            calculatedPrice = priceMap['CONSULT-GEN'] || 0;
+            calculatedPriceDec = priceMap['CONSULT-GEN'] ?? Money.decimal(0);
             break;
           case 'RESIDENT':
-            calculatedPrice = priceMap['CONSULT-OPD'] || 0;
+            calculatedPriceDec = priceMap['CONSULT-OPD'] ?? Money.decimal(0);
             break;
           default:
-            calculatedPrice = priceMap['CONSULT-OPD'] || 0;
+            calculatedPriceDec = priceMap['CONSULT-OPD'] ?? Money.decimal(0);
         }
       }
 
       return {
         ...s,
-        calculatedPrice, // ✅ السعر الفعلي المحسوب
+        calculatedPrice: Money.toDb(calculatedPriceDec), // ✅ السعر الفعلي المحسوب بدقة مكتبة الأموال
       };
     });
   }
@@ -1146,33 +1147,47 @@ export class AppointmentsService {
   // الطباعة (جديد)
   // ============================================
   async getBookingReceiptData(hospitalId: number, appointmentId: number) {
-    const appt = await this.prisma.appointment.findFirst({
-      where: { id: appointmentId, hospitalId },
-      include: {
-        patient: { select: { fullName: true, mrn: true } },
-        doctor: {
-          select: {
-            fullName: true,
-            jobRank: true, // ✅ الرتبة
-            doctorSchedule: { select: { consultationPrice: true } }, // ✅ السعر المخصص
+    const [appt, hospital] = await Promise.all([
+      this.prisma.appointment.findFirst({
+        where: { id: appointmentId, hospitalId },
+        include: {
+          patient: { select: { fullName: true, mrn: true } },
+          doctor: {
+            select: {
+              fullName: true,
+              jobRank: true, // ✅ الرتبة
+              doctorSchedule: { select: { consultationPrice: true } }, // ✅ السعر المخصص
+            },
           },
+          department: { select: { name: true } },
         },
-        department: { select: { name: true } },
-      },
-    });
+      }),
+      this.prisma.hospital?.findUnique?.({
+        where: { id: hospitalId },
+        select: {
+          name: true,
+          nameAr: true,
+          displayName: true,
+          displayNameAr: true,
+          addressLine1: true,
+          addressLine1Ar: true,
+          city: true,
+        },
+      }) ?? Promise.resolve(null),
+    ]);
 
     if (!appt) {
       throw new NotFoundException('الموعد غير موجود');
     }
 
-    // ⚡ حساب السعر (الأولوية: 1. السعر المحدد 2. الرتبة)
-    let price = 0;
+    // ⚡ حساب السعر (الأولوية: 1. السعر المحدد 2. الرتبة) بدقة Decimal
+    let priceDec = Money.roundDecimal(0);
     if (appt.doctor) {
-      const specificPrice = Number(
-        appt.doctor.doctorSchedule?.consultationPrice || 0,
+      const specificPriceDec = Money.roundDecimal(
+        appt.doctor.doctorSchedule?.consultationPrice ?? 0,
       );
-      if (specificPrice > 0) {
-        price = specificPrice;
+      if (specificPriceDec.gt(0)) {
+        priceDec = specificPriceDec;
       } else if (appt.doctor.jobRank) {
         let serviceCode = 'CONSULT-OPD';
         switch (appt.doctor.jobRank) {
@@ -1198,10 +1213,23 @@ export class AppointmentsService {
         });
 
         if (serviceItem) {
-          price = Number(serviceItem.defaultPrice);
+          priceDec = Money.roundDecimal(serviceItem.defaultPrice ?? 0);
         }
       }
     }
+
+    const hospitalName =
+      hospital?.displayNameAr ||
+      hospital?.nameAr ||
+      hospital?.displayName ||
+      hospital?.name ||
+      '';
+    const address = [
+      hospital?.addressLine1Ar || hospital?.addressLine1,
+      hospital?.city,
+    ]
+      .filter(Boolean)
+      .join('، ');
 
     return {
       appointmentId: appt.id,
@@ -1215,10 +1243,10 @@ export class AppointmentsService {
         minute: '2-digit',
       }),
       queueNumber: appt.queueNumber || '-',
-      hospitalName: 'مستشفى السرايا الدولي',
-      address: 'طرابلس، ليبيا',
+      hospitalName,
+      address,
       printDate: new Date().toLocaleString('ar-LY'),
-      price: price > 0 ? `${price.toFixed(3)}` : 'يحدد عند الوصول', // ✅ إضافة السعر
+      price: priceDec.gt(0) ? Money.toDbString(priceDec) : 'يحدد عند الوصول', // ✅ إضافة السعر بدقة مكتبة الأموال
     };
   }
 

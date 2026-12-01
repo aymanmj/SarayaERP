@@ -59,7 +59,11 @@ describe('AiCodingService', () => {
       getOptionalSecret: jest.fn().mockResolvedValue('vault-test-key'),
     };
 
-    prismaService = {};
+    prismaService = {
+      systemSetting: {
+        findUnique: jest.fn().mockResolvedValue({ value: 'true' }),
+      },
+    };
     priceListsService = {};
     billingService = {};
 
@@ -161,7 +165,7 @@ describe('AiCodingService', () => {
         () => ({ getGenerativeModel }),
       );
 
-      await service.suggestCodes('Acute pharyngitis');
+      await service.suggestCodes('Acute pharyngitis', undefined, 1);
 
       expect(getGenerativeModel).toHaveBeenCalledWith(
         expect.objectContaining({ model: 'gemini-3.1-flash-lite' }),
@@ -210,7 +214,11 @@ describe('AiCodingService', () => {
         () => ({ getGenerativeModel }),
       );
 
-      const res = await service.suggestCodes('Fever and sore throat');
+      const res = await service.suggestCodes(
+        'Fever and sore throat',
+        undefined,
+        1,
+      );
 
       expect(getGenerativeModel).toHaveBeenNthCalledWith(
         1,
@@ -239,7 +247,7 @@ describe('AiCodingService', () => {
       );
 
       await expect(
-        service.suggestCodes('Hypertension follow-up'),
+        service.suggestCodes('Hypertension follow-up', undefined, 1),
       ).rejects.toThrow(ServiceUnavailableException);
     });
   });

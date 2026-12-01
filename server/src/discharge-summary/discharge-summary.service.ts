@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateDischargeSummaryDto,
@@ -93,11 +97,17 @@ export class DischargeSummaryService {
       where: { admissionId: dto.admissionId, hospitalId: dto.hospitalId },
     });
 
-    const admission = await this.prisma.admission.findUnique({
-      where: { id: dto.admissionId },
+    const admission = await this.prisma.admission.findFirst({
+      where: {
+        id: dto.admissionId,
+        hospitalId: dto.hospitalId,
+      },
     });
 
     if (!admission) throw new NotFoundException('حالة التنويم غير موجودة');
+    if (admission.encounterId !== dto.encounterId) {
+      throw new BadRequestException('رقم الزيارة لا يطابق سجل التنويم المحدد');
+    }
 
     // استخراج الحقول الخاصة بالعلاقات من الـ DTO، والباقي حقول نصية
     const {
@@ -126,7 +136,9 @@ export class DischargeSummaryService {
 
     if (existing) {
       if (existing.completedAt)
-        throw new Error('لا يمكن تعديل ملخص الخروج بعد توثيقه (Sign off)');
+        throw new BadRequestException(
+          'لا يمكن تعديل ملخص الخروج بعد توثيقه (Sign off)',
+        );
 
       return this.prisma.dischargeSummary.update({
         where: { id: existing.id },
@@ -139,7 +151,7 @@ export class DischargeSummaryService {
     }
 
     if (!userId) {
-      throw new Error(
+      throw new BadRequestException(
         'لم يتم التعرف على المستخدم. يرجى تسجيل الدخول مرة أخرى.',
       );
     }
@@ -163,7 +175,8 @@ export class DischargeSummaryService {
     });
 
     if (!existing) throw new NotFoundException('ملخص الخروج غير موجود');
-    if (existing.completedAt) throw new Error('الملخص معتمد مسبقاً');
+    if (existing.completedAt)
+      throw new BadRequestException('الملخص معتمد مسبقاً');
 
     return this.prisma.dischargeSummary.update({
       where: { id: summaryId },

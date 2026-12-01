@@ -9,6 +9,7 @@ import {
   UseGuards,
   ParseIntPipe,
   Put,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { IcuService } from './icu.service';
 import { RecordVitalsDto } from './dto/icu.dto';
@@ -24,20 +25,28 @@ import { Permissions } from '../auth/permissions.decorator';
 export class IcuController {
   constructor(private readonly icuService: IcuService) {}
 
+  private requireHospitalId(req: any): number {
+    const hospitalId = Number(req?.user?.hospitalId);
+    if (!Number.isInteger(hospitalId) || hospitalId <= 0) {
+      throw new UnauthorizedException('معرّف المنشأة مفقود من جلسة المستخدم');
+    }
+    return hospitalId;
+  }
+
   // ==========================================
   // DASHBOARD
   // ==========================================
   @Permissions('icu:view')
   @Get('dashboard/stats')
   async getDashboardStats(@Req() req: any) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getIcuDashboardStats(hospitalId);
   }
 
   @Permissions('icu:view')
   @Get('patients')
   async getIcuPatients(@Req() req: any) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getIcuPatients(hospitalId);
   }
 
@@ -47,7 +56,7 @@ export class IcuController {
   @Permissions('icu:manage')
   @Post('flowsheet')
   async recordEntry(@Req() req: any, @Body() dto: RecordVitalsDto) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.recordFlowsheetEntry(hospitalId, userId, dto);
   }
@@ -59,7 +68,7 @@ export class IcuController {
     @Param('encounterId', ParseIntPipe) encounterId: number,
     @Query('date') date: string,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getFlowsheet(
       hospitalId,
       encounterId,
@@ -74,7 +83,7 @@ export class IcuController {
     @Param('encounterId', ParseIntPipe) encounterId: number,
     @Query('date') date: string,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getCumulativeIO(
       hospitalId,
       encounterId,
@@ -91,7 +100,7 @@ export class IcuController {
     @Req() req: any,
     @Body() dto: DailyAssessmentDto,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.createDailyAssessment(hospitalId, userId, dto);
   }
@@ -102,7 +111,7 @@ export class IcuController {
     @Req() req: any,
     @Param('encounterId', ParseIntPipe) encounterId: number,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getDailyAssessments(hospitalId, encounterId);
   }
 
@@ -115,7 +124,7 @@ export class IcuController {
     @Req() req: any,
     @Body() dto: CreateMedicationDripDto,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.createMedicationDrip(hospitalId, userId, dto);
   }
@@ -127,7 +136,7 @@ export class IcuController {
     @Param('dripId', ParseIntPipe) dripId: number,
     @Body() dto: TitrateDripDto,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.titrateDrip(hospitalId, dripId, userId, dto);
   }
@@ -139,7 +148,7 @@ export class IcuController {
     @Param('dripId', ParseIntPipe) dripId: number,
     @Body() body: { reason?: string },
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.stopDrip(hospitalId, dripId, userId, body.reason);
   }
@@ -150,7 +159,7 @@ export class IcuController {
     @Req() req: any,
     @Param('encounterId', ParseIntPipe) encounterId: number,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getActiveDrips(hospitalId, encounterId);
   }
 
@@ -163,7 +172,7 @@ export class IcuController {
     @Req() req: any,
     @Body() dto: CreateEquipmentUsageDto,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.createEquipmentUsage(hospitalId, dto);
   }
 
@@ -173,7 +182,7 @@ export class IcuController {
     @Req() req: any,
     @Param('usageId', ParseIntPipe) usageId: number,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.stopEquipmentUsage(hospitalId, usageId);
   }
 
@@ -183,7 +192,7 @@ export class IcuController {
     @Req() req: any,
     @Param('encounterId', ParseIntPipe) encounterId: number,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getEquipmentUsage(hospitalId, encounterId);
   }
 
@@ -197,7 +206,7 @@ export class IcuController {
     @Param('encounterId', ParseIntPipe) encounterId: number,
     @Query('days') days?: string,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getFluidBalanceTrend(
       hospitalId,
       encounterId,
@@ -211,7 +220,7 @@ export class IcuController {
   @Permissions('icu:manage')
   @Post('ventilator/settings')
   async recordVentilatorSettings(@Req() req: any, @Body() dto: any) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.recordVentilatorSettings(hospitalId, userId, dto);
   }
@@ -222,7 +231,7 @@ export class IcuController {
     @Req() req: any,
     @Param('encounterId', ParseIntPipe) encounterId: number,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     return this.icuService.getVentilatorHistory(hospitalId, encounterId);
   }
 
@@ -236,7 +245,7 @@ export class IcuController {
     @Param('motherId', ParseIntPipe) motherId: number,
     @Body() details: any,
   ) {
-    const hospitalId = req.user?.hospitalId || 1;
+    const hospitalId = this.requireHospitalId(req);
     const userId = req.user?.sub;
     return this.icuService.separateNewbornPatient(
       hospitalId,

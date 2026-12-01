@@ -193,8 +193,14 @@ export class PharmacyController {
   async verifyPrescription(
     @Param('id', ParseIntPipe) prescriptionId: number,
     @CurrentUser() user: JwtPayload,
+    @Body() body?: { overrideReason?: string },
   ) {
-    return this.pharmacy.verifyOrder(prescriptionId, user.sub, user.hospitalId);
+    return this.pharmacy.verifyOrder(
+      prescriptionId,
+      user.sub,
+      user.hospitalId,
+      body?.overrideReason,
+    );
   }
 
   @Post('prescriptions/:id/dispense')

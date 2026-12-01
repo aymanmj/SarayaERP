@@ -418,6 +418,31 @@ export class Money {
   }
 
   /**
+   * تقسيم مبلغ الفاتورة بين حصة المريض وحصة التأمين بدقة Decimal (6 منازل للنسب، 3 للمبلغ)
+   */
+  static splitShareDecimal(
+    totalAmount: MoneyValue,
+    patientRate: MoneyValue,
+    decimals: number = MONEY_SCALE,
+  ): { patientShare: FinancialDecimal; insuranceShare: FinancialDecimal } {
+    const total = Money.roundDecimal(totalAmount, decimals);
+    const rateDec = moneyDecimal(patientRate);
+    if (rateDec.lte(0)) {
+      return {
+        patientShare: Money.roundDecimal(0, decimals),
+        insuranceShare: total,
+      };
+    }
+    const normalizedRate = rateDec.gt(1) ? rateDec.div(100) : rateDec;
+    const clampedRate = normalizedRate.gt(1)
+      ? new FinancialDecimal(1)
+      : normalizedRate;
+    const patientShare = Money.roundDecimal(total.mul(clampedRate), decimals);
+    const insuranceShare = Money.subtractDecimal(total, patientShare);
+    return { patientShare, insuranceShare };
+  }
+
+  /**
    * تقسيم مبلغ الفاتورة بين حصة المريض وحصة التأمين مع ضمان تطابق المجموع 100% دون فقدان أي درهم
    * @param totalAmount إجمالي المبلغ
    * @param patientRate نسبة تحمل المريض (كعامل مثل 0.20 أو نسبة مئوية إذا كانت > 1)

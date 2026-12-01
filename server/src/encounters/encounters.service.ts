@@ -161,16 +161,12 @@ export class EncountersService {
             let insuranceProviderId: number | null = null;
 
             if (patient.insurancePolicy?.isActive) {
-              const copayRateDec = Money.decimal(
-                patient.insurancePolicy.patientCopayRate || 0,
-              ).div(100);
-              patientShareDec = Money.roundDecimal(
-                totalChargeDec.mul(copayRateDec),
-              );
-              insuranceShareDec = Money.subtractDecimal(
+              const split = Money.splitShareDecimal(
                 totalChargeDec,
-                patientShareDec,
+                patient.insurancePolicy.patientCopayRate ?? 0,
               );
+              patientShareDec = split.patientShare;
+              insuranceShareDec = split.insuranceShare;
               insuranceProviderId = patient.insurancePolicy.insuranceProviderId;
             }
 

@@ -14,7 +14,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  CDSSAlertStatus,
   ChargeSource,
+  EncounterType,
   PrescriptionStatus,
   InvoiceStatus,
   MedicationRoute,
@@ -689,33 +691,46 @@ export class PharmacyService {
         throw new BadRequestException(
           'الحالة أو المريض غير متاحين لتسجيل الوصفة',
         );
+      const isUpfrontPrepaid =
+        (encounter.type ?? EncounterType.OPD) === EncounterType.OPD;
       let originalInvoiceId: number | null = null;
       if (identity) {
         const replay = await findPrescriptionReplacement(tx, identity);
         if (replay) return replay;
-        originalInvoiceId = await cancelledPrescriptionInvoice(
-          tx,
-          identity,
-          patient.id,
-        );
+        if (isUpfrontPrepaid) {
+          originalInvoiceId = await cancelledPrescriptionInvoice(
+            tx,
+            identity,
+            patient.id,
+          );
+        }
       }
       const prices = await pricePrescription(tx, hospitalId, items);
       const amount = Money.toDbString(
         Money.sumPosted(...prices.map(({ amount }) => amount)),
       );
       const service = await prescriptionBillingService(tx, hospitalId);
-      const coverage = await pricePrescriptionCoverage(
-        tx,
-        {
-          hospitalId,
-          patientId: patient.id,
-          insurancePolicyId: patient.insurancePolicyId,
-        },
-        service.id,
-        amount,
-      );
+      const coverage = isUpfrontPrepaid
+        ? await pricePrescriptionCoverage(
+            tx,
+            {
+              hospitalId,
+              patientId: patient.id,
+              insurancePolicyId: patient.insurancePolicyId,
+            },
+            service.id,
+            amount,
+          )
+        : {
+            patientShare: amount,
+            insuranceShare: '0.000',
+            requiresAuthorization: false,
+            preAuthorizationId: undefined,
+          };
       const waiting =
-        coverage.requiresAuthorization && !coverage.preAuthorizationId;
+        isUpfrontPrepaid &&
+        Boolean(coverage.requiresAuthorization) &&
+        !coverage.preAuthorizationId;
       const request = waiting
         ? await tx.preAuthorization.create({
             data: {
@@ -728,15 +743,16 @@ export class PharmacyService {
             },
           })
         : null;
-      const invoice = waiting
-        ? null
-        : await createPrescriptionInvoice(tx, {
-            hospitalId,
-            encounterId,
-            patientId: encounter.patientId,
-            amount,
-            coverage,
-          });
+      const invoice =
+        isUpfrontPrepaid && !waiting
+          ? await createPrescriptionInvoice(tx, {
+              hospitalId,
+              encounterId,
+              patientId: encounter.patientId,
+              amount,
+              coverage,
+            })
+          : null;
       const pres = await tx.prescription.create({
         omit: { replacementFingerprint: true },
         data: {
@@ -1097,6 +1113,7 @@ export class PharmacyService {
     prescriptionId: number,
     pharmacistId: number,
     hospitalId: number,
+    overrideReason?: string,
   ) {
     const prescription = await this.prisma.prescription.findUnique({
       where: { id: prescriptionId, hospitalId },
@@ -1110,11 +1127,12 @@ export class PharmacyService {
     if (prescription.status !== PrescriptionStatus.ACTIVE)
       throw new BadRequestException('الوصفة غير متاحة للمراجعة الصيدلانية');
 
-    // 1. تشغيل التدقيق السريري العميق CDSS قبل الاعتماد النهائي (للتحق من عدم تغير حالة المريض منذ وصف الطبيب)
+    // 1. تشغيل التدقيق السريري العميق CDSS قبل الاعتماد النهائي مع أخذ تجاوزات الطبيب الواصف الموثقة بالحسبان
     const safety = await this.cdssService.checkPrescription({
       patientId: prescription.patientId,
       hospitalId,
       userId: pharmacistId,
+      prescribingDoctorId: prescription.doctorId,
       drugs: prescription.items.map((item) => ({
         productId: item.productId,
         genericName: item.product.genericName || item.product.name,
@@ -1122,15 +1140,71 @@ export class PharmacyService {
         route: item.route,
       })),
     });
-    if (
-      safety.alerts.some(
-        (alert) => alert.requiresOverride || alert.severity === 'CRITICAL',
-      )
-    ) {
-      throw new BadRequestException({
-        message: 'تستلزم الوصفة مراجعة مخاطر السلامة قبل اعتمادها.',
-        code: 'SAFETY_WARNING',
-        alerts: safety.alerts,
+
+    const blockingAlerts = safety.alerts.filter(
+      (alert) =>
+        !alert.context?.autoSuppressed &&
+        (alert.requiresOverride || alert.severity === 'CRITICAL'),
+    );
+
+    if (blockingAlerts.length > 0) {
+      const trimmedReason = overrideReason?.trim() ?? '';
+      if (trimmedReason.length < 5) {
+        throw new BadRequestException({
+          message: 'تستلزم الوصفة مراجعة مخاطر السلامة قبل اعتمادها.',
+          code: 'SAFETY_WARNING',
+          alerts: blockingAlerts,
+        });
+      }
+
+      return this.prisma.$transaction(async (tx) => {
+        const now = new Date();
+        for (const alert of blockingAlerts) {
+          await tx.cDSSAlert.create({
+            data: {
+              hospitalId,
+              patientId: prescription.patientId,
+              encounterId: prescription.encounterId,
+              prescriptionId: prescription.id,
+              alertType: alert.type,
+              severity: alert.severity,
+              message: alert.message,
+              messageAr: alert.messageAr || alert.message,
+              context: alert.context as Prisma.InputJsonValue | undefined,
+              status: CDSSAlertStatus.OVERRIDDEN,
+              acknowledgedById: pharmacistId,
+              acknowledgedAt: now,
+              overrideReason: trimmedReason,
+            },
+          });
+        }
+
+        const verified = await tx.prescription.update({
+          where: {
+            id: prescription.id,
+            hospitalId,
+            status: PrescriptionStatus.ACTIVE,
+          },
+          data: {
+            pharmacistVerificationStatus: PharmacistVerificationStatus.VERIFIED,
+            verifiedById: pharmacistId,
+            verifiedAt: now,
+          },
+        });
+
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId: pharmacistId,
+          action: 'PHARMACIST_CDSS_OVERRIDE_VERIFIED',
+          entity: 'Prescription',
+          entityId: prescription.id,
+          details: {
+            overrideReason: trimmedReason,
+            alertCount: blockingAlerts.length,
+          },
+        });
+
+        return verified;
       });
     }
 
@@ -1472,9 +1546,11 @@ export class PharmacyService {
 
       if (!prepaidInvoice) {
         const pharmacyServiceItem = await tx.serviceItem.findFirst({
-          where: { hospitalId, code: 'PHARMACY-DRUGS' },
+          where: {
+            hospitalId,
+            code: { in: ['PHARMACY-DRUGS', `PHARMACY-DRUGS-${hospitalId}`] },
+          },
         });
-
         if (!pharmacyServiceItem)
           throw new BadRequestException(
             'يلزم تعريف خدمة PHARMACY-DRUGS للفوترة',

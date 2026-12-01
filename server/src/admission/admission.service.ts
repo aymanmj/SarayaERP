@@ -561,6 +561,35 @@ export class AdmissionService {
         unbilled === 0 &&
         pendingRoom.charges.length === 0 &&
         !pendingRoom.reviewReason;
+      const [
+        activeIcuEquipmentCount,
+        activeIcuDripsCount,
+        activeTransfusionsCount,
+      ] = await Promise.all([
+        tx.iCUEquipmentUsage.count({
+          where: {
+            hospitalId,
+            encounterId: admission.encounterId,
+            stoppedAt: null,
+          },
+        }),
+        tx.iCUMedicationDrip.count({
+          where: {
+            hospitalId,
+            encounterId: admission.encounterId,
+            status: { in: ['RUNNING', 'PAUSED', 'TITRATED'] },
+          },
+        }),
+        tx.bloodTransfusion.count({
+          where: {
+            hospitalId,
+            encounterId: admission.encounterId,
+            status: { in: ['ISSUED', 'IN_PROGRESS'] },
+          },
+        }),
+      ]);
+      const activeIcuSupportCount =
+        activeIcuEquipmentCount + activeIcuDripsCount;
       return {
         admissionId,
         hasDischargePlan: !!admission.dischargePlanning,
@@ -580,12 +609,16 @@ export class AdmissionService {
         roomBillingTimeZone: admission.roomBillingTimeZone,
         pendingTransfersCount: pendingTransfers + pendingBedTransfers,
         pendingBedTransfersCount: pendingBedTransfers,
+        activeIcuSupportCount,
+        activeTransfusionsCount,
         ready:
           ['ADMITTED', 'IN_PROGRESS', 'DISCHARGE_PENDING'].includes(
             admission.admissionStatus,
           ) &&
           !!admission.dischargePlanning &&
           pendingTransfers + pendingBedTransfers === 0 &&
+          activeIcuSupportCount === 0 &&
+          activeTransfusionsCount === 0 &&
           medicalClearance &&
           financialClearance,
       };
@@ -767,6 +800,41 @@ export class AdmissionService {
 
       // Update admission
       await assertNoPendingBedMovement(tx, hospitalId, admission.encounterId);
+      const [activeIcuEquipment, activeIcuDrips, activeTransfusions] =
+        await Promise.all([
+          tx.iCUEquipmentUsage.count({
+            where: {
+              hospitalId,
+              encounterId: admission.encounterId,
+              stoppedAt: null,
+            },
+          }),
+          tx.iCUMedicationDrip.count({
+            where: {
+              hospitalId,
+              encounterId: admission.encounterId,
+              status: { in: ['RUNNING', 'PAUSED', 'TITRATED'] },
+            },
+          }),
+          tx.bloodTransfusion.count({
+            where: {
+              hospitalId,
+              encounterId: admission.encounterId,
+              status: { in: ['ISSUED', 'IN_PROGRESS'] },
+            },
+          }),
+        ]);
+      if (activeIcuEquipment + activeIcuDrips > 0) {
+        throw new BadRequestException(
+          'توجد أجهزة عناية مركزة أو محاليل وريدية نشطة. يجب إيقافها قبل إتمام الخروج',
+        );
+      }
+      if (activeTransfusions > 0) {
+        throw new BadRequestException(
+          'توجد عملية نقل دم نشطة أو وحدة دم مصروفة لم تُغلق بعد. يجب إنهاؤها قبل الخروج',
+        );
+      }
+
       const pendingTransfers = await tx.transferOrder.count({
         where: {
           hospitalId,
@@ -838,10 +906,21 @@ export class AdmissionService {
         data: { to: new Date() },
       });
 
-      // Close encounter
+      // Close encounter & mark discharge plan completed atomically
       await tx.encounter.update({
         where: { id: admission.encounterId },
         data: { status: 'CLOSED', dischargeDate: new Date() },
+      });
+
+      await tx.dischargePlanning.updateMany({
+        where: {
+          admissionId,
+          hospitalId,
+          status: { not: 'COMPLETED' },
+        },
+        data: {
+          status: 'COMPLETED',
+        },
       });
 
       // Create discharge note

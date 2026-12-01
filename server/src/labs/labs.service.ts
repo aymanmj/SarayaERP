@@ -11,6 +11,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { enqueueConsumptionIntent } from '../inventory/consumption-intent';
 import {
   ChargeSource,
+  EncounterType,
   LabOrder,
   LabResultStatus,
   OrderStatus,
@@ -452,6 +453,11 @@ export class LabService {
       const created: LabOrder[] = [];
       const chargeIds: number[] = [];
       let totalAmountDec = Money.roundDecimal(0, 3);
+      const isUpfrontPaymentRequired =
+        (encounterInfo.type ?? EncounterType.OPD) === EncounterType.OPD;
+      const initialPaymentStatus = isUpfrontPaymentRequired
+        ? PaymentStatus.PENDING
+        : PaymentStatus.WAIVED;
 
       const policyId = encounterInfo.patient.insurancePolicy?.isActive
         ? encounterInfo.patient.insurancePolicy.id
@@ -465,6 +471,7 @@ export class LabService {
             orderedById: doctorId,
             type: OrderType.LAB,
             status: OrderStatus.NEW,
+            paymentStatus: initialPaymentStatus,
             notes: notes ?? null,
           },
         });
@@ -506,24 +513,22 @@ export class LabService {
         created.push(labOrder);
       }
 
-      if (chargeIds.length > 0 && Money.isPositive(totalAmountDec)) {
+      if (
+        isUpfrontPaymentRequired &&
+        chargeIds.length > 0 &&
+        Money.isPositive(totalAmountDec)
+      ) {
         let patientShareDec = totalAmountDec;
         let insuranceShareDec = Money.roundDecimal(0, 3);
         let insuranceProviderId: number | null = null;
 
         if (encounterInfo.patient.insurancePolicy?.isActive) {
-          const copayRatio = Money.divide(
-            encounterInfo.patient.insurancePolicy.patientCopayRate ?? 0,
-            100,
-          );
-          patientShareDec = Money.roundDecimal(
-            Money.multiply(totalAmountDec, copayRatio),
-            3,
-          );
-          insuranceShareDec = Money.subtractDecimal(
+          const split = Money.splitShareDecimal(
             totalAmountDec,
-            patientShareDec,
+            encounterInfo.patient.insurancePolicy.patientCopayRate ?? 0,
           );
+          patientShareDec = split.patientShare;
+          insuranceShareDec = split.insuranceShare;
           insuranceProviderId =
             encounterInfo.patient.insurancePolicy.insuranceProviderId;
         }

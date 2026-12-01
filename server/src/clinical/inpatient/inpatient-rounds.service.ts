@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   NoteType,
@@ -12,14 +12,52 @@ import {
 export class InpatientRoundsService {
   constructor(private prisma: PrismaService) {}
 
+  private async assertEncounterInHospital(
+    hospitalId: number,
+    encounterId: number,
+  ) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+    }
+    return encounter;
+  }
+
+  private async assertCarePlanItemInHospital(
+    hospitalId: number,
+    itemId: number,
+  ) {
+    const item = await this.prisma.carePlanItem.findFirst({
+      where: {
+        id: itemId,
+        encounter: { hospitalId, isDeleted: false },
+      },
+      select: { id: true },
+    });
+    if (!item) {
+      throw new NotFoundException('بند خطة الرعاية غير موجود في هذه المنشأة');
+    }
+    return item;
+  }
+
   // --- Doctor Rotation / Rounds ---
 
-  async getMyPatients(doctorId: number, page: number = 1, limit: number = 20) {
+  async getMyPatients(
+    hospitalId: number,
+    doctorId: number,
+    page: number = 1,
+    limit: number = 20,
+  ) {
     const skip = (page - 1) * limit;
 
     const [items, totalCount] = await this.prisma.$transaction([
       this.prisma.encounter.findMany({
         where: {
+          hospitalId,
+          isDeleted: false,
           type: EncounterType.IPD,
           status: EncounterStatus.OPEN,
           doctorId: doctorId,
@@ -58,6 +96,8 @@ export class InpatientRoundsService {
       }),
       this.prisma.encounter.count({
         where: {
+          hospitalId,
+          isDeleted: false,
           type: EncounterType.IPD,
           status: EncounterStatus.OPEN,
           doctorId: doctorId,
@@ -165,11 +205,13 @@ export class InpatientRoundsService {
   }
 
   async addRoundNote(
+    hospitalId: number,
     encounterId: number,
     doctorId: number,
     content: string,
     type: NoteType = NoteType.DOCTOR_ROUND,
   ) {
+    await this.assertEncounterInHospital(hospitalId, encounterId);
     return this.prisma.clinicalNote.create({
       data: {
         encounterId,
@@ -180,9 +222,13 @@ export class InpatientRoundsService {
     });
   }
 
-  async getNotes(encounterId: number) {
+  async getNotes(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId);
     return this.prisma.clinicalNote.findMany({
-      where: { encounterId },
+      where: {
+        encounterId,
+        encounter: { hospitalId, isDeleted: false },
+      },
       include: {
         createdBy: true,
       },
@@ -193,12 +239,14 @@ export class InpatientRoundsService {
   // --- Care Plan (Orders/Instructions) ---
 
   async addCarePlanItem(
+    hospitalId: number,
     encounterId: number,
     doctorId: number,
     instruction: string,
     type: CarePlanType = CarePlanType.OTHER,
     frequency?: string,
   ) {
+    await this.assertEncounterInHospital(hospitalId, encounterId);
     return this.prisma.carePlanItem.create({
       data: {
         encounterId,
@@ -210,9 +258,14 @@ export class InpatientRoundsService {
     });
   }
 
-  async getCarePlan(encounterId: number) {
+  async getCarePlan(hospitalId: number, encounterId: number) {
+    await this.assertEncounterInHospital(hospitalId, encounterId);
     return this.prisma.carePlanItem.findMany({
-      where: { encounterId, status: CarePlanStatus.ACTIVE },
+      where: {
+        encounterId,
+        encounter: { hospitalId, isDeleted: false },
+        status: CarePlanStatus.ACTIVE,
+      },
       orderBy: { createdAt: 'desc' },
       include: {
         createdBy: true,
@@ -224,7 +277,8 @@ export class InpatientRoundsService {
     });
   }
 
-  async completeCarePlanItem(itemId: number) {
+  async completeCarePlanItem(hospitalId: number, itemId: number) {
+    await this.assertCarePlanItemInHospital(hospitalId, itemId);
     return this.prisma.carePlanItem.update({
       where: { id: itemId },
       data: { status: CarePlanStatus.COMPLETED },
@@ -234,11 +288,13 @@ export class InpatientRoundsService {
   // --- Nursing Execution (New) ---
 
   async executeCarePlanItem(
+    hospitalId: number,
     carePlanItemId: number,
     nurseId: number,
     resultValue?: string,
     note?: string,
   ) {
+    await this.assertCarePlanItemInHospital(hospitalId, carePlanItemId);
     return this.prisma.carePlanExecution.create({
       data: {
         carePlanItemId,
@@ -249,9 +305,15 @@ export class InpatientRoundsService {
     });
   }
 
-  async getExecutionHistory(carePlanItemId: number) {
+  async getExecutionHistory(hospitalId: number, carePlanItemId: number) {
+    await this.assertCarePlanItemInHospital(hospitalId, carePlanItemId);
     return this.prisma.carePlanExecution.findMany({
-      where: { carePlanItemId },
+      where: {
+        carePlanItemId,
+        carePlanItem: {
+          encounter: { hospitalId, isDeleted: false },
+        },
+      },
       orderBy: { executedAt: 'desc' },
       include: { executedBy: true },
     });
@@ -259,10 +321,12 @@ export class InpatientRoundsService {
 
   // --- Utility / Data Fixes ---
 
-  async fixDepartmentIds() {
-    // Find all OPEN IPD encounters with missing departmentId
+  async fixDepartmentIds(hospitalId: number) {
+    // Find all OPEN IPD encounters with missing departmentId in this hospital
     const encounters = await this.prisma.encounter.findMany({
       where: {
+        hospitalId,
+        isDeleted: false,
         type: EncounterType.IPD,
         status: EncounterStatus.OPEN,
         departmentId: null,
@@ -276,8 +340,8 @@ export class InpatientRoundsService {
     const results: string[] = [];
     for (const enc of encounters) {
       if (enc.doctor && enc.doctor.departmentId) {
-        await this.prisma.encounter.update({
-          where: { id: enc.id },
+        await this.prisma.encounter.updateMany({
+          where: { id: enc.id, hospitalId },
           data: { departmentId: enc.doctor.departmentId },
         });
         results.push(

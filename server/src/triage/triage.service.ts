@@ -1,8 +1,12 @@
 // src/triage/triage.service.ts
 
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { TriageLevel } from '@prisma/client';
+import { EncounterStatus, EncounterType, TriageLevel } from '@prisma/client';
 
 @Injectable()
 export class TriageService {
@@ -67,6 +71,20 @@ export class TriageService {
     } = data;
 
     return this.prisma.$transaction(async (tx) => {
+      const encounter = await tx.encounter.findFirst({
+        where: { id: encounterId, hospitalId, isDeleted: false },
+        select: { id: true, status: true, type: true },
+      });
+      if (!encounter) {
+        throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      }
+      if (encounter.type !== EncounterType.ER) {
+        throw new BadRequestException('تقييم الفرز مخصص لحالات الطوارئ فقط');
+      }
+      if (encounter.status !== EncounterStatus.OPEN) {
+        throw new BadRequestException('لا يمكن تسجيل فرز لحالة مغلقة أو ملغاة');
+      }
+
       // 1. إنشاء سجل التقييم
       const assessment = await tx.triageAssessment.create({
         data: {

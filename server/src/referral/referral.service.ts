@@ -24,6 +24,37 @@ export class ReferralService {
       priority?: string;
     },
   ) {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: data.patientId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!patient) {
+      throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+    }
+
+    const receivingDoctor = await this.prisma.user.findFirst({
+      where: { id: data.receivingDoctorId, hospitalId, isDeleted: false },
+      select: { id: true, isActive: true },
+    });
+    if (!receivingDoctor || !receivingDoctor.isActive) {
+      throw new BadRequestException(
+        'الطبيب المحول إليه غير موجود أو غير نشط في هذه المنشأة',
+      );
+    }
+
+    if (data.encounterId) {
+      const encounter = await this.prisma.encounter.findFirst({
+        where: { id: data.encounterId, hospitalId, isDeleted: false },
+        select: { id: true, patientId: true },
+      });
+      if (!encounter) {
+        throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      }
+      if (encounter.patientId !== data.patientId) {
+        throw new BadRequestException('الحالة المختارة لا تطابق المريض المحدد');
+      }
+    }
+
     return this.prisma.referral.create({
       data: {
         hospitalId,

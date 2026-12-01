@@ -43,7 +43,7 @@ export class InpatientRoundsController {
       return this.service.getAllInpatients(user.hospitalId, user.sub, p, l);
     }
     // Otherwise (Doctor), show only assigned patients
-    return this.service.getMyPatients(user.sub, p, l);
+    return this.service.getMyPatients(user.hospitalId, user.sub, p, l);
   }
 
   // ======================== NURSING ENDPOINTS ========================
@@ -62,8 +62,11 @@ export class InpatientRoundsController {
 
   @Get('encounters/:id/notes')
   @Permissions('INPATIENT_VIEW_NOTES')
-  async getNotes(@Param('id', ParseIntPipe) id: number) {
-    return this.service.getNotes(id);
+  async getNotes(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.getNotes(user.hospitalId, id);
   }
 
   @Post('encounters/:id/notes')
@@ -73,13 +76,22 @@ export class InpatientRoundsController {
     @CurrentUser() user: JwtPayload,
     @Body() body: { content: string; type?: NoteType },
   ) {
-    return this.service.addRoundNote(id, user.sub, body.content, body.type);
+    return this.service.addRoundNote(
+      user.hospitalId,
+      id,
+      user.sub,
+      body.content,
+      body.type,
+    );
   }
 
   @Get('encounters/:id/care-plan')
   @Permissions('INPATIENT_VIEW_CARE_PLAN')
-  async getCarePlan(@Param('id', ParseIntPipe) id: number) {
-    return this.service.getCarePlan(id);
+  async getCarePlan(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.getCarePlan(user.hospitalId, id);
   }
 
   @Post('encounters/:id/care-plan')
@@ -91,6 +103,7 @@ export class InpatientRoundsController {
     body: { instruction: string; type?: CarePlanType; frequency?: string },
   ) {
     return this.service.addCarePlanItem(
+      user.hospitalId,
       id,
       user.sub,
       body.instruction,
@@ -101,8 +114,11 @@ export class InpatientRoundsController {
 
   @Put('care-plan/:itemId/complete')
   @Permissions('INPATIENT_COMPLETE_ORDER')
-  async completeItem(@Param('itemId', ParseIntPipe) itemId: number) {
-    return this.service.completeCarePlanItem(itemId);
+  async completeItem(
+    @Param('itemId', ParseIntPipe) itemId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.completeCarePlanItem(user.hospitalId, itemId);
   }
 
   // ======================== NURSING ENDPOINTS ========================
@@ -115,6 +131,7 @@ export class InpatientRoundsController {
     @Body() body: { resultValue?: string; note?: string },
   ) {
     return this.service.executeCarePlanItem(
+      user.hospitalId,
       itemId,
       user.sub,
       body.resultValue,
@@ -124,15 +141,18 @@ export class InpatientRoundsController {
 
   @Get('care-plan/:itemId/executions')
   @Permissions('INPATIENT_VIEW_EXECUTIONS')
-  async getExecutions(@Param('itemId', ParseIntPipe) itemId: number) {
-    return this.service.getExecutionHistory(itemId);
+  async getExecutions(
+    @Param('itemId', ParseIntPipe) itemId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.getExecutionHistory(user.hospitalId, itemId);
   }
 
   // --- Utility / Data Fixes ---
 
   @Post('fix-data/update-departments')
   @Permissions('INPATIENT_VIEW_ALL_PATIENTS') // Reusing admin/nurse permission basically
-  async fixEncounterDepartments() {
-    return this.service.fixDepartmentIds();
+  async fixEncounterDepartments(@CurrentUser() user: JwtPayload) {
+    return this.service.fixDepartmentIds(user.hospitalId);
   }
 }

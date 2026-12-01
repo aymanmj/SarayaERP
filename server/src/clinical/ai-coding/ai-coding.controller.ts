@@ -2,6 +2,7 @@ import { Controller, Post, Body, UseGuards, Req } from '@nestjs/common';
 import { AiCodingService } from './ai-coding.service';
 import type { ApplyCodesDto } from './ai-coding.service';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
+import type { JwtPayload } from '../../auth/jwt-payload.type';
 import { PermissionsGuard } from '../../auth/permissions.guard';
 import { Permissions } from '../../auth/permissions.decorator';
 
@@ -17,10 +18,12 @@ export class AiCodingController {
   @Permissions('clinical:encounters:create')
   async suggestCodes(
     @Body() data: { clinicalNote: string; patientDemographics?: string },
+    @Req() req: { user: JwtPayload },
   ) {
     return this.aiCodingService.suggestCodes(
       data.clinicalNote,
       data.patientDemographics,
+      req.user.hospitalId,
     );
   }
 
@@ -31,7 +34,10 @@ export class AiCodingController {
    */
   @Post('apply')
   @Permissions('clinical:encounters:create')
-  async applyCodes(@Body() dto: ApplyCodesDto, @Req() req: any) {
+  async applyCodes(
+    @Body() dto: ApplyCodesDto,
+    @Req() req: { user: JwtPayload },
+  ) {
     return this.aiCodingService.applySuggestedCodes(
       dto,
       req.user.sub,

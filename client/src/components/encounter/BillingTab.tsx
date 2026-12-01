@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { apiClient } from "../../api/apiClient";
 import { toast } from "sonner";
 import { HasPermission } from "../HasPermission";
+import { PatientDepositPanel } from "../billing/PatientDepositPanel";
 import { Money } from "../../utils/money";
 
 // --- Types Definitions ---
@@ -19,6 +20,7 @@ type BillingPayment = {
 
 type BillingInvoice = {
   id: number;
+  type?: string;
   status: string;
   totalAmount: string;
   discountAmount: string;
@@ -52,8 +54,19 @@ type BillingSummary = {
     status: string;
     type: string;
   };
+  patient?: {
+    id: number;
+    fullName: string;
+    mrn: string;
+  };
   charges: BillingCharge[];
   invoices: BillingInvoice[];
+  totals?: {
+    totalCharges: number | string;
+    totalInvoiced: number | string;
+    totalPaid: number | string;
+    outstanding: number | string;
+  };
 };
 
 type BillingTabProps = {
@@ -84,6 +97,7 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<BillingSummary | null>(null);
   const [deletingChargeId, setDeletingChargeId] = useState<number | null>(null);
+  const [creatingInvoice, setCreatingInvoice] = useState(false);
 
   const fetchSummary = async () => {
     setLoading(true);
@@ -127,9 +141,23 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [encounterId, hospitalId]);
 
-  // ⚠️ إنشاء الفاتورة منقول للخزينة (Cashier Page)
+  const handleCreateEncounterInvoice = async () => {
+    setCreatingInvoice(true);
+    try {
+      await apiClient.post(`/billing/encounters/${encounterId}/invoices`);
+      toast.success("تم إصدار الفاتورة بنجاح. يمكنك الآن التحصيل أو التسوية.");
+      await fetchSummary();
+    } catch (err: any) {
+      console.error(err);
+      const errMsg =
+        err.response?.data?.message || "تعذر إصدار الفاتورة لهذه الحالة.";
+      toast.error(errMsg);
+    } finally {
+      setCreatingInvoice(false);
+    }
+  };
 
-  // 🔹 ملخص سريع محسوب من البنود + الفواتير لهذه الحالة فقط
+  // 🔹 ملخص سريع محسوب من الخادم أو من البنود + الفواتير النشطة لهذه الحالة فقط
   const quickTotals = useMemo(() => {
     if (!summary) {
       return {
@@ -141,13 +169,26 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
       };
     }
 
-    // إجمالي البنود (الخدمات المسجلة)
+    if (summary.totals) {
+      const outstandingDec = Money.decimal(summary.totals.outstanding ?? 0);
+      return {
+        totalCharges: Money.toFixed(summary.totals.totalCharges ?? 0, 3),
+        totalInvoiced: Money.toFixed(summary.totals.totalInvoiced ?? 0, 3),
+        totalPaid: Money.toFixed(summary.totals.totalPaid ?? 0, 3),
+        outstanding: Money.toFixed(outstandingDec, 3),
+        hasOutstanding: outstandingDec.gt("0.001"),
+      };
+    }
+
+    const activeInvoices = summary.invoices.filter(
+      (inv) => inv.status !== "CANCELLED" && inv.type !== "CREDIT_NOTE",
+    );
+
     const totalChargesDec = Money.sumDecimal(
       ...summary.charges.map((ch) => ch.totalAmount ?? 0),
     );
 
-    // إجمالي المفوتر (بعد الخصم)
-    const totalInvoicedDec = summary.invoices.reduce(
+    const totalInvoicedDec = activeInvoices.reduce(
       (sum, inv) =>
         sum
           .plus(Money.decimal(inv.totalAmount ?? 0))
@@ -155,12 +196,10 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
       Money.decimal(0),
     );
 
-    // إجمالي المدفوع (نجمع paidAmount لكل فاتورة)
     const totalPaidDec = Money.sumDecimal(
-      ...summary.invoices.map((inv) => inv.paidAmount ?? 0),
+      ...activeInvoices.map((inv) => inv.paidAmount ?? 0),
     );
 
-    // الرصيد المستحق على هذه الحالة (الخدمات - المدفوعات)
     const outstandingDec = totalChargesDec.minus(totalPaidDec);
 
     return {
@@ -172,8 +211,10 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
     };
   }, [summary]);
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const hasUninvoiced = summary?.charges?.some((c) => !c.invoiceId) ?? false;
+  const canIssueInvoice =
+    summary?.encounter?.status === "OPEN" &&
+    (hasUninvoiced || summary?.encounter?.type === "IPD");
 
   return (
     <div className="space-y-4 text-xs">
@@ -227,18 +268,44 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
         </div>
       </div>
 
-      {/* إشعار + رابط للخزينة */}
-      <div className="flex items-center justify-between bg-slate-800/50 p-3 rounded-xl border border-slate-700">
+      {/* إجراءات إصدار الفاتورة والذهاب للخزينة */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/50 p-3 rounded-xl border border-slate-700">
         <div className="text-[11px] text-slate-400">
-          ℹ️ {t("billing.readOnlyWarning", "هذا الملخص للقراءة فقط. لإتمام الدفع أو إنشاء فاتورة، يرجى التوجه للخزينة.")}
+          {canIssueInvoice
+            ? "يمكنك إصدار فاتورة للخدمات غير المفوترة أو أيام الإقامة المتراكمة، ثم التحصيل من الخزينة أو التسوية من الأمانات."
+            : "لتحصيل الدفعات النقدية أو طباعة الإيصالات النهائية، توجّه إلى الخزينة."}
         </div>
-        <a
-          href="/cashier"
-          className="px-4 py-2 rounded-full text-[11px] font-bold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-900/20 flex items-center gap-2"
-        >
-          💳 الذهاب للخزينة
-        </a>
+        <div className="flex items-center gap-2">
+          {canIssueInvoice && (
+            <HasPermission access="billing:manage">
+              <button
+                type="button"
+                onClick={handleCreateEncounterInvoice}
+                disabled={creatingInvoice}
+                className="px-4 py-2 rounded-full text-[11px] font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white shadow-lg shadow-emerald-900/20 flex items-center gap-2"
+              >
+                {creatingInvoice ? "جارٍ الإصدار..." : "🧾 إصدار فاتورة للحالة"}
+              </button>
+            </HasPermission>
+          )}
+          <a
+            href="/cashier"
+            className="px-4 py-2 rounded-full text-[11px] font-bold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-900/20 flex items-center gap-2"
+          >
+            💳 الذهاب للخزينة
+          </a>
+        </div>
       </div>
+
+      {/* لوحة الأمانات والفوترة المرحلية */}
+      {summary?.patient?.id && (
+        <PatientDepositPanel
+          patientId={summary.patient.id}
+          encounterId={encounterId}
+          patientName={summary.patient.fullName}
+          onBalanceUpdated={fetchSummary}
+        />
+      )}
 
       {/* جدول البنود */}
       <div className="border border-slate-800 rounded-2xl bg-slate-900/60 p-3">
