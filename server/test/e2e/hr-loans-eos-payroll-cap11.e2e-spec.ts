@@ -94,29 +94,32 @@ describe('CAP11 HR Loans/Advances, Recurring Deductions, Overtime, Payroll Atomi
       },
     });
 
-    // Open financial year & Nov 2026 period + all required system accounts
-    const fy = await db.financialYear.create({
-      data: {
-        hospitalId,
-        name: 'FY 2026',
-        code: 'FY-2026',
-        startDate: new Date('2026-01-01T00:00:00.000Z'),
-        endDate: new Date('2026-12-31T23:59:59.999Z'),
-        status: 'OPEN',
-        isCurrent: true,
-      },
-    });
-    await db.financialPeriod.create({
-      data: {
-        financialYearId: fy.id,
-        periodIndex: 11,
-        periodCode: '2026-11',
-        monthStartDate: new Date('2026-11-01T00:00:00.000Z'),
-        monthEndDate: new Date('2026-11-30T23:59:59.999Z'),
-        numberOfDays: 30,
-        isOpen: true,
-      },
-    });
+    // Payroll and settlement use fixture dates. Advance disbursement posts on approval day.
+    const approvalYear = new Date().getUTCFullYear();
+    for (const year of new Set([2026, approvalYear])) {
+      const fy = await db.financialYear.create({
+        data: {
+          hospitalId,
+          name: `FY ${year}`,
+          code: `FY-${year}`,
+          startDate: new Date(Date.UTC(year, 0, 1)),
+          endDate: new Date(Date.UTC(year + 1, 0, 1) - 1),
+          status: 'OPEN',
+          isCurrent: year === approvalYear,
+        },
+      });
+      await db.financialPeriod.createMany({
+        data: Array.from({ length: 12 }, (_, month) => ({
+          financialYearId: fy.id,
+          periodIndex: month + 1,
+          periodCode: `${year}-${String(month + 1).padStart(2, '0')}`,
+          monthStartDate: new Date(Date.UTC(year, month, 1)),
+          monthEndDate: new Date(Date.UTC(year, month + 1, 1) - 1),
+          numberOfDays: new Date(Date.UTC(year, month + 1, 0)).getUTCDate(),
+          isOpen: true,
+        })),
+      });
+    }
 
     const accDefs = [
       {
@@ -385,18 +388,6 @@ describe('CAP11 HR Loans/Advances, Recurring Deductions, Overtime, Payroll Atomi
       .expect(404);
 
     // 6. Pay Basis Classification (HOURLY & FIXED_SHIFT) + Progressive TaxBracket Payroll Verification (Dec 2026)
-    await db.financialPeriod.create({
-      data: {
-        financialYearId: fy.id,
-        periodIndex: 12,
-        periodCode: '2026-12',
-        monthStartDate: new Date('2026-12-01T00:00:00.000Z'),
-        monthEndDate: new Date('2026-12-31T23:59:59.999Z'),
-        numberOfDays: 31,
-        isOpen: true,
-      },
-    });
-
     const hourlyDoctor = await auth.createTestUser(
       'cap11-hourly-doc',
       'synthetic',
