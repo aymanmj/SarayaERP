@@ -4,6 +4,7 @@ import {
   NestInterceptor,
   ExecutionContext,
   CallHandler,
+  StreamableFile,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Observable } from 'rxjs';
@@ -42,7 +43,7 @@ export class LocalizationInterceptor implements NestInterceptor {
 
     return next.handle().pipe(
       map((data) => {
-        if (!data) return data;
+        if (!data || data instanceof StreamableFile) return data;
         return this.localize(data, lang);
       }),
     );

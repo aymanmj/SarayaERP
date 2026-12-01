@@ -4,6 +4,7 @@ import {
   NestInterceptor,
   ExecutionContext,
   CallHandler,
+  StreamableFile,
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -17,12 +18,12 @@ export interface Response<T> {
 
 @Injectable()
 export class TransformInterceptor<T>
-  implements NestInterceptor<T, Response<T>>
+  implements NestInterceptor<T, Response<T> | StreamableFile>
 {
   intercept(
     context: ExecutionContext,
     next: CallHandler,
-  ): Observable<Response<T>> {
+  ): Observable<Response<T> | StreamableFile> {
     const http = context.switchToHttp();
     const request = http.getRequest<Request>();
     const requestUrl = request.originalUrl || request.url || '';
@@ -40,11 +41,15 @@ export class TransformInterceptor<T>
     }
 
     return next.handle().pipe(
-      map((data) => ({
-        success: true,
-        statusCode: http.getResponse<ExpressResponse>().statusCode,
-        data: data || null, // لضمان عدم إرجاع undefined
-      })),
+      map((data) => {
+        if (data instanceof StreamableFile) return data;
+
+        return {
+          success: true,
+          statusCode: http.getResponse<ExpressResponse>().statusCode,
+          data: data || null, // لضمان عدم إرجاع undefined
+        };
+      }),
     );
   }
 }
