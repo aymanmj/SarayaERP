@@ -9,8 +9,7 @@
  *   4. File attachments & secret key bundle + SHA-256 manifest verification
  *   5. Tamper rejection & wrong-key decryption rejection
  *
- * Uses disposable Docker containers on loopback ports 15433/15434 labeled
- * `saraya.purpose=dr-drill` so it never interferes with 15432 repair-test.
+ * Uses disposable Docker containers and an ephemeral loopback port for Prisma.
  */
 
 const { spawnSync } = require('node:child_process');
@@ -27,13 +26,14 @@ const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const SOURCE_CONTAINER = 'saraya-dr-source-pg';
-const TARGET_CONTAINER = 'saraya-dr-target-pg';
+const runId = randomBytes(6).toString('hex');
+const SOURCE_CONTAINER = `saraya-dr-source-${runId}`;
+const TARGET_CONTAINER = `saraya-dr-target-${runId}`;
+const containers = [];
 const DB_USER = 'saraya_dr';
 const DB_NAME = 'saraya_dr_drill';
 const DB_PASS = 'synthetic_dr_drill_only_20261122';
-const SOURCE_PORT = '15433';
-const TARGET_PORT = '15434';
+const SCRIPTS = '/opt/saraya-erp/scripts';
 
 function parseArgs(argv) {
   let reportPath = null;
@@ -48,17 +48,15 @@ function parseArgs(argv) {
 
 function runDocker(args, opts = {}) {
   const result = spawnSync('docker', args, {
-    encoding: opts.binary ? null : 'utf8',
+    encoding: 'utf8',
     input: opts.input,
+    stdio: opts.stdio,
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   });
   if (!opts.allowFailure && result.status !== 0) {
-    const stderrText = opts.binary
-      ? Buffer.from(result.stderr || '').toString('utf8')
-      : result.stderr;
     throw new Error(
-      `docker ${args.join(' ')} failed: ${stderrText || result.error?.message || result.status}`,
+      `docker ${args.join(' ')} failed: ${result.stderr || result.error?.message || result.status}`,
     );
   }
   return result;
@@ -102,19 +100,21 @@ function decryptPii(ciphertext, derivedKey) {
   return decrypted;
 }
 
-async function startPostgresContainer(name, hostPort) {
-  runDocker(['rm', '-f', name], { allowFailure: true });
-  runDocker([
+async function startPostgresContainer(name, publish) {
+  const result = runDocker([
     'run',
     '--detach',
     '--name',
     name,
     '--label',
     'saraya.purpose=dr-drill',
-    '--publish',
-    `127.0.0.1:${hostPort}:5432`,
+    ...(publish ? ['--publish', '127.0.0.1::5432'] : ['--network', 'none']),
     '--tmpfs',
     '/var/lib/postgresql/data',
+    '--tmpfs',
+    '/backups',
+    '--tmpfs',
+    '/uploads',
     '--env',
     `POSTGRES_DB=${DB_NAME}`,
     '--env',
@@ -123,18 +123,54 @@ async function startPostgresContainer(name, hostPort) {
     `POSTGRES_PASSWORD=${DB_PASS}`,
     'postgres:15-alpine',
   ]);
+  containers.push(result.stdout.trim());
 
   for (let attempt = 0; attempt < 40; attempt++) {
     const ready = runDocker(
-      ['exec', name, 'pg_isready', '-U', DB_USER, '-d', DB_NAME],
+      ['exec', name, 'pg_isready', '-h', '127.0.0.1', '-U', DB_USER, '-d', DB_NAME],
       { allowFailure: true },
     );
     if (ready.status === 0) {
+      runDocker(['exec', name, 'mkdir', '-p', SCRIPTS]);
+      for (const script of ['backup.sh', 'restore.sh', 'verify-backup.sh']) {
+        runDocker(['cp', path.join(REPO_ROOT, 'scripts', script), `${name}:${SCRIPTS}/${script}`]);
+      }
+      runDocker(['exec', name, 'chown', '1000:1000', '/backups', '/uploads']);
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   throw new Error(`Postgres container did not become ready: ${name}`);
+}
+
+function runBackupScript(container, script, ...args) {
+  return runDocker([
+    'exec', '-e', 'POSTGRES_HOST=127.0.0.1', container,
+    'gosu', '1000:1000', 'bash', `${SCRIPTS}/${script}`, ...args,
+  ]);
+}
+
+function writeContainerFile(container, localPath, containerPath) {
+  // Stream through exec so the write reaches the mounted filesystem.
+  const fd = fs.openSync(localPath, 'r');
+  try {
+    runDocker(['exec', '-i', container, 'sh', '-ec', 'cat > "$1"', 'sh', containerPath], {
+      stdio: [fd, 'ignore', 'pipe'],
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readContainerFile(container, containerPath, localPath) {
+  const fd = fs.openSync(localPath, 'wx', 0o600);
+  try {
+    runDocker(['exec', container, 'cat', containerPath], {
+      stdio: ['ignore', fd, 'pipe'],
+    });
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function execSql(container, sql) {
@@ -190,8 +226,12 @@ async function main() {
     runDocker(['info', '--format', '{{.ServerVersion}}']);
 
     // 1. Start isolated source Postgres and apply all Prisma migrations
-    await startPostgresContainer(SOURCE_CONTAINER, SOURCE_PORT);
-    const sourceDbUrl = `postgresql://${DB_USER}:${DB_PASS}@127.0.0.1:${SOURCE_PORT}/${DB_NAME}?schema=public`;
+    await startPostgresContainer(SOURCE_CONTAINER, true);
+    const sourceAddress = runDocker(['port', SOURCE_CONTAINER, '5432/tcp']).stdout.trim();
+    if (!/^127\.0\.0\.1:\d+$/.test(sourceAddress)) {
+      throw new Error(`Unexpected Prisma database address: ${sourceAddress}`);
+    }
+    const sourceDbUrl = `postgresql://${DB_USER}:${DB_PASS}@${sourceAddress}/${DB_NAME}?schema=public`;
     const prismaCli = path.join(
       REPO_ROOT,
       'server',
@@ -242,9 +282,9 @@ async function main() {
       `,
     );
 
-    const srcUploadsDir = path.join(workDir, 'src-uploads', 'patients');
-    fs.mkdirSync(srcUploadsDir, { recursive: true });
-    const attachmentSrc = path.join(srcUploadsDir, 'clinical-doc-1.txt');
+    const srcPatientUploads = path.join(workDir, 'patients');
+    fs.mkdirSync(srcPatientUploads);
+    const attachmentSrc = path.join(srcPatientUploads, 'clinical-doc-1.txt');
     fs.writeFileSync(
       attachmentSrc,
       'Synthetic DICOM/clinical consent attachment payload for DR drill.\n',
@@ -254,20 +294,25 @@ async function main() {
 
     // 3. Create backup bundle (pg_dump -Fc + uploads + key bundle + SHA-256 manifest)
     const bundleDir = path.join(workDir, 'backup-bundle');
-    const bundleUploadsDir = path.join(bundleDir, 'uploads', 'patients');
     const bundleSecretsDir = path.join(bundleDir, 'secrets');
-    fs.mkdirSync(bundleUploadsDir, { recursive: true });
     fs.mkdirSync(bundleSecretsDir, { recursive: true });
 
-    const dumpResult = runDocker(
-      ['exec', SOURCE_CONTAINER, 'pg_dump', '-U', DB_USER, '-d', DB_NAME, '-Fc'],
-      { binary: true },
-    );
-    const dumpPath = path.join(bundleDir, 'db.dump');
-    fs.writeFileSync(dumpPath, dumpResult.stdout);
+    runDocker(['exec', SOURCE_CONTAINER, 'mkdir', '/uploads/patients']);
+    writeContainerFile(SOURCE_CONTAINER, attachmentSrc, '/uploads/patients/clinical-doc-1.txt');
+    runBackupScript(SOURCE_CONTAINER, 'backup.sh');
+    const databaseArchive = runDocker([
+      'exec', SOURCE_CONTAINER, 'sh', '-ec',
+      'set -- /backups/saraya_backup_*.sql.gz; test "$#" = 1 && test -f "$1" && basename "$1"',
+    ]).stdout.trim();
+    const uploadsArchive = databaseArchive.replace(/^saraya_backup_/, 'saraya_uploads_').replace(/\.sql\.gz$/, '.tar.gz');
+    const archives = [databaseArchive, `${databaseArchive}.sha256`, uploadsArchive, `${uploadsArchive}.sha256`];
+    for (const archive of archives) {
+      readContainerFile(SOURCE_CONTAINER, `/backups/${archive}`, path.join(bundleDir, archive));
+    }
 
-    const backupAttachment = path.join(bundleUploadsDir, 'clinical-doc-1.txt');
-    fs.copyFileSync(attachmentSrc, backupAttachment);
+    execSql(SOURCE_CONTAINER, `
+      INSERT INTO "AuditLog" ("hospitalId", "action") VALUES (1, 'DR_DRILL_AFTER_SNAPSHOT');
+    `);
 
     const secretsPath = path.join(bundleSecretsDir, 'keys.json');
     fs.writeFileSync(
@@ -288,17 +333,10 @@ async function main() {
     const manifest = {
       createdAt: new Date().toISOString(),
       expectedMigrations,
-      files: [
-        { relativePath: 'db.dump', sha256: sha256File(dumpPath) },
-        {
-          relativePath: path.join('uploads', 'patients', 'clinical-doc-1.txt'),
-          sha256: sha256File(backupAttachment),
-        },
-        {
-          relativePath: path.join('secrets', 'keys.json'),
-          sha256: sha256File(secretsPath),
-        },
-      ],
+      files: [...archives, path.join('secrets', 'keys.json')].map((relativePath) => ({
+        relativePath,
+        sha256: sha256File(path.join(bundleDir, relativePath)),
+      })),
     };
     const manifestPath = path.join(bundleDir, 'manifest.sha256.json');
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
@@ -306,7 +344,7 @@ async function main() {
     // 4. Verify tamper detection rejects corrupted backup dump
     const tamperDir = path.join(workDir, 'tamper-check');
     fs.cpSync(bundleDir, tamperDir, { recursive: true });
-    const tamperedDump = path.join(tamperDir, 'db.dump');
+    const tamperedDump = path.join(tamperDir, databaseArchive);
     const tamperedBytes = fs.readFileSync(tamperedDump);
     tamperedBytes[0] = tamperedBytes[0] ^ 0xff;
     fs.writeFileSync(tamperedDump, tamperedBytes);
@@ -325,44 +363,22 @@ async function main() {
       throw new Error('Tamper check did not reject corrupted backup');
     }
 
-    // 5. Start brand-new clean target Postgres container & measure RTO
-    await startPostgresContainer(TARGET_CONTAINER, TARGET_PORT);
-    const rtoStart = performance.now();
+    // 5. Measure from clean target startup through content verification.
+    const recoveryStart = performance.now();
+    await startPostgresContainer(TARGET_CONTAINER, false);
 
-    verifyManifest(bundleDir, manifest);
+    verifyManifest(bundleDir, JSON.parse(fs.readFileSync(manifestPath, 'utf8')));
     const restoredDir = path.join(workDir, 'restored');
-    const restoredUploadsDir = path.join(restoredDir, 'uploads');
     const restoredSecretsDir = path.join(restoredDir, 'secrets');
-    fs.mkdirSync(restoredUploadsDir, { recursive: true });
     fs.mkdirSync(restoredSecretsDir, { recursive: true });
 
-    const dumpBytes = fs.readFileSync(dumpPath);
-    runDocker(
-      [
-        'exec',
-        '-i',
-        TARGET_CONTAINER,
-        'pg_restore',
-        '-U',
-        DB_USER,
-        '-d',
-        DB_NAME,
-        '--clean',
-        '--if-exists',
-        '--no-owner',
-        '--no-privileges',
-      ],
-      { input: dumpBytes },
-    );
-
-    fs.cpSync(path.join(bundleDir, 'uploads'), restoredUploadsDir, {
-      recursive: true,
-    });
-    fs.cpSync(path.join(bundleDir, 'secrets'), restoredSecretsDir, {
-      recursive: true,
-    });
-
-    const rtoMs = Math.round(performance.now() - rtoStart);
+    for (const archive of archives) {
+      writeContainerFile(TARGET_CONTAINER, path.join(bundleDir, archive), `/backups/${archive}`);
+    }
+    runDocker(['exec', TARGET_CONTAINER, 'chown', '-R', '1000:1000', '/backups']);
+    runBackupScript(TARGET_CONTAINER, 'restore.sh', `/backups/${databaseArchive}`);
+    runDocker(['exec', TARGET_CONTAINER, 'gosu', '1000:1000', 'tar', '-xzf', `/backups/${uploadsArchive}`, '-C', '/uploads']);
+    fs.copyFileSync(secretsPath, path.join(restoredSecretsDir, 'keys.json'));
 
     // 6. Verify restored DB migrations, encrypted PII, AuditLog hash & attachment
     const appliedMigrations = Number(
@@ -416,19 +432,28 @@ async function main() {
       );
     }
 
-    const restoredAttachmentSha = sha256File(
-      path.join(restoredUploadsDir, 'patients', 'clinical-doc-1.txt'),
-    );
+    const restoredAttachmentSha = runDocker([
+      'exec', TARGET_CONTAINER, 'gosu', '1000:1000', 'sha256sum', '/uploads/patients/clinical-doc-1.txt',
+    ]).stdout.trim().split(/\s+/)[0];
     if (restoredAttachmentSha !== attachmentSha) {
       throw new Error('Restored attachment SHA-256 mismatch');
     }
 
+    const postSnapshotAuditCount = execSql(TARGET_CONTAINER, `
+      SELECT COUNT(*) FROM "AuditLog" WHERE "action" = 'DR_DRILL_AFTER_SNAPSHOT';
+    `);
+    if (postSnapshotAuditCount !== '0') {
+      throw new Error('A transaction committed after the backup appeared in the restored snapshot');
+    }
+    const recoveryMs = Math.round(performance.now() - recoveryStart);
+
     const report = {
       status: 'PASSED',
       executedAt: new Date().toISOString(),
-      measuredRtoMs: rtoMs,
-      measuredRtoSeconds: Number((rtoMs / 1000).toFixed(2)),
-      measuredRpoScope: 'Point-in-time full synthetic bundle (RPO=0 for dumped transaction snapshot)',
+      measuredRecoveryMs: recoveryMs,
+      measuredRecoveryScope: 'Clean PostgreSQL startup through verified synthetic database, keys and attachment recovery',
+      preSnapshotAuditRecovered: true,
+      postSnapshotAuditExcluded: true,
       appliedMigrations,
       expectedMigrations,
       piiDecryptMatched: decryptedNationalId === originalNationalId,
@@ -437,7 +462,8 @@ async function main() {
       attachmentChecksumMatched: restoredAttachmentSha === attachmentSha,
       tamperDetectionPassed,
       limitations: [
-        'Isolated synthetic localhost Docker Postgres + local bundle drill (not off-site site-scale production hardware or live HashiCorp Vault TLS/Orthanc combined run)',
+        'Application readiness, end-to-end site RTO, and WAL/PITR RPO were not measured.',
+        'The synthetic drill uses one local Docker host and does not exercise Vault TLS, licensing or Orthanc.',
       ],
     };
 
@@ -447,8 +473,7 @@ async function main() {
     }
     console.log(JSON.stringify(report, null, 2));
   } finally {
-    runDocker(['rm', '-f', SOURCE_CONTAINER], { allowFailure: true });
-    runDocker(['rm', '-f', TARGET_CONTAINER], { allowFailure: true });
+    if (containers.length) runDocker(['rm', '-f', ...containers], { allowFailure: true });
     fs.rmSync(workDir, { recursive: true, force: true });
   }
 }

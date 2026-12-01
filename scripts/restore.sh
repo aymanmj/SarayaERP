@@ -8,20 +8,13 @@ set -eo pipefail
 
 # Configuration
 DEFAULT_BACKUP_DIR="/backups"
-LOG_FILE="/var/log/saraya-restore.log"
-
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
 
 log() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
+    printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"
 }
 
 log_error() {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $1" | tee -a "$LOG_FILE" >&2
+    log "ERROR: $1" >&2
 }
 
 # Check arguments
@@ -61,7 +54,7 @@ FILE_SIZE=$(ls -lh "$BACKUP_FILE" | awk '{print $5}')
 log "📦 حجم ملف النسخة: $FILE_SIZE"
 
 verifier="$(dirname -- "${BASH_SOURCE[0]}")/verify-backup.sh"
-if ! bash "$verifier" "$BACKUP_FILE" >> "$LOG_FILE" 2>&1; then
+if ! bash "$verifier" "$BACKUP_FILE"; then
     log_error "فشل فحص النسخة قبل الاستعادة — راجع السجلات"
     exit 1
 fi
@@ -72,8 +65,7 @@ if gzip -dc -- "$BACKUP_FILE" | PGPASSWORD=${POSTGRES_PASSWORD:-} pg_restore \
     -h "${POSTGRES_HOST:-postgres}" \
     -U "${POSTGRES_USER:-admin}" \
     -d "${POSTGRES_DB:-saraya_erp}" \
-    --clean --if-exists --single-transaction \
-    -v >> "$LOG_FILE" 2>&1; then
+    --clean --if-exists --single-transaction; then
     
     log "✅ تمت الاستعادة بنجاح"
 else

@@ -21,7 +21,8 @@ sql() {
 sql "$POSTGRES_DB" 'CREATE TABLE fixture (value integer NOT NULL); INSERT INTO fixture VALUES (42);'
 mkdir -p '/backups/secondary path'
 printf 'synthetic attachment\n' > /uploads/proof.txt
-bash "$scripts/backup-worker.sh" &
+chown -R 1000:1000 /backups /uploads
+gosu 1000:1000 bash "$scripts/backup-worker.sh" &
 worker=$!
 trap 'kill "$worker" 2>/dev/null || true' EXIT
 
@@ -40,6 +41,7 @@ grep '"lastResult": "success"' /backups/worker_status.json
 set -- /backups/saraya_backup_*.sql.gz
 [[ "$#" == 1 && -f "$1" ]]
 archive=$1
+[[ "$(stat -c '%u:%g:%a' "$archive")" == 1000:1000:600 ]]
 stamp=${archive#/backups/saraya_backup_}
 stamp=${stamp%.sql.gz}
 bash "$scripts/verify-backup.sh" "$archive"
@@ -56,8 +58,8 @@ if bash "$scripts/verify-backup.sh" /backups/empty.sql.gz; then exit 1; fi
 createdb -h "$POSTGRES_HOST" -U "$POSTGRES_USER" saraya_restore_review
 export POSTGRES_DB=saraya_restore_review
 sql "$POSTGRES_DB" 'CREATE TABLE fixture (value integer NOT NULL); INSERT INTO fixture VALUES (99);'
-if bash "$scripts/restore.sh" /backups/empty.sql.gz; then exit 1; fi
+if gosu 1000:1000 bash "$scripts/restore.sh" /backups/empty.sql.gz; then exit 1; fi
 [[ "$(sql "$POSTGRES_DB" 'SELECT value FROM fixture')" == 99 ]]
-bash "$scripts/restore.sh" "$archive"
+gosu 1000:1000 bash "$scripts/restore.sh" "$archive"
 [[ "$(sql "$POSTGRES_DB" 'SELECT value FROM fixture')" == 42 ]]
 echo 'PASS: Failed dump and empty archive rejected, worker backup and database restore verified.'
