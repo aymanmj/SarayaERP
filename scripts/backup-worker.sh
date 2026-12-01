@@ -181,6 +181,31 @@ record_verify_result() {
     write_atomic "$VERIFY_RESULTS_FILE" "$json_body"
 }
 
+extract_error_summary() {
+    local op_log=$1
+    local detail=""
+    if [[ -f "$op_log" ]]; then
+        detail=$(grep -E 'pg_restore: error:|pg_dump: error:|ERROR:|FATAL:|FAIL:' "$op_log" 2>/dev/null | tail -n 1 || true)
+        detail=${detail//$'\r'/}
+        detail=${detail//$'\n'/ }
+        detail=${detail//$'\t'/ }
+        detail=${detail:0:220}
+    fi
+    printf '%s' "$detail"
+}
+
+format_failure_message() {
+    local base_msg=$1
+    local op_log=$2
+    local detail
+    detail=$(extract_error_summary "$op_log")
+    if [[ -n "$detail" ]]; then
+        printf '%s — %s' "$base_msg" "$detail"
+    else
+        printf '%s' "$base_msg"
+    fi
+}
+
 run_operation() {
     local op_log=$1
     shift
@@ -262,12 +287,14 @@ while true; do
 
             BACKUP_OK=true
             PUBLISHED_FILE=""
+            PRIMARY_ERR_MSG=""
             if run_operation "$OP_LOG" env "${BACKUP_ENV_ARGS[@]}" bash "${SCRIPT_DIR}/backup.sh" "$PRIMARY_PATH"; then
                 log "✅ النسخ الأساسي تم بنجاح: ${PRIMARY_PATH}"
                 PUBLISHED_FILE=$(sed -n 's/^BACKUP_PUBLISHED_FILE=//p' "$OP_LOG" | tail -n 1 || true)
             else
                 log "❌ فشل النسخ الأساسي"
                 BACKUP_OK=false
+                PRIMARY_ERR_MSG=$(format_failure_message "فشل النسخ الاحتياطي المزدوج" "$OP_LOG")
             fi
 
             SECONDARY_OK=true
@@ -306,7 +333,7 @@ while true; do
                 LAST_BACKUP_RESULT="error"
                 LAST_BACKUP_TIMESTAMP=$(date +%s)
                 LAST_BACKUP_DURATION="$DURATION"
-                MSG="فشل النسخ الاحتياطي المزدوج"
+                MSG="${PRIMARY_ERR_MSG:-فشل النسخ الاحتياطي المزدوج}"
                 write_worker_status "idle" "" "error" "backup" "$MSG"
                 append_history "backup" "error" "$PUBLISHED_FILE" "$PRIMARY_PATH" "$DURATION" "$MSG"
             fi
@@ -339,7 +366,7 @@ while true; do
                 LAST_BACKUP_RESULT="error"
                 LAST_BACKUP_TIMESTAMP=$(date +%s)
                 LAST_BACKUP_DURATION="$DURATION"
-                MSG="فشل النسخ الاحتياطي"
+                MSG=$(format_failure_message "فشل النسخ الاحتياطي" "$OP_LOG")
                 write_worker_status "idle" "" "error" "backup" "$MSG" "\"targetPath\": \"$(json_escape "$PRIMARY_PATH")\""
                 append_history "backup" "error" "" "$PRIMARY_PATH" "$DURATION" "$MSG"
                 log "❌ فشل النسخ الاحتياطي"
@@ -389,7 +416,7 @@ while true; do
                 append_history "verify" "success" "$VERIFY_FILENAME" "$(dirname -- "$VERIFY_PATH")" "$DURATION" "$MSG"
             else
                 DURATION=$(( $(date +%s) - START_EPOCH ))
-                MSG="فشل فحص سلامة الأرشيف"
+                MSG=$(format_failure_message "فشل فحص سلامة الأرشيف" "$OP_LOG")
                 record_verify_result "$VERIFY_FILENAME" "failed" "" "$MSG"
                 write_worker_status "idle" "" "error" "verify" "$MSG"
                 append_history "verify" "error" "$VERIFY_FILENAME" "$(dirname -- "$VERIFY_PATH")" "$DURATION" "$MSG"
@@ -438,7 +465,7 @@ while true; do
             log "🛡️ إنشاء نسخة أمان قبل الاستعادة..."
             if ! run_operation "$OP_LOG" bash "${SCRIPT_DIR}/backup.sh" "$BACKUP_DIR"; then
                 DURATION=$(( $(date +%s) - START_EPOCH ))
-                MSG="أُلغيت الاستعادة بسبب فشل إنشاء نسخة الأمان المسبقة"
+                MSG=$(format_failure_message "أُلغيت الاستعادة بسبب فشل إنشاء نسخة الأمان المسبقة" "$OP_LOG")
                 write_worker_status "idle" "" "error" "restore" "$MSG"
                 append_history "restore" "error" "$FILENAME" "$(dirname -- "$RESTORE_PATH")" "$DURATION" "$MSG"
                 ABORT_RESTORE=true
@@ -457,7 +484,7 @@ while true; do
                 log "✅ تمت الاستعادة بنجاح"
             else
                 DURATION=$(( $(date +%s) - START_EPOCH ))
-                MSG="فشلت عملية الاستعادة"
+                MSG=$(format_failure_message "فشلت عملية الاستعادة" "$OP_LOG")
                 write_worker_status "idle" "" "error" "restore" "$MSG"
                 append_history "restore" "error" "$FILENAME" "$(dirname -- "$RESTORE_PATH")" "$DURATION" "$MSG"
                 log "❌ فشلت الاستعادة"
