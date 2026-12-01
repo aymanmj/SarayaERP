@@ -3,6 +3,7 @@
 
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { BackupService } from '../backup/backup.service';
 import * as os from 'os';
 
 export interface HealthStatus {
@@ -58,6 +59,7 @@ export class HealthService implements OnModuleDestroy {
   constructor(
     private prisma: PrismaService,
     private config: ConfigService,
+    private backup: BackupService,
   ) {
     const host = this.config.get<string>('REDIS_HOST') || 'localhost';
     const port = this.config.get<number>('REDIS_PORT') || 6379;
@@ -187,7 +189,12 @@ export class HealthService implements OnModuleDestroy {
    * Prometheus metrics format
    */
   async metrics(): Promise<string> {
-    const health = await this.detailed();
+    const [health, backupWorker] = await Promise.all([
+      this.detailed(),
+      this.backup.getStatus(),
+    ]);
+    const backupWorkerUp =
+      backupWorker.status === 'idle' || backupWorker.status === 'busy';
     const memTotal = os.totalmem();
     const memUsed = memTotal - os.freemem();
 
@@ -203,6 +210,10 @@ saraya_database_latency_ms ${health.services.database.latency || 0}
 # HELP saraya_database_up Database connection status (1=up, 0=down)
 # TYPE saraya_database_up gauge
 saraya_database_up ${health.services.database.status === 'up' ? 1 : 0}
+
+# HELP saraya_backup_worker_up Backup worker status and heartbeat are current (1=up, 0=down)
+# TYPE saraya_backup_worker_up gauge
+saraya_backup_worker_up ${backupWorkerUp ? 1 : 0}
 
 # HELP saraya_memory_used_bytes Memory used in bytes
 # TYPE saraya_memory_used_bytes gauge

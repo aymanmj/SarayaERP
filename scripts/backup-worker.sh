@@ -11,17 +11,37 @@ BACKUP_DIR="/backups"
 TRIGGER_BACKUP="${BACKUP_DIR}/trigger_backup"
 TRIGGER_RESTORE="${BACKUP_DIR}/trigger_restore"
 STATUS_FILE="${BACKUP_DIR}/worker_status.json"
+HEARTBEAT_FILE="${BACKUP_DIR}/worker_heartbeat"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
 }
 
+write_status() {
+    local draft
+    draft=$(mktemp "${BACKUP_DIR}/.worker-status.XXXXXXXX")
+    printf '%s\n' "$1" > "$draft"
+    chmod 0644 "$draft"
+    mv -f -- "$draft" "$STATUS_FILE"
+}
+
+run_operation() {
+    bash "$@" &
+    local operation_pid=$!
+    while kill -0 "$operation_pid" 2>/dev/null; do
+        touch "$HEARTBEAT_FILE"
+        sleep 2
+    done
+    wait "$operation_pid"
+}
+
 log "عامل النسخ الاحتياطي v2.0 — يراقب ${BACKUP_DIR}..."
 
 # تحديث الحالة إلى جاهز
-echo '{"status": "idle", "message": "Worker ready"}' > "$STATUS_FILE"
+write_status '{"status": "idle", "message": "Worker ready"}'
 
 while true; do
+    touch "$HEARTBEAT_FILE"
     # ========================================
     # 1. فحص trigger النسخ الاحتياطي
     # ========================================
@@ -56,11 +76,11 @@ while true; do
         # تحديد ما إذا كان نسخاً مزدوجاً
         if [ -n "$SECONDARY_PATH" ] && [ "$SECONDARY_PATH" != "null" ]; then
             log "📂 نسخ مزدوج — أساسي: ${PRIMARY_PATH} | ثانوي: ${SECONDARY_PATH}"
-            echo "{\"status\": \"busy\", \"operation\": \"backup\", \"message\": \"جاري النسخ المزدوج...\"}" > "$STATUS_FILE"
+            write_status '{"status": "busy", "operation": "backup", "message": "جاري النسخ المزدوج..."}'
             
             # النسخ الأساسي
             BACKUP_OK=true
-            if bash /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
+            if run_operation /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
                 log "✅ النسخ الأساسي تم بنجاح: ${PRIMARY_PATH}"
             else
                 log "❌ فشل النسخ الأساسي"
@@ -69,7 +89,7 @@ while true; do
 
             # النسخ الثانوي
             SECONDARY_OK=true
-            if bash /opt/saraya-erp/scripts/backup.sh "$SECONDARY_PATH"; then
+            if run_operation /opt/saraya-erp/scripts/backup.sh "$SECONDARY_PATH"; then
                 log "✅ النسخ الثانوي تم بنجاح: ${SECONDARY_PATH}"
             else
                 log "⚠️ فشل النسخ الثانوي (القرص الخارجي قد لا يكون متصلاً)"
@@ -79,24 +99,24 @@ while true; do
             # تحديث الحالة
             if $BACKUP_OK; then
                 if $SECONDARY_OK; then
-                    echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"message\": \"تم النسخ المزدوج بنجاح\", \"primaryPath\": \"${PRIMARY_PATH}\", \"secondaryPath\": \"${SECONDARY_PATH}\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+                    write_status "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"message\": \"تم النسخ المزدوج بنجاح\", \"primaryPath\": \"${PRIMARY_PATH}\", \"secondaryPath\": \"${SECONDARY_PATH}\", \"timestamp\": \"$(date +%s)\"}"
                 else
-                    echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"message\": \"تم النسخ الأساسي فقط — فشل القرص الخارجي\", \"primaryPath\": \"${PRIMARY_PATH}\", \"secondaryFailed\": true, \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+                    write_status "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"message\": \"تم النسخ الأساسي فقط — فشل القرص الخارجي\", \"primaryPath\": \"${PRIMARY_PATH}\", \"secondaryFailed\": true, \"timestamp\": \"$(date +%s)\"}"
                 fi
             else
-                echo "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"backup\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+                write_status "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"backup\", \"timestamp\": \"$(date +%s)\"}"
             fi
 
         else
             # نسخ عادي (مسار واحد)
             log "📂 نسخ عادي — المسار: ${PRIMARY_PATH}"
-            echo "{\"status\": \"busy\", \"operation\": \"backup\", \"message\": \"جاري النسخ الاحتياطي إلى ${PRIMARY_PATH}...\"}" > "$STATUS_FILE"
+            write_status "{\"status\": \"busy\", \"operation\": \"backup\", \"message\": \"جاري النسخ الاحتياطي إلى ${PRIMARY_PATH}...\"}"
             
-            if bash /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
-                echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"targetPath\": \"${PRIMARY_PATH}\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+            if run_operation /opt/saraya-erp/scripts/backup.sh "$PRIMARY_PATH"; then
+                write_status "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"backup\", \"targetPath\": \"${PRIMARY_PATH}\", \"timestamp\": \"$(date +%s)\"}"
                 log "✅ تم النسخ الاحتياطي بنجاح"
             else
-                echo "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"backup\", \"targetPath\": \"${PRIMARY_PATH}\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+                write_status "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"backup\", \"targetPath\": \"${PRIMARY_PATH}\", \"timestamp\": \"$(date +%s)\"}"
                 log "❌ فشل النسخ الاحتياطي"
             fi
         fi
@@ -119,19 +139,19 @@ while true; do
         # التحقق من وجود الملف
         if [ ! -f "$RESTORE_PATH" ]; then
             log "خطأ: الملف غير موجود: ${RESTORE_PATH}"
-            echo "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"restore\", \"message\": \"الملف غير موجود\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+            write_status "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"restore\", \"message\": \"الملف غير موجود\", \"timestamp\": \"$(date +%s)\"}"
             continue
         fi
 
         FILENAME=$(basename "$RESTORE_PATH")
         log "📂 ملف الاستعادة: ${RESTORE_PATH}"
-        echo "{\"status\": \"busy\", \"operation\": \"restore\", \"message\": \"جاري استعادة ${FILENAME}...\"}" > "$STATUS_FILE"
+        write_status "{\"status\": \"busy\", \"operation\": \"restore\", \"message\": \"جاري استعادة ${FILENAME}...\"}"
         
-        if bash /opt/saraya-erp/scripts/restore.sh "$RESTORE_PATH"; then
-            echo "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"restore\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+        if run_operation /opt/saraya-erp/scripts/restore.sh "$RESTORE_PATH"; then
+            write_status "{\"status\": \"idle\", \"lastResult\": \"success\", \"lastOperation\": \"restore\", \"timestamp\": \"$(date +%s)\"}"
             log "✅ تمت الاستعادة بنجاح"
         else
-            echo "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"restore\", \"timestamp\": \"$(date +%s)\"}" > "$STATUS_FILE"
+            write_status "{\"status\": \"idle\", \"lastResult\": \"error\", \"lastOperation\": \"restore\", \"timestamp\": \"$(date +%s)\"}"
             log "❌ فشلت الاستعادة"
         fi
     fi

@@ -336,7 +336,7 @@ download_files() {
     gh_download "monitoring/prometheus.yml" "monitoring/prometheus.yml"
     
     # Alert rules
-    gh_download "monitoring/alert_rules.yml" "monitoring/alert_rules.yml"
+    gh_download "monitoring/alert.rules.yml" "monitoring/alert.rules.yml"
     
     # Alertmanager configuration
     gh_download "monitoring/alertmanager.yml" "monitoring/alertmanager.yml"

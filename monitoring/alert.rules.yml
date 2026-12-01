@@ -57,6 +57,15 @@ groups:
           summary: "الخادم الخلفي لا يستجيب"
           description: "Saraya backend is not responding"
 
+      - alert: BackupWorkerUnavailable
+        expr: saraya_backup_worker_up{job="saraya-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "عامل النسخ الاحتياطي غير متاح"
+          description: "The backup worker heartbeat or status has been unavailable for more than 1 minute."
+
       # قاعدة البيانات لا تعمل
       - alert: PostgresDown
         expr: up{job="postgres-exporter"} == 0 or pg_up == 0

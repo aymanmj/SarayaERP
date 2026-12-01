@@ -3,6 +3,8 @@ import {
   Logger,
   InternalServerErrorException,
   BadRequestException,
+  ConflictException,
+  ServiceUnavailableException,
   OnModuleInit,
 } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -16,6 +18,7 @@ const stat = promisify(fs.stat);
 const unlink = promisify(fs.unlink);
 const writeFile = promisify(fs.writeFile);
 const readFile = promisify(fs.readFile);
+const WORKER_HEARTBEAT_MAX_AGE_MS = 20_000;
 
 export interface BackupFile {
   filename: string;
@@ -50,6 +53,10 @@ export class BackupService implements OnModuleInit {
   private readonly statusFile = path.join(
     this.defaultBackupDir,
     'worker_status.json',
+  );
+  private readonly heartbeatFile = path.join(
+    this.defaultBackupDir,
+    'worker_heartbeat',
   );
   private readonly configFile = path.join(
     this.defaultBackupDir,
@@ -496,6 +503,7 @@ export class BackupService implements OnModuleInit {
     targetPath?: string,
     secondaryPath?: string,
   ): Promise<{ message: string }> {
+    await this.assertWorkerCanQueue();
     try {
       if (fs.existsSync(this.triggerBackupFile)) {
         return { message: 'هناك عملية نسخ احتياطي في قائمة الانتظار بالفعل' };
@@ -523,8 +531,8 @@ export class BackupService implements OnModuleInit {
       await writeFile(this.triggerBackupFile, triggerData);
 
       const msg = secondaryDir
-        ? `تم بدء النسخ المزدوج: ${primaryDir} + ${secondaryDir}`
-        : `تم بدء النسخ الاحتياطي إلى: ${primaryDir}`;
+        ? `أُرسل طلب النسخ المزدوج: ${primaryDir} + ${secondaryDir}`
+        : `أُرسل طلب النسخ الاحتياطي إلى: ${primaryDir}`;
 
       this.logger.log(msg);
       return { message: msg };
@@ -546,6 +554,7 @@ export class BackupService implements OnModuleInit {
     filename: string,
     storagePath?: string,
   ): Promise<{ message: string }> {
+    await this.assertWorkerCanQueue();
     // تحديد مسار الملف الكامل
     const dir = storagePath
       ? this.validatePath(storagePath)
@@ -562,7 +571,7 @@ export class BackupService implements OnModuleInit {
       // كتابة المسار الكامل للملف (وليس فقط الاسم) في trigger الاستعادة
       await writeFile(this.triggerRestoreFile, filePath);
       this.logger.warn(`تم تفعيل الاستعادة من: ${filePath}`);
-      return { message: `جاري استعادة النسخة: ${filename}` };
+      return { message: `أُرسل طلب استعادة النسخة: ${filename}` };
     } catch (e) {
       this.logger.error('فشل تفعيل الاستعادة', e);
       throw new InternalServerErrorException('فشل بدء عملية الاستعادة');
@@ -595,26 +604,40 @@ export class BackupService implements OnModuleInit {
   // حالة الـ Worker
   // ==========================================
 
+  private async assertWorkerCanQueue() {
+    const { status } = await this.getStatus();
+    if (status === 'busy') {
+      throw new ConflictException('هناك عملية نسخ أو استعادة جارية بالفعل');
+    }
+    if (status !== 'idle') {
+      throw new ServiceUnavailableException(
+        'خدمة النسخ الاحتياطي غير متاحة حاليًا.',
+      );
+    }
+  }
+
   async getStatus(): Promise<{
     status: string;
-    error?: string;
     [key: string]: unknown;
   }> {
     try {
-      if (fs.existsSync(this.statusFile)) {
-        const content = await readFile(this.statusFile, 'utf8');
-        return JSON.parse(content) as {
-          status: string;
-          error?: string;
-          [key: string]: unknown;
-        };
+      const heartbeat = await stat(this.heartbeatFile);
+      const age = Date.now() - heartbeat.mtimeMs;
+      if (
+        !heartbeat.isFile() ||
+        age < -1_000 ||
+        age > WORKER_HEARTBEAT_MAX_AGE_MS
+      ) {
+        return { status: 'unknown' };
+      }
+      const content = await readFile(this.statusFile, 'utf8');
+      const result = JSON.parse(content) as { status?: unknown } | null;
+      if (result?.status === 'idle' || result?.status === 'busy') {
+        return { ...result, status: result.status };
       }
       return { status: 'unknown' };
-    } catch (e: unknown) {
-      return {
-        status: 'error',
-        error: e instanceof Error ? e.message : String(e),
-      };
+    } catch {
+      return { status: 'unknown' };
     }
   }
 

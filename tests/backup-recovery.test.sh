@@ -27,16 +27,47 @@ worker=$!
 trap 'kill "$worker" 2>/dev/null || true' EXIT
 
 for ((attempt = 0; attempt < 15; attempt++)); do
-    if [[ -f /backups/worker_status.json ]]; then break; fi
+    if [[ -f /backups/worker_heartbeat ]]; then break; fi
     sleep 1
 done
-test -f /backups/worker_status.json
+heartbeat=/backups/worker_heartbeat
+test -f "$heartbeat"
+
+# Hold pg_dump on a real table lock while checking that the worker stays live.
+sql "$POSTGRES_DB" 'BEGIN; LOCK TABLE fixture IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(12); COMMIT;' &
+locker=$!
+for ((attempt = 0; attempt < 20; attempt++)); do
+    if [[ "$(sql "$POSTGRES_DB" "SELECT COUNT(*) FROM pg_locks WHERE relation = 'fixture'::regclass AND mode = 'AccessExclusiveLock' AND granted;")" == 1 ]]; then break; fi
+    sleep 0.25
+done
+[[ "$(sql "$POSTGRES_DB" "SELECT COUNT(*) FROM pg_locks WHERE relation = 'fixture'::regclass AND mode = 'AccessExclusiveLock' AND granted;")" == 1 ]]
 printf '%s\n' '{"primaryPath":"/backups/secondary path"}' > /backups/trigger_backup
+for ((attempt = 0; attempt < 20; attempt++)); do
+    if grep -q '"status": "busy"' /backups/worker_status.json; then break; fi
+    sleep 0.5
+done
+grep -q '"status": "busy"' /backups/worker_status.json
+busy_heartbeat=$(stat -c '%Y' "$heartbeat")
+for ((attempt = 0; attempt < 10; attempt++)); do
+    if [[ "$(stat -c '%Y' "$heartbeat")" -gt "$busy_heartbeat" ]]; then break; fi
+    sleep 0.5
+done
+[[ "$(stat -c '%Y' "$heartbeat")" -gt "$busy_heartbeat" ]]
+grep -q '"status": "busy"' /backups/worker_status.json
+kill -0 "$locker"
+wait "$locker"
 for ((attempt = 0; attempt < 15; attempt++)); do
     if grep -q '"lastResult": "success"' /backups/worker_status.json; then break; fi
     sleep 1
 done
 grep '"lastResult": "success"' /backups/worker_status.json
+kill "$worker"
+wait "$worker" || true
+trap - EXIT
+stopped_heartbeat=$(stat -c '%Y' "$heartbeat")
+sleep 6
+[[ "$(stat -c '%Y' "$heartbeat")" -eq "$stopped_heartbeat" ]]
+echo 'PASS: heartbeat continued while pg_dump was blocked and stopped with the worker.'
 
 set -- /backups/saraya_backup_*.sql.gz
 [[ "$#" == 1 && -f "$1" ]]
