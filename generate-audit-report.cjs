@@ -24,6 +24,7 @@ const EXEMPT_CONTROLLERS = [
   'CdsHooksController',         // CDS Hooks FHIR standard — external integration
   'FhirController',             // FHIR R4 standard — separate auth model
   'PortalTelegramController',   // Telegram webhook — called by Telegram API (no JWT)
+  'ClearinghouseWebhookController', // National Clearinghouse machine webhook — verified via ClearinghouseHmacGuard + DB-derived hospitalId
   'BackupController',           // System administration — database backups (system-wide)
   'ComplianceController',       // System compliance — audit logs (global system audits)
   'CronController',             // System infrastructure — background cron triggers

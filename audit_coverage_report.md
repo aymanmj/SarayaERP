@@ -4,10 +4,10 @@
 
 | Metric | Count | Percentage |
 |--------|-------|------------|
-| Total Controllers | 115 | — |
-| ABAC Guarded | 115 | 100% |
-| Tenant Isolated | 115 | 100% |
-| Exempt (Auth/Health/FHIR) | 12 | — |
+| Total Controllers | 116 | — |
+| ABAC Guarded | 116 | 100% |
+| Tenant Isolated | 116 | 100% |
+| Exempt (Auth/Health/FHIR) | 13 | — |
 | **Effective ABAC Coverage** | **103/103** | **100%** |
 
 ## Compliant Controllers
@@ -128,6 +128,7 @@
 | AuthController | Pre-auth / Infrastructure |
 | BackupController | Pre-auth / Infrastructure |
 | CdsHooksController | Pre-auth / Infrastructure |
+| ClearinghouseWebhookController | Pre-auth / Infrastructure |
 | ComplianceController | Pre-auth / Infrastructure |
 | CronController | Pre-auth / Infrastructure |
 | FhirController | Pre-auth / Infrastructure |

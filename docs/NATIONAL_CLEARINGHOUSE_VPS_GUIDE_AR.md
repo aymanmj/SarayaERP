@@ -1,0 +1,151 @@
+# دليل نشر المنصة الوطنية للتأمين الصحي (NCHIC) على VPS والربط الفعلي عبر الخوادم مع السرايا أو أي نظام HIS
+
+يشرح هذا الدليل خطوات تشغيل **المنصة الوطنية للتأمين الصحي والمقاصة (`clearinghouse-server` + `clearinghouse-client`)** كخادم مستقل تمامًا عن خادم المستشفى (`demo.alsarayatech.ly` أو أي خادم HIS خاص بمستشفى آخر)، وربطهما بالاتجاهين عبر HTTPS (`Cloudflare Tunnel`) وفق معايير **OAuth2 + mTLS + HMAC-SHA256 + HL7 FHIR R4**.
+
+---
+
+## 1. البنية المعمارية للمحاكاة الواقعية (خادمان مستقلان)
+
+| الطرف | النطاق (مثال) | المجلد المستقل على VPS | قاعدة البيانات | الوظيفة |
+|---|---|---|---|---|
+| **المستشفى (عميل س — نظام السرايا الطبي)** | `https://demo.alsarayatech.ly` | `/opt/saraya-demo` | `saraya_demo_db` | إنشاء الفواتير والمطالبات وتجميعها وإرسال حزمة FHIR R4 للمنصة الوطنية واستلام الرد الآلي عبر Webhook |
+| **المنصة الوطنية للتأمين الصحي (NCHIC)** | `https://clearinghouse.alsarayatech.ly` | `/opt/saraya-clearinghouse` | `saraya_clearinghouse_db` | التحقق من الأهلية وقفل السقف الوطني العابر للمنشآت واستلام الدفعات وإتاحتها لبوابة الضامن (`PHIF` وشركات التأمين) وبث قرارات البت عبر `OutboxService` وبوابة الرقابة `LISA` |
+
+> [!IMPORTANT]
+> لا يشارك الخادمان قاعدة بيانات أو حاوية تطبيقية؛ التواصل بينهما يتم حصريًا عبر **HTTPS + OAuth2 + HMAC-SHA256** وكأنهما في مركزَي بيانات مختلفين.
+
+---
+
+## 2. تهيئة نفق Cloudflare Tunnel للمنصة الوطنية
+
+في لوحة **Cloudflare Zero Trust → Networks → Tunnels**:
+
+1. أنشئ نفقًا جديدًا مستقلًا عن نفق الديمو، وليكن اسمه `saraya-clearinghouse`.
+2. انسخ الـ `TUNNEL_TOKEN` الخاص بالنفق الجديد (ستضعه في `.env.clearinghouse` لاحقًا).
+3. في تبويب **Public Hostname** أضف المسار:
+   - **Subdomain:** `clearinghouse` · **Domain:** `alsarayatech.ly` (ليصبح الرابط `https://clearinghouse.alsarayatech.ly`)
+   - **Service Type:** `HTTP`
+   - **URL:** `saraya_clearinghouse_edge:80`
+   (يجب أن يطابق اسم الحاوية الداخلي `saraya_clearinghouse_edge` على المنفذ `80`).
+
+---
+
+## 3. التثبيت على خادم الـ VPS في `/opt/saraya-clearinghouse`
+
+بعد دفع التعديلات إلى `main` واكتمال نشر الصور الأربع في **GitHub Actions → GHCR**:
+- `ghcr.io/aymanmj/saraya-clearinghouse-server:<tag>`
+- `ghcr.io/aymanmj/saraya-clearinghouse-client:<tag>`
+
+نفّذ الأوامر التالية على الـ VPS (يفضّل تثبيت `IMAGE_TAG=sha-<commit>` المطابق لـ GHCR أو `latest`):
+
+```bash
+mkdir -p /opt/saraya-clearinghouse/docker
+cd /opt/saraya-clearinghouse
+
+# تنزيل ملف Compose وإعداد Nginx ومثال البيئة من المستودع (أو نسخها عبر scp/git)
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/docker-compose.clearinghouse.vps.yml -o docker-compose.clearinghouse.vps.yml
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/docker/clearinghouse-nginx.conf -o docker/clearinghouse-nginx.conf
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/.env.clearinghouse.vps.example -o .env.clearinghouse
+```
+
+حرّر `.env.clearinghouse` واملأ الأسرار ورمز النفق:
+
+```bash
+chmod 600 .env.clearinghouse
+# ولّد مفاتيح قوية باستخدام: openssl rand -hex 32
+nano .env.clearinghouse
+```
+
+شغّل المكدس:
+
+```bash
+docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse pull
+docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse up -d --wait
+```
+
+بذر البيانات الأولية للمرة الأولى فقط (تُنشأ عبرها شركات التأمين `PHIF/Libya/Sahara` ومستشفى السرايا وحسابات الدخول الافتراضية):
+
+```bash
+docker exec saraya_clearinghouse_server npm run prisma:seed
+```
+
+تحقق من الحالة الصحية والرابط العام:
+
+```bash
+docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse ps
+curl -fsS https://clearinghouse.alsarayatech.ly/api/v1/health
+```
+
+---
+
+## 4. خطوات الربط الفعلي بين `demo.alsarayatech.ly` و`clearinghouse.alsarayatech.ly`
+
+### أ) من جانب المنصة الوطنية (`https://clearinghouse.alsarayatech.ly`)
+1. سجّل الدخول إلى **مشغّل المقاصة (`CLEARINGHOUSE_OPERATOR`)**:
+   - اسم المستخدم التجريبي: `clh_operator` (راجع مخرجات البذر أو `.env` المحلي، وغيّر كلمات المرور فورًا بعد التحقق).
+2. انتقل إلى تبويب **مقدمو الخدمة (`Providers`)**:
+   - في بطاقة المستشفى (`HOSP-SARAYA-01` — أو أنشئ مستشفًى جديدًا لعميل آخر)، أدخل رابط Webhook الرسمي للخادم المستقبِل في السرايا:
+     ```text
+     https://demo.alsarayatech.ly/api/webhooks/clearinghouse/inbound
+     ```
+   - اضغط **حفظ Webhook**.
+3. انتقل إلى تبويب **مفاتيح الربط والحسابات (`Access`)**:
+   - اضغط **تدوير المفاتيح (`Rotate`)** لعميل `saraya-hosp-01-client` (أو أصدر عميل `PROVIDER` جديدًا).
+   - انسخ **حزمة `.env` الجاهزة (`Integration Kit`)** الظاهرة مرة واحدة:
+     ```env
+     CLEARINGHOUSE_BASE_URL=https://clearinghouse.alsarayatech.ly/api/v1
+     CLEARINGHOUSE_CLIENT_ID=saraya-hosp-01-client
+     CLEARINGHOUSE_CLIENT_SECRET=<SECRET_SHOWN_ONCE>
+     CLEARINGHOUSE_HMAC_SECRET=<HMAC_SHOWN_ONCE>
+     ```
+
+### ب) من جانب خادم المستشفى (`/opt/saraya-demo`)
+1. حدّث صور الديمو إلى الإصدار الجديد (الذي يحتوي مستقبل `/api/webhooks/clearinghouse/inbound` وزر الإرسال من الواجهة):
+   - في `/opt/saraya-demo/.env.demo` اضبط `IMAGE_TAG=sha-<new_commit>` وأضف متغيرات المقاصة المنسوخة أعلاه:
+     ```env
+     CLEARINGHOUSE_BASE_URL=https://clearinghouse.alsarayatech.ly/api/v1
+     CLEARINGHOUSE_CLIENT_ID=saraya-hosp-01-client
+     CLEARINGHOUSE_CLIENT_SECRET=<SECRET_SHOWN_ONCE>
+     CLEARINGHOUSE_HMAC_SECRET=<HMAC_SHOWN_ONCE>
+     ```
+2. أعد إنشاء `backend` و`frontend` في `/opt/saraya-demo`:
+   ```bash
+   cd /opt/saraya-demo
+   docker compose -f docker-compose.demo.yml --env-file .env.demo pull backend frontend
+   docker compose -f docker-compose.demo.yml --env-file .env.demo up -d --wait backend frontend
+   ```
+
+### ج) اختبار الترابط الحي عبر الإنترنت (Cross-Server End-to-End)
+1. **فحص الجاهزية العكسي (Clearinghouse → SarayaERP):**
+   - في لوحة مشغّل المقاصة (`clearinghouse.alsarayatech.ly`) → تبويب **مقدمو الخدمة** → اضغط **فحص الاتصال (Ping)** بجانب `HOSP-SARAYA-01`.
+   - يجب أن يعود الرد: **متصل (`HTTP 200`)** مع زمن الاستجابة الفعلي عبر Cloudflare.
+2. **فحص الإرسال والبتّ العكسي الكامل (SarayaERP → NCHIC → PHIF → Webhook → ERA):**
+   - من واجهة `demo.alsarayatech.ly`: أنشئ مطالبة تأمينية، اجمعها في دفعة (`OPEN`/`SUBMITTED`) داخل نافذة **مقاصة الدفعات وبوابة الضامنين**.
+   - ستظهر شارة خضراء: **متصل بالمنصة الوطنية للتأمين الصحي (NCHIC)**.
+   - اضغط **إرسال إلى المنصة الوطنية (NCHIC)** — يتم إرسال حزمة `HL7 FHIR R4 Bundle` مع توقيع OAuth2 + HMAC وإرجاع رقم الدفعة في المقاصة (`CLH-...`).
+   - افتح المنصة الوطنية بحساب **صندوق التأمين الصحي العام (`phif_reviewer`)** أو شركة التأمين، واعتمد الدفعة أو ارفض بندًا واضغط **اعتماد البتّ (`Adjudicate`)**.
+   - يقوم عامل الصادر `OutboxService` تلقائيًا خلال ثوانٍ بإرسال `CLAIM_BATCH_ADJUDICATED` موقّعًا بـ `HMAC-SHA256` إلى `https://demo.alsarayatech.ly/api/webhooks/clearinghouse/inbound`.
+   - تحقّق داخل المنصة الوطنية (تبويب **صندوق الصادر**) من أن الحالة أصبحت `DELIVERED (HTTP 200)`، وفي السرايا من تحدّث الدفعة إلى `CLOSED` وإنشاء سجل الـ `ERA` والقيود تلقائيًا.
+
+---
+
+## 5. عقد الربط المفتوح لأي نظام مستشفى خارجي (`EXTERNAL_HIS`)
+
+يمكن لأي نظام مستشفى أو عيادة غير مبني على السرايا التكامل مع المنصة الوطنية عبر الآلية القياسية نفسها:
+
+1. **إصدار الهوية:** يسجّل مشغّل المنصة المستشفى بنوع `EXTERNAL_HIS` ويصدر له `clientId + clientSecret + hmacSigningSecret` (+ `mtlsSubjectDn` اختياري).
+2. **استخراج رمز الدخول (`OAuth2 client_credentials`):**
+   - `POST https://clearinghouse.alsarayatech.ly/api/v1/oauth/token`
+   - Body JSON: `{ "grant_type": "client_credentials", "client_id": "...", "client_secret": "..." }`
+3. **إرسال الطلبات الطبية والمالية (`Authorization: Bearer <access_token>` + توقيع `HMAC-SHA256`):**
+   - `POST /api/v1/provider/eligibility` (التحقق الفوري من أهلية المريض ورصيد السقف الوطني).
+   - `POST /api/v1/provider/pre-auths` (طلب موافقة مسبقة وحجز السقف الوطني العابر للمنشآت).
+   - `POST /api/v1/provider/claim-batches` (إرسال حزمة `HL7 FHIR R4 Bundle` المكونة من `Organization + Coverage + Claim`).
+4. **استقبال قرارات الضامنين (`Inbound Signed Webhook`):**
+   - يتحقق خادم المستشفى من الترويسات:
+     - `X-Saraya-Delivery-Id`
+     - `X-Saraya-Timestamp` (ضمن ±5 دقائق)
+     - `X-Saraya-Payload-Sha256` (`sha256Hex(rawBody)`)
+     - `X-Saraya-Signature` (`sha256=` + `HMAC-SHA256(secret, "${timestamp}.${deliveryId.toLowerCase()}.${payloadSha256}")`)
+     - `X-Saraya-Event-Type`: `PING_HEALTHCHECK` | `PREAUTH_DECISION` | `CLAIM_BATCH_ADJUDICATED`
+   - ويعيد `HTTP 200` فور حفظ الحدث بشكل متماثل (`Idempotent`) على `deliveryId`.

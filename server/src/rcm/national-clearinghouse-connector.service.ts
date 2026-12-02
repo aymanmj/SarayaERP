@@ -61,15 +61,26 @@ export class NationalClearinghouseConnectorService {
 
   private getConfig() {
     return {
-      baseUrl: (
-        process.env.CLEARINGHOUSE_BASE_URL || 'http://localhost:4100/api/v1'
-      ).replace(/\/+$/, ''),
-      clientId: process.env.CLEARINGHOUSE_CLIENT_ID || 'saraya-hosp-01-client',
-      clientSecret: process.env.CLEARINGHOUSE_CLIENT_SECRET || '',
-      hmacSecret:
-        process.env.CLEARINGHOUSE_HMAC_SECRET ||
-        'saraya_clearinghouse_fallback_hmac_2026',
-      mtlsSubjectDn: process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN || '',
+      baseUrl: (process.env.CLEARINGHOUSE_BASE_URL || '')
+        .trim()
+        .replace(/\/+$/, ''),
+      clientId: (process.env.CLEARINGHOUSE_CLIENT_ID || '').trim(),
+      clientSecret: (process.env.CLEARINGHOUSE_CLIENT_SECRET || '').trim(),
+      hmacSecret: (process.env.CLEARINGHOUSE_HMAC_SECRET || '').trim(),
+      mtlsSubjectDn: (process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN || '').trim(),
+    };
+  }
+
+  getConnectorStatus() {
+    const cfg = this.getConfig();
+    return {
+      configured: Boolean(cfg.baseUrl && cfg.clientId && cfg.clientSecret),
+      baseUrl: cfg.baseUrl || null,
+      clientId: cfg.clientId || null,
+      hasClientSecret: Boolean(cfg.clientSecret),
+      hasHmacSecret: Boolean(cfg.hmacSecret),
+      mtlsSubjectDn: cfg.mtlsSubjectDn || null,
+      webhookPath: '/api/webhooks/clearinghouse/inbound',
     };
   }
 
@@ -340,9 +351,9 @@ export class NationalClearinghouseConnectorService {
     input: ClearinghouseDispatchInput,
   ) {
     const cfg = this.getConfig();
-    if (!cfg.clientSecret) {
+    if (!cfg.baseUrl || !cfg.clientId || !cfg.clientSecret) {
       throw new BadRequestException(
-        'إعدادات عميل المقاصة الوطنية (CLEARINGHOUSE_CLIENT_SECRET) غير مضبوطة',
+        'إعدادات ربط المنصة الوطنية (CLEARINGHOUSE_BASE_URL وCLEARINGHOUSE_CLIENT_ID وCLEARINGHOUSE_CLIENT_SECRET) غير مكتملة',
       );
     }
 
@@ -352,23 +363,31 @@ export class NationalClearinghouseConnectorService {
     );
 
     // Step 1: OAuth2 client_credentials exchange with standalone Clearinghouse
-    const tokenRes = await fetch(`${cfg.baseUrl}/oauth/token`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(cfg.mtlsSubjectDn
-          ? {
-              'X-SSL-Client-Verify': 'SUCCESS',
-              'X-SSL-Client-S-DN': cfg.mtlsSubjectDn,
-            }
-          : {}),
-      },
-      body: JSON.stringify({
-        grant_type: 'client_credentials',
-        client_id: cfg.clientId,
-        client_secret: cfg.clientSecret,
-      }),
-    });
+    let tokenRes: Response;
+    try {
+      tokenRes = await fetch(`${cfg.baseUrl}/oauth/token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(cfg.mtlsSubjectDn
+            ? {
+                'X-SSL-Client-Verify': 'SUCCESS',
+                'X-SSL-Client-S-DN': cfg.mtlsSubjectDn,
+              }
+            : {}),
+        },
+        body: JSON.stringify({
+          grant_type: 'client_credentials',
+          client_id: cfg.clientId,
+          client_secret: cfg.clientSecret,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+    } catch (err) {
+      throw new BadRequestException(
+        `تعذر الوصول إلى خادم المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     if (!tokenRes.ok) {
       throw new UnauthorizedException(
@@ -390,24 +409,34 @@ export class NationalClearinghouseConnectorService {
     const rawBody = JSON.stringify(requestPayload);
     const payloadSha = sha256Hex(rawBody);
     const timestampIso = new Date().toISOString();
-    const signature = computePayerWebhookHmac(
-      cfg.hmacSecret,
-      timestampIso,
-      input.requestId,
-      payloadSha,
-    );
+    const signature = cfg.hmacSecret
+      ? computePayerWebhookHmac(
+          cfg.hmacSecret,
+          timestampIso,
+          input.requestId,
+          payloadSha,
+        )
+      : '';
 
-    const dispatchRes = await fetch(`${cfg.baseUrl}/provider/claim-batches`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${tokenData.access_token}`,
-        'X-Saraya-Delivery-Id': input.requestId,
-        'X-Saraya-Timestamp': timestampIso,
-        'X-Saraya-Signature': signature,
-      },
-      body: rawBody,
-    });
+    let dispatchRes: Response;
+    try {
+      dispatchRes = await fetch(`${cfg.baseUrl}/provider/claim-batches`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenData.access_token}`,
+          'X-Saraya-Delivery-Id': input.requestId,
+          'X-Saraya-Timestamp': timestampIso,
+          ...(signature ? { 'X-Saraya-Signature': signature } : {}),
+        },
+        body: rawBody,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      throw new BadRequestException(
+        `تعذر إرسال الدفعة إلى المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
 
     if (!dispatchRes.ok) {
       const errText = await dispatchRes.text().catch(() => '');
@@ -472,6 +501,96 @@ export class NationalClearinghouseConnectorService {
     };
   }
 
+  private async applyClearinghouseAdjudication(
+    hospitalId: number,
+    userId: number,
+    batch: {
+      id: number;
+      batchNumber: string;
+      status: string;
+      claims: Array<{
+        id: number;
+        claimNumber: string;
+        claimedAmount: unknown;
+      }>;
+    },
+    headers: Pick<ClearinghouseCallbackHeaders, 'deliveryId'>,
+    payload: ClearinghouseAdjudicationCallbackPayload,
+    auditAction: string,
+  ) {
+    if (batch.status === 'CLOSED') {
+      return {
+        ok: true,
+        verified: true,
+        alreadyProcessed: true,
+        batchNumber: batch.batchNumber,
+        deliveryId: headers.deliveryId,
+      };
+    }
+
+    const claimDecisions = payload.decisions.map((dec) => {
+      const matched = batch.claims.find(
+        (c) => c.claimNumber === String(dec.externalClaimId ?? '').trim(),
+      );
+      if (!matched) {
+        throw new BadRequestException(
+          `المطالبة (${dec.externalClaimId}) غير موجودة داخل الدفعة`,
+        );
+      }
+      const cleanReason =
+        typeof dec.reason === 'string' && dec.reason.trim().length > 0
+          ? dec.reason.trim()
+          : undefined;
+      const cleanDenialCode =
+        typeof dec.denialCode === 'string' && dec.denialCode.trim().length > 0
+          ? dec.denialCode.trim()
+          : undefined;
+
+      return {
+        claimId: matched.id,
+        approvedAmount:
+          dec.status === 'REJECTED' ? '0.000' : String(dec.approvedAmount),
+        denialCode: cleanDenialCode,
+        denialReason: dec.status === 'REJECTED' ? cleanReason : undefined,
+        adjustmentReason: dec.status !== 'REJECTED' ? cleanReason : undefined,
+      };
+    });
+
+    const adjudication =
+      await this.batchSubmissionService.adjudicateBatchInClearinghouse(
+        hospitalId,
+        userId,
+        batch.id,
+        {
+          requestId: headers.deliveryId.toLowerCase(),
+          paymentDate: payload.paymentDate,
+          decisions: claimDecisions,
+        },
+      );
+
+    await this.prisma.$transaction(async (tx) => {
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'ClaimBatch',
+        entityId: batch.id,
+        action: auditAction,
+        details: {
+          batchNumber: batch.batchNumber,
+          deliveryId: headers.deliveryId,
+          clearinghouseBatchNumber: payload.batchNumber ?? null,
+        },
+      });
+    });
+
+    return {
+      ok: true,
+      verified: true,
+      batchNumber: batch.batchNumber,
+      adjudication,
+    };
+  }
+
   async ingestClearinghouseAdjudicationCallback(
     hospitalId: number,
     userId: number,
@@ -479,6 +598,11 @@ export class NationalClearinghouseConnectorService {
     payload: ClearinghouseAdjudicationCallbackPayload,
   ) {
     const cfg = this.getConfig();
+    if (!cfg.hmacSecret) {
+      throw new UnauthorizedException(
+        'مفتاح توقيع المقاصة الوطنية (CLEARINGHOUSE_HMAC_SECRET) غير مهيأ',
+      );
+    }
     if (!headers.deliveryId || !headers.timestamp || !headers.signature) {
       throw new UnauthorizedException('ترويسات التحقق الأمني للمقاصة مفقودة');
     }
@@ -531,55 +655,130 @@ export class NationalClearinghouseConnectorService {
       );
     }
 
-    const claimDecisions = payload.decisions.map((dec) => {
-      const matched = batch.claims.find(
-        (c) => c.claimNumber === dec.externalClaimId.trim(),
-      );
-      if (!matched) {
+    return this.applyClearinghouseAdjudication(
+      hospitalId,
+      userId,
+      batch,
+      headers,
+      payload,
+      'INGEST_CLEARINGHOUSE_ADJUDICATION_CALLBACK',
+    );
+  }
+
+  async ingestMachineWebhookEvent(
+    eventType: string | undefined,
+    headers: ClearinghouseCallbackHeaders,
+    payload: Record<string, unknown>,
+  ) {
+    const rawEvent =
+      typeof eventType === 'string' && eventType.trim()
+        ? eventType
+        : typeof payload?.eventType === 'string'
+          ? payload.eventType
+          : '';
+    const normalizedEvent = rawEvent.trim().toUpperCase();
+
+    if (normalizedEvent === 'PING_HEALTHCHECK') {
+      return {
+        ok: true,
+        service: 'saraya-erp',
+        eventType: 'PING_HEALTHCHECK',
+        orgCode: typeof payload?.orgCode === 'string' ? payload.orgCode : null,
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
+    }
+
+    if (normalizedEvent === 'PREAUTH_DECISION') {
+      return {
+        ok: true,
+        acknowledged: true,
+        eventType: 'PREAUTH_DECISION',
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
+    }
+
+    if (normalizedEvent === 'CLAIM_BATCH_ADJUDICATED') {
+      const externalBatchId =
+        typeof payload?.externalBatchId === 'string'
+          ? payload.externalBatchId.trim()
+          : '';
+      if (!externalBatchId) {
         throw new BadRequestException(
-          `المطالبة (${dec.externalClaimId}) غير موجودة داخل الدفعة`,
+          'رقم الدفعة الخارجية (externalBatchId) مفقود في إشعار المقاصة',
         );
       }
-      return {
-        claimId: matched.id,
-        approvedAmount:
-          dec.status === 'REJECTED' ? '0.000' : dec.approvedAmount,
-        denialCode: dec.denialCode,
-        denialReason: dec.status === 'REJECTED' ? dec.reason : undefined,
-        adjustmentReason: dec.status !== 'REJECTED' ? dec.reason : undefined,
-      };
-    });
+      const decisions = Array.isArray(payload?.decisions)
+        ? (payload.decisions as ClearinghouseAdjudicationCallbackPayload['decisions'])
+        : [];
+      if (decisions.length === 0) {
+        throw new BadRequestException(
+          'قائمة قرارات المطالبات (decisions) مفقودة أو فارغة في إشعار المقاصة',
+        );
+      }
 
-    const adjudication =
-      await this.batchSubmissionService.adjudicateBatchInClearinghouse(
-        hospitalId,
-        userId,
-        batch.id,
-        {
-          requestId: headers.deliveryId.toLowerCase(),
-          paymentDate: payload.paymentDate,
-          decisions: claimDecisions,
+      const matches = await this.prisma.claimBatch.findMany({
+        where: { batchNumber: externalBatchId },
+        include: {
+          claims: {
+            select: { id: true, claimNumber: true, claimedAmount: true },
+          },
         },
-      );
-
-    await this.prisma.$transaction(async (tx) => {
-      await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        entity: 'ClaimBatch',
-        entityId: batch.id,
-        action: 'INGEST_CLEARINGHOUSE_ADJUDICATION_CALLBACK',
-        details: {
-          batchNumber: batch.batchNumber,
-          deliveryId: headers.deliveryId,
-          clearinghouseBatchNumber: payload.batchNumber ?? null,
-        },
+        take: 2,
       });
-    });
 
-    return {
-      verified: true,
-      adjudication,
-    };
+      if (matches.length === 0) {
+        throw new NotFoundException(
+          `الدفعة (${externalBatchId}) غير موجودة في نظام المستشفى`,
+        );
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `تطابقت الدفعة (${externalBatchId}) مع أكثر من منشأة`,
+        );
+      }
+
+      const batch = matches[0];
+      const actingUser = await this.prisma.user.findFirst({
+        where: { hospitalId: batch.hospitalId, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!actingUser) {
+        throw new BadRequestException(
+          `لا يوجد مستخدم نشط داخل المنشأة (${batch.hospitalId}) لتقييد إشعار المقاصة`,
+        );
+      }
+
+      return this.applyClearinghouseAdjudication(
+        batch.hospitalId,
+        actingUser.id,
+        batch,
+        headers,
+        {
+          resourceType: 'ClaimResponse',
+          batchNumber:
+            typeof payload.batchNumber === 'string'
+              ? payload.batchNumber
+              : undefined,
+          externalBatchId,
+          payerCode:
+            typeof payload.payerCode === 'string'
+              ? payload.payerCode
+              : undefined,
+          paymentDate:
+            typeof payload.paymentDate === 'string'
+              ? payload.paymentDate
+              : undefined,
+          decisions,
+        },
+        'INGEST_CLEARINGHOUSE_ADJUDICATION_WEBHOOK',
+      );
+    }
+
+    throw new BadRequestException(
+      `نوع حدث المقاصة غير مدعوم: ${normalizedEvent || 'UNKNOWN'}`,
+    );
   }
 }

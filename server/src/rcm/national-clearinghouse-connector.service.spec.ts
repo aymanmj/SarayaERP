@@ -1,6 +1,11 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ExecutionContext,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BatchSubmissionService } from './batch-submission.service';
+import { ClearinghouseHmacGuard } from './clearinghouse-hmac.guard';
 import { NationalClearinghouseConnectorService } from './national-clearinghouse-connector.service';
 import {
   computePayerWebhookHmac,
@@ -282,5 +287,253 @@ describe('NationalClearinghouseConnectorService', () => {
         payload,
       ),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('reports redacted National Clearinghouse connector status without exposing secrets', () => {
+    delete process.env.CLEARINGHOUSE_BASE_URL;
+    delete process.env.CLEARINGHOUSE_CLIENT_ID;
+    delete process.env.CLEARINGHOUSE_CLIENT_SECRET;
+    delete process.env.CLEARINGHOUSE_HMAC_SECRET;
+
+    const service = new NationalClearinghouseConnectorService(
+      {} as PrismaService,
+      {} as BatchSubmissionService,
+    );
+
+    expect(service.getConnectorStatus()).toEqual({
+      configured: false,
+      baseUrl: null,
+      clientId: null,
+      hasClientSecret: false,
+      hasHmacSecret: false,
+      mtlsSubjectDn: null,
+      webhookPath: '/api/webhooks/clearinghouse/inbound',
+    });
+
+    process.env.CLEARINGHOUSE_BASE_URL =
+      'https://clearinghouse.alsarayatech.ly/api/v1/';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'super-secret-value';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'super-hmac-value';
+
+    const status = service.getConnectorStatus();
+    expect(status).toEqual({
+      configured: true,
+      baseUrl: 'https://clearinghouse.alsarayatech.ly/api/v1',
+      clientId: 'saraya-hosp-01-client',
+      hasClientSecret: true,
+      hasHmacSecret: true,
+      mtlsSubjectDn: null,
+      webhookPath: '/api/webhooks/clearinghouse/inbound',
+    });
+    expect(JSON.stringify(status)).not.toContain('super-secret-value');
+    expect(JSON.stringify(status)).not.toContain('super-hmac-value');
+  });
+
+  it('ClearinghouseHmacGuard verifies rawBody SHA-256 + HMAC signature and fails closed when secret is absent or invalid', () => {
+    const guard = new ClearinghouseHmacGuard();
+    const buildCtx = (
+      headers: Record<string, string>,
+      body: Record<string, unknown>,
+      rawBody?: string,
+    ): ExecutionContext =>
+      ({
+        switchToHttp: () => ({
+          getRequest: () => ({ headers, body, rawBody }),
+        }),
+      }) as unknown as ExecutionContext;
+
+    delete process.env.CLEARINGHOUSE_HMAC_SECRET;
+    expect(() => guard.canActivate(buildCtx({}, {}))).toThrow(
+      UnauthorizedException,
+    );
+
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'guard-hmac-secret';
+    const rawBody = JSON.stringify({
+      eventType: 'PING_HEALTHCHECK',
+      orgCode: 'HOSP-SARAYA-01',
+    });
+    const deliveryId = '33333333-3333-4333-8333-333333333333';
+    const timestamp = new Date().toISOString();
+    const payloadSha = sha256Hex(rawBody);
+    const sig = computePayerWebhookHmac(
+      'guard-hmac-secret',
+      timestamp,
+      deliveryId,
+      payloadSha,
+    );
+
+    expect(
+      guard.canActivate(
+        buildCtx(
+          {
+            'x-saraya-delivery-id': deliveryId,
+            'x-saraya-timestamp': timestamp,
+            'x-saraya-payload-sha256': payloadSha,
+            'x-saraya-signature': sig,
+          },
+          { eventType: 'PING_HEALTHCHECK' },
+          rawBody,
+        ),
+      ),
+    ).toBe(true);
+
+    expect(() =>
+      guard.canActivate(
+        buildCtx(
+          {
+            'x-saraya-delivery-id': deliveryId,
+            'x-saraya-timestamp': timestamp,
+            'x-saraya-payload-sha256': payloadSha,
+            'x-saraya-signature': `sha256=${'f'.repeat(64)}`,
+          },
+          { eventType: 'PING_HEALTHCHECK' },
+          rawBody,
+        ),
+      ),
+    ).toThrow(UnauthorizedException);
+
+    expect(() =>
+      guard.canActivate(
+        buildCtx(
+          {
+            'x-saraya-delivery-id': deliveryId,
+            'x-saraya-timestamp': '2020-01-01T00:00:00.000Z',
+            'x-saraya-signature': sig,
+          },
+          { eventType: 'PING_HEALTHCHECK' },
+          rawBody,
+        ),
+      ),
+    ).toThrow(UnauthorizedException);
+  });
+
+  it('ingestMachineWebhookEvent handles PING_HEALTHCHECK and DB-derived hospital routing + idempotency for CLAIM_BATCH_ADJUDICATED', async () => {
+    const adjudicateMock = jest
+      .fn()
+      .mockResolvedValue({ success: true, batchId: 10 });
+    const txMock = {
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 5 }),
+      },
+    };
+    const prismaMock = {
+      claimBatch: {
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              id: 10,
+              hospitalId: 7,
+              batchNumber: 'BTH-2026-001',
+              status: 'SUBMITTED',
+              claims: [
+                { id: 55, claimNumber: 'CLM-55', claimedAmount: '80.000' },
+              ],
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              id: 10,
+              hospitalId: 7,
+              batchNumber: 'BTH-2026-001',
+              status: 'CLOSED',
+              claims: [
+                { id: 55, claimNumber: 'CLM-55', claimedAmount: '80.000' },
+              ],
+            },
+          ]),
+      },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({ id: 42 }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    const service = new NationalClearinghouseConnectorService(prismaMock, {
+      adjudicateBatchInClearinghouse: adjudicateMock,
+    } as unknown as BatchSubmissionService);
+
+    const pingRes = await service.ingestMachineWebhookEvent(
+      'PING_HEALTHCHECK',
+      {
+        deliveryId: '44444444-4444-4444-8444-444444444444',
+        timestamp: new Date().toISOString(),
+        signature: `sha256=${'a'.repeat(64)}`,
+      },
+      { eventType: 'PING_HEALTHCHECK', orgCode: 'HOSP-SARAYA-01' },
+    );
+    expect(pingRes).toMatchObject({
+      ok: true,
+      service: 'saraya-erp',
+      eventType: 'PING_HEALTHCHECK',
+      orgCode: 'HOSP-SARAYA-01',
+    });
+
+    const deliveryId = '55555555-5555-4555-8555-555555555555';
+    const adjPayload = {
+      resourceType: 'ClaimResponse',
+      batchNumber: 'CLH-2026-009',
+      externalBatchId: 'BTH-2026-001',
+      decisions: [
+        {
+          externalClaimId: 'CLM-55',
+          status: 'APPROVED',
+          approvedAmount: '80.000',
+          reason: null,
+          denialCode: null,
+        },
+      ],
+    };
+
+    const firstRes = await service.ingestMachineWebhookEvent(
+      'CLAIM_BATCH_ADJUDICATED',
+      {
+        deliveryId,
+        timestamp: new Date().toISOString(),
+        signature: `sha256=${'b'.repeat(64)}`,
+      },
+      adjPayload,
+    );
+    expect(firstRes).toMatchObject({ ok: true, verified: true });
+    expect(adjudicateMock).toHaveBeenCalledWith(
+      7,
+      42,
+      10,
+      expect.objectContaining({
+        requestId: deliveryId,
+        decisions: [
+          expect.objectContaining({
+            claimId: 55,
+            approvedAmount: '80.000',
+            denialCode: undefined,
+            denialReason: undefined,
+            adjustmentReason: undefined,
+          }),
+        ],
+      }),
+    );
+
+    // Retry when batch is already CLOSED returns alreadyProcessed cleanly
+    const retryRes = await service.ingestMachineWebhookEvent(
+      'CLAIM_BATCH_ADJUDICATED',
+      {
+        deliveryId,
+        timestamp: new Date().toISOString(),
+        signature: `sha256=${'b'.repeat(64)}`,
+      },
+      adjPayload,
+    );
+    expect(retryRes).toMatchObject({
+      ok: true,
+      verified: true,
+      alreadyProcessed: true,
+    });
   });
 });

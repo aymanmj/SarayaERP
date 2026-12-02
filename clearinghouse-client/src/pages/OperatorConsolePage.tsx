@@ -529,6 +529,7 @@ export const OperatorConsolePage: React.FC = () => {
         ...(provisionedSecret.mtlsSubjectDn
           ? [`CLEARINGHOUSE_MTLS_SUBJECT_DN=${provisionedSecret.mtlsSubjectDn}`]
           : []),
+        `# SarayaERP Inbound Webhook URL (لصقه في بطاقة مقدم الخدمة): https://<hospital-domain>/api/webhooks/clearinghouse/inbound`,
       ].join("\n")
     : "";
 
@@ -806,7 +807,7 @@ export const OperatorConsolePage: React.FC = () => {
                             [editKey]: e.target.value,
                           }))
                         }
-                        placeholder="https://hospital.ly/api/rcm/claims/clearinghouse/callback"
+                        placeholder="https://demo.alsarayatech.ly/api/webhooks/clearinghouse/inbound"
                         className="flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-200"
                       />
                       <button

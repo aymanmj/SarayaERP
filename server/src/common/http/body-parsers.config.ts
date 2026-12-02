@@ -17,6 +17,14 @@ export function registerAppBodyParsers(app: INestApplication): void {
     '/iclock',
     express.text({ type: 'text/plain', limit: ICLOCK_TEXT_BODY_LIMIT }),
   );
-  app.use(express.json({ limit: JSON_BODY_LIMIT }));
+  app.use(
+    express.json({
+      limit: JSON_BODY_LIMIT,
+      type: ['application/json', 'application/*+json'],
+      verify: (req: express.Request & { rawBody?: string }, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: URLENCODED_BODY_LIMIT }));
 }

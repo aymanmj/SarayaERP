@@ -57,6 +57,16 @@ type BankStatementLineItem = {
   matchedFeeEntry?: { id: number; b2bInvoiceNumber: string } | null;
 };
 
+type ClearinghouseConnectorStatus = {
+  configured: boolean;
+  baseUrl: string | null;
+  clientId: string | null;
+  hasClientSecret: boolean;
+  hasHmacSecret: boolean;
+  mtlsSubjectDn: string | null;
+  webhookPath: string;
+};
+
 function BankLineCard({
   line,
   busy,
@@ -165,8 +175,14 @@ function BatchCard({
   const accrueFeeHook = useIdempotentPost(accrueFeeUrl);
   const settleFeeHook = useIdempotentPost(settleFeeUrl);
   const exportFhirHook = useIdempotentPost(exportFhirUrl);
+  const dispatchNchicUrl = `/rcm/claims/batches/${batch.id}/clearinghouse-dispatch`;
+  const dispatchNchicHook = useIdempotentPost(dispatchNchicUrl);
 
   const [fhirSignature, setFhirSignature] = useState<string | null>(null);
+  const [nchicPayerCode, setNchicPayerCode] = useState(
+    batch.provider?.code ?? "",
+  );
+  const [nchicReceipt, setNchicReceipt] = useState<string | null>(null);
 
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   const [denialCodes, setDenialCodes] = useState<Record<number, string>>({});
@@ -258,6 +274,59 @@ function BatchCard({
             <span className="font-mono text-[11px] text-sky-300">
               {t("insuranceClaims.clearinghouse.fhirSignatureLabel")}:{" "}
               <bdi>{fhirSignature.slice(0, 23)}…</bdi>
+            </span>
+          )}
+        </div>
+      )}
+
+      {(batch.status === "OPEN" || batch.status === "SUBMITTED") && (
+        <div className="flex flex-wrap items-end justify-between gap-2 rounded border border-indigo-500/30 bg-indigo-950/20 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-indigo-200">
+                {t("insuranceClaims.clearinghouse.nchicPayerCodeLabel")}
+              </span>
+              <input
+                dir="ltr"
+                value={nchicPayerCode}
+                onChange={(e) => setNchicPayerCode(e.target.value)}
+                placeholder="LY-PHIF"
+                className="w-40 rounded border border-indigo-500/40 bg-slate-950 px-2 py-1 text-xs text-slate-100"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={
+                busy ||
+                !!dispatchNchicHook.pending ||
+                nchicPayerCode.trim().length < 2
+              }
+              onClick={() =>
+                void onRun(async () => {
+                  const res = (await dispatchNchicHook.submit(
+                    dispatchNchicUrl,
+                    { payerCode: nchicPayerCode.trim() },
+                  )) as {
+                    data?: {
+                      clearinghouseReceipt?: { batchNumber?: string };
+                    };
+                  };
+                  const remoteNumber =
+                    res?.data?.clearinghouseReceipt?.batchNumber;
+                  if (remoteNumber) {
+                    setNchicReceipt(remoteNumber);
+                  }
+                }, t("insuranceClaims.clearinghouse.nchicDispatchedMsg"))
+              }
+              className="rounded border border-indigo-400/50 bg-indigo-700 px-3 py-1.5 font-bold text-white disabled:opacity-50"
+            >
+              {t("insuranceClaims.clearinghouse.nchicDispatchBtn")}
+            </button>
+          </div>
+          {nchicReceipt && (
+            <span className="font-mono text-[11px] text-emerald-300">
+              {t("insuranceClaims.clearinghouse.nchicReceiptLabel")}:{" "}
+              <bdi>{nchicReceipt}</bdi>
             </span>
           )}
         </div>
@@ -581,6 +650,8 @@ export function PayerBatchClearingDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const [batches, setBatches] = useState<ClaimBatchItem[]>();
   const [bankLines, setBankLines] = useState<BankStatementLineItem[]>([]);
+  const [connectorStatus, setConnectorStatus] =
+    useState<ClearinghouseConnectorStatus | null>(null);
   const [showBankPanel, setShowBankPanel] = useState(false);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -626,6 +697,20 @@ export function PayerBatchClearingDialog({
       .catch(() => {
         if (!abort.signal.aborted) setFailed(true);
       });
+    apiClient
+      .get<ClearinghouseConnectorStatus>("/rcm/claims/clearinghouse/status", {
+        signal: abort.signal,
+      })
+      .then(({ data }) => {
+        if (
+          data &&
+          typeof data === "object" &&
+          typeof (data as { configured?: unknown }).configured === "boolean"
+        ) {
+          setConnectorStatus(data);
+        }
+      })
+      .catch(() => {});
     return () => abort.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialProviderId]);
@@ -706,6 +791,60 @@ export function PayerBatchClearingDialog({
           </button>
         </div>
       </header>
+
+      {connectorStatus && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+            connectorStatus.configured
+              ? "border-emerald-500/40 bg-emerald-950/30 text-emerald-200"
+              : "border-slate-700 bg-slate-950/70 text-slate-300"
+          }`}
+        >
+          <div className="space-y-0.5">
+            <div className="font-bold">
+              {connectorStatus.configured
+                ? t("insuranceClaims.clearinghouse.nchicConnectedTitle")
+                : t("insuranceClaims.clearinghouse.nchicUnconfiguredTitle")}
+            </div>
+            <div className="text-[11px] opacity-85">
+              {connectorStatus.baseUrl && (
+                <>
+                  <bdi dir="ltr" className="font-mono">
+                    {connectorStatus.baseUrl}
+                  </bdi>{" "}
+                  ·{" "}
+                </>
+              )}
+              {connectorStatus.clientId && (
+                <>
+                  {t("insuranceClaims.clearinghouse.nchicClientIdLabel")}:{" "}
+                  <bdi dir="ltr" className="font-mono">
+                    {connectorStatus.clientId}
+                  </bdi>{" "}
+                  ·{" "}
+                </>
+              )}
+              {t("insuranceClaims.clearinghouse.nchicWebhookUrlLabel")}:{" "}
+              <bdi dir="ltr" className="font-mono">
+                {`${typeof window !== "undefined" ? window.location.origin : ""}${connectorStatus.webhookPath}`}
+              </bdi>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const url = `${typeof window !== "undefined" ? window.location.origin : ""}${connectorStatus.webhookPath}`;
+              void navigator.clipboard?.writeText(url);
+              toast.success(
+                t("insuranceClaims.clearinghouse.nchicWebhookCopiedMsg"),
+              );
+            }}
+            className="rounded border border-slate-600 bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-100 hover:bg-slate-700"
+          >
+            {t("insuranceClaims.clearinghouse.nchicCopyWebhookBtn")}
+          </button>
+        </div>
+      )}
 
       {showBankPanel && (
         <section className="space-y-3 rounded-xl border border-slate-700 bg-slate-950/70 p-4 text-xs">

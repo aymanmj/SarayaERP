@@ -140,6 +140,46 @@ jobs:
           VITE_API_URL: /api
 
   # ==========================================
+  # 1b. فحص وبناء المنصة الوطنية للتأمين الصحي (NCHIC Clearinghouse)
+  # ==========================================
+  clearinghouse-checks:
+    name: Clearinghouse Checks & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: |
+            clearinghouse-server/package-lock.json
+            clearinghouse-client/package-lock.json
+
+      - name: Install, generate & test clearinghouse-server
+        working-directory: ./clearinghouse-server
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma validate
+          npm run typecheck
+          npm run build
+          npm test
+        env:
+          DATABASE_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
+
+      - name: Install, build & test clearinghouse-client
+        working-directory: ./clearinghouse-client
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+          npm test
+
+  # ==========================================
   # 2. اختبارات التكامل المعزولة الموزّعة على 4 شرائح متوازية (~4-5 min)
   # ==========================================
   e2e:
@@ -227,7 +267,7 @@ jobs:
   # ==========================================
   build-and-push:
     runs-on: ubuntu-latest
-    needs: [static-and-unit, e2e]
+    needs: [static-and-unit, clearinghouse-checks, e2e]
     permissions:
       contents: read
       packages: write
@@ -238,9 +278,19 @@ jobs:
           - context: ./client
             image: saraya-frontend
             dockerfile: Dockerfile
+            build_args: VITE_API_URL=/api
           - context: ./server
             image: saraya-backend
             dockerfile: Dockerfile
+            build_args: ""
+          - context: ./clearinghouse-server
+            image: saraya-clearinghouse-server
+            dockerfile: Dockerfile
+            build_args: ""
+          - context: ./clearinghouse-client
+            image: saraya-clearinghouse-client
+            dockerfile: Dockerfile
+            build_args: ""
 
     steps:
       - name: Checkout repository
@@ -277,5 +327,4 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
-          build-args: |
-            VITE_API_URL=/api
+          build-args: ${{ matrix.build_args }}

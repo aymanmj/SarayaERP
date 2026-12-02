@@ -10,6 +10,8 @@ import { BatchSubmissionService } from './batch-submission.service';
 import { GatewayClearingLedgerService } from './gateway-clearing-ledger.service';
 import { PayerFhirGatewayService } from './payer-fhir-gateway.service';
 import { NationalClearinghouseConnectorService } from './national-clearinghouse-connector.service';
+import { ClearinghouseHmacGuard } from './clearinghouse-hmac.guard';
+import { ClearinghouseWebhookController } from './clearinghouse-webhook.controller';
 import { NphiesModule } from '../integration/nphies/nphies.module';
 
 /**
@@ -25,7 +27,7 @@ import { NphiesModule } from '../integration/nphies/nphies.module';
  */
 @Module({
   imports: [NphiesModule],
-  controllers: [ClaimController],
+  controllers: [ClaimController, ClearinghouseWebhookController],
   providers: [
     ClaimService,
     ClaimScrubberService,
@@ -36,6 +38,7 @@ import { NphiesModule } from '../integration/nphies/nphies.module';
     GatewayClearingLedgerService,
     PayerFhirGatewayService,
     NationalClearinghouseConnectorService,
+    ClearinghouseHmacGuard,
   ],
   exports: [
     ClaimService,

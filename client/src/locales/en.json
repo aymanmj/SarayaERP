@@ -6776,7 +6776,17 @@
       "bankStatus_MATCHED": "Matched & Reconciled",
       "exportFhirBtn": "Export HMAC-Signed FHIR R4 Bundle",
       "fhirExportedMsg": "Signed FHIR R4 claim batch bundle exported.",
-      "fhirSignatureLabel": "FHIR R4 HMAC Signature"
+      "fhirSignatureLabel": "FHIR R4 HMAC Signature",
+      "nchicConnectedTitle": "Connected to National Health Insurance Clearinghouse (NCHIC)",
+      "nchicUnconfiguredTitle": "External NCHIC link is not configured yet in server environment",
+      "nchicClientIdLabel": "Client ID",
+      "nchicWebhookUrlLabel": "SarayaERP Inbound Webhook URL",
+      "nchicCopyWebhookBtn": "Copy Webhook URL",
+      "nchicWebhookCopiedMsg": "Inbound webhook URL copied.",
+      "nchicPayerCodeLabel": "National Payer Code",
+      "nchicDispatchBtn": "Dispatch to National Clearinghouse (NCHIC)",
+      "nchicDispatchedMsg": "Batch dispatched to the National Clearinghouse via HL7 FHIR R4.",
+      "nchicReceiptLabel": "National Clearinghouse Receipt"
     },
     "withdrawal": {
       "status": "Withdrawn",

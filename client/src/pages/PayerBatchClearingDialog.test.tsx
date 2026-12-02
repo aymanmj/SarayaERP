@@ -1,0 +1,137 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { apiClient } from "../api/apiClient";
+import { PayerBatchClearingDialog } from "./PayerBatchClearingDialog";
+
+vi.mock("../api/apiClient", () => ({
+  apiClient: { get: vi.fn(), post: vi.fn() },
+}));
+
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    i18n: { dir: () => "rtl" },
+    t: (key: string, fallback?: unknown) =>
+      typeof fallback === "string" ? fallback : key,
+  }),
+}));
+
+let restoreDialog: () => void;
+
+beforeEach(() => {
+  const previous = Object.getOwnPropertyDescriptor(
+    HTMLDialogElement.prototype,
+    "showModal",
+  );
+  Object.defineProperty(HTMLDialogElement.prototype, "showModal", {
+    configurable: true,
+    value: function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    },
+  });
+  restoreDialog = () => {
+    if (previous) {
+      Object.defineProperty(
+        HTMLDialogElement.prototype,
+        "showModal",
+        previous,
+      );
+    } else {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+  };
+});
+
+afterEach(() => {
+  restoreDialog();
+  vi.clearAllMocks();
+});
+
+it("displays NCHIC connection status banner and dispatches a claim batch idempotently", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path) => {
+    if (path === "/rcm/claims/clearinghouse/status") {
+      return {
+        data: {
+          configured: true,
+          baseUrl: "https://clearinghouse.alsarayatech.ly/api/v1",
+          clientId: "saraya-hosp-01-client",
+          hasClientSecret: true,
+          hasHmacSecret: true,
+          mtlsSubjectDn: null,
+          webhookPath: "/api/webhooks/clearinghouse/inbound",
+        },
+      };
+    }
+    if (path === "/rcm/claims/batches") {
+      return {
+        data: [
+          {
+            id: 42,
+            batchNumber: "BTH-2026-042",
+            clearingChannel: "NATIONAL_CLEARINGHOUSE",
+            status: "SUBMITTED",
+            totalClaims: 1,
+            totalAmount: "80.000",
+            provider: { id: 2, name: "صندوق التأمين العام", code: "LY-PHIF" },
+            claims: [
+              {
+                id: 101,
+                claimNumber: "CLM-101",
+                status: "SUBMITTED",
+                claimedAmount: "80.000",
+              },
+            ],
+          },
+        ],
+      };
+    }
+    return { data: [] };
+  });
+
+  vi.mocked(apiClient.post).mockResolvedValue({
+    data: {
+      success: true,
+      batchId: 42,
+      batchNumber: "BTH-2026-042",
+      clearinghouseReceipt: { batchNumber: "CLH-2026-9901" },
+    },
+  });
+
+  render(
+    <PayerBatchClearingDialog
+      providers={[{ id: 2, name: "صندوق التأمين العام" }]}
+      onClose={vi.fn()}
+      onChange={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+
+  expect(
+    await screen.findByText("insuranceClaims.clearinghouse.nchicConnectedTitle"),
+  ).toBeTruthy();
+  expect(
+    screen.getByText("https://clearinghouse.alsarayatech.ly/api/v1"),
+  ).toBeTruthy();
+  expect(screen.getByText("saraya-hosp-01-client")).toBeTruthy();
+
+  const payerInput = await screen.findByPlaceholderText("LY-PHIF");
+  fireEvent.change(payerInput, { target: { value: "LY-LIBYA-INS" } });
+
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: "insuranceClaims.clearinghouse.nchicDispatchBtn",
+    }),
+  );
+
+  await waitFor(() =>
+    expect(apiClient.post).toHaveBeenCalledWith(
+      "/rcm/claims/batches/42/clearinghouse-dispatch",
+      expect.objectContaining({
+        payerCode: "LY-LIBYA-INS",
+        requestId: expect.stringMatching(
+          /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
+        ),
+      }),
+    ),
+  );
+
+  expect(await screen.findByText("CLH-2026-9901")).toBeTruthy();
+});

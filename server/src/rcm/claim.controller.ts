@@ -900,6 +900,16 @@ export class ClaimController {
 
   @ApiOperation({
     summary:
+      'Inspect standalone National Clearinghouse connector configuration status (redacted secrets)',
+  })
+  @Get('clearinghouse/status')
+  @Permissions('claims:read')
+  getClearinghouseConnectorStatus() {
+    return this.nationalClearinghouseConnector.getConnectorStatus();
+  }
+
+  @ApiOperation({
+    summary:
       'Dispatch a SarayaERP claim batch to the standalone National Health Insurance Clearinghouse (HL7 FHIR R4)',
   })
   @Post('batches/:id/clearinghouse-dispatch')
