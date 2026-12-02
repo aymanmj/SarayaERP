@@ -198,11 +198,21 @@ describe('E2E Tests - Multi-Tenant Isolation', () => {
         ],
       },
     );
+    const encounterOpd = await prisma.encounter.create({
+      data: {
+        hospitalId: hospA.id,
+        patientId: patientA.id,
+        doctorId: doctorUser.user.id,
+        type: 'OPD',
+        status: 'OPEN',
+      },
+    });
     const apptOwned = await prisma.appointment.create({
       data: {
         hospitalId: hospA.id,
         patientId: patientA.id,
         doctorId: doctorUser.user.id,
+        encounterId: encounterOpd.id,
         status: 'CONFIRMED',
         scheduledStart: new Date('2026-11-22T09:00:00.000Z'),
         scheduledEnd: new Date('2026-11-22T09:30:00.000Z'),
