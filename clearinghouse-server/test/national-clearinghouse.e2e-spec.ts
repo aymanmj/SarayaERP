@@ -632,5 +632,40 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       .get('/api/v1/provider/pre-auths')
       .set('Authorization', `Bearer ${regulatorToken}`)
       .expect(403);
+
+    // Operator Self-Service Onboarding & Key Rotation
+    const opDash = await request(app.getHttpServer())
+      .get('/api/v1/operator/dashboard')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(opDash.body.counts.providers).toBe(2);
+    expect(opDash.body.auditIntegrity.valid).toBe(true);
+
+    const clientsList = await request(app.getHttpServer())
+      .get('/api/v1/operator/clients')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(clientsList.body.length).toBeGreaterThanOrEqual(2);
+
+    const rotated = await request(app.getHttpServer())
+      .post(`/api/v1/operator/clients/${clientsList.body[0].id}/rotate`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(201);
+    expect(rotated.body.clientSecret).toMatch(/^clh_sec_/);
+
+    const newUser = await request(app.getHttpServer())
+      .post('/api/v1/operator/users')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        fullName: 'New Insurer Reviewer',
+        username: 'new_ins_rev',
+        email: 'newrev@test.ly',
+        password: 'NewPassword@2026!',
+        actorType: ActorType.PAYER,
+        role: UserRole.PAYER_REVIEWER,
+        orgCode: 'LY-LIBYA-INS',
+      })
+      .expect(201);
+    expect(newUser.body.username).toBe('new_ins_rev');
   });
 });

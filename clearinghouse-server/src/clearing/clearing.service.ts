@@ -14,11 +14,13 @@ import {
   PreAuthStatus,
   Prisma,
   ReservationStatus,
+  UserRole,
 } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { AuditChainService } from '../audit/audit-chain.service';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
-import { sha256Hex } from '../common/utils/crypto.util';
+import { computeHmacSignature, sha256Hex } from '../common/utils/crypto.util';
 import { Money } from '../common/utils/money.util';
 import { FhirR4Service } from '../fhir/fhir-r4.service';
 import { OutboxService } from '../outbox/outbox.service';
@@ -30,10 +32,14 @@ import type {
   CreateIntegrationClientDto,
   CreateNetworkContractDto,
   CreatePayerOrgDto,
+  CreatePortalUserDto,
   CreateProviderOrgDto,
   DecidePreAuthDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
+  TestWebhookDto,
+  UpdateContractStatusDto,
+  UpdateOrgSettingsDto,
 } from './clearing.dto';
 
 @Injectable()
@@ -1445,6 +1451,440 @@ export class ClearingService {
       mtlsSubjectDn: created.mtlsSubjectDn,
       allowedScopes: created.allowedScopes,
     };
+  }
+
+  async getOperatorDashboard() {
+    const [
+      providersCount,
+      payersCount,
+      activeContractsCount,
+      policiesCount,
+      clientsCount,
+      usersCount,
+      preAuthsCount,
+      batchesCount,
+      outboxByStatus,
+      auditIntegrity,
+    ] = await Promise.all([
+      this.prisma.providerOrganization.count({ where: { isActive: true } }),
+      this.prisma.payerOrganization.count({ where: { isActive: true } }),
+      this.prisma.networkContract.count({
+        where: { status: ContractStatus.ACTIVE },
+      }),
+      this.prisma.nationalBeneficiaryPolicy.count({
+        where: { status: PolicyStatus.ACTIVE },
+      }),
+      this.prisma.integrationClient.count({ where: { isActive: true } }),
+      this.prisma.clearinghouseUser.count({ where: { isActive: true } }),
+      this.prisma.preAuthCase.count(),
+      this.prisma.claimBatchEnvelope.count(),
+      this.prisma.outboxDelivery.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
+      this.audit.verifyChainIntegrity(),
+    ]);
+
+    return {
+      counts: {
+        providers: providersCount,
+        payers: payersCount,
+        activeContracts: activeContractsCount,
+        activePolicies: policiesCount,
+        integrationClients: clientsCount,
+        users: usersCount,
+        preAuthCases: preAuthsCount,
+        claimBatches: batchesCount,
+      },
+      outboxByStatus: outboxByStatus.map((row) => ({
+        status: row.status,
+        count: row._count._all,
+      })),
+      auditIntegrity,
+    };
+  }
+
+  async updateProvider(
+    actor: ClearinghouseJwtPayload,
+    id: number,
+    dto: UpdateOrgSettingsDto,
+  ) {
+    const existing = await this.prisma.providerOrganization.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('مقدم الخدمة غير موجود');
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.providerOrganization.update({
+        where: { id },
+        data: {
+          ...(dto.webhookUrl !== undefined
+            ? { webhookUrl: dto.webhookUrl?.trim() || null }
+            : {}),
+          ...(dto.mtlsSubjectDn !== undefined
+            ? { mtlsSubjectDn: dto.mtlsSubjectDn?.trim() || null }
+            : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId: updated.id,
+        action: 'UPDATE_PROVIDER_ORG',
+        entityType: 'ProviderOrganization',
+        entityId: updated.id,
+        details: {
+          code: updated.code,
+          webhookUrl: updated.webhookUrl,
+          isActive: updated.isActive,
+        },
+      });
+      return updated;
+    });
+  }
+
+  async updatePayer(
+    actor: ClearinghouseJwtPayload,
+    id: number,
+    dto: UpdateOrgSettingsDto,
+  ) {
+    const existing = await this.prisma.payerOrganization.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('الجهة الضامنة غير موجودة');
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.payerOrganization.update({
+        where: { id },
+        data: {
+          ...(dto.webhookUrl !== undefined
+            ? { webhookUrl: dto.webhookUrl?.trim() || null }
+            : {}),
+          ...(dto.mtlsSubjectDn !== undefined
+            ? { mtlsSubjectDn: dto.mtlsSubjectDn?.trim() || null }
+            : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        payerOrgId: updated.id,
+        action: 'UPDATE_PAYER_ORG',
+        entityType: 'PayerOrganization',
+        entityId: updated.id,
+        details: {
+          code: updated.code,
+          webhookUrl: updated.webhookUrl,
+          isActive: updated.isActive,
+        },
+      });
+      return updated;
+    });
+  }
+
+  async updateContractStatus(
+    actor: ClearinghouseJwtPayload,
+    id: number,
+    dto: UpdateContractStatusDto,
+  ) {
+    const existing = await this.prisma.networkContract.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('العقد الشبكي غير موجود');
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.networkContract.update({
+        where: { id },
+        data: { status: dto.status },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId: updated.providerOrgId,
+        payerOrgId: updated.payerOrgId,
+        action: 'UPDATE_CONTRACT_STATUS',
+        entityType: 'NetworkContract',
+        entityId: updated.id,
+        details: { contractCode: updated.contractCode, status: updated.status },
+      });
+      return updated;
+    });
+  }
+
+  async listIntegrationClients() {
+    const clients = await this.prisma.integrationClient.findMany({
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true } },
+        payer: { select: { id: true, code: true, nameAr: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+
+    return clients.map((c) => ({
+      id: c.id,
+      clientId: c.clientId,
+      actorType: c.actorType,
+      providerOrgId: c.providerOrgId,
+      payerOrgId: c.payerOrgId,
+      provider: c.provider,
+      payer: c.payer,
+      mtlsSubjectDn: c.mtlsSubjectDn,
+      allowedScopes: c.allowedScopes,
+      isActive: c.isActive,
+      rotatedAt: c.rotatedAt,
+      createdAt: c.createdAt,
+      hmacHint: `...${c.hmacSigningSecret.slice(-6)}`,
+    }));
+  }
+
+  async rotateIntegrationClient(actor: ClearinghouseJwtPayload, id: number) {
+    const existing = await this.prisma.integrationClient.findUnique({
+      where: { id },
+    });
+    if (!existing) throw new NotFoundException('عميل التكامل غير موجود');
+
+    const rawSecret = `clh_sec_${randomBytes(24).toString('hex')}`;
+    const hmacSigningSecret = randomBytes(32).toString('hex');
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.integrationClient.update({
+        where: { id },
+        data: {
+          clientSecretHash: sha256Hex(rawSecret),
+          hmacSigningSecret,
+          rotatedAt: new Date(),
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId: next.providerOrgId,
+        payerOrgId: next.payerOrgId,
+        action: 'ROTATE_INTEGRATION_CLIENT',
+        entityType: 'IntegrationClient',
+        entityId: next.id,
+        details: { clientId: next.clientId },
+      });
+      return next;
+    });
+
+    return {
+      id: updated.id,
+      clientId: updated.clientId,
+      clientSecret: rawSecret,
+      hmacSigningSecret,
+      actorType: updated.actorType,
+      mtlsSubjectDn: updated.mtlsSubjectDn,
+      allowedScopes: updated.allowedScopes,
+    };
+  }
+
+  async listPortalUsers() {
+    return this.prisma.clearinghouseUser.findMany({
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        fullName: true,
+        actorType: true,
+        role: true,
+        providerOrgId: true,
+        payerOrgId: true,
+        isActive: true,
+        createdAt: true,
+        provider: { select: { id: true, code: true, nameAr: true } },
+        payer: { select: { id: true, code: true, nameAr: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async createPortalUser(
+    actor: ClearinghouseJwtPayload,
+    dto: CreatePortalUserDto,
+  ) {
+    const allowedRolesByActor: Record<ActorType, UserRole[]> = {
+      [ActorType.PROVIDER]: [UserRole.PROVIDER_ADMIN, UserRole.PROVIDER_BILLER],
+      [ActorType.PAYER]: [UserRole.PAYER_REVIEWER, UserRole.PAYER_DIRECTOR],
+      [ActorType.CLEARINGHOUSE_OPERATOR]: [UserRole.OPERATOR_ADMIN],
+      [ActorType.REGULATOR]: [UserRole.REGULATOR_AUDITOR],
+    };
+    if (!allowedRolesByActor[dto.actorType].includes(dto.role)) {
+      throw new BadRequestException(
+        `الدور (${dto.role}) لا يتطابق مع نوع الطرف (${dto.actorType})`,
+      );
+    }
+
+    let providerOrgId: number | null = null;
+    let payerOrgId: number | null = null;
+    if (dto.actorType === ActorType.PROVIDER) {
+      const org = await this.prisma.providerOrganization.findUnique({
+        where: { code: (dto.orgCode ?? '').trim() },
+      });
+      if (!org) throw new NotFoundException('مقدم الخدمة المحدد غير موجود');
+      providerOrgId = org.id;
+    } else if (dto.actorType === ActorType.PAYER) {
+      const org = await this.prisma.payerOrganization.findUnique({
+        where: { code: (dto.orgCode ?? '').trim() },
+      });
+      if (!org) throw new NotFoundException('الجهة الضامنة المحددة غير موجودة');
+      payerOrgId = org.id;
+    }
+
+    const passwordHash = await bcrypt.hash(dto.password, 10);
+
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.clearinghouseUser.create({
+        data: {
+          username: dto.username.trim(),
+          email: dto.email.trim().toLowerCase(),
+          fullName: dto.fullName.trim(),
+          passwordHash,
+          actorType: dto.actorType,
+          role: dto.role,
+          providerOrgId,
+          payerOrgId,
+        },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+          fullName: true,
+          actorType: true,
+          role: true,
+          providerOrgId: true,
+          payerOrgId: true,
+          isActive: true,
+          createdAt: true,
+          provider: { select: { id: true, code: true, nameAr: true } },
+          payer: { select: { id: true, code: true, nameAr: true } },
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId,
+        payerOrgId,
+        action: 'CREATE_PORTAL_USER',
+        entityType: 'ClearinghouseUser',
+        entityId: created.id,
+        details: {
+          username: created.username,
+          actorType: created.actorType,
+          role: created.role,
+        },
+      });
+      return created;
+    });
+  }
+
+  async testOrgWebhook(actor: ClearinghouseJwtPayload, dto: TestWebhookDto) {
+    let targetUrl: string | null = null;
+    let orgId = 0;
+    if (dto.actorType === 'PROVIDER') {
+      const org = await this.prisma.providerOrganization.findUnique({
+        where: { code: dto.orgCode.trim() },
+      });
+      if (!org) throw new NotFoundException('مقدم الخدمة غير موجود');
+      targetUrl = org.webhookUrl;
+      orgId = org.id;
+    } else {
+      const org = await this.prisma.payerOrganization.findUnique({
+        where: { code: dto.orgCode.trim() },
+      });
+      if (!org) throw new NotFoundException('الجهة الضامنة غير موجودة');
+      targetUrl = org.webhookUrl;
+      orgId = org.id;
+    }
+
+    if (!targetUrl) {
+      return {
+        reachable: false,
+        targetUrl: null,
+        httpStatus: null,
+        latencyMs: 0,
+        error: 'لم يُضبط رابط Webhook لهذه الجهة',
+      };
+    }
+
+    const client = await this.prisma.integrationClient.findFirst({
+      where: {
+        actorType:
+          dto.actorType === 'PROVIDER' ? ActorType.PROVIDER : ActorType.PAYER,
+        ...(dto.actorType === 'PROVIDER'
+          ? { providerOrgId: orgId }
+          : { payerOrgId: orgId }),
+        isActive: true,
+      },
+      orderBy: { id: 'desc' },
+    });
+    const signingSecret =
+      client?.hmacSigningSecret ||
+      process.env.CLEARINGHOUSE_FALLBACK_HMAC_SECRET ||
+      'saraya_clearinghouse_fallback_hmac_2026';
+
+    const deliveryId = randomUUID();
+    const timestampIso = new Date().toISOString();
+    const payload = JSON.stringify({
+      eventType: 'PING_HEALTHCHECK',
+      orgCode: dto.orgCode.trim(),
+      timestamp: timestampIso,
+    });
+    const payloadSha = sha256Hex(payload);
+    const signature = computeHmacSignature(
+      signingSecret,
+      timestampIso,
+      deliveryId,
+      payloadSha,
+    );
+
+    const started = Date.now();
+    try {
+      const res = await fetch(targetUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Saraya-Delivery-Id': deliveryId,
+          'X-Saraya-Timestamp': timestampIso,
+          'X-Saraya-Payload-Sha256': payloadSha,
+          'X-Saraya-Signature': signature,
+          'X-Saraya-Event-Type': 'PING_HEALTHCHECK',
+        },
+        body: payload,
+        signal: AbortSignal.timeout(5000),
+      });
+      return {
+        reachable: res.ok,
+        targetUrl,
+        httpStatus: res.status,
+        latencyMs: Date.now() - started,
+        error: res.ok ? null : `HTTP ${res.status} ${res.statusText}`,
+      };
+    } catch (err) {
+      return {
+        reachable: false,
+        targetUrl,
+        httpStatus: null,
+        latencyMs: Date.now() - started,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      await this.prisma.$transaction(async (tx) => {
+        await this.audit.appendInTransaction(tx, {
+          actorType: actor.actorType,
+          actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+          action: 'PING_ORG_WEBHOOK',
+          entityType:
+            dto.actorType === 'PROVIDER'
+              ? 'ProviderOrganization'
+              : 'PayerOrganization',
+          entityId: orgId,
+          details: { orgCode: dto.orgCode.trim(), targetUrl },
+        });
+      });
+    }
   }
 
   // =====================================================

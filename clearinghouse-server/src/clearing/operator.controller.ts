@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  Patch,
   Post,
   Query,
   UseGuards,
@@ -22,7 +23,11 @@ import {
   CreateIntegrationClientDto,
   CreateNetworkContractDto,
   CreatePayerOrgDto,
+  CreatePortalUserDto,
   CreateProviderOrgDto,
+  TestWebhookDto,
+  UpdateContractStatusDto,
+  UpdateOrgSettingsDto,
 } from './clearing.dto';
 import { ClearingService } from './clearing.service';
 
@@ -36,6 +41,11 @@ export class OperatorConsoleController {
     private readonly auditChainService: AuditChainService,
   ) {}
 
+  @Get('dashboard')
+  getDashboard() {
+    return this.clearingService.getOperatorDashboard();
+  }
+
   @Get('providers')
   listProviders() {
     return this.clearingService.listProviders();
@@ -47,6 +57,15 @@ export class OperatorConsoleController {
     @Body() dto: CreateProviderOrgDto,
   ) {
     return this.clearingService.createProvider(actor, dto);
+  }
+
+  @Patch('providers/:id')
+  updateProvider(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateOrgSettingsDto,
+  ) {
+    return this.clearingService.updateProvider(actor, id, dto);
   }
 
   @Get('payers')
@@ -62,6 +81,15 @@ export class OperatorConsoleController {
     return this.clearingService.createPayer(actor, dto);
   }
 
+  @Patch('payers/:id')
+  updatePayer(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateOrgSettingsDto,
+  ) {
+    return this.clearingService.updatePayer(actor, id, dto);
+  }
+
   @Get('contracts')
   listContracts() {
     return this.clearingService.listContracts();
@@ -73,6 +101,15 @@ export class OperatorConsoleController {
     @Body() dto: CreateNetworkContractDto,
   ) {
     return this.clearingService.createContract(actor, dto);
+  }
+
+  @Patch('contracts/:id/status')
+  updateContractStatus(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: UpdateContractStatusDto,
+  ) {
+    return this.clearingService.updateContractStatus(actor, id, dto);
   }
 
   @Get('policies')
@@ -88,12 +125,46 @@ export class OperatorConsoleController {
     return this.clearingService.createPolicy(actor, dto);
   }
 
+  @Get('clients')
+  listIntegrationClients() {
+    return this.clearingService.listIntegrationClients();
+  }
+
   @Post('clients')
   createIntegrationClient(
     @CurrentActor() actor: ClearinghouseJwtPayload,
     @Body() dto: CreateIntegrationClientDto,
   ) {
     return this.clearingService.createIntegrationClient(actor, dto);
+  }
+
+  @Post('clients/:id/rotate')
+  rotateIntegrationClient(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clearingService.rotateIntegrationClient(actor, id);
+  }
+
+  @Get('users')
+  listPortalUsers() {
+    return this.clearingService.listPortalUsers();
+  }
+
+  @Post('users')
+  createPortalUser(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: CreatePortalUserDto,
+  ) {
+    return this.clearingService.createPortalUser(actor, dto);
+  }
+
+  @Post('test-webhook')
+  testWebhook(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: TestWebhookDto,
+  ) {
+    return this.clearingService.testOrgWebhook(actor, dto);
   }
 
   @Get('outbox')

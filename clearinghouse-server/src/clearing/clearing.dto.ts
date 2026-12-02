@@ -2,6 +2,7 @@ import { Transform, Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsEmail,
   IsEnum,
@@ -15,7 +16,13 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import { ActorType, ContractStatus, HisVendor, PayerType } from '@prisma/client';
+import {
+  ActorType,
+  ContractStatus,
+  HisVendor,
+  PayerType,
+  UserRole,
+} from '@prisma/client';
 
 export const MONEY_INPUT_PATTERN = /^\d+(?:\.\d{1,3})?$/;
 export const RATE_INPUT_PATTERN = /^\d+(?:\.\d{1,6})?$/;
@@ -373,4 +380,59 @@ export class CreateIntegrationClientDto {
   @IsOptional()
   @IsEmail()
   contactEmail?: string;
+}
+
+export class UpdateOrgSettingsDto {
+  @IsOptional()
+  @IsString()
+  webhookUrl?: string | null;
+
+  @IsOptional()
+  @IsString()
+  mtlsSubjectDn?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateContractStatusDto {
+  @IsEnum(ContractStatus)
+  status!: ContractStatus;
+}
+
+export class CreatePortalUserDto {
+  @IsString()
+  @MinLength(3)
+  username!: string;
+
+  @IsEmail()
+  email!: string;
+
+  @IsString()
+  @MinLength(3)
+  fullName!: string;
+
+  @IsString()
+  @MinLength(8)
+  password!: string;
+
+  @IsEnum(ActorType)
+  actorType!: ActorType;
+
+  @IsEnum(UserRole)
+  role!: UserRole;
+
+  @IsOptional()
+  @IsString()
+  orgCode?: string;
+}
+
+export class TestWebhookDto {
+  @IsIn(['PROVIDER', 'PAYER'])
+  actorType!: 'PROVIDER' | 'PAYER';
+
+  @IsString()
+  @MinLength(2)
+  orgCode!: string;
 }

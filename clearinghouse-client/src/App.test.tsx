@@ -130,4 +130,52 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     expect(screen.queryByText(/بوابة مراجعة الجهة الضامنة/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/هيئة الإشراف على التأمين/i)).not.toBeInTheDocument();
   });
+
+  it("mounts interactive Operator Command Center tabs when logged in as CLEARINGHOUSE_OPERATOR", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/operator/dashboard") {
+        return Promise.resolve({
+          data: {
+            counts: {
+              providers: 2,
+              payers: 3,
+              activeContracts: 4,
+              activePolicies: 1,
+              integrationClients: 1,
+              users: 5,
+              preAuthCases: 0,
+              claimBatches: 0,
+            },
+            auditIntegrity: { valid: true, checkedEntries: 5 },
+          },
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 4,
+            username: "clh_operator",
+            fullName: "مدير تشغيل المقاصة",
+            actorType: "CLEARINGHOUSE_OPERATOR",
+            role: "OPERATOR_ADMIN",
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    expect(
+      await screen.findByText(/مركز قيادة مشغّل المنصة الوطنية للتأمين الصحي/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/النظرة العامة وخريطة الربط/i)).toBeInTheDocument();
+    expect(screen.getByText(/مفاتيح الربط والحسابات/i)).toBeInTheDocument();
+  });
 });
