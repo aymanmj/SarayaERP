@@ -119,6 +119,7 @@ export class AdmissionService {
               where: { id: encounterId },
               data: {
                 type: EncounterType.IPD,
+                admissionDate: new Date(),
                 // Ensure department is set if provided in DTO update
                 ...(dto.departmentId ? { departmentId: dto.departmentId } : {}),
               },

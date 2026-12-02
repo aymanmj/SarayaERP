@@ -20,6 +20,18 @@ type NursingNote = {
   createdBy: { fullName: string };
 };
 
+type CareTaskItem = {
+  id: number;
+  title: string;
+  description?: string | null;
+  category?: string | null;
+  priority?: string | null;
+  status: string;
+  dueAt?: string | null;
+  completedAt?: string | null;
+  notes?: string | null;
+};
+
 type PatientHeader = {
   id: number;
   patient: { fullName: string; mrn: string; dateOfBirth: string };
@@ -38,13 +50,14 @@ export default function NursingPatientDetailsPage() {
   const [bloodBankOpen, setBloodBankOpen] = useState(false);
 
   const [header, setHeader] = useState<PatientHeader | null>(null);
-  const [activeTab, setActiveTab] = useState<"VITALS" | "MAR" | "NOTES">("MAR");
+  const [activeTab, setActiveTab] = useState<"VITALS" | "MAR" | "NOTES" | "TASKS">("MAR");
   const [hasPendingPaneWrite, setHasPendingClinicalWrite] = useState(false);
   const [hasPendingBloodWrite, setHasPendingBloodWrite] = useState(false);
   const hasPendingClinicalWrite = hasPendingPaneWrite || hasPendingBloodWrite;
 
-  // Notes State
+  // Notes & CareTasks State
   const [notes, setNotes] = useState<NursingNote[]>([]);
+  const [careTasks, setCareTasks] = useState<CareTaskItem[]>([]);
   const [newNote, setNewNote] = useState("");
   const [isHandover, setIsHandover] = useState(false);
 
@@ -81,14 +94,39 @@ export default function NursingPatientDetailsPage() {
     }
   };
 
+  const loadCareTasks = async () => {
+    try {
+      const res = await apiClient.get<CareTaskItem[]>(
+        `/nursing/encounters/${encounterId}/care-tasks`
+      );
+      setCareTasks(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   useEffect(() => {
     if (encounterId) {
        
       loadHeader();
       loadNotes();
+      loadCareTasks();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [encounterId]);
+
+  const handleUpdateTaskStatus = async (
+    taskId: number,
+    status: "COMPLETED" | "IN_PROGRESS" | "SKIPPED",
+  ) => {
+    try {
+      await apiClient.post(`/nursing/care-tasks/${taskId}/status`, { status });
+      toast.success("تم تحديث حالة المهمة بنجاح");
+      loadCareTasks();
+    } catch {
+      toast.error("فشل تحديث حالة المهمة");
+    }
+  };
 
   const handleAddNote = async () => {
     if (!newNote.trim()) return;
@@ -222,10 +260,95 @@ export default function NursingPatientDetailsPage() {
         >
           📝 ملاحظات التمريض
         </button>
+        <button
+          onClick={() => setActiveTab("TASKS")}
+          disabled={hasPendingClinicalWrite}
+          className={`px-4 py-2 text-sm font-medium rounded-t-xl transition ${
+            activeTab === "TASKS"
+              ? "bg-slate-800 text-sky-300 border-t border-x border-slate-700"
+              : "text-slate-400 hover:text-slate-200"
+          }`}
+        >
+          📋 مهام المسار السريري ({careTasks.filter((task) => task.status !== "COMPLETED").length})
+        </button>
       </div>
 
       {/* Content Area */}
       <div className="flex-1 bg-slate-900/50 border border-slate-800 rounded-b-2xl rounded-tl-2xl p-6 overflow-y-auto">
+        {/* TAB: TASKS */}
+        {activeTab === "TASKS" && (
+          <div className="space-y-3">
+            {careTasks.length === 0 && (
+              <div className="text-center text-slate-500 py-10">
+                لا توجد مهام مسجلة ضمن المسار السريري لهذه الحالة.
+              </div>
+            )}
+            {careTasks.map((task) => (
+              <div
+                key={task.id}
+                className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row justify-between items-start md:items-center gap-3"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-100 text-sm">{task.title}</span>
+                    {task.category && (
+                      <span className="text-[11px] bg-slate-800 text-sky-300 px-2 py-0.5 rounded">
+                        {task.category}
+                      </span>
+                    )}
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded font-semibold ${
+                        task.status === "COMPLETED"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : task.status === "SKIPPED"
+                            ? "bg-slate-700 text-slate-400"
+                            : task.status === "IN_PROGRESS"
+                              ? "bg-amber-500/20 text-amber-300"
+                              : "bg-sky-500/20 text-sky-300"
+                      }`}
+                    >
+                      {task.status}
+                    </span>
+                  </div>
+                  {task.description && (
+                    <p className="text-xs text-slate-400">{task.description}</p>
+                  )}
+                  {task.dueAt && (
+                    <div className="text-[11px] text-slate-500">
+                      الموعد المستهدف: {new Date(task.dueAt).toLocaleString("ar-LY")}
+                    </div>
+                  )}
+                </div>
+                {task.status !== "COMPLETED" && (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateTaskStatus(task.id, "IN_PROGRESS")}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 text-xs font-semibold"
+                    >
+                      قيد التنفيذ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateTaskStatus(task.id, "COMPLETED")}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold"
+                    >
+                      ✓ مكتمل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateTaskStatus(task.id, "SKIPPED")}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                    >
+                      تخطي
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* TAB: eMAR */}
         {activeTab === "MAR" && (
           <MedicationAdministrationPane

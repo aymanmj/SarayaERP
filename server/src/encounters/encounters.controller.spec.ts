@@ -102,13 +102,13 @@ describe('EncountersController', () => {
     });
   });
 
-  it('routes admission from ER with department payload', async () => {
-    encountersService.admitPatientFromER.mockResolvedValue({
+  it('routes admission from ER with department payload', () => {
+    encountersService.admitPatientFromER.mockReturnValue({
       id: 8,
       type: 'IPD',
     });
 
-    const result = await controller.admitFromER(
+    const result = controller.admitFromER(
       8,
       { departmentId: 12 },
       adminUser as any,

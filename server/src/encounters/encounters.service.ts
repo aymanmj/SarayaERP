@@ -455,11 +455,13 @@ export class EncountersService {
     });
   }
 
-  async listActiveInpatients(hospitalId: number) {
+  async listActiveInpatients(hospitalId: number, includeEr = false) {
     return this.prisma.encounter.findMany({
       where: {
         hospitalId,
-        type: EncounterType.IPD, // تنويم فقط
+        type: includeEr
+          ? { in: [EncounterType.IPD, EncounterType.ER] }
+          : EncounterType.IPD,
         status: EncounterStatus.OPEN, // الحالات المفتوحة فقط
       },
       include: {
@@ -537,37 +539,18 @@ export class EncountersService {
     });
   }
 
-  // تحويل حالة من طوارئ إلى تنويم
-  async admitPatientFromER(
+  // تحويل حالة من طوارئ إلى تنويم (تم استبداله بمسار POST /admissions الموحد)
+  admitPatientFromER(
     hospitalId: number,
     encounterId: number,
     departmentId?: number,
   ) {
-    const encounter = await this.prisma.encounter.findUnique({
-      where: { id: encounterId, hospitalId },
-    });
-
-    if (!encounter) throw new NotFoundException('الحالة غير موجودة');
-
-    if (encounter.type !== 'ER') {
-      throw new BadRequestException(
-        'يمكن تنويم حالات الطوارئ فقط من هذا الإجراء.',
-      );
-    }
-
-    if (encounter.status !== 'OPEN') {
-      throw new BadRequestException('الحالة مغلقة بالفعل.');
-    }
-
-    return this.prisma.encounter.update({
-      where: { id: encounterId },
-      data: {
-        type: 'IPD', // تحويل النوع إلى إيواء
-        departmentId: departmentId ?? encounter.departmentId,
-        admissionDate: new Date(), // تاريخ الدخول الفعلي
-        // يبقى الـ status = OPEN حتى يتم الخروج لاحقاً
-      },
-    });
+    void hospitalId;
+    void encounterId;
+    void departmentId;
+    throw new BadRequestException(
+      'يرجى استخدام مسار الإيواء الرسمي POST /admissions لضمان إنشاء سجل الدخول والسرير والفوترة.',
+    );
   }
 
   // 🛡️ حذف بند طبي (خدمة/تحليل/أشعة) بشكل آمن

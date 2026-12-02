@@ -27,6 +27,7 @@ import {
   Receipt,
   Scale,
   ScanLine,
+  Scissors,
   Sparkles,
   Stethoscope,
   UserCheck,
@@ -618,13 +619,6 @@ export default function EncounterDetailsPage() {
         primaryPhysicianId: encounter?.doctorId || user?.id,
         bedId: bedId || undefined,
       });
-      if (bedId && encId) {
-        try {
-          await apiClient.post("/beds/assign", { encounterId: encId, bedId });
-        } catch {
-          // Bed assignment is best-effort, admission already succeeded
-        }
-      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["encounter", encId] });
@@ -1208,6 +1202,15 @@ export default function EncounterDetailsPage() {
                 >
                   <BedDouble className="w-4 h-4" />
                   {t("encounter.decision.admission", "دخول (Admission)")}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => navigate(`/surgery?encounterId=${encId}`)}
+                  className="w-full py-2.5 bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/35 text-amber-300 rounded-xl text-xs font-bold transition flex justify-center items-center gap-2 cursor-pointer"
+                >
+                  <Scissors className="w-4 h-4" />
+                  {t("encounter.decision.emergencySurgery", "حجز عملية طارئة")}
                 </button>
 
                 {encounter.patient?.gender === "FEMALE" && (

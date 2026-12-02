@@ -14,6 +14,7 @@ import {
   Clock,
   AlertCircle,
   Plus,
+  Printer,
   Trash2,
   Lock
 } from "lucide-react";
@@ -172,6 +173,82 @@ export function PrescriptionsTab({
   const [submittingWithOverride, setSubmittingWithOverride] = useState(false);
 
   const canOrder = originalId == null ? !!doctorId : !!canReplace;
+
+  const escapeHtml = (value: string) =>
+    value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const handlePrintPrescription = (pres: PrescriptionDto) => {
+    const win = window.open("", "_blank", "width=820,height=900");
+    if (!win) {
+      toast.error(t("prescriptions.printBlocked", "يرجى السماح بالنوافذ المنبثقة لطباعة الوصفة"));
+      return;
+    }
+    const rowsHtml = pres.items
+      .map(
+        (it, idx) => `
+          <tr>
+            <td>${idx + 1}</td>
+            <td><strong>${escapeHtml(it.drugItem.name)}</strong>${it.drugItem.strength ? ` (${escapeHtml(it.drugItem.strength)})` : ""}</td>
+            <td>${escapeHtml(it.dose)}</td>
+            <td>${escapeHtml(it.route)}</td>
+            <td>${escapeHtml(it.frequency)}</td>
+            <td>${it.durationDays} ${escapeHtml(t("common.days", "يوم"))}</td>
+            <td>${it.quantity}</td>
+          </tr>`,
+      )
+      .join("");
+    win.document.write(`<!doctype html>
+<html dir="rtl" lang="ar">
+<head>
+  <meta charset="utf-8" />
+  <title>وصفة طبية #${pres.id}</title>
+  <style>
+    body { font-family: Tahoma, Arial, sans-serif; padding: 24px; color: #0f172a; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    .meta { color: #475569; font-size: 13px; margin-bottom: 16px; display: flex; justify-content: space-between; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 10px; font-size: 13px; text-align: right; }
+    th { background: #f1f5f9; }
+    .notes { margin-top: 16px; padding: 10px; background: #fffbeb; border: 1px solid #fde68a; font-size: 13px; }
+    .footer { margin-top: 32px; display: flex; justify-content: space-between; font-size: 12px; color: #64748b; }
+  </style>
+</head>
+<body>
+  <h1>وصفة طبية إلكترونية #${pres.id}</h1>
+  <div class="meta">
+    <span>رقم الزيارة: ${encounterId}</span>
+    <span>الطبيب المعالج: ${escapeHtml(pres.doctor?.fullName ?? "—")}</span>
+    <span>التاريخ: ${escapeHtml(new Date(pres.createdAt).toLocaleString("ar-LY"))}</span>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>الدواء</th>
+        <th>الجرعة</th>
+        <th>طريقة الإعطاء</th>
+        <th>التكرار</th>
+        <th>المدة</th>
+        <th>الكمية</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  ${pres.notes ? `<div class="notes"><strong>ملاحظات:</strong> ${escapeHtml(pres.notes)}</div>` : ""}
+  <div class="footer">
+    <span>منظومة السرايا الطبية — صيدلية السرايا</span>
+    <span>توقيع الطبيب: ________________</span>
+  </div>
+  <script>window.onload = () => { window.print(); };</script>
+</body>
+</html>`);
+    win.document.close();
+  };
 
   // Load Catalog and Prescriptions
   useEffect(() => {
@@ -653,9 +730,19 @@ export function PrescriptionsTab({
                     {new Date(pres.createdAt).toLocaleString("ar-LY")}
                   </span>
                 </div>
-                <span className="text-[10px] bg-slate-950/60 px-2.5 py-1 rounded-lg text-slate-400 border border-slate-800">
-                  الطبيب: {pres.doctor?.fullName ?? "—"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePrintPrescription(pres)}
+                    className="inline-flex items-center gap-1 text-[10px] bg-sky-950/50 hover:bg-sky-900/60 text-sky-300 border border-sky-700/40 px-2.5 py-1 rounded-lg transition cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    {t("prescriptions.print", "طباعة الوصفة")}
+                  </button>
+                  <span className="text-[10px] bg-slate-950/60 px-2.5 py-1 rounded-lg text-slate-400 border border-slate-800">
+                    الطبيب: {pres.doctor?.fullName ?? "—"}
+                  </span>
+                </div>
               </div>
 
               {pres.preAuthorization && (

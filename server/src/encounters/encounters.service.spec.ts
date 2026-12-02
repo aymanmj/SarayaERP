@@ -488,44 +488,11 @@ describe('EncountersService', () => {
   });
 
   describe('admitPatientFromER', () => {
-    it('should convert open ER encounter into IPD', async () => {
-      prisma.encounter.findUnique.mockResolvedValue({
-        id: 10,
-        hospitalId: 1,
-        type: 'ER',
-        status: 'OPEN',
-        departmentId: 3,
-      });
-      prisma.encounter.update.mockResolvedValue({
-        id: 10,
-        type: 'IPD',
-        departmentId: 5,
-        status: 'OPEN',
-      });
-
-      const result = await service.admitPatientFromER(1, 10, 5);
-
-      expect(result.type).toBe('IPD');
-      expect(prisma.encounter.update).toHaveBeenCalledWith({
-        where: { id: 10 },
-        data: expect.objectContaining({
-          type: 'IPD',
-          departmentId: 5,
-        }),
-      });
-    });
-
-    it('should reject admitting a non-ER encounter', async () => {
-      prisma.encounter.findUnique.mockResolvedValue({
-        id: 10,
-        hospitalId: 1,
-        type: 'OPD',
-        status: 'OPEN',
-      });
-
-      await expect(service.admitPatientFromER(1, 10)).rejects.toThrow(
+    it('redirects callers to unified POST /admissions workflow', () => {
+      expect(() => service.admitPatientFromER(1, 10, 5)).toThrow(
         BadRequestException,
       );
+      expect(prisma.encounter.update).not.toHaveBeenCalled();
     });
   });
 

@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import {
+  ChargeSource,
   IncidentSeverity,
   IncidentStatus,
   IncidentType,
@@ -15,6 +16,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
+import { Money } from '../common/utils/money.util';
 import {
   type BloodComponentType,
   type BloodGroup,
@@ -499,6 +501,14 @@ export class BloodBankService {
         include: CROSSMATCH_INCLUDE,
       });
 
+      await this.postOptionalBloodCharge(tx, {
+        hospitalId,
+        encounterId: encounter.id,
+        serviceCode: 'BLOOD-CROSSMATCH',
+        sourceId: created.id,
+        userId,
+      });
+
       const auditLog = await appendChainedAuditInTransaction(tx, {
         hospitalId,
         userId,
@@ -599,6 +609,116 @@ export class BloodBankService {
     });
   }
 
+  async cancelCrossmatch(
+    hospitalId: number,
+    crossmatchId: number,
+    userId: number,
+    reason?: string,
+    meta?: BloodBankAuditMeta,
+  ) {
+    const { crossmatch, audit } = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "BloodCrossmatch" WHERE "id" = ${crossmatchId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+      const existing = await tx.bloodCrossmatch.findFirst({
+        where: { id: crossmatchId, hospitalId },
+        include: { bloodUnit: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('سجل التوافق غير موجود في هذه المنشأة');
+      }
+      if (existing.status !== 'ACTIVE') {
+        throw new ConflictException(
+          `لا يمكن إلغاء حجز توافق في حالة (${existing.status})`,
+        );
+      }
+
+      const trimmedReason = reason?.trim();
+      const updatedNotes = trimmedReason
+        ? [existing.notes, `ملغى: ${trimmedReason}`].filter(Boolean).join(' | ')
+        : existing.notes;
+
+      const updated = await tx.bloodCrossmatch.update({
+        where: { id: existing.id },
+        data: {
+          status: 'RELEASED',
+          notes: updatedNotes,
+        },
+        include: CROSSMATCH_INCLUDE,
+      });
+
+      let unitReleased = false;
+      if (
+        existing.bloodUnit &&
+        existing.bloodUnit.status === 'CROSSMATCHED' &&
+        existing.bloodUnit.expiresAt.getTime() > Date.now()
+      ) {
+        await tx.bloodUnit.update({
+          where: { id: existing.bloodUnitId },
+          data: { status: 'AVAILABLE' },
+        });
+        unitReleased = true;
+      }
+
+      const auditLog = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'BLOOD_CROSSMATCH_CANCELLED',
+        entity: 'BloodCrossmatch',
+        entityId: updated.id,
+        ipAddress: meta?.ipAddress,
+        clientName: meta?.clientName,
+        details: {
+          bloodUnitId: existing.bloodUnitId,
+          unitNumber: existing.bloodUnit?.unitNumber,
+          unitReleased,
+          reason: trimmedReason || null,
+        },
+      });
+
+      return { crossmatch: updated, audit: auditLog };
+    });
+
+    publishCommittedCriticalAudit(audit);
+    return crossmatch;
+  }
+
+  private async postOptionalBloodCharge(
+    tx: Prisma.TransactionClient,
+    params: {
+      hospitalId: number;
+      encounterId: number;
+      serviceCode: 'BLOOD-CROSSMATCH' | 'BLOOD-TRANSFUSION';
+      sourceId: number;
+      userId: number;
+    },
+  ) {
+    const service = await tx.serviceItem.findFirst({
+      where: {
+        hospitalId: params.hospitalId,
+        code: params.serviceCode,
+        isActive: true,
+        isDeleted: false,
+        isBillable: true,
+      },
+      select: { id: true, defaultPrice: true },
+    });
+    if (!service) return;
+
+    const feeStr = Money.toDbString(service.defaultPrice);
+    await tx.encounterCharge.create({
+      data: {
+        hospitalId: params.hospitalId,
+        encounterId: params.encounterId,
+        serviceItemId: service.id,
+        sourceType: ChargeSource.LAB_ORDER,
+        sourceId: params.sourceId,
+        quantity: 1,
+        unitPrice: feeStr,
+        totalAmount: feeStr,
+        performerId: params.userId,
+      },
+    });
+  }
+
   // =========================================================================
   // 3. Blood Issue, Dual Bedside Verification, Infusion & Hemovigilance
   // =========================================================================
@@ -671,6 +791,14 @@ export class BloodBankService {
             issuedById: userId,
           },
           include: TRANSFUSION_INCLUDE,
+        });
+
+        await this.postOptionalBloodCharge(tx, {
+          hospitalId,
+          encounterId: crossmatch.encounterId,
+          serviceCode: 'BLOOD-TRANSFUSION',
+          sourceId: created.id,
+          userId,
         });
 
         const auditLog = await appendChainedAuditInTransaction(tx, {

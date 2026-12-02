@@ -837,8 +837,12 @@ export class AppointmentsService {
         );
       }
 
-      // 🟢 عند CONFIRMED: إنشاء Encounter + Charge + Invoice (الدفع قبل الكشف)
-      if (newStatus === AppointmentStatus.CONFIRMED && !appt.encounterId) {
+      // 🟢 عند CONFIRMED أو CHECKED_IN المباشر بدون زيارة مسبقة: إنشاء Encounter + Charge + Invoice
+      if (
+        (newStatus === AppointmentStatus.CONFIRMED ||
+          newStatus === AppointmentStatus.CHECKED_IN) &&
+        !appt.encounterId
+      ) {
         // 1. جلب بيانات الطبيب للحصول على الرتبة
         const doctor = appt.doctorId
           ? await tx.user.findUnique({
@@ -1012,6 +1016,70 @@ export class AppointmentsService {
           where: { id: appt.encounterId },
           data: { status: EncounterStatus.CLOSED },
         });
+      }
+
+      // 🔴 عند CANCELLED: تنظيف آمن للزيارة الفارغة غير المدفوعة والفاتورة الصادرة لها
+      if (newStatus === AppointmentStatus.CANCELLED && appt.encounterId) {
+        const linkedEncounter = await tx.encounter.findUnique({
+          where: { id: appt.encounterId },
+          include: {
+            admission: { select: { id: true } },
+            _count: {
+              select: {
+                clinicalNotes: true,
+                orders: true,
+                prescriptions: true,
+                vitalSigns: true,
+              },
+            },
+          },
+        });
+
+        if (
+          linkedEncounter &&
+          linkedEncounter.status === EncounterStatus.OPEN &&
+          !linkedEncounter.admission &&
+          linkedEncounter._count.clinicalNotes === 0 &&
+          linkedEncounter._count.orders === 0 &&
+          linkedEncounter._count.prescriptions === 0 &&
+          linkedEncounter._count.vitalSigns === 0
+        ) {
+          const paidInvoiceCount = await tx.invoice.count({
+            where: {
+              encounterId: linkedEncounter.id,
+              OR: [
+                { paidAmount: { gt: 0 } },
+                {
+                  status: {
+                    in: [InvoiceStatus.PAID, InvoiceStatus.PARTIALLY_PAID],
+                  },
+                },
+              ],
+            },
+          });
+
+          if (paidInvoiceCount === 0) {
+            await tx.encounterCharge.updateMany({
+              where: {
+                encounterId: linkedEncounter.id,
+                invoiceId: { not: null },
+              },
+              data: { invoiceId: null },
+            });
+            await tx.invoice.updateMany({
+              where: {
+                encounterId: linkedEncounter.id,
+                paidAmount: 0,
+                status: { in: [InvoiceStatus.DRAFT, InvoiceStatus.ISSUED] },
+              },
+              data: { status: InvoiceStatus.CANCELLED },
+            });
+            await tx.encounter.update({
+              where: { id: linkedEncounter.id },
+              data: { status: EncounterStatus.CANCELLED },
+            });
+          }
+        }
       }
 
       // باقي الحالات

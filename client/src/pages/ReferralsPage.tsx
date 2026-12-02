@@ -73,8 +73,8 @@ export default function ReferralsPage() {
 
   const loadDoctors = async () => {
     try {
-      const res = await apiClient.get<Doctor[]>("/cashier/users");
-      setDoctors(res.data);
+      const res = await apiClient.get<Doctor[]>("/users/doctors-list");
+      setDoctors(Array.isArray(res.data) ? res.data : []);
     // eslint-disable-next-line no-empty
     } catch {}
   };
@@ -83,7 +83,8 @@ export default function ReferralsPage() {
     if (q.length < 2) return;
     try {
       const res = await apiClient.get("/patients", { params: { search: q, limit: 10 } });
-      setPatients(res.data?.data || res.data || []);
+      const items = res.data?.items || res.data?.data || (Array.isArray(res.data) ? res.data : []);
+      setPatients(items);
     // eslint-disable-next-line no-empty
     } catch {}
   };

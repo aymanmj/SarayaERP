@@ -312,8 +312,11 @@ export default function SurgeryCaseDetailsPage() {
       await apiClient.post(`/surgery/cases/${id}/status`, { status });
       toast.success(t("surgery.details.statusUpdated", "تم تحديث الحالة"));
       loadCase();
-    } catch {
-      toast.error(t("surgery.details.updateFailed", "فشل التحديث"));
+    } catch (err: unknown) {
+      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      const resolved = Array.isArray(apiMsg) ? apiMsg.join(" • ") : apiMsg;
+      toast.error(resolved || t("surgery.details.updateFailed", "فشل التحديث"));
     }
   };
 
@@ -326,8 +329,11 @@ export default function SurgeryCaseDetailsPage() {
       });
       toast.success(t("surgery.details.memberAdded", "تم إضافة العضو"));
       loadCase();
-    } catch {
-      toast.error(t("surgery.details.addFailed", "فشل الإضافة"));
+    } catch (err: unknown) {
+      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      const resolved = Array.isArray(apiMsg) ? apiMsg.join(" • ") : apiMsg;
+      toast.error(resolved || t("surgery.details.addFailed", "فشل الإضافة"));
     }
   };
 
@@ -342,8 +348,11 @@ export default function SurgeryCaseDetailsPage() {
       });
       toast.success(t("surgery.details.reportSaved", "تم حفظ التقرير بنجاح"));
       loadCase();
-    } catch {
-      toast.error(t("surgery.details.reportSaveFailed", "فشل حفظ التقرير"));
+    } catch (err: unknown) {
+      const apiMsg = (err as { response?: { data?: { message?: string | string[] } } })
+        ?.response?.data?.message;
+      const resolved = Array.isArray(apiMsg) ? apiMsg.join(" • ") : apiMsg;
+      toast.error(resolved || t("surgery.details.reportSaveFailed", "فشل حفظ التقرير"));
     } finally {
       setSavingNotes(false);
     }

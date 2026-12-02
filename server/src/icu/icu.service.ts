@@ -9,7 +9,7 @@ import { RecordVitalsDto } from './dto/icu.dto';
 import { DailyAssessmentDto } from './dto/icu-assessment.dto';
 import { CreateMedicationDripDto, TitrateDripDto } from './dto/icu-drip.dto';
 import { CreateEquipmentUsageDto } from './dto/icu-equipment.dto';
-import { ChargeSource } from '@prisma/client';
+import { ChargeSource, Gender } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
 
 @Injectable()
@@ -145,8 +145,9 @@ export class IcuService {
     const totalBeds = beds.length;
     const occupiedBeds = beds.filter((b) => b.status === 'OCCUPIED').length;
     const cleaningBeds = beds.filter(
-      (b) => b.status === 'NEEDS_CLEANING',
+      (b) => b.status === 'CLEANING' || b.status === 'NEEDS_CLEANING',
     ).length;
+    const availableBeds = beds.filter((b) => b.status === 'AVAILABLE').length;
 
     const activeVentilators = await this.prisma.iCUEquipmentUsage.count({
       where: { hospitalId, equipmentType: 'VENTILATOR', stoppedAt: null },
@@ -157,7 +158,7 @@ export class IcuService {
       beds: {
         total: totalBeds,
         occupied: occupiedBeds,
-        available: totalBeds - occupiedBeds - cleaningBeds,
+        available: availableBeds,
         cleaning: cleaningBeds,
       },
       activeVentilators,
@@ -177,7 +178,9 @@ export class IcuService {
     return this.prisma.admission.findMany({
       where: {
         hospitalId,
-        admissionStatus: { in: ['ADMITTED', 'IN_PROGRESS'] },
+        admissionStatus: {
+          in: ['ADMITTED', 'IN_PROGRESS', 'DISCHARGE_PENDING'],
+        },
         bed: { ward: icuWardCondition },
       },
       include: {
@@ -867,19 +870,55 @@ export class IcuService {
     hospitalId: number,
     userId: number,
     motherPatientId: number,
-    newbornArgs: any,
+    newbornArgs?: {
+      babyProfileId?: number;
+      fullName?: string;
+      gender?: Gender;
+      dateOfBirth?: string | Date;
+    },
   ) {
     const mother = await this.prisma.patient.findUnique({
       where: { id: motherPatientId, hospitalId },
     });
     if (!mother) throw new NotFoundException('Mother patient record not found');
 
+    // Reuse newborn Patient file created at delivery if present (avoid duplicate MRNs)
+    const existingBaby = await this.prisma.babyProfile.findFirst({
+      where: {
+        ...(newbornArgs?.babyProfileId
+          ? { id: newbornArgs.babyProfileId }
+          : {}),
+        generatedPatientId: { not: null },
+        deliveryAdmission: {
+          encounter: {
+            hospitalId,
+            patientId: mother.id,
+            isDeleted: false,
+          },
+        },
+      },
+      include: {
+        generatedPatient: true,
+      },
+      orderBy: { id: 'desc' },
+    });
+
+    if (existingBaby?.generatedPatient) {
+      return existingBaby.generatedPatient;
+    }
+
+    const dob = newbornArgs?.dateOfBirth
+      ? new Date(newbornArgs.dateOfBirth)
+      : new Date();
+
     const newborn = await this.prisma.patient.create({
       data: {
         hospitalId,
-        mrn: 'NB-' + new Date().getTime(), // Production: use real MRN seq
-        fullName: 'Newborn of ' + mother.fullName,
-        dateOfBirth: new Date(),
+        mrn: `NB-${hospitalId}-${Date.now()}`,
+        fullName:
+          newbornArgs?.fullName?.trim() || 'Newborn of ' + mother.fullName,
+        gender: newbornArgs?.gender ?? undefined,
+        dateOfBirth: dob,
         motherId: mother.id,
         // Fallback to mother's insurance policy, OR fallback to parent as Guarantor
         insurancePolicyId: mother.insurancePolicyId,

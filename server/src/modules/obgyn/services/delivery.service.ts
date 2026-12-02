@@ -130,6 +130,14 @@ export class DeliveryService {
             motherId: encounter.patientId,
             isDeceased: isStillborn,
             isActive: !isStillborn,
+            ...(isStillborn
+              ? {
+                  dateOfDeath: babyProfile.birthTime,
+                  causeOfDeath: 'Stillbirth (إملاص)',
+                  deathRecordedAt: now,
+                  deathRecordedById: userId,
+                }
+              : {}),
           },
         });
 
@@ -139,7 +147,10 @@ export class DeliveryService {
         });
       }
 
-      return createdDelivery;
+      return tx.deliveryAdmission.findUniqueOrThrow({
+        where: { id: createdDelivery.id },
+        include: { babies: true },
+      });
     });
 
     // 4. Apply Pricing / Charges
@@ -305,7 +316,7 @@ export class DeliveryService {
   }
 
   /**
-   * تنبيه Rh بعد الولادة — فحص دم المولود + Anti-D
+   * إغلاق متابعة الحمل النشطة عند الولادة + تنبيه Rh بعد الولادة للأمهات سالبات العامل الريزوسي
    */
   private async checkPostDeliveryRhAlert(
     patientId: number,
@@ -318,32 +329,36 @@ export class DeliveryService {
           patientId,
           hospitalId,
           status: 'ACTIVE',
-          rhFactor: 'Negative',
         },
         include: { patient: { select: { fullName: true, mrn: true } } },
+        orderBy: { id: 'desc' },
       });
 
       if (!activeCare) return;
-
-      const patientName = activeCare.patient?.fullName || 'مريضة';
-      const targetDoctor = activeCare.doctorId || userId;
-
-      await this.notifications.create(
-        hospitalId,
-        targetDoctor,
-        '🚨 ولادة لأم Rh سالب — فحص دم المولود مطلوب',
-        `تمت ولادة المريضة ${patientName} (MRN: ${activeCare.patient?.mrn}). ` +
-          `الأم Rh سالب (-). يرجى فحص فصيلة دم المولود فوراً. ` +
-          `إذا كان المولود Rh موجب (+) → يجب إعطاء الأم حقنة Anti-D خلال 72 ساعة.`,
-        `/obgyn/anc?careId=${activeCare.id}`,
-      );
 
       await this.prisma.antenatalCare.update({
         where: { id: activeCare.id },
         data: { status: 'DELIVERED' },
       });
 
-      this.logger.log(`[Rh Post-Delivery] Alert sent for patient ${patientId}`);
+      if (activeCare.rhFactor === 'Negative') {
+        const patientName = activeCare.patient?.fullName || 'مريضة';
+        const targetDoctor = activeCare.doctorId || userId;
+
+        await this.notifications.create(
+          hospitalId,
+          targetDoctor,
+          '🚨 ولادة لأم Rh سالب — فحص دم المولود مطلوب',
+          `تمت ولادة المريضة ${patientName} (MRN: ${activeCare.patient?.mrn}). ` +
+            `الأم Rh سالب (-). يرجى فحص فصيلة دم المولود فوراً. ` +
+            `إذا كان المولود Rh موجب (+) → يجب إعطاء الأم حقنة Anti-D خلال 72 ساعة.`,
+          `/obgyn/anc?careId=${activeCare.id}`,
+        );
+
+        this.logger.log(
+          `[Rh Post-Delivery] Alert sent for patient ${patientId}`,
+        );
+      }
     } catch (error) {
       this.logger.error('[Rh Post-Delivery] Error checking Rh alert', error);
     }

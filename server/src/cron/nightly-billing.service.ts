@@ -129,40 +129,51 @@ export class NightlyBillingService {
       select: { hospitalId: true, encounterId: true },
     });
     for (const flowsheet of flowsheets) {
-      await this.prisma.$transaction(async (tx) => {
-        await lockBedEncounter(tx, flowsheet.hospitalId, flowsheet.encounterId);
-        const service = await tx.serviceItem.findFirst({
-          where: {
-            hospitalId: flowsheet.hospitalId,
-            code: 'VENT-USAGE-DAY',
-            isActive: true,
-            isDeleted: false,
-            isBillable: true,
-          },
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          await lockBedEncounter(
+            tx,
+            flowsheet.hospitalId,
+            flowsheet.encounterId,
+          );
+          const service = await tx.serviceItem.findFirst({
+            where: {
+              hospitalId: flowsheet.hospitalId,
+              code: { in: ['ICU_VENTILATOR_DAILY', 'VENT-USAGE-DAY'] },
+              isActive: true,
+              isDeleted: false,
+              isBillable: true,
+            },
+            orderBy: { id: 'asc' },
+          });
+          if (!service) return;
+          const existing = await tx.encounterCharge.count({
+            where: {
+              hospitalId: flowsheet.hospitalId,
+              encounterId: flowsheet.encounterId,
+              sourceType: { in: [ChargeSource.ICU, ChargeSource.MANUAL] },
+              serviceItemId: service.id,
+              createdAt: { gte: todayStart, lte: todayEnd },
+            },
+          });
+          if (existing) return;
+          await tx.encounterCharge.create({
+            data: {
+              hospitalId: flowsheet.hospitalId,
+              encounterId: flowsheet.encounterId,
+              serviceItemId: service.id,
+              sourceType: ChargeSource.MANUAL,
+              quantity: 1,
+              unitPrice: service.defaultPrice,
+              totalAmount: service.defaultPrice,
+            },
+          });
         });
-        if (!service) return;
-        const existing = await tx.encounterCharge.count({
-          where: {
-            hospitalId: flowsheet.hospitalId,
-            encounterId: flowsheet.encounterId,
-            serviceItemId: service.id,
-            sourceType: ChargeSource.MANUAL,
-            createdAt: { gte: todayStart, lte: todayEnd },
-          },
-        });
-        if (existing) return;
-        await tx.encounterCharge.create({
-          data: {
-            hospitalId: flowsheet.hospitalId,
-            encounterId: flowsheet.encounterId,
-            serviceItemId: service.id,
-            sourceType: ChargeSource.MANUAL,
-            quantity: 1,
-            unitPrice: service.defaultPrice,
-            totalAmount: service.defaultPrice,
-          },
-        });
-      });
+      } catch (err) {
+        this.logger.warn(
+          `Failed ventilator daily billing for hospital=${flowsheet.hospitalId}, encounter=${flowsheet.encounterId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
   }
 }

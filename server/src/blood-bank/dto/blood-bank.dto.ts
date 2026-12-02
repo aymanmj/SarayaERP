@@ -97,6 +97,13 @@ export class DiscardBloodUnitDto {
   discardReason!: string;
 }
 
+export class CancelCrossmatchDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
 export class CreateCrossmatchDto {
   @IsInt()
   @Min(1)

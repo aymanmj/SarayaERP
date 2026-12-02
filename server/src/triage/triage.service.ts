@@ -4,17 +4,31 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncounterStatus, EncounterType, TriageLevel } from '@prisma/client';
+import { VitalsRecordedEvent } from '../vitals/events/vitals-recorded.event';
+
+const TRIAGE_PRIORITY: Record<string, number> = {
+  RESUSCITATION: 1,
+  EMERGENT: 2,
+  URGENT: 3,
+  LESS_URGENT: 4,
+  NON_URGENT: 5,
+};
 
 @Injectable()
 export class TriageService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private eventEmitter?: EventEmitter2,
+  ) {}
 
   // جلب قائمة انتظار الطوارئ (المرضى الذين لم يتم فرزهم أو بانتظار الطبيب)
   async getWaitingList(hospitalId: number) {
-    return this.prisma.encounter.findMany({
+    const encounters = await this.prisma.encounter.findMany({
       where: {
         hospitalId,
         type: 'ER', // طوارئ فقط
@@ -33,12 +47,15 @@ export class TriageService {
         },
         _count: { select: { triageAssessments: true } },
       },
-      orderBy: [
-        // الأولوية للأخطر (TriageLevel)، ثم للأقدم (createdAt)
-        // ملاحظة: ترتيب Enum في Prisma يعتمد على ترتيب تعريفه إذا لم نستخدم أرقام،
-        // هنا سنرتب حسب الوقت مبدئياً، والفرونت يفرز حسب الألوان.
-        { createdAt: 'asc' },
-      ],
+      orderBy: [{ createdAt: 'asc' }],
+    });
+
+    // ترتيب حسب شدة الفرز (ESI 1..5 ثم غير المفروز) ثم الأقدم وصلاً
+    return encounters.sort((a, b) => {
+      const rankA = a.triageLevel ? (TRIAGE_PRIORITY[a.triageLevel] ?? 6) : 6;
+      const rankB = b.triageLevel ? (TRIAGE_PRIORITY[b.triageLevel] ?? 6) : 6;
+      if (rankA !== rankB) return rankA - rankB;
+      return a.createdAt.getTime() - b.createdAt.getTime();
     });
   }
 
@@ -70,67 +87,95 @@ export class TriageService {
       notes,
     } = data;
 
-    return this.prisma.$transaction(async (tx) => {
-      const encounter = await tx.encounter.findFirst({
-        where: { id: encounterId, hospitalId, isDeleted: false },
-        select: { id: true, status: true, type: true },
-      });
-      if (!encounter) {
-        throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
-      }
-      if (encounter.type !== EncounterType.ER) {
-        throw new BadRequestException('تقييم الفرز مخصص لحالات الطوارئ فقط');
-      }
-      if (encounter.status !== EncounterStatus.OPEN) {
-        throw new BadRequestException('لا يمكن تسجيل فرز لحالة مغلقة أو ملغاة');
-      }
+    const { assessment, vitalSign, patientId } = await this.prisma.$transaction(
+      async (tx) => {
+        const encounter = await tx.encounter.findFirst({
+          where: { id: encounterId, hospitalId, isDeleted: false },
+          select: { id: true, patientId: true, status: true, type: true },
+        });
+        if (!encounter) {
+          throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+        }
+        if (encounter.type !== EncounterType.ER) {
+          throw new BadRequestException('تقييم الفرز مخصص لحالات الطوارئ فقط');
+        }
+        if (encounter.status !== EncounterStatus.OPEN) {
+          throw new BadRequestException(
+            'لا يمكن تسجيل فرز لحالة مغلقة أو ملغاة',
+          );
+        }
 
-      // 1. إنشاء سجل التقييم
-      const assessment = await tx.triageAssessment.create({
-        data: {
-          hospitalId,
-          encounterId,
-          assessedById: userId,
-          level,
-          chiefComplaint,
+        // 1. إنشاء سجل التقييم
+        const createdAssessment = await tx.triageAssessment.create({
+          data: {
+            hospitalId,
+            encounterId,
+            assessedById: userId,
+            level,
+            chiefComplaint,
+            temperature: vitals.temperature,
+            heartRate: vitals.heartRate,
+            respRate: vitals.respRate,
+            bpSystolic: vitals.bpSystolic,
+            bpDiastolic: vitals.bpDiastolic,
+            o2Sat: vitals.o2Sat,
+            painScore: vitals.painScore,
+            notes,
+          },
+        });
+
+        // 2. تحديث الحالة الرئيسية (Encounter) بآخر مستوى فرز
+        await tx.encounter.update({
+          where: { id: encounterId },
+          data: {
+            triageLevel: level,
+            chiefComplaint: chiefComplaint, // تحديث الشكوى الرئيسية أيضاً
+          },
+        });
+
+        // 3. إنشاء سجل علامات حيوية VitalSign ليبقى في ملف المريض ويطلق تنبيهات EWS
+        const createdVital = await tx.vitalSign.create({
+          data: {
+            encounterId,
+            createdById: userId,
+            temperature: vitals.temperature,
+            pulse: vitals.heartRate,
+            respRate: vitals.respRate,
+            bpSystolic: vitals.bpSystolic,
+            bpDiastolic: vitals.bpDiastolic,
+            o2Sat: vitals.o2Sat,
+            note: `Triage Assessment (${level})`,
+          },
+        });
+
+        return {
+          assessment: createdAssessment,
+          vitalSign: createdVital,
+          patientId: encounter.patientId,
+        };
+      },
+    );
+
+    if (this.eventEmitter) {
+      const event: VitalsRecordedEvent = {
+        vitalSignId: vitalSign.id,
+        hospitalId,
+        encounterId,
+        patientId,
+        vitals: {
           temperature: vitals.temperature,
-          heartRate: vitals.heartRate,
-          respRate: vitals.respRate,
           bpSystolic: vitals.bpSystolic,
           bpDiastolic: vitals.bpDiastolic,
-          o2Sat: vitals.o2Sat,
-          painScore: vitals.painScore,
-          notes,
-        },
-      });
-
-      // 2. تحديث الحالة الرئيسية (Encounter) بآخر مستوى فرز
-      await tx.encounter.update({
-        where: { id: encounterId },
-        data: {
-          triageLevel: level,
-          chiefComplaint: chiefComplaint, // تحديث الشكوى الرئيسية أيضاً
-        },
-      });
-
-      // 3. (اختياري) إنشاء سجل علامات حيوية VitalSign ليبقى في ملف المريض أيضاً
-      // هذا يضمن أن الطبيب يرى العلامات الحيوية في تبويب Vitals
-      await tx.vitalSign.create({
-        data: {
-          encounterId,
-          createdById: userId,
-          temperature: vitals.temperature,
           pulse: vitals.heartRate,
           respRate: vitals.respRate,
-          bpSystolic: vitals.bpSystolic,
-          bpDiastolic: vitals.bpDiastolic,
           o2Sat: vitals.o2Sat,
-          note: `Triage Assessment (${level})`,
         },
-      });
+        recordedAt: vitalSign.createdAt,
+      };
+      this.eventEmitter.emit('vitals.recorded', event);
+    }
 
-      return assessment;
-    });
+    return assessment;
   }
   // اقتراح مستوى الفرز بناءً على العلامات الحيوية (Smart Logic)
   suggestTriageLevel(vitals: {

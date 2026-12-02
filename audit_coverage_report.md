@@ -1,6 +1,6 @@
 # ABAC & Tenant Isolation Coverage Report
 
-**Generated:** 2026-12-01
+**Generated:** 2026-12-02
 
 | Metric | Count | Percentage |
 |--------|-------|------------|

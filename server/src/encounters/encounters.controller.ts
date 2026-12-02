@@ -119,8 +119,14 @@ export class EncountersController {
 
   @Get('list/active-inpatients')
   @Permissions('encounters:view')
-  async listActiveInpatients(@CurrentUser() user: JwtPayload) {
-    return this.encountersService.listActiveInpatients(user.hospitalId);
+  async listActiveInpatients(
+    @CurrentUser() user: JwtPayload,
+    @Query('includeEr') includeEr?: string,
+  ) {
+    return this.encountersService.listActiveInpatients(
+      user.hospitalId,
+      includeEr === 'true',
+    );
   }
 
   @Patch(':id/discharge')
@@ -150,7 +156,7 @@ export class EncountersController {
 
   @Patch(':id/admit')
   @Permissions('encounters:manage')
-  async admitFromER(
+  admitFromER(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { departmentId?: number },
     @CurrentUser() user: JwtPayload,

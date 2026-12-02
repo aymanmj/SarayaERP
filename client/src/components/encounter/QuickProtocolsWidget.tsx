@@ -136,13 +136,13 @@ export default function QuickProtocolsWidget({
 
       <div className="text-center mt-3 pt-2 border-t border-slate-800 relative z-10 flex flex-col gap-1.5">
         <Link
-          to="/order-sets"
+          to="/clinical/order-sets"
           className="text-[10px] text-sky-500 hover:text-sky-400 font-bold transition-colors"
         >
           {t("encounter.protocols.manageOrderSets", "إدارة محتوى البروتوكولات ←")}
         </Link>
         <Link
-          to="/clinical-pathways"
+          to="/clinical/pathways"
           className="text-[10px] text-pink-500 hover:text-pink-400 font-bold transition-colors"
         >
           {t("encounter.protocols.managePathways", "إدارة المسارات السريرية ←")}

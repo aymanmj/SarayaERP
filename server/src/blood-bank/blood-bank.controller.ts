@@ -20,6 +20,7 @@ import { AuditInTransaction } from '../audit/audit.decorator';
 import { BloodBankService } from './blood-bank.service';
 import {
   BedsideVerifyStepDto,
+  CancelCrossmatchDto,
   CompleteTransfusionDto,
   CreateBloodUnitDto,
   CreateCrossmatchDto,
@@ -182,6 +183,24 @@ export class BloodBankController {
       user.hospitalId,
       id,
       user.sub,
+      auditMeta(req),
+    );
+  }
+
+  @Post('crossmatches/:id/cancel')
+  @Permissions('blood-bank:crossmatch:manage')
+  @AuditInTransaction()
+  cancelCrossmatch(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CancelCrossmatchDto,
+    @Req() req: Request,
+  ) {
+    return this.bloodBank.cancelCrossmatch(
+      user.hospitalId,
+      id,
+      user.sub,
+      dto.reason,
       auditMeta(req),
     );
   }

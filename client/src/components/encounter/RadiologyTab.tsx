@@ -80,6 +80,16 @@ export function RadiologyTab({ encounterId, hospitalId, doctorId }: RadiologyTab
   const [search, setSearch] = useState("");
   const [activeModality, setActiveModality] = useState<string | null>(null);
   const [viewImageUrl, setViewImageUrl] = useState<string | null>(null);
+  const [pregnancyStatus, setPregnancyStatus] = useState<
+    "UNKNOWN" | "NOT_PREGNANT" | "PREGNANT" | "NOT_APPLICABLE"
+  >("UNKNOWN");
+  const [contrastOverrideReason, setContrastOverrideReason] = useState("");
+  const [radiationOverrideReason, setRadiationOverrideReason] = useState("");
+  const [safetyCheck, setSafetyCheck] = useState<{
+    canProceed: boolean;
+    alerts: Array<{ severity: string; message: string; category?: string }>;
+  } | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   const canOrder = !!doctorId;
 
@@ -130,7 +140,32 @@ export function RadiologyTab({ encounterId, hospitalId, doctorId }: RadiologyTab
     return result;
   }, [studiesCatalog, activeModality, search]);
 
+  useEffect(() => {
+    if (!encounterId || selectedStudyIds.length === 0) {
+      setSafetyCheck(null);
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .post(`/radiology/encounters/${encounterId}/safety-check`, {
+        studyIds: selectedStudyIds,
+        pregnancyStatus,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setSafetyCheck(res.data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSafetyCheck(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [encounterId, selectedStudyIds, pregnancyStatus]);
+
   const toggleStudy = (id: number) => {
+    setOrderError(null);
     setSelectedStudyIds(prev =>
       prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
     );
@@ -139,20 +174,34 @@ export function RadiologyTab({ encounterId, hospitalId, doctorId }: RadiologyTab
   const submitOrder = async () => {
     if (!canOrder) { toast.error(t("radiology.toast.assignDoctorFirst", "يجب تعيين طبيب أولاً.")); return; }
     if (selectedStudyIds.length === 0) { toast.warning(t("radiology.toast.selectOneFirst", "اختر فحص أشعة واحد على الأقل.")); return; }
+    setOrderError(null);
     try {
       await apiClient.post(`/radiology/encounters/${encounterId}/orders`, {
         doctorId,
         studyIds: selectedStudyIds,
         notes: notes || undefined,
+        pregnancyStatus,
+        contrastOverrideReason: contrastOverrideReason.trim() || undefined,
+        radiationOverrideReason: radiationOverrideReason.trim() || undefined,
       });
       toast.success(t("radiology.toast.sentSuccess", "تم إنشاء طلب الأشعة بنجاح"));
       setSelectedStudyIds([]);
       setNotes("");
+      setContrastOverrideReason("");
+      setRadiationOverrideReason("");
+      setSafetyCheck(null);
       setSearch("");
       fetchData();
-    } catch (err) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(t("radiology.toast.sentFailed", "فشل إنشاء طلب الأشعة"));
+      const apiMsg =
+        (err as { response?: { data?: { message?: string | string[] } } })
+          ?.response?.data?.message;
+      const resolvedMsg = Array.isArray(apiMsg)
+        ? apiMsg.join(" • ")
+        : apiMsg || t("radiology.toast.sentFailed", "فشل إنشاء طلب الأشعة");
+      setOrderError(resolvedMsg);
+      toast.error(resolvedMsg);
     }
   };
 
@@ -268,6 +317,71 @@ export function RadiologyTab({ encounterId, hospitalId, doctorId }: RadiologyTab
             );
           })}
         </div>
+
+        {/* Safety Check & Override Controls */}
+        {(selectedStudyIds.length > 0 || orderError) && (
+          <div className="mb-3 space-y-2.5">
+            {safetyCheck && safetyCheck.alerts.length > 0 && (
+              <div
+                className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                  safetyCheck.canProceed
+                    ? "bg-amber-950/25 border-amber-700/40 text-amber-200"
+                    : "bg-rose-950/30 border-rose-700/50 text-rose-200"
+                }`}
+              >
+                <div className="font-bold flex items-center gap-1.5">
+                  <span>{safetyCheck.canProceed ? "⚠️ تنبيهات السلامة الإشعاعية:" : "⛔ حظر سلامة إشعاعية:"}</span>
+                </div>
+                <ul className="space-y-1 pr-3 list-disc">
+                  {safetyCheck.alerts.map((alert, i) => (
+                    <li key={i}>{alert.message}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {orderError && (
+              <div className="p-3 rounded-xl border border-rose-700/60 bg-rose-950/40 text-rose-200 text-xs">
+                ⛔ {orderError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <select
+                value={pregnancyStatus}
+                onChange={(e) =>
+                  setPregnancyStatus(
+                    e.target.value as
+                      | "UNKNOWN"
+                      | "NOT_PREGNANT"
+                      | "PREGNANT"
+                      | "NOT_APPLICABLE",
+                  )
+                }
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none focus:border-sky-500"
+              >
+                <option value="UNKNOWN">{t("radiology.pregnancy.unknown", "الحمل: غير محدد")}</option>
+                <option value="NOT_PREGNANT">{t("radiology.pregnancy.notPregnant", "غير حامل")}</option>
+                <option value="PREGNANT">{t("radiology.pregnancy.pregnant", "حامل (Pregnant)")}</option>
+                <option value="NOT_APPLICABLE">{t("radiology.pregnancy.na", "غير منطبق")}</option>
+              </select>
+
+              <input
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none focus:border-amber-500"
+                value={contrastOverrideReason}
+                onChange={(e) => setContrastOverrideReason(e.target.value)}
+                placeholder={t("radiology.override.contrast", "مبرر تجاوز الصبغة (عند الحاجة)...")}
+              />
+
+              <input
+                className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 outline-none focus:border-amber-500"
+                value={radiationOverrideReason}
+                onChange={(e) => setRadiationOverrideReason(e.target.value)}
+                placeholder={t("radiology.override.radiation", "مبرر تجاوز الإشعاع/الحمل (عند الحاجة)...")}
+              />
+            </div>
+          </div>
+        )}
 
         {/* Notes + Submit */}
         <div className="flex gap-2">

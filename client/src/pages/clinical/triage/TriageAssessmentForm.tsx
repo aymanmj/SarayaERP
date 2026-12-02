@@ -51,14 +51,21 @@ export function TriageAssessmentForm() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vitals]);
 
+  function parseOptionalNumber(raw: string): number | undefined {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+
   async function checkSuggestion() {
     try {
       const res = await apiClient.post("/triage/suggest", {
         vitals: {
-          heartRate: Number(vitals.heartRate),
-          respRate: Number(vitals.respRate),
-          o2Sat: Number(vitals.o2Sat),
-          painScore: Number(vitals.painScore),
+          heartRate: parseOptionalNumber(vitals.heartRate),
+          respRate: parseOptionalNumber(vitals.respRate),
+          o2Sat: parseOptionalNumber(vitals.o2Sat),
+          painScore: parseOptionalNumber(vitals.painScore),
         },
       });
       setSuggestedLevel(res.data.suggestedLevel);
@@ -80,13 +87,13 @@ export function TriageAssessmentForm() {
         level: selectedLevel,
         chiefComplaint,
         vitals: {
-          heartRate: Number(vitals.heartRate),
-          respRate: Number(vitals.respRate),
-          o2Sat: Number(vitals.o2Sat),
-          painScore: Number(vitals.painScore),
-          bpSystolic: Number(vitals.bpSystolic),
-          bpDiastolic: Number(vitals.bpDiastolic),
-          temperature: Number(vitals.temperature),
+          heartRate: parseOptionalNumber(vitals.heartRate),
+          respRate: parseOptionalNumber(vitals.respRate),
+          o2Sat: parseOptionalNumber(vitals.o2Sat),
+          painScore: parseOptionalNumber(vitals.painScore),
+          bpSystolic: parseOptionalNumber(vitals.bpSystolic),
+          bpDiastolic: parseOptionalNumber(vitals.bpDiastolic),
+          temperature: parseOptionalNumber(vitals.temperature),
         },
       });
       toast.success(t("triage.saveSuccess", "تم حفظ الفرز بنجاح"));

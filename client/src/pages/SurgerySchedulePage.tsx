@@ -1,7 +1,7 @@
 // src/pages/SurgerySchedulePage.tsx
 
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -33,6 +33,7 @@ type SurgeryCaseLite = {
 type Theatre = { id: number; name: string };
 type ActiveInpatient = {
   id: number;
+  type?: string;
   patient: { fullName: string; mrn: string };
 };
 type SurgeryServiceItem = {
@@ -68,6 +69,7 @@ export default function SurgerySchedulePage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user } = useAuthStore();
   const [cases, setCases] = useState<SurgeryCaseLite[]>([]);
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -127,7 +129,9 @@ export default function SurgerySchedulePage() {
     }
 
     try {
-      const patRes = await apiClient.get<ActiveInpatient[]>("/encounters/list/active-inpatients");
+      const patRes = await apiClient.get<ActiveInpatient[]>("/encounters/list/active-inpatients", {
+        params: { includeEr: "true" },
+      });
       setInpatients(patRes.data);
     } catch (e) {
       console.error("Failed to load active inpatients", e);
@@ -155,6 +159,14 @@ export default function SurgerySchedulePage() {
   useEffect(() => {
     loadResources();
   }, []);
+
+  useEffect(() => {
+    const requestedEncounterId = searchParams.get("encounterId");
+    if (requestedEncounterId) {
+      setForm((prev) => ({ ...prev, encounterId: requestedEncounterId }));
+      setShowModal(true);
+    }
+  }, [searchParams]);
 
   const handleBook = async () => {
     if (!form.encounterId || !form.theatreId || !form.serviceItemId) {
@@ -468,6 +480,7 @@ export default function SurgerySchedulePage() {
                   <option value="">{t("surgery.booking.selectPatient", "-- اختر مريضاً --")}</option>
                   {inpatients.map((p) => (
                     <option key={p.id} value={p.id}>
+                      {p.type ? `[${p.type}] ` : ""}
                       {p.patient.fullName} ({p.patient.mrn})
                     </option>
                   ))}

@@ -513,6 +513,35 @@ export class SurgeryService {
             );
           }
         }
+        if (typeof tx.surgicalSafetyChecklist?.findMany === 'function') {
+          const checklists = await tx.surgicalSafetyChecklist.findMany({
+            where: { hospitalId, surgeryCaseId: caseId },
+            select: { phase: true },
+          });
+          if (checklists.length > 0) {
+            const phases = new Set(checklists.map((c) => c.phase));
+            if (
+              !phases.has('SIGN_IN') ||
+              !phases.has('TIME_OUT') ||
+              !phases.has('SIGN_OUT')
+            ) {
+              throw new ConflictException(
+                'حظر سلامة جراحي (WHO): يجب استكمال مراحل قائمة التحقق الجراحي (SIGN_IN, TIME_OUT, SIGN_OUT) قبل إغلاق العملية.',
+              );
+            }
+          }
+        }
+        if (typeof tx.anesthesiaRecord?.findFirst === 'function') {
+          const anesth = await tx.anesthesiaRecord.findFirst({
+            where: { hospitalId, surgeryCaseId: caseId },
+            select: { id: true, signedAt: true },
+          });
+          if (anesth && !anesth.signedAt) {
+            throw new ConflictException(
+              'حظر سلامة جراحي: يجب توقيع سجل التخدير قبل إغلاق العملية.',
+            );
+          }
+        }
         data.actualStart = existingCase.actualStart ?? now;
         data.actualEnd = now;
       }

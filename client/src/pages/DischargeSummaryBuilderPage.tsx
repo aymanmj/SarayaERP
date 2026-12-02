@@ -65,6 +65,7 @@ export const DischargeSummaryBuilderPage = () => {
       const isNew = summary.isDraft;
       const payload = {
         ...formData,
+        dischargeMedications: summary.dischargeMedications || [],
         admissionId: Number(admissionId),
         encounterId: summary.encounterId,
         hospitalId: user?.hospitalId,
@@ -116,9 +117,16 @@ export const DischargeSummaryBuilderPage = () => {
                {t("dischargeSummary.summaryDetails", { admissionId, lengthOfStay: summary.lengthOfStay, defaultValue: "دخول رقم: {{admissionId}} | مدة الإقامة: {{lengthOfStay}} يوم | حالة النموذج:" })} {isSigned ? <span className="text-emerald-400 font-bold">{t("dischargeSummary.signedStatus")}</span> : <span className="text-amber-400">{t("dischargeSummary.draftStatus")}</span>}
             </p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex gap-3 print:hidden">
              <button onClick={() => navigate(-1)} className="px-4 py-2 border border-slate-700 bg-slate-900 rounded-lg hover:bg-slate-800 transition">
                {t("dischargeSummary.backBtn")}
+             </button>
+             <button
+               type="button"
+               onClick={() => window.print()}
+               className="px-4 py-2 border border-slate-700 bg-slate-800 text-slate-200 rounded-lg hover:bg-slate-700 transition cursor-pointer"
+             >
+               🖨️ {t("dischargeSummary.printBtn", "طباعة ملخص الخروج")}
              </button>
              {!isSigned && (
                <button onClick={() => handleSave(false)} className="px-4 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-500 transition shadow cursor-pointer">
