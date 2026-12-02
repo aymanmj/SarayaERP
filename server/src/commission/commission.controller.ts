@@ -15,6 +15,18 @@ import { CommissionService } from './commission.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
+import type { ServiceType } from '@prisma/client';
+
+interface AuthenticatedRequest {
+  user: JwtPayload;
+}
+
+interface UpsertCommissionRuleBody {
+  serviceType: ServiceType;
+  doctorId?: number | null;
+  doctorRate: string | number;
+}
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('commission-rules')
@@ -33,7 +45,7 @@ export class CommissionController {
    */
   @Permissions('commission:view')
   @Get()
-  async findAll(@Req() req: any) {
+  async findAll(@Req() req: AuthenticatedRequest) {
     return this.commissionService.findAll(req.user.hospitalId);
   }
 
@@ -42,7 +54,10 @@ export class CommissionController {
    */
   @Permissions('commission:manage')
   @Post()
-  async upsert(@Req() req: any, @Body() body: any) {
+  async upsert(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: UpsertCommissionRuleBody,
+  ) {
     return this.commissionService.upsert(req.user.hospitalId, {
       serviceType: body.serviceType,
       doctorId: body.doctorId || null,
@@ -55,7 +70,10 @@ export class CommissionController {
    */
   @Permissions('commission:manage')
   @Post('bulk')
-  async bulkUpsert(@Req() req: any, @Body() body: { rules: any[] }) {
+  async bulkUpsert(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { rules: UpsertCommissionRuleBody[] },
+  ) {
     return this.commissionService.bulkUpsert(req.user.hospitalId, body.rules);
   }
 
@@ -64,7 +82,10 @@ export class CommissionController {
    */
   @Permissions('commission:manage')
   @Delete(':id')
-  async remove(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+  async remove(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.commissionService.remove(req.user.hospitalId, id);
   }
 }

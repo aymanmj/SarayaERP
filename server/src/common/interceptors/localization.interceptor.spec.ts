@@ -112,8 +112,14 @@ describe('LocalizationInterceptor', () => {
 
   it('should preserve Decimal instances as is', async () => {
     class Decimal {
-      constructor(public s: number, public e: number, public d: number[]) {}
-      static isDecimal(val: any) { return true; }
+      constructor(
+        public s: number,
+        public e: number,
+        public d: number[],
+      ) {}
+      static isDecimal(val: any) {
+        return true;
+      }
     }
     const mockDecimal = new Decimal(1, 2, [2, 5, 0]);
     const mockData = {
@@ -125,7 +131,9 @@ describe('LocalizationInterceptor', () => {
     const context = createMockContext('ar');
     const handler = createMockCallHandler(mockData);
 
-    const result = await interceptor.intercept(context, handler).toPromise();
+    const result = (await interceptor
+      .intercept(context, handler)
+      .toPromise()) as { price: Decimal; name: string };
 
     expect(result.price).toBeInstanceOf(Decimal);
     expect(result.price).toBe(mockDecimal);
@@ -146,7 +154,9 @@ describe('LocalizationInterceptor', () => {
     const context = createMockContext('ar');
     const handler = createMockCallHandler(mockData);
 
-    const result = await interceptorWithBypass.intercept(context, handler).toPromise();
+    const result = await interceptorWithBypass
+      .intercept(context, handler)
+      .toPromise();
 
     expect(result).toEqual({
       nameAr: 'الاسم بالعربية',
@@ -160,7 +170,9 @@ describe('LocalizationInterceptor', () => {
       nameEn: 'Name in English',
     };
 
-    const context = createMockContext('ar', { 'x-bypass-localization': 'true' });
+    const context = createMockContext('ar', {
+      'x-bypass-localization': 'true',
+    });
     const handler = createMockCallHandler(mockData);
 
     const result = await interceptor.intercept(context, handler).toPromise();
@@ -177,7 +189,9 @@ describe('LocalizationInterceptor', () => {
       nameEn: 'Name in English',
     };
 
-    const context = createMockContext('ar', undefined, { bypassLocalize: 'true' });
+    const context = createMockContext('ar', undefined, {
+      bypassLocalize: 'true',
+    });
     const handler = createMockCallHandler(mockData);
 
     const result = await interceptor.intercept(context, handler).toPromise();

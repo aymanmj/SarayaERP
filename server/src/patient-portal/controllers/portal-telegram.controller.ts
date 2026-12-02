@@ -41,6 +41,63 @@ import { PermissionsGuard } from '../../auth/permissions.guard';
 import { Permissions } from '../../auth/permissions.decorator';
 import axios from 'axios';
 
+interface TelegramSetWebhookResponse {
+  ok?: boolean;
+}
+
+interface TelegramGetMeResponse {
+  result?: {
+    id?: number;
+    username?: string;
+    first_name?: string;
+    is_bot?: boolean;
+  };
+}
+
+interface TelegramWebhookInfoResponse {
+  result?: {
+    url?: string;
+    has_custom_certificate?: boolean;
+    pending_update_count?: number;
+    last_error_date?: number;
+    last_error_message?: string;
+    max_connections?: number;
+  };
+}
+
+interface TelegramReplyMarkup {
+  keyboard: Array<Array<{ text: string; request_contact?: boolean }>>;
+  resize_keyboard?: boolean;
+  one_time_keyboard?: boolean;
+}
+
+interface TelegramStatusResult {
+  botTokenConfigured: boolean;
+  webhookUrlConfigured: boolean;
+  webhookUrl: string | null;
+  botUrl: string | null;
+  timestamp: string;
+  bot?: {
+    id?: number;
+    username?: string;
+    firstName?: string;
+    isBot?: boolean;
+  };
+  webhook?: {
+    url: string;
+    hasCustomCertificate?: boolean;
+    pendingUpdateCount?: number;
+    lastErrorDate: string | null;
+    lastErrorMessage: string | null;
+    maxConnections?: number;
+  };
+  error?: string;
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 @Controller('patient-portal/v1/telegram')
 export class PortalTelegramController implements OnModuleInit {
   private readonly logger = new Logger(PortalTelegramController.name);
@@ -72,7 +129,7 @@ export class PortalTelegramController implements OnModuleInit {
         );
         return; // No point registering webhook without a token
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       const fallback = process.env.TELEGRAM_BOT_TOKEN;
       if (fallback) {
         this.botToken = fallback;
@@ -81,7 +138,7 @@ export class PortalTelegramController implements OnModuleInit {
         );
       } else {
         this.logger.warn(
-          `⚠️ Failed to load Telegram Bot Token: ${err.message}`,
+          `⚠️ Failed to load Telegram Bot Token: ${getErrorMessage(err)}`,
         );
         return;
       }
@@ -91,7 +148,9 @@ export class PortalTelegramController implements OnModuleInit {
     const webhookBaseUrl = process.env.TELEGRAM_WEBHOOK_URL;
     if (webhookBaseUrl) {
       // Give the server a moment to finish booting
-      setTimeout(() => this.registerWebhookInternal(webhookBaseUrl), 3000);
+      setTimeout(() => {
+        void this.registerWebhookInternal(webhookBaseUrl);
+      }, 3000);
     } else {
       this.logger.warn(
         '⚠️ TELEGRAM_WEBHOOK_URL not set — skipping auto webhook registration. ' +
@@ -123,7 +182,7 @@ export class PortalTelegramController implements OnModuleInit {
     try {
       this.logger.log(`📡 Registering Telegram webhook → ${webhookUrl}`);
 
-      const response = await axios.post(
+      const response = await axios.post<TelegramSetWebhookResponse>(
         `https://api.telegram.org/bot${this.botToken}/setWebhook`,
         {
           url: webhookUrl,
@@ -144,8 +203,8 @@ export class PortalTelegramController implements OnModuleInit {
         this.logger.error(`❌ Webhook registration failed — ${errMsg}`);
         return { success: false, message: errMsg };
       }
-    } catch (error: any) {
-      const errMsg = `Webhook registration error: ${error.message}`;
+    } catch (error: unknown) {
+      const errMsg = `Webhook registration error: ${getErrorMessage(error)}`;
       this.logger.error(`❌ ${errMsg}`);
       return { success: false, message: errMsg };
     }
@@ -181,8 +240,8 @@ export class PortalTelegramController implements OnModuleInit {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Permissions('integration:manage')
   @Get('status')
-  async getStatus() {
-    const result: any = {
+  async getStatus(): Promise<TelegramStatusResult> {
+    const result: TelegramStatusResult = {
       botTokenConfigured: !!this.botToken,
       webhookUrlConfigured: !!process.env.TELEGRAM_WEBHOOK_URL,
       webhookUrl: process.env.TELEGRAM_WEBHOOK_URL || null,
@@ -194,10 +253,13 @@ export class PortalTelegramController implements OnModuleInit {
     if (this.botToken) {
       try {
         const [meResponse, webhookResponse] = await Promise.all([
-          axios.get(`https://api.telegram.org/bot${this.botToken}/getMe`, {
-            timeout: 5000,
-          }),
-          axios.get(
+          axios.get<TelegramGetMeResponse>(
+            `https://api.telegram.org/bot${this.botToken}/getMe`,
+            {
+              timeout: 5000,
+            },
+          ),
+          axios.get<TelegramWebhookInfoResponse>(
             `https://api.telegram.org/bot${this.botToken}/getWebhookInfo`,
             { timeout: 5000 },
           ),
@@ -221,8 +283,8 @@ export class PortalTelegramController implements OnModuleInit {
           lastErrorMessage: webhookInfo?.last_error_message || null,
           maxConnections: webhookInfo?.max_connections,
         };
-      } catch (error: any) {
-        result.error = `Failed to query Telegram API: ${error.message}`;
+      } catch (error: unknown) {
+        result.error = `Failed to query Telegram API: ${getErrorMessage(error)}`;
       }
     }
 
@@ -282,8 +344,10 @@ export class PortalTelegramController implements OnModuleInit {
           text: message.text,
         });
       }
-    } catch (error: any) {
-      this.logger.error(`Error processing Telegram webhook: ${error.message}`);
+    } catch (error: unknown) {
+      this.logger.error(
+        `Error processing Telegram webhook: ${getErrorMessage(error)}`,
+      );
     }
 
     // Always return 200 OK to Telegram so they stop retrying
@@ -394,7 +458,7 @@ export class PortalTelegramController implements OnModuleInit {
   private async sendTelegramMessage(
     chatId: string,
     text: string,
-    replyMarkup?: any,
+    replyMarkup?: TelegramReplyMarkup,
   ): Promise<void> {
     if (!this.botToken) {
       this.logger.warn(
@@ -404,7 +468,11 @@ export class PortalTelegramController implements OnModuleInit {
     }
 
     try {
-      const payload: any = { chat_id: chatId, text };
+      const payload: {
+        chat_id: string;
+        text: string;
+        reply_markup?: TelegramReplyMarkup;
+      } = { chat_id: chatId, text };
       if (replyMarkup) {
         payload.reply_markup = replyMarkup;
       }
@@ -413,9 +481,9 @@ export class PortalTelegramController implements OnModuleInit {
         payload,
         { timeout: 5000 },
       );
-    } catch (e: any) {
+    } catch (e: unknown) {
       this.logger.error(
-        `Failed to send Telegram message to ${chatId}: ${e.message}`,
+        `Failed to send Telegram message to ${chatId}: ${getErrorMessage(e)}`,
       );
     }
   }

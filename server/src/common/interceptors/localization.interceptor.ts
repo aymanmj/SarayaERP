@@ -7,9 +7,19 @@ import {
   StreamableFile,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import type { Request } from 'express';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { BYPASS_LOCALIZATION_KEY } from '../decorators/bypass-localization.decorator';
+
+function isPrismaDecimal(value: object): boolean {
+  const ctor = value.constructor as
+    | { isDecimal?: (candidate: unknown) => boolean }
+    | undefined;
+  return Boolean(
+    ctor && typeof ctor.isDecimal === 'function' && ctor.isDecimal(value),
+  );
+}
 
 /**
  * واجهة اعتراضية لتعريب البيانات تلقائياً بناءً على ترويسة Accept-Language.
@@ -19,7 +29,7 @@ import { BYPASS_LOCALIZATION_KEY } from '../decorators/bypass-localization.decor
 export class LocalizationInterceptor implements NestInterceptor {
   constructor(private reflector?: Reflector) {}
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (this.reflector) {
       const isBypassed = this.reflector.getAllAndOverride<boolean>(
         BYPASS_LOCALIZATION_KEY,
@@ -30,26 +40,28 @@ export class LocalizationInterceptor implements NestInterceptor {
       }
     }
 
-    const request = context.switchToHttp().getRequest();
-    const bypassHeader = request.headers['x-bypass-localization'] === 'true';
+    const request = context.switchToHttp().getRequest<Request>();
+    const bypassHeader = request.headers?.['x-bypass-localization'] === 'true';
     const bypassQuery = request.query?.bypassLocalize === 'true';
 
     if (bypassHeader || bypassQuery) {
       return next.handle();
     }
 
-    const acceptLanguage = request.headers['accept-language'] || 'ar';
+    const rawAcceptLanguage = request.headers?.['accept-language'];
+    const acceptLanguage =
+      typeof rawAcceptLanguage === 'string' ? rawAcceptLanguage : 'ar';
     const lang = acceptLanguage.toLowerCase().startsWith('en') ? 'en' : 'ar';
 
     return next.handle().pipe(
-      map((data) => {
+      map((data: unknown) => {
         if (!data || data instanceof StreamableFile) return data;
         return this.localize(data, lang);
       }),
     );
   }
 
-  private localize(data: any, lang: 'ar' | 'en'): any {
+  private localize(data: unknown, lang: 'ar' | 'en'): unknown {
     if (Array.isArray(data)) {
       return data.map((item) => this.localize(item, lang));
     }
@@ -59,13 +71,14 @@ export class LocalizationInterceptor implements NestInterceptor {
       if (
         data instanceof Date ||
         data instanceof RegExp ||
-        (data.constructor && typeof data.constructor.isDecimal === 'function' && data.constructor.isDecimal(data))
+        isPrismaDecimal(data)
       ) {
         return data;
       }
 
-      const localizedObj: any = {};
-      const keys = Object.keys(data);
+      const record = data as Record<string, unknown>;
+      const localizedObj: Record<string, unknown> = {};
+      const keys = Object.keys(record);
 
       // تحديد جميع المفاتيح الأساسية التي تمتلك لاحقات ثنائية اللغة
       const baseKeys = new Set<string>();
@@ -87,9 +100,9 @@ export class LocalizationInterceptor implements NestInterceptor {
           const keyAr = `${key}Ar`;
           const keyEn = `${key}En`;
 
-          const valAr = data[keyAr];
-          const valEn = data[keyEn];
-          const valDefault = data[key];
+          const valAr = record[keyAr];
+          const valEn = record[keyEn];
+          const valDefault = record[key];
 
           if (lang === 'ar') {
             localizedObj[key] = this.localize(
@@ -107,7 +120,7 @@ export class LocalizationInterceptor implements NestInterceptor {
             );
           }
         } else {
-          localizedObj[key] = this.localize(data[key], lang);
+          localizedObj[key] = this.localize(record[key], lang);
         }
       }
 
@@ -117,8 +130,8 @@ export class LocalizationInterceptor implements NestInterceptor {
         if (!(baseKey in localizedObj)) {
           const keyAr = `${baseKey}Ar`;
           const keyEn = `${baseKey}En`;
-          const valAr = data[keyAr];
-          const valEn = data[keyEn];
+          const valAr = record[keyAr];
+          const valEn = record[keyEn];
 
           if (lang === 'ar') {
             localizedObj[baseKey] = this.localize(

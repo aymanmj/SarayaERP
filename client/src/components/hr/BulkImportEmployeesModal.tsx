@@ -20,6 +20,8 @@ import {
 } from "../../utils/hrExport";
 
 const IMPORT_BATCH_SIZE = 150;
+const MAX_IMPORT_SPREADSHEET_BYTES = 5 * 1024 * 1024;
+const ALLOWED_SPREADSHEET_EXTENSIONS = new Set([".xlsx", ".xls", ".csv"]);
 
 interface BulkImportEmployeesModalProps {
   open: boolean;
@@ -69,6 +71,18 @@ export const BulkImportEmployeesModal: React.FC<BulkImportEmployeesModalProps> =
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const dotIndex = file.name.lastIndexOf(".");
+    const ext = dotIndex >= 0 ? file.name.slice(dotIndex).toLowerCase() : "";
+    if (!ALLOWED_SPREADSHEET_EXTENSIONS.has(ext)) {
+      toast.error("صيغة الملف غير مدعومة. الصيغ المسموحة: .xlsx، .xls، .csv.");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > MAX_IMPORT_SPREADSHEET_BYTES) {
+      toast.error("حجم الملف يتجاوز الحد الأقصى المسموح به (5 ميجابايت).");
+      e.target.value = "";
+      return;
+    }
     setFileName(file.name);
     setImportErrors([]);
     try {

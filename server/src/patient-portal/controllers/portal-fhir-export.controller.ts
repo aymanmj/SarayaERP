@@ -24,10 +24,21 @@ import {
   UseGuards,
   Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { FhirService } from '../../integration/fhir/fhir.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
+import type { PatientJwtPayload } from '../interfaces/patient-context.interface';
+
+interface FhirBundleEntryLike {
+  resource?: unknown;
+  fullUrl?: string;
+}
+
+interface FhirBundleLike {
+  entry?: FhirBundleEntryLike[];
+}
 
 function buildPortalCapabilityStatement(req: {
   protocol: string;
@@ -101,7 +112,7 @@ export class PortalFhirExportController {
     summary: 'FHIR CapabilityStatement (metadata)',
     description: 'بيان قدرات الخادم بتنسيق FHIR R4 — بدون OAuth',
   })
-  getMetadata(@Req() req: any) {
+  getMetadata(@Req() req: Request) {
     return buildPortalCapabilityStatement(req);
   }
 
@@ -115,7 +126,7 @@ export class PortalFhirExportController {
     description:
       'وثيقة اكتشاف خاصة بالبوابة — لا تحتوي token_endpoint ولا grant_types (ليس SMART OAuth)',
   })
-  getWellKnownPortalFhir(@Req() req: any) {
+  getWellKnownPortalFhir(@Req() req: Request) {
     const host = req.get('host');
     const baseUrl = `${req.protocol}://${host}`;
     const apiBase = `${baseUrl}/api`;
@@ -147,7 +158,7 @@ export class PortalFhirExportController {
     summary: 'FHIR Patient Resource',
     description: 'بيانات المريض بتنسيق FHIR R4 — متوافق مع Apple Health',
   })
-  async getPatient(@CurrentPatient() patient: any) {
+  async getPatient(@CurrentPatient() patient: PatientJwtPayload) {
     return this.fhirService.getPatient(patient.sub);
   }
 
@@ -159,9 +170,9 @@ export class PortalFhirExportController {
     description: 'العلامات الحيوية بتنسيق FHIR R4 — متوافق مع Apple Health',
   })
   async getObservations(
-    @CurrentPatient() patient: any,
-    @Query() query: any,
-    @Req() req: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Query() query: Record<string, unknown>,
+    @Req() req: Request,
   ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
     return this.fhirService.searchObservations(query, baseUrl, patient.sub);
@@ -176,8 +187,8 @@ export class PortalFhirExportController {
       'كتابة قراءة من جهاز (Apple Watch, Fitbit, etc.) — يدعم Blood Pressure, Heart Rate, SpO2',
   })
   async createObservation(
-    @CurrentPatient() patient: any,
-    @Body() payload: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Body() payload: Record<string, unknown>,
   ) {
     return this.fhirService.createObservation(payload, patient.sub);
   }
@@ -187,9 +198,9 @@ export class PortalFhirExportController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'FHIR Conditions (Diagnoses)' })
   async getConditions(
-    @CurrentPatient() patient: any,
-    @Query() query: any,
-    @Req() req: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Query() query: Record<string, unknown>,
+    @Req() req: Request,
   ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
     return this.fhirService.searchConditions(query, baseUrl, patient.sub);
@@ -200,9 +211,9 @@ export class PortalFhirExportController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'FHIR Allergy Intolerance' })
   async getAllergies(
-    @CurrentPatient() patient: any,
-    @Query() query: any,
-    @Req() req: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Query() query: Record<string, unknown>,
+    @Req() req: Request,
   ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
     return this.fhirService.searchAllergies(query, baseUrl, patient.sub);
@@ -213,9 +224,9 @@ export class PortalFhirExportController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'FHIR Medication Requests (Prescriptions)' })
   async getMedicationRequests(
-    @CurrentPatient() patient: any,
-    @Query() query: any,
-    @Req() req: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Query() query: Record<string, unknown>,
+    @Req() req: Request,
   ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
     return this.fhirService.searchMedicationRequests(
@@ -230,9 +241,9 @@ export class PortalFhirExportController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'FHIR Encounters' })
   async getEncounters(
-    @CurrentPatient() patient: any,
-    @Query() query: any,
-    @Req() req: any,
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Query() query: Record<string, unknown>,
+    @Req() req: Request,
   ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
     return this.fhirService.searchEncounters(query, baseUrl, patient.sub);
@@ -252,7 +263,10 @@ export class PortalFhirExportController {
     description:
       'تصدير جميع سجلات المريض كـ FHIR Bundle — يُستخدم للمزامنة الأولية مع Apple Health',
   })
-  async bulkExport(@CurrentPatient() patient: any, @Req() req: any) {
+  async bulkExport(
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Req() req: Request,
+  ) {
     const baseUrl = `${req.protocol}://${req.get('host')}/api/patient-portal/v1/fhir`;
 
     const [
@@ -271,16 +285,18 @@ export class PortalFhirExportController {
       this.fhirService.searchEncounters({}, baseUrl, patient.sub),
     ]);
 
-    const allEntries: any[] = [
+    const allEntries: FhirBundleEntryLike[] = [
       {
         resource: patientResource,
         fullUrl: `${baseUrl}/Patient/${patient.sub}`,
       },
     ];
 
-    const extractEntries = (bundle: any) => {
+    const extractEntries = (
+      bundle: FhirBundleLike | null | undefined,
+    ): FhirBundleEntryLike[] => {
       if (bundle?.entry && Array.isArray(bundle.entry)) {
-        return bundle.entry.map((e: any) => ({
+        return bundle.entry.map((e) => ({
           resource: e.resource,
           fullUrl: e.fullUrl,
         }));

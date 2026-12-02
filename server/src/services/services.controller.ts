@@ -15,7 +15,48 @@ import { ServicesService } from './services.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { ServiceType } from '@prisma/client';
+
+interface AuthenticatedRequest {
+  user: JwtPayload;
+}
+
+interface CreateCategoryBody {
+  name: string;
+  description?: string;
+}
+
+interface CreateServiceBody {
+  code: string;
+  name: string;
+  type: ServiceType;
+  defaultPrice: string | number;
+  categoryId?: string | number | null;
+}
+
+interface UpdateServiceBody {
+  name?: string;
+  defaultPrice?: string | number;
+  categoryId?: string | number | null;
+  isActive?: boolean;
+}
+
+interface AddMaterialBody {
+  productId: string | number;
+  quantity: string | number;
+  isMandatory?: boolean;
+}
+
+interface UpdateMaterialBody {
+  quantity?: string | number;
+  isMandatory?: boolean;
+}
+
+interface AddBundleItemBody {
+  childServiceId: string | number;
+  quantity?: string | number;
+}
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('services')
@@ -31,19 +72,25 @@ export class ServicesController {
 
   @Permissions('services:view', 'services:manage')
   @Get()
-  async list(@Req() req: any, @Query('type') type?: ServiceType) {
+  async list(
+    @Req() req: AuthenticatedRequest,
+    @Query('type') type?: ServiceType,
+  ) {
     return this.servicesService.findAll(req.user.hospitalId, type);
   }
 
   @Permissions('services:view', 'services:manage')
   @Get('categories')
-  async listCategories(@Req() req: any) {
+  async listCategories(@Req() req: AuthenticatedRequest) {
     return this.servicesService.findAllCategories(req.user.hospitalId);
   }
 
   @Post('categories')
   @Permissions('services:manage')
-  async createCategory(@Req() req: any, @Body() body: any) {
+  async createCategory(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: CreateCategoryBody,
+  ) {
     return this.servicesService.createCategory(req.user.hospitalId, {
       name: body.name,
       description: body.description,
@@ -52,13 +99,19 @@ export class ServicesController {
 
   @Permissions('services:view', 'services:manage')
   @Get(':id')
-  async findOne(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+  async findOne(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.servicesService.findOne(req.user.hospitalId, id);
   }
 
   @Post()
   @Permissions('services:manage')
-  async create(@Req() req: any, @Body() body: any) {
+  async create(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: CreateServiceBody,
+  ) {
     return this.servicesService.create(req.user.hospitalId, {
       code: body.code,
       name: body.name,
@@ -71,9 +124,9 @@ export class ServicesController {
   @Patch(':id')
   @Permissions('services:manage')
   async update(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: UpdateServiceBody,
   ) {
     return this.servicesService.update(req.user.hospitalId, id, {
       name: body.name,
@@ -103,7 +156,10 @@ export class ServicesController {
 
   @Post(':id/materials')
   @Permissions('services:manage')
-  async addMaterial(@Param('id', ParseIntPipe) id: number, @Body() body: any) {
+  async addMaterial(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: AddMaterialBody,
+  ) {
     return this.servicesService.addMaterialMapping(id, {
       productId: Number(body.productId),
       quantity: Number(body.quantity),
@@ -115,7 +171,7 @@ export class ServicesController {
   @Permissions('services:manage')
   async updateMaterial(
     @Param('mappingId', ParseIntPipe) mappingId: number,
-    @Body() body: any,
+    @Body() body: UpdateMaterialBody,
   ) {
     return this.servicesService.updateMaterialMapping(mappingId, {
       quantity: body.quantity !== undefined ? Number(body.quantity) : undefined,
@@ -143,7 +199,7 @@ export class ServicesController {
   @Permissions('services:manage')
   async addBundleItem(
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: AddBundleItemBody,
   ) {
     return this.servicesService.addBundleItem(id, {
       childServiceId: Number(body.childServiceId),

@@ -19,6 +19,7 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { ClinicalProfileService } from './clinical-profile.service';
 import {
   CreateProblemDto,
@@ -31,10 +32,18 @@ import {
   UpdateHomeMedicationDto,
 } from './dto/clinical-profile.dto';
 
+interface AuthenticatedRequest {
+  user: JwtPayload & { id?: number };
+}
+
 @Controller('patients/:patientId')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class ClinicalProfileController {
   constructor(private readonly service: ClinicalProfileService) {}
+
+  private resolveUserId(req: AuthenticatedRequest): number {
+    return req.user.id ?? req.user.sub;
+  }
 
   // ======================== Clinical Summary ========================
 
@@ -42,7 +51,7 @@ export class ClinicalProfileController {
   @Get('clinical-summary')
   async getClinicalSummary(
     @Param('patientId', ParseIntPipe) patientId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.getClinicalSummary(patientId, req.user.hospitalId);
   }
@@ -53,7 +62,7 @@ export class ClinicalProfileController {
   @Get('problems')
   async getProblems(
     @Param('patientId', ParseIntPipe) patientId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.getProblems(patientId, req.user.hospitalId);
   }
@@ -63,12 +72,12 @@ export class ClinicalProfileController {
   async createProblem(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: CreateProblemDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.createProblem(
       patientId,
       req.user.hospitalId,
-      req.user.id,
+      this.resolveUserId(req),
       dto,
     );
   }
@@ -78,7 +87,7 @@ export class ClinicalProfileController {
   async updateProblem(
     @Param('problemId', ParseIntPipe) problemId: number,
     @Body() dto: UpdateProblemDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.updateProblem(problemId, req.user.hospitalId, dto);
   }
@@ -87,7 +96,7 @@ export class ClinicalProfileController {
   @Delete('problems/:problemId')
   async deleteProblem(
     @Param('problemId', ParseIntPipe) problemId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.deleteProblem(problemId, req.user.hospitalId);
   }
@@ -98,7 +107,7 @@ export class ClinicalProfileController {
   @Get('medical-history')
   async getMedicalHistory(
     @Param('patientId', ParseIntPipe) patientId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.getMedicalHistory(patientId, req.user.hospitalId);
   }
@@ -108,7 +117,7 @@ export class ClinicalProfileController {
   async upsertMedicalHistory(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: UpsertMedicalHistoryDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.upsertMedicalHistory(
       patientId,
@@ -124,7 +133,7 @@ export class ClinicalProfileController {
   async createPMHEntry(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: CreatePMHEntryDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.createPMHEntry(patientId, req.user.hospitalId, dto);
   }
@@ -133,7 +142,7 @@ export class ClinicalProfileController {
   @Delete('pmh-entries/:entryId')
   async deletePMHEntry(
     @Param('entryId', ParseIntPipe) entryId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.deletePMHEntry(entryId, req.user.hospitalId);
   }
@@ -145,7 +154,7 @@ export class ClinicalProfileController {
   async createSurgicalEntry(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: CreateSurgicalEntryDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.createSurgicalEntry(
       patientId,
@@ -158,7 +167,7 @@ export class ClinicalProfileController {
   @Delete('surgical-entries/:entryId')
   async deleteSurgicalEntry(
     @Param('entryId', ParseIntPipe) entryId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.deleteSurgicalEntry(entryId, req.user.hospitalId);
   }
@@ -170,7 +179,7 @@ export class ClinicalProfileController {
   async createFamilyHistoryEntry(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: CreateFamilyHistoryDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.createFamilyHistoryEntry(
       patientId,
@@ -183,7 +192,7 @@ export class ClinicalProfileController {
   @Delete('family-history/:entryId')
   async deleteFamilyHistoryEntry(
     @Param('entryId', ParseIntPipe) entryId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.deleteFamilyHistoryEntry(entryId, req.user.hospitalId);
   }
@@ -194,7 +203,7 @@ export class ClinicalProfileController {
   @Get('home-medications')
   async getHomeMedications(
     @Param('patientId', ParseIntPipe) patientId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.getHomeMedications(patientId, req.user.hospitalId);
   }
@@ -204,12 +213,12 @@ export class ClinicalProfileController {
   async createHomeMedication(
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: CreateHomeMedicationDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.createHomeMedication(
       patientId,
       req.user.hospitalId,
-      req.user.id,
+      this.resolveUserId(req),
       dto,
     );
   }
@@ -219,7 +228,7 @@ export class ClinicalProfileController {
   async updateHomeMedication(
     @Param('medicationId', ParseIntPipe) medicationId: number,
     @Body() dto: UpdateHomeMedicationDto,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.updateHomeMedication(
       medicationId,
@@ -232,12 +241,12 @@ export class ClinicalProfileController {
   @Post('home-medications/:medicationId/verify')
   async verifyHomeMedication(
     @Param('medicationId', ParseIntPipe) medicationId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.verifyHomeMedication(
       medicationId,
       req.user.hospitalId,
-      req.user.id,
+      this.resolveUserId(req),
     );
   }
 
@@ -245,7 +254,7 @@ export class ClinicalProfileController {
   @Delete('home-medications/:medicationId')
   async deleteHomeMedication(
     @Param('medicationId', ParseIntPipe) medicationId: number,
-    @Request() req: any,
+    @Request() req: AuthenticatedRequest,
   ) {
     return this.service.deleteHomeMedication(medicationId, req.user.hospitalId);
   }

@@ -23,10 +23,18 @@ import {
   CallHandler,
   Logger,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { Observable, throwError } from 'rxjs';
 import { tap, catchError } from 'rxjs/operators';
 import { getRequestId } from '../middleware/correlation.middleware';
 import { requestLogPath } from '../utils/request-log-path';
+
+interface HttpErrorLike {
+  status?: unknown;
+  getStatus?: () => number;
+  message?: unknown;
+  stack?: string;
+}
 
 @Injectable()
 export class RequestLifecycleInterceptor implements NestInterceptor {
@@ -36,10 +44,10 @@ export class RequestLifecycleInterceptor implements NestInterceptor {
   private readonly WARN_THRESHOLD = 2000;
   private readonly CRITICAL_THRESHOLD = 5000;
 
-  intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
+  intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const httpCtx = context.switchToHttp();
-    const req = httpCtx.getRequest<any>();
-    const res = httpCtx.getResponse<any>();
+    const req = httpCtx.getRequest<Request>();
+    const res = httpCtx.getResponse<Response>();
 
     const method = req.method;
     const url = requestLogPath(req.originalUrl || req.url || '');
@@ -66,15 +74,28 @@ export class RequestLifecycleInterceptor implements NestInterceptor {
             `⚠️ SLOW [${requestId}] ${method} ${url} → ${statusCode} (${duration}ms)`,
           );
         }
-        // Normal requests: no log (reduce noise).
-        // Enable debug-level logging if needed:
-        // else {
-        //   this.logger.debug(`[${requestId}] ${method} ${url} → ${statusCode} (${duration}ms)`);
-        // }
       }),
-      catchError((err) => {
+      catchError((err: unknown) => {
         const duration = Date.now() - start;
-        const statusCode = err?.status || err?.getStatus?.() || 500;
+        const errObj =
+          err !== null && typeof err === 'object' ? (err as HttpErrorLike) : {};
+        const statusFromGetter =
+          typeof errObj.getStatus === 'function'
+            ? errObj.getStatus()
+            : undefined;
+        const statusCode =
+          typeof errObj.status === 'number'
+            ? errObj.status
+            : typeof statusFromGetter === 'number'
+              ? statusFromGetter
+              : 500;
+        const message =
+          err instanceof Error
+            ? err.message
+            : typeof errObj.message === 'string'
+              ? errObj.message
+              : String(err);
+        const stack = err instanceof Error ? err.stack : errObj.stack;
 
         // Set response time even on errors
         if (typeof res.setHeader === 'function' && !res.headersSent) {
@@ -84,14 +105,14 @@ export class RequestLifecycleInterceptor implements NestInterceptor {
         // Log all server errors (5xx) with details
         if (statusCode >= 500) {
           this.logger.error(
-            `❌ [${requestId}] ${method} ${url} → ${statusCode} (${duration}ms) :: ${err.message}`,
-            err.stack,
+            `❌ [${requestId}] ${method} ${url} → ${statusCode} (${duration}ms) :: ${message}`,
+            stack,
           );
         }
         // Log client errors (4xx) as warnings (useful for monitoring abuse)
         else if (statusCode >= 400) {
           this.logger.warn(
-            `⚡ [${requestId}] ${method} ${url} → ${statusCode} (${duration}ms) :: ${err.message}`,
+            `⚡ [${requestId}] ${method} ${url} → ${statusCode} (${duration}ms) :: ${message}`,
           );
         }
 

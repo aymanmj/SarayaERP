@@ -16,6 +16,35 @@ import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { TicketStatus, MaintenanceType } from '@prisma/client';
 import { RequireFeature } from '../licensing/license.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
+
+interface AuthenticatedRequest {
+  user: JwtPayload;
+}
+
+interface CreateAssetBody {
+  name: string;
+  tagNumber: string;
+  serialNumber?: string;
+  purchaseDate: string | Date;
+  purchaseCost: string | number;
+  usefulLifeYears: string | number;
+  salvageValue?: string | number;
+  departmentId?: string | number | null;
+}
+
+interface CreateMaintenanceTicketBody {
+  assetId: string | number;
+  type: MaintenanceType;
+  priority: string;
+  issueDescription: string;
+}
+
+interface ResolveMaintenanceTicketBody {
+  notes: string;
+  cost?: string | number;
+  status: TicketStatus;
+}
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('assets')
@@ -36,7 +65,10 @@ export class AssetsController {
   // --- Assets CRUD ---
   @Post()
   @Permissions('assets:manage')
-  async createAsset(@Req() req: any, @Body() body: any) {
+  async createAsset(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: CreateAssetBody,
+  ) {
     return this.assetsService.registerAsset({
       hospitalId: req.user.hospitalId,
       name: body.name,
@@ -57,14 +89,17 @@ export class AssetsController {
     'assets:manage',
     'assets:maintenance:manage',
   )
-  async listAssets(@Req() req: any, @Query('q') q?: string) {
+  async listAssets(@Req() req: AuthenticatedRequest, @Query('q') q?: string) {
     return this.assetsService.getAssets(req.user.hospitalId, q);
   }
 
   // --- Depreciation ---
   @Post('depreciation/run')
   @Permissions('assets:manage')
-  async runDepreciation(@Req() req: any, @Body() body: { date: string }) {
+  async runDepreciation(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { date: string },
+  ) {
     // تشغيل الإهلاك لتاريخ معين (عادة نهاية الشهر)
     return this.assetsService.runDepreciationForPeriod(
       req.user.hospitalId,
@@ -80,12 +115,15 @@ export class AssetsController {
     'assets:maintenance:manage',
     'assets:maintenance:report',
   )
-  async createTicket(@Req() req: any, @Body() body: any) {
+  async createTicket(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: CreateMaintenanceTicketBody,
+  ) {
     return this.assetsService.createMaintenanceTicket({
       hospitalId: req.user.hospitalId,
       userId: req.user.sub,
       assetId: Number(body.assetId),
-      type: body.type as MaintenanceType,
+      type: body.type,
       priority: body.priority,
       issueDescription: body.issueDescription,
     });
@@ -98,7 +136,10 @@ export class AssetsController {
     'assets:manage',
     'assets:maintenance:manage',
   )
-  async getTickets(@Req() req: any, @Query('status') status?: string) {
+  async getTickets(
+    @Req() req: AuthenticatedRequest,
+    @Query('status') status?: string,
+  ) {
     return this.assetsService.getTickets(
       req.user.hospitalId,
       status as TicketStatus,
@@ -108,9 +149,9 @@ export class AssetsController {
   @Patch('maintenance/:id/resolve')
   @Permissions('assets:manage')
   async resolveTicket(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: ResolveMaintenanceTicketBody,
   ) {
     return this.assetsService.resolveTicket({
       hospitalId: req.user.hospitalId,
@@ -118,7 +159,7 @@ export class AssetsController {
       ticketId: id,
       notes: body.notes,
       cost: this.readMoneyInput(body.cost, 0),
-      newStatus: body.status as TicketStatus,
+      newStatus: body.status,
     });
   }
 }
