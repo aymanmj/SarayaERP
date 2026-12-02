@@ -61,8 +61,10 @@ services:
     container_name: saraya_clearinghouse_edge
     restart: unless-stopped
     depends_on:
-      - clearinghouse_server
-      - clearinghouse_client
+      clearinghouse_server:
+        condition: service_healthy
+      clearinghouse_client:
+        condition: service_started
     ports:
       - "${CLEARINGHOUSE_EDGE_PORT:-8095}:80"
     volumes:
