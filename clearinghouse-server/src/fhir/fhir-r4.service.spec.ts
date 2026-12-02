@@ -55,4 +55,33 @@ describe('FhirR4Service', () => {
       expect(body.issue.length).toBeGreaterThanOrEqual(4);
     }
   });
+
+  it('builds HL7 FHIR R4 PaymentReconciliation with net payout and fee breakdown', () => {
+    const reconciliation = service.buildPaymentReconciliationResource({
+      id: 'STL-LY-1',
+      batchNumber: 'CLH-BTH-1',
+      payerCode: 'LY-PHIF',
+      payerName: 'صندوق التأمين الصحي العام',
+      providerCode: 'HOSP-SARAYA-01',
+      providerName: 'مستشفى السرايا',
+      paymentChannel: 'RTGS',
+      bankTransferRef: 'RTGS-2026-0091',
+      valueDateIso: '2026-12-03T00:00:00.000Z',
+      currency: 'LYD',
+      grossApprovedAmount: '1000.000',
+      clearingFeeAmount: '15.000',
+      netPayableAmount: '985.000',
+    });
+
+    expect(reconciliation.resourceType).toBe('PaymentReconciliation');
+    expect(reconciliation.paymentAmount).toEqual({
+      value: 985,
+      currency: 'LYD',
+    });
+    expect(reconciliation.paymentIdentifier.value).toBe('RTGS-2026-0091');
+    expect(reconciliation.paymentDate).toBe('2026-12-03');
+    expect(reconciliation.detail).toHaveLength(2);
+    expect(reconciliation.detail[0].amount.value).toBe(1000);
+    expect(reconciliation.detail[1].amount.value).toBe(15);
+  });
 });

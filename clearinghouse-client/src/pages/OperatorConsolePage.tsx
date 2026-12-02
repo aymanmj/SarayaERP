@@ -520,6 +520,23 @@ export const OperatorConsolePage: React.FC = () => {
     await loadAll();
   };
 
+  const handleExpireStaleReservations = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await clhApi.post<{
+        expiredCount: number;
+        releasedAmountTotal: string;
+      }>("/operator/reservations/expire-stale");
+      setNotice(
+        `تم تحرير ${res.data.expiredCount} حجزًا منتهيًا بإجمالي ${Money.formatLyd(res.data.releasedAmountTotal)}`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(getErrMsg(err, "تعذر تحرير حجوزات السقف المنتهية"));
+    }
+  };
+
   const integrationEnvSnippet = provisionedSecret
     ? [
         `CLEARINGHOUSE_BASE_URL=${window.location.origin}/api/v1`,
@@ -574,6 +591,12 @@ export const OperatorConsolePage: React.FC = () => {
                 : "..."}
             </span>
           </div>
+          <button
+            onClick={() => void handleExpireStaleReservations()}
+            className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 hover:bg-amber-900/50 text-amber-200 inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> تحرير حجوزات السقف المنتهية
+          </button>
           <button
             onClick={() => void loadAll()}
             className="rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 text-slate-200 inline-flex items-center gap-1.5"

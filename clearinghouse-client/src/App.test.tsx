@@ -260,4 +260,185 @@ describe("Clearinghouse Isolated Actor Portals", () => {
       ),
     );
   });
+
+  it("supports Payer bank settlement dispatch and appeal decision in NCHIC Phase 2", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/payer/claim-batches") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 88,
+              batchNumber: "CLH-BTH-88",
+              status: "ADJUDICATED",
+              claimCount: 1,
+              totalClaimedAmount: "500.000",
+              totalApprovedAmount: "500.000",
+              clearingFeeAmount: "7.500",
+              provider: {
+                code: "HOSP-SARAYA-01",
+                nameAr: "مستشفى السرايا",
+                hisVendor: "SARAYA_ERP",
+              },
+              claims: [
+                {
+                  id: 2001,
+                  claimNumber: "CLM-88",
+                  externalClaimId: "EXT-CLM-88",
+                  claimedAmount: "500.000",
+                  approvedAmount: "500.000",
+                  status: "APPROVED",
+                  icd10Code: "I10",
+                },
+              ],
+            },
+          ],
+        } as any);
+      }
+      if (url === "/payer/appeals") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 301,
+              appealNumber: "APL-LY-301",
+              externalAppealId: "EXT-APL-301",
+              disputedAmount: "100.000",
+              approvedDeltaAmount: null,
+              justification: "مستند إضافي للأشعة",
+              decisionReason: null,
+              status: "SUBMITTED",
+              provider: { code: "HOSP-SARAYA-01", nameAr: "مستشفى السرايا", hisVendor: "SARAYA_ERP" },
+              policy: { beneficiaryName: "خالد", policyNumber: "POL-1", annualLimit: "10000.000" },
+              claimEnvelope: {
+                claimNumber: "CLM-87",
+                externalClaimId: "EXT-CLM-87",
+                claimedAmount: "300.000",
+                approvedAmount: "200.000",
+                status: "PARTIALLY_APPROVED",
+              },
+              batch: { batchNumber: "CLH-BTH-87" },
+            },
+          ],
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 2,
+            username: "libya_reviewer",
+            fullName: "مراجع شركة ليبيا",
+            actorType: "PAYER",
+            role: "PAYER_REVIEWER",
+            payerOrgId: 2,
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByText(/CLH-BTH-88/)).toBeInTheDocument();
+    expect(screen.getByText(/APL-LY-301/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/مرجع الحوالة البنكية CLH-BTH-88/), {
+      target: { value: "RTGS-2026-8801" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "تنفيذ التسوية البنكية" }));
+
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/payer/claim-batches/88/settle",
+        expect.objectContaining({
+          bankTransferRef: "RTGS-2026-8801",
+          paymentChannel: "BANK_TRANSFER",
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "قبول الطعن" }));
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/payer/appeals/301/decision",
+        expect.objectContaining({
+          decision: "APPROVED",
+          approvedDeltaAmount: "100.000",
+        }),
+      ),
+    );
+  });
+
+  it("renders Regulator Phase 2 financial settlement, appeals, and reservation KPIs", async () => {
+    vi.mocked(clhApi.get).mockResolvedValue({
+      data: {
+        generatedAt: new Date().toISOString(),
+        networkCounts: {
+          providers: 2,
+          payers: 3,
+          activeContracts: 4,
+          preAuthCases: 5,
+          claimBatches: 2,
+        },
+        financialTotals: {
+          preAuthRequestedAmount: "500.000",
+          preAuthApprovedAmount: "300.000",
+          claimsTotalSubmittedAmount: "400.000",
+          claimsTotalApprovedAmount: "350.000",
+          claimsTotalRejectedAmount: "50.000",
+          clearingFeesAccruedAmount: "6.000",
+          claimsTotalSettledAmount: "350.000",
+          claimsTotalNetDisbursedAmount: "344.000",
+        },
+        slaMetrics: { decidedPreAuthCount: 4, avgPreAuthTurnaroundMinutes: 3.5 },
+        appealsMetrics: {
+          total: 3,
+          pending: 1,
+          approved: 2,
+          partiallyApproved: 0,
+          rejected: 0,
+          totalDisputedAmount: "120.000",
+          totalApprovedDeltaAmount: "90.000",
+        },
+        reservationMetrics: {
+          activeCount: 2,
+          activeAmount: "200.000",
+          expiredCount: 1,
+          consumedCount: 4,
+        },
+        auditIntegrity: { valid: true, checkedEntries: 20 },
+        payerPerformance: [],
+      },
+    } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 5,
+            username: "lisa_regulator",
+            fullName: "مفتش LISA",
+            actorType: "REGULATOR",
+            role: "REGULATOR_AUDITOR",
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    expect(
+      await screen.findByText(/إجمالي التسويات البنكية المعتمدة/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("3 / 1")).toBeInTheDocument();
+    expect(screen.getByText("2 / 1")).toBeInTheDocument();
+  });
 });

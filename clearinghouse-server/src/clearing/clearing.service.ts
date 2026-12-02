@@ -3,10 +3,14 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnModuleDestroy,
+  OnModuleInit,
 } from '@nestjs/common';
 import {
   ActorType,
+  AppealStatus,
   BatchStatus,
   ClaimEnvelopeStatus,
   ContractStatus,
@@ -14,6 +18,7 @@ import {
   PreAuthStatus,
   Prisma,
   ReservationStatus,
+  SettlementChannel,
   UserRole,
 } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -34,8 +39,11 @@ import type {
   CreatePayerOrgDto,
   CreatePortalUserDto,
   CreateProviderOrgDto,
+  DecideClaimAppealDto,
   DecidePreAuthDto,
   ReviewSingleClaimDto,
+  SettleClaimBatchDto,
+  SubmitClaimAppealDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
   TestWebhookDto,
@@ -43,14 +51,61 @@ import type {
   UpdateOrgSettingsDto,
 } from './clearing.dto';
 
+const ICD10_CODE_PATTERN = /^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$/i;
+
+export type ScrubbingFinding = {
+  externalClaimId: string;
+  severity: 'ERROR' | 'WARNING';
+  code: string;
+  message: string;
+};
+
 @Injectable()
-export class ClearingService {
+export class ClearingService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ClearingService.name);
+  private reservationSweepTimer: NodeJS.Timeout | null = null;
+  private isSweepingReservations = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly fhir: FhirR4Service,
     private readonly outbox: OutboxService,
     private readonly audit: AuditChainService,
   ) {}
+
+  onModuleInit() {
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      process.env.RESERVATION_SWEEP_ENABLED !== 'false'
+    ) {
+      const intervalMs = Number(
+        process.env.RESERVATION_SWEEP_INTERVAL_MS || 300000,
+      );
+      this.reservationSweepTimer = setInterval(() => {
+        if (this.isSweepingReservations) return;
+        this.isSweepingReservations = true;
+        this.expireStaleReservations({
+          actorType: ActorType.CLEARINGHOUSE_OPERATOR,
+          sub: 'system-reservation-sweeper',
+        } as unknown as ClearinghouseJwtPayload)
+          .catch((err) => {
+            this.logger.warn(
+              `Reservation sweep error: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          })
+          .finally(() => {
+            this.isSweepingReservations = false;
+          });
+      }, intervalMs);
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.reservationSweepTimer) {
+      clearInterval(this.reservationSweepTimer);
+      this.reservationSweepTimer = null;
+    }
+  }
 
   private async lockPolicyCoverage(
     tx: Prisma.TransactionClient,
@@ -394,17 +449,11 @@ export class ClearingService {
     });
   }
 
-  async submitClaimBatch(
-    actor: ClearinghouseJwtPayload,
-    dto: SubmitClaimBatchDto,
-  ) {
-    const providerOrgId = this.assertProviderOrg(actor);
-
+  private extractStructuredClaims(dto: SubmitClaimBatchDto) {
     let structuredClaims = dto.claims ?? [];
     if (dto.fhirBundle) {
       const validatedClaims = this.fhir.validateFhirBundle(dto.fhirBundle);
       if (structuredClaims.length === 0) {
-        // Extract structured envelope metadata directly from validated FHIR R4 Bundle Claims
         structuredClaims = validatedClaims.map((fc, idx) => {
           const totalObj = fc.total as { value: number };
           const diagArr = fc.diagnosis as Array<{
@@ -443,6 +492,265 @@ export class ClearingService {
         'يلزم إرسال مطالبة واحدة على الأقل أو حزمة FHIR R4 صالحة',
       );
     }
+    return structuredClaims;
+  }
+
+  private async evaluateClaimScrubbing(
+    tx: Prisma.TransactionClient,
+    params: {
+      providerOrgId: number;
+      payerId: number;
+      policy: Awaited<
+        ReturnType<typeof this.resolveActiveContractAndPolicy>
+      >['policy'];
+      item: SubmitClaimBatchDto['claims'] extends Array<infer T> | undefined
+        ? T
+        : never;
+      preAuth: {
+        id: number;
+        status: PreAuthStatus;
+        approvedAmount: Prisma.Decimal | null;
+        expiresAt: Date | null;
+      } | null;
+    },
+  ): Promise<ScrubbingFinding[]> {
+    const findings: ScrubbingFinding[] = [];
+    const { item, policy, preAuth } = params;
+    const cleanIcd = (item.icd10Code || '').trim();
+
+    if (!ICD10_CODE_PATTERN.test(cleanIcd)) {
+      findings.push({
+        externalClaimId: item.externalClaimId,
+        severity: 'ERROR',
+        code: 'INVALID_ICD10_CODE',
+        message: `رمز التشخيص (${cleanIcd || 'EMPTY'}) لا يطابق صيغة ICD-10 القياسية`,
+      });
+    }
+
+    if (!Array.isArray(item.serviceCodes) || item.serviceCodes.length === 0) {
+      findings.push({
+        externalClaimId: item.externalClaimId,
+        severity: 'ERROR',
+        code: 'MISSING_SERVICE_CODES',
+        message: 'يلزم تضمين رمز خدمة طبية واحد على الأقل داخل المطالبة',
+      });
+    }
+
+    if (preAuth) {
+      if (
+        preAuth.status === PreAuthStatus.REJECTED ||
+        preAuth.status === PreAuthStatus.EXPIRED ||
+        preAuth.status === PreAuthStatus.CANCELLED
+      ) {
+        findings.push({
+          externalClaimId: item.externalClaimId,
+          severity: 'ERROR',
+          code: 'INVALID_PREAUTH_STATUS',
+          message: `الموافقة المسبقة #${preAuth.id} بحالة (${preAuth.status}) غير صالحة للصرف`,
+        });
+      } else if (
+        preAuth.expiresAt &&
+        preAuth.expiresAt.getTime() < Date.now()
+      ) {
+        findings.push({
+          externalClaimId: item.externalClaimId,
+          severity: 'ERROR',
+          code: 'PREAUTH_EXPIRED',
+          message: `الموافقة المسبقة #${preAuth.id} منتهية الصلاحية`,
+        });
+      } else if (
+        preAuth.approvedAmount != null &&
+        Money.decimal(item.claimedAmount).gt(
+          Money.decimal(preAuth.approvedAmount),
+        )
+      ) {
+        findings.push({
+          externalClaimId: item.externalClaimId,
+          severity: 'WARNING',
+          code: 'EXCEEDS_PREAUTH_APPROVED_AMOUNT',
+          message: `المبلغ المطالب به (${Money.toDbString(item.claimedAmount)}) يتجاوز سقف الموافقة المسبقة (${Money.toDbString(preAuth.approvedAmount)})`,
+        });
+      }
+    }
+
+    const summary = this.computeLedgerSummary(policy);
+    if (Money.decimal(item.claimedAmount).gt(Money.decimal(summary.remainingAmount))) {
+      findings.push({
+        externalClaimId: item.externalClaimId,
+        severity: 'WARNING',
+        code: 'EXCEEDS_REMAINING_CEILING',
+        message: `المبلغ المطالب به (${Money.toDbString(item.claimedAmount)}) يتجاوز المتبقي من السقف الوطني (${summary.remainingAmount})`,
+      });
+    }
+
+    // Detect potential 24h duplicate claims across hospitals for same beneficiary policy & ICD-10 & service code
+    const windowStart = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const recentClaims = await tx.claimEnvelope.findMany({
+      where: {
+        policyId: policy.id,
+        icd10Code: cleanIcd,
+        claimedAmount: Money.toDbString(item.claimedAmount),
+        status: { not: ClaimEnvelopeStatus.REJECTED },
+        createdAt: { gte: windowStart },
+      },
+      select: {
+        id: true,
+        claimNumber: true,
+        externalClaimId: true,
+        serviceCodes: true,
+      },
+      take: 10,
+    });
+
+    const requestedServices = new Set(
+      (item.serviceCodes ?? []).map((s) => s.trim().toUpperCase()),
+    );
+    const dup = recentClaims.find((rc) => {
+      if (rc.externalClaimId === item.externalClaimId.trim()) return false;
+      const existingServices = Array.isArray(rc.serviceCodes)
+        ? rc.serviceCodes.map((s) => String(s).trim().toUpperCase())
+        : [];
+      return existingServices.some((s) => requestedServices.has(s));
+    });
+
+    if (dup) {
+      findings.push({
+        externalClaimId: item.externalClaimId,
+        severity: 'WARNING',
+        code: 'DUPLICATE_SERVICE_24H',
+        message: `تنبيه تكرار محتمل خلال 24 ساعة مع المطالبة (${dup.claimNumber}) لنفس المستفيد والتشخيص والخدمة`,
+      });
+    }
+
+    return findings;
+  }
+
+  async validateClaimBatch(
+    actor: ClearinghouseJwtPayload,
+    dto: SubmitClaimBatchDto,
+  ) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    const structuredClaims = this.extractStructuredClaims(dto);
+
+    return this.prisma.$transaction(async (tx) => {
+      const payer = await tx.payerOrganization.findFirst({
+        where: { code: dto.payerCode.trim(), isActive: true },
+      });
+      if (!payer) {
+        throw new NotFoundException(`الجهة الضامنة (${dto.payerCode}) غير موجودة`);
+      }
+
+      const now = new Date();
+      const contract = await tx.networkContract.findFirst({
+        where: {
+          providerOrgId,
+          payerOrgId: payer.id,
+          status: ContractStatus.ACTIVE,
+          effectiveFrom: { lte: now },
+          effectiveTo: { gte: now },
+        },
+      });
+      if (!contract) {
+        throw new ForbiddenException(
+          'لا يوجد عقد شبكي نشط بين مقدم الخدمة والجهة الضامنة',
+        );
+      }
+
+      const findings: ScrubbingFinding[] = [];
+      let totalClaimedDec = Money.decimal(0);
+
+      for (const item of structuredClaims) {
+        if (!Money.isPositive(item.claimedAmount)) {
+          findings.push({
+            externalClaimId: item.externalClaimId,
+            severity: 'ERROR',
+            code: 'NON_POSITIVE_AMOUNT',
+            message: `قيمة المطالبة ${item.externalClaimId} يجب أن تكون موجبة`,
+          });
+          continue;
+        }
+        totalClaimedDec = Money.addDecimal(totalClaimedDec, item.claimedAmount);
+
+        const { policy } = await this.resolveActiveContractAndPolicy(
+          tx,
+          providerOrgId,
+          payer.code,
+          item.policyNumber,
+          item.memberNumber,
+        );
+
+        let preAuth: {
+          id: number;
+          status: PreAuthStatus;
+          approvedAmount: Prisma.Decimal | null;
+          expiresAt: Date | null;
+        } | null = null;
+
+        if (item.preAuthCaseId) {
+          const pa = await tx.preAuthCase.findFirst({
+            where: {
+              id: item.preAuthCaseId,
+              providerOrgId,
+              payerOrgId: payer.id,
+              policyId: policy.id,
+            },
+            select: {
+              id: true,
+              status: true,
+              approvedAmount: true,
+              expiresAt: true,
+            },
+          });
+          if (!pa) {
+            findings.push({
+              externalClaimId: item.externalClaimId,
+              severity: 'ERROR',
+              code: 'PREAUTH_MISMATCH',
+              message: `الموافقة المسبقة #${item.preAuthCaseId} لا تنتمي لهذه المنشأة أو المستفيد`,
+            });
+            continue;
+          }
+          preAuth = pa;
+        }
+
+        const claimFindings = await this.evaluateClaimScrubbing(tx, {
+          providerOrgId,
+          payerId: payer.id,
+          policy,
+          item,
+          preAuth,
+        });
+        findings.push(...claimFindings);
+      }
+
+      const errorCount = findings.filter((f) => f.severity === 'ERROR').length;
+      const warningCount = findings.filter(
+        (f) => f.severity === 'WARNING',
+      ).length;
+      const estimatedClearingFee = Money.roundDecimal(
+        Money.rateDecimal(totalClaimedDec, contract.clearingFeeRate),
+      );
+
+      return {
+        valid: errorCount === 0,
+        payerCode: payer.code,
+        contractCode: contract.contractCode,
+        claimCount: structuredClaims.length,
+        totalClaimedAmount: Money.toDbString(totalClaimedDec),
+        estimatedClearingFee: Money.toDbString(estimatedClearingFee),
+        errorCount,
+        warningCount,
+        findings,
+      };
+    });
+  }
+
+  async submitClaimBatch(
+    actor: ClearinghouseJwtPayload,
+    dto: SubmitClaimBatchDto,
+  ) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    const structuredClaims = this.extractStructuredClaims(dto);
 
     return this.prisma.$transaction(async (tx) => {
       const existingBatch = await tx.claimBatchEnvelope.findUnique({
@@ -514,6 +822,13 @@ export class ClearingService {
 
         let preAuthCaseId: number | null = null;
         let preAuthNumber: string | undefined;
+        let preAuthRecord: {
+          id: number;
+          status: PreAuthStatus;
+          approvedAmount: Prisma.Decimal | null;
+          expiresAt: Date | null;
+        } | null = null;
+
         if (item.preAuthCaseId) {
           const pa = await tx.preAuthCase.findFirst({
             where: {
@@ -530,6 +845,24 @@ export class ClearingService {
           }
           preAuthCaseId = pa.id;
           preAuthNumber = pa.caseNumber;
+          preAuthRecord = {
+            id: pa.id,
+            status: pa.status,
+            approvedAmount: pa.approvedAmount,
+            expiresAt: pa.expiresAt,
+          };
+        }
+
+        const claimFindings = await this.evaluateClaimScrubbing(tx, {
+          providerOrgId,
+          payerId: payer.id,
+          policy,
+          item,
+          preAuth: preAuthRecord,
+        });
+        const hardErrors = claimFindings.filter((f) => f.severity === 'ERROR');
+        if (hardErrors.length > 0) {
+          throw new BadRequestException(hardErrors[0].message);
         }
 
         totalClaimedDec = Money.addDecimal(totalClaimedDec, item.claimedAmount);
@@ -678,7 +1011,214 @@ export class ClearingService {
       where: { providerOrgId },
       include: {
         payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
-        claims: { orderBy: { id: 'asc' } },
+        claims: {
+          orderBy: { id: 'asc' },
+          include: { appeals: { orderBy: { id: 'desc' } } },
+        },
+        settlement: true,
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async submitClaimAppeal(
+    actor: ClearinghouseJwtPayload,
+    dto: SubmitClaimAppealDto,
+  ) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    if (!Money.isPositive(dto.disputedAmount)) {
+      throw new BadRequestException('المبلغ المتنازع عليه يجب أن يكون أكبر من صفر');
+    }
+    if (!dto.claimEnvelopeId && !dto.externalClaimId?.trim()) {
+      throw new BadRequestException(
+        'يلزم تحديد معرّف المطالبة (claimEnvelopeId أو externalClaimId)',
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const cleanExtAppealId = dto.externalAppealId.trim();
+      const existingAppeal = await tx.claimAppeal.findUnique({
+        where: {
+          providerOrgId_externalAppealId: {
+            providerOrgId,
+            externalAppealId: cleanExtAppealId,
+          },
+        },
+        include: {
+          claimEnvelope: true,
+          batch: true,
+          payer: { select: { id: true, code: true, nameAr: true } },
+        },
+      });
+      if (existingAppeal) {
+        return existingAppeal;
+      }
+
+      const claim = dto.claimEnvelopeId
+        ? await tx.claimEnvelope.findUnique({
+            where: { id: dto.claimEnvelopeId },
+            include: { batch: true, payer: true, provider: true },
+          })
+        : await tx.claimEnvelope.findUnique({
+            where: {
+              providerOrgId_externalClaimId: {
+                providerOrgId,
+                externalClaimId: dto.externalClaimId!.trim(),
+              },
+            },
+            include: { batch: true, payer: true, provider: true },
+          });
+
+      if (!claim) {
+        throw new NotFoundException('المطالبة المستهدفة للطعن غير موجودة');
+      }
+      if (claim.providerOrgId !== providerOrgId) {
+        throw new ForbiddenException(
+          'عزل المنشآت: لا تملك صلاحية تقديم طعن لمطالبة تخص منشأة أخرى',
+        );
+      }
+      if (
+        claim.batch.status !== BatchStatus.ADJUDICATED &&
+        claim.batch.status !== BatchStatus.SETTLED
+      ) {
+        throw new ConflictException(
+          'لا يمكن تقديم طعن إلا بعد البت في الدفعة أو تسويتها',
+        );
+      }
+      if (
+        claim.status !== ClaimEnvelopeStatus.REJECTED &&
+        claim.status !== ClaimEnvelopeStatus.PARTIALLY_APPROVED
+      ) {
+        throw new BadRequestException(
+          'لا يقبل الطعن إلا على مطالبة مرفوضة أو معتمدة جزئيًا',
+        );
+      }
+
+      const activeAppeal = await tx.claimAppeal.findFirst({
+        where: {
+          claimEnvelopeId: claim.id,
+          status: { in: [AppealStatus.SUBMITTED, AppealStatus.UNDER_REVIEW] },
+        },
+      });
+      if (activeAppeal) {
+        throw new ConflictException(
+          `يوجد طعن نشط حاليًا برقم (${activeAppeal.appealNumber}) قيد المراجعة لهذه المطالبة`,
+        );
+      }
+
+      const disputedDec = Money.roundDecimal(dto.disputedAmount);
+      const maxDisputableDec = Money.subtractDecimal(
+        claim.claimedAmount,
+        claim.approvedAmount ?? 0,
+      );
+      if (disputedDec.gt(maxDisputableDec)) {
+        throw new BadRequestException(
+          `المبلغ المتنازع عليه (${Money.toDbString(disputedDec)}) يتجاوز الرصيد غير المعتمد (${Money.toDbString(maxDisputableDec)})`,
+        );
+      }
+
+      const appealNumber = `APL-LY-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+      const createdAppeal = await tx.claimAppeal.create({
+        data: {
+          appealNumber,
+          externalAppealId: cleanExtAppealId,
+          claimEnvelopeId: claim.id,
+          batchId: claim.batchId,
+          providerOrgId,
+          payerOrgId: claim.payerOrgId,
+          policyId: claim.policyId,
+          disputedAmount: Money.toDbString(disputedDec),
+          justification: dto.justification.trim(),
+          supportingDocRefs: (dto.supportingDocRefs ?? []) as Prisma.InputJsonValue,
+          status: AppealStatus.SUBMITTED,
+        },
+        include: {
+          claimEnvelope: true,
+          batch: true,
+          payer: { select: { id: true, code: true, nameAr: true } },
+        },
+      });
+
+      if (claim.payer.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PAYER,
+          targetOrgId: claim.payerOrgId,
+          eventType: 'CLAIM_APPEAL_SUBMITTED',
+          entityType: 'ClaimAppeal',
+          entityId: createdAppeal.id,
+          targetUrl: claim.payer.webhookUrl,
+          payload: {
+            appealNumber: createdAppeal.appealNumber,
+            externalAppealId: createdAppeal.externalAppealId,
+            externalClaimId: claim.externalClaimId,
+            batchNumber: claim.batch.batchNumber,
+            providerCode: claim.provider.code,
+            payerCode: claim.payer.code,
+            disputedAmount: Money.toDbString(disputedDec),
+            justification: createdAppeal.justification,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId,
+        payerOrgId: claim.payerOrgId,
+        action: 'SUBMIT_CLAIM_APPEAL',
+        entityType: 'ClaimAppeal',
+        entityId: createdAppeal.id,
+        details: {
+          appealNumber: createdAppeal.appealNumber,
+          claimNumber: claim.claimNumber,
+          disputedAmount: Money.toDbString(disputedDec),
+        },
+      });
+
+      return createdAppeal;
+    });
+  }
+
+  listProviderAppeals(actor: ClearinghouseJwtPayload) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.claimAppeal.findMany({
+      where: { providerOrgId },
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true } },
+        claimEnvelope: {
+          select: {
+            id: true,
+            claimNumber: true,
+            externalClaimId: true,
+            claimedAmount: true,
+            approvedAmount: true,
+            status: true,
+          },
+        },
+        batch: {
+          select: { id: true, batchNumber: true, externalBatchId: true, status: true },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  listProviderSettlements(actor: ClearinghouseJwtPayload) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.settlementDisbursement.findMany({
+      where: { providerOrgId },
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true } },
+        batch: {
+          select: {
+            id: true,
+            batchNumber: true,
+            externalBatchId: true,
+            claimCount: true,
+            status: true,
+          },
+        },
       },
       orderBy: { id: 'desc' },
     });
@@ -932,7 +1472,11 @@ export class ClearingService {
       where: { payerOrgId },
       include: {
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
-        claims: { orderBy: { id: 'asc' } },
+        claims: {
+          orderBy: { id: 'asc' },
+          include: { appeals: { orderBy: { id: 'desc' } } },
+        },
+        settlement: true,
       },
       orderBy: { id: 'desc' },
     });
@@ -945,7 +1489,11 @@ export class ClearingService {
       include: {
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
         payer: { select: { id: true, code: true, nameAr: true } },
-        claims: { orderBy: { id: 'asc' } },
+        claims: {
+          orderBy: { id: 'asc' },
+          include: { appeals: { orderBy: { id: 'desc' } } },
+        },
+        settlement: true,
       },
     });
     if (!batch) {
@@ -1415,6 +1963,563 @@ export class ClearingService {
       });
 
       return updatedBatch;
+    });
+  }
+
+  listPayerAppeals(
+    actor: ClearinghouseJwtPayload,
+    status?: AppealStatus,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.claimAppeal.findMany({
+      where: {
+        payerOrgId,
+        ...(status ? { status } : {}),
+      },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        policy: {
+          select: {
+            id: true,
+            beneficiaryName: true,
+            policyNumber: true,
+            annualLimit: true,
+            ledger: true,
+          },
+        },
+        claimEnvelope: {
+          select: {
+            id: true,
+            claimNumber: true,
+            externalClaimId: true,
+            claimedAmount: true,
+            approvedAmount: true,
+            status: true,
+            denialCode: true,
+            adjudicationReason: true,
+          },
+        },
+        batch: {
+          select: { id: true, batchNumber: true, externalBatchId: true, status: true },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async decideClaimAppeal(
+    actor: ClearinghouseJwtPayload,
+    appealId: number,
+    dto: DecideClaimAppealDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      const header = await tx.claimAppeal.findUnique({
+        where: { id: appealId },
+        select: { id: true, payerOrgId: true, policyId: true },
+      });
+      if (!header) {
+        throw new NotFoundException('طلب الطعن غير موجود');
+      }
+      if (header.payerOrgId !== payerOrgId) {
+        throw new ForbiddenException(
+          'عزل الضامنين: لا يمكن البت في طعن يخص جهة ضامنة أخرى',
+        );
+      }
+
+      await this.lockPolicyCoverage(tx, header.policyId);
+
+      const appeal = await tx.claimAppeal.findUniqueOrThrow({
+        where: { id: appealId },
+        include: {
+          claimEnvelope: true,
+          batch: true,
+          provider: true,
+          payer: true,
+          policy: { include: { ledger: true } },
+        },
+      });
+
+      if (
+        appeal.status !== AppealStatus.SUBMITTED &&
+        appeal.status !== AppealStatus.UNDER_REVIEW
+      ) {
+        throw new ConflictException(
+          `تم البت في الطعن (${appeal.appealNumber}) مسبقًا بحالة (${appeal.status})`,
+        );
+      }
+
+      const disputedDec = Money.decimal(appeal.disputedAmount);
+      let approvedDeltaDec = Money.decimal(0);
+      let nextAppealStatus: AppealStatus = AppealStatus.REJECTED;
+      let newClaimApprovedDec = Money.decimal(
+        appeal.claimEnvelope.approvedAmount ?? 0,
+      );
+      let nextClaimStatus = appeal.claimEnvelope.status;
+      let nextCopayDec = Money.decimal(
+        appeal.claimEnvelope.patientCopayAmount ?? 0,
+      );
+
+      if (
+        dto.decision === 'APPROVED' ||
+        dto.decision === 'PARTIALLY_APPROVED'
+      ) {
+        approvedDeltaDec = Money.roundDecimal(
+          dto.approvedDeltaAmount ?? appeal.disputedAmount,
+        );
+        if (!Money.isPositive(approvedDeltaDec)) {
+          throw new BadRequestException(
+            'المبلغ المعتمد في الطعن يجب أن يكون أكبر من صفر',
+          );
+        }
+        if (approvedDeltaDec.gt(disputedDec)) {
+          throw new BadRequestException(
+            'لا يمكن اعتماد مبلغ أكبر من المبلغ المتنازع عليه في الطعن',
+          );
+        }
+
+        const ledger =
+          appeal.policy.ledger ??
+          (await tx.nationalCoverageLedger.create({
+            data: { policyId: appeal.policyId },
+          }));
+
+        const remaining = Money.subtractDecimal(
+          appeal.policy.annualLimit,
+          Money.addDecimal(ledger.usedAmount, ledger.reservedAmount),
+        );
+        if (approvedDeltaDec.gt(remaining)) {
+          throw new BadRequestException(
+            `يتجاوز اعتماد الطعن السقف الوطني المتاح للمستفيد (${Money.toDbString(remaining)} د.ل)`,
+          );
+        }
+
+        const nextUsed = Money.addDecimal(ledger.usedAmount, approvedDeltaDec);
+        const nextSettled = Money.addDecimal(
+          ledger.settledAmount,
+          approvedDeltaDec,
+        );
+        await tx.nationalCoverageLedger.update({
+          where: { policyId: appeal.policyId },
+          data: {
+            usedAmount: Money.toDbString(nextUsed),
+            settledAmount: Money.toDbString(nextSettled),
+          },
+        });
+
+        newClaimApprovedDec = Money.addDecimal(
+          newClaimApprovedDec,
+          approvedDeltaDec,
+        );
+        nextCopayDec = Money.splitShareDecimal(
+          newClaimApprovedDec,
+          appeal.policy.copayPercent,
+        ).patientShare;
+        nextClaimStatus = newClaimApprovedDec.gte(
+          Money.decimal(appeal.claimEnvelope.claimedAmount),
+        )
+          ? ClaimEnvelopeStatus.APPROVED
+          : ClaimEnvelopeStatus.PARTIALLY_APPROVED;
+
+        await tx.claimEnvelope.update({
+          where: { id: appeal.claimEnvelopeId },
+          data: {
+            approvedAmount: Money.toDbString(newClaimApprovedDec),
+            patientCopayAmount: Money.toDbString(nextCopayDec),
+            status: nextClaimStatus,
+            adjudicationReason: dto.decisionReason.trim(),
+          },
+        });
+
+        const nextBatchApproved = Money.addDecimal(
+          appeal.batch.totalApprovedAmount,
+          approvedDeltaDec,
+        );
+        const rawBatchRejected = Money.subtractDecimal(
+          appeal.batch.totalRejectedAmount,
+          approvedDeltaDec,
+        );
+        const nextBatchRejected = rawBatchRejected.lt(0)
+          ? Money.decimal(0)
+          : rawBatchRejected;
+
+        await tx.claimBatchEnvelope.update({
+          where: { id: appeal.batchId },
+          data: {
+            totalApprovedAmount: Money.toDbString(nextBatchApproved),
+            totalRejectedAmount: Money.toDbString(nextBatchRejected),
+          },
+        });
+
+        nextAppealStatus =
+          dto.decision === 'PARTIALLY_APPROVED' ||
+          approvedDeltaDec.lt(disputedDec)
+            ? AppealStatus.PARTIALLY_APPROVED
+            : AppealStatus.APPROVED;
+      }
+
+      const fhirResp = this.fhir.buildClaimResponseResource({
+        id: `APLRESP-${appeal.appealNumber}`,
+        requestClaimRef: appeal.claimEnvelope.externalClaimId,
+        outcome:
+          nextAppealStatus === AppealStatus.APPROVED
+            ? 'complete'
+            : nextAppealStatus === AppealStatus.PARTIALLY_APPROVED
+              ? 'partial'
+              : 'error',
+        disposition: dto.decisionReason.trim(),
+        payerCode: appeal.payer.code,
+        payerName: appeal.payer.nameAr,
+        patientId: appeal.policy.globalPatientId,
+        currency: appeal.batch.currency,
+        submittedAmount: disputedDec,
+        benefitAmount: approvedDeltaDec,
+        copayAmount: nextCopayDec,
+      });
+
+      const updatedAppeal = await tx.claimAppeal.update({
+        where: { id: appeal.id },
+        data: {
+          status: nextAppealStatus,
+          approvedDeltaAmount: Money.toDbString(approvedDeltaDec),
+          decisionReason: dto.decisionReason.trim(),
+          decidedByUserId: typeof actor.sub === 'number' ? actor.sub : null,
+          decidedAt: new Date(),
+          fhirResponsePayload: fhirResp as Prisma.InputJsonValue,
+        },
+        include: {
+          claimEnvelope: true,
+          batch: true,
+          provider: { select: { id: true, code: true, nameAr: true } },
+          payer: { select: { id: true, code: true, nameAr: true } },
+          policy: { include: { ledger: true } },
+        },
+      });
+
+      if (appeal.provider.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PROVIDER,
+          targetOrgId: appeal.providerOrgId,
+          eventType: 'CLAIM_APPEAL_DECIDED',
+          entityType: 'ClaimAppeal',
+          entityId: appeal.id,
+          targetUrl: appeal.provider.webhookUrl,
+          payload: {
+            appealNumber: updatedAppeal.appealNumber,
+            externalAppealId: updatedAppeal.externalAppealId,
+            externalClaimId: appeal.claimEnvelope.externalClaimId,
+            batchNumber: appeal.batch.batchNumber,
+            externalBatchId: appeal.batch.externalBatchId,
+            payerCode: appeal.payer.code,
+            status: updatedAppeal.status,
+            approvedDeltaAmount: Money.toDbString(approvedDeltaDec),
+            newClaimApprovedAmount: Money.toDbString(newClaimApprovedDec),
+            decisionReason: dto.decisionReason.trim(),
+            fhirClaimResponse: fhirResp,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: appeal.providerOrgId,
+        payerOrgId: appeal.payerOrgId,
+        action: 'DECIDE_CLAIM_APPEAL',
+        entityType: 'ClaimAppeal',
+        entityId: appeal.id,
+        details: {
+          appealNumber: updatedAppeal.appealNumber,
+          decision: updatedAppeal.status,
+          approvedDeltaAmount: Money.toDbString(approvedDeltaDec),
+          reason: dto.decisionReason.trim(),
+        },
+      });
+
+      return updatedAppeal;
+    });
+  }
+
+  async settleClaimBatch(
+    actor: ClearinghouseJwtPayload,
+    batchId: number,
+    dto: SettleClaimBatchDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      const batch = await tx.claimBatchEnvelope.findUnique({
+        where: { id: batchId },
+        include: {
+          provider: true,
+          payer: true,
+          settlement: true,
+        },
+      });
+      if (!batch) {
+        throw new NotFoundException('دفعة المطالبات غير موجودة');
+      }
+      if (batch.payerOrgId !== payerOrgId) {
+        throw new ForbiddenException(
+          'عزل الضامنين: لا تملك صلاحية تسوية دفعة تخص جهة ضامنة أخرى',
+        );
+      }
+      if (batch.status === BatchStatus.SETTLED || batch.settlement) {
+        throw new ConflictException('تمت التسوية البنكية لهذه الدفعة مسبقًا');
+      }
+      if (batch.status !== BatchStatus.ADJUDICATED) {
+        throw new BadRequestException(
+          'لا يمكن تنفيذ التسوية البنكية قبل اعتماد البت النهائي للدفعة',
+        );
+      }
+
+      const grossApprovedDec = Money.roundDecimal(batch.totalApprovedAmount);
+      if (!Money.isPositive(grossApprovedDec)) {
+        throw new BadRequestException(
+          'لا يوجد رصيد معتمد موجب لتسويته بنكيًا لهذه الدفعة',
+        );
+      }
+      const feeDec = Money.roundDecimal(batch.clearingFeeAmount);
+      const netRaw = Money.subtractDecimal(grossApprovedDec, feeDec);
+      const netPayableDec = netRaw.lt(0) ? Money.decimal(0) : netRaw;
+
+      const valueDate = new Date(dto.valueDate);
+      const paymentChannel =
+        dto.paymentChannel ?? SettlementChannel.BANK_TRANSFER;
+      const disbursementNumber = `STL-LY-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+
+      const fhirPaymentReconciliation =
+        this.fhir.buildPaymentReconciliationResource({
+          id: disbursementNumber,
+          batchNumber: batch.batchNumber,
+          payerCode: batch.payer.code,
+          payerName: batch.payer.nameAr,
+          providerCode: batch.provider.code,
+          providerName: batch.provider.nameAr,
+          paymentChannel,
+          bankTransferRef: dto.bankTransferRef.trim(),
+          valueDateIso: valueDate.toISOString(),
+          currency: batch.currency,
+          grossApprovedAmount: grossApprovedDec,
+          clearingFeeAmount: feeDec,
+          netPayableAmount: netPayableDec,
+        });
+
+      const disbursement = await tx.settlementDisbursement.create({
+        data: {
+          disbursementNumber,
+          batchId: batch.id,
+          providerOrgId: batch.providerOrgId,
+          payerOrgId: batch.payerOrgId,
+          grossApprovedAmount: Money.toDbString(grossApprovedDec),
+          clearingFeeAmount: Money.toDbString(feeDec),
+          netPayableAmount: Money.toDbString(netPayableDec),
+          currency: batch.currency,
+          paymentChannel,
+          bankTransferRef: dto.bankTransferRef.trim(),
+          valueDate,
+          notes: dto.notes?.trim() || null,
+          settledByUserId: typeof actor.sub === 'number' ? actor.sub : null,
+          fhirPaymentReconciliation:
+            fhirPaymentReconciliation as Prisma.InputJsonValue,
+        },
+      });
+
+      await tx.claimBatchEnvelope.update({
+        where: { id: batch.id },
+        data: { status: BatchStatus.SETTLED },
+      });
+
+      if (batch.provider.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PROVIDER,
+          targetOrgId: batch.providerOrgId,
+          eventType: 'CLAIM_BATCH_SETTLED',
+          entityType: 'SettlementDisbursement',
+          entityId: disbursement.id,
+          targetUrl: batch.provider.webhookUrl,
+          payload: {
+            disbursementNumber: disbursement.disbursementNumber,
+            batchNumber: batch.batchNumber,
+            externalBatchId: batch.externalBatchId,
+            payerCode: batch.payer.code,
+            grossApprovedAmount: Money.toDbString(grossApprovedDec),
+            clearingFeeAmount: Money.toDbString(feeDec),
+            netPayableAmount: Money.toDbString(netPayableDec),
+            currency: batch.currency,
+            paymentChannel,
+            bankTransferRef: disbursement.bankTransferRef,
+            valueDate: valueDate.toISOString(),
+            fhirPaymentReconciliation,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: batch.providerOrgId,
+        payerOrgId: batch.payerOrgId,
+        action: 'SETTLE_CLAIM_BATCH',
+        entityType: 'SettlementDisbursement',
+        entityId: disbursement.id,
+        details: {
+          disbursementNumber: disbursement.disbursementNumber,
+          batchNumber: batch.batchNumber,
+          netPayableAmount: Money.toDbString(netPayableDec),
+          bankTransferRef: disbursement.bankTransferRef,
+          paymentChannel,
+        },
+      });
+
+      return disbursement;
+    });
+  }
+
+  listPayerSettlements(actor: ClearinghouseJwtPayload) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.settlementDisbursement.findMany({
+      where: { payerOrgId },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true } },
+        batch: {
+          select: {
+            id: true,
+            batchNumber: true,
+            externalBatchId: true,
+            claimCount: true,
+            status: true,
+          },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async expireStaleReservations(actor: ClearinghouseJwtPayload) {
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const stale = await tx.coverageReservation.findMany({
+        where: {
+          status: ReservationStatus.ACTIVE,
+          expiresAt: { lte: now },
+        },
+        include: {
+          provider: true,
+          payer: true,
+          preAuthCase: true,
+        },
+        orderBy: { id: 'asc' },
+      });
+
+      if (stale.length === 0) {
+        return {
+          expiredCount: 0,
+          releasedAmountTotal: Money.toDbString(0),
+          reservationIds: [] as number[],
+        };
+      }
+
+      const uniquePolicyIds = [...new Set(stale.map((r) => r.policyId))].sort(
+        (a, b) => a - b,
+      );
+      for (const policyId of uniquePolicyIds) {
+        await this.lockPolicyCoverage(tx, policyId);
+      }
+
+      let releasedTotalDec = Money.decimal(0);
+      const expiredIds: number[] = [];
+
+      for (const reservation of stale) {
+        // Re-check inside locked transaction to guard concurrent execution
+        const fresh = await tx.coverageReservation.findUnique({
+          where: { id: reservation.id },
+        });
+        if (!fresh || fresh.status !== ReservationStatus.ACTIVE) {
+          continue;
+        }
+
+        const ledger = await tx.nationalCoverageLedger.findUnique({
+          where: { policyId: reservation.policyId },
+        });
+        if (ledger) {
+          const nextReservedRaw = Money.subtractDecimal(
+            ledger.reservedAmount,
+            reservation.amount,
+          );
+          const nextReserved = nextReservedRaw.lt(0)
+            ? Money.decimal(0)
+            : nextReservedRaw;
+          await tx.nationalCoverageLedger.update({
+            where: { policyId: reservation.policyId },
+            data: { reservedAmount: Money.toDbString(nextReserved) },
+          });
+        }
+
+        await tx.coverageReservation.update({
+          where: { id: reservation.id },
+          data: {
+            status: ReservationStatus.EXPIRED,
+            releasedAt: now,
+          },
+        });
+
+        if (
+          reservation.preAuthCase.status === PreAuthStatus.APPROVED ||
+          reservation.preAuthCase.status === PreAuthStatus.PARTIALLY_APPROVED
+        ) {
+          await tx.preAuthCase.update({
+            where: { id: reservation.preAuthCaseId },
+            data: { status: PreAuthStatus.EXPIRED },
+          });
+        }
+
+        if (reservation.provider.webhookUrl) {
+          await this.outbox.enqueueInTransaction(tx, {
+            targetActorType: ActorType.PROVIDER,
+            targetOrgId: reservation.providerOrgId,
+            eventType: 'PREAUTH_EXPIRED',
+            entityType: 'PreAuthCase',
+            entityId: reservation.preAuthCaseId,
+            targetUrl: reservation.provider.webhookUrl,
+            payload: {
+              caseNumber: reservation.preAuthCase.caseNumber,
+              externalRequestId: reservation.preAuthCase.externalRequestId,
+              releasedAmount: Money.toDbString(reservation.amount),
+              expiredAt: now.toISOString(),
+            },
+          });
+        }
+
+        await this.audit.appendInTransaction(tx, {
+          actorType: actor.actorType,
+          actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+          providerOrgId: reservation.providerOrgId,
+          payerOrgId: reservation.payerOrgId,
+          action: 'EXPIRE_COVERAGE_RESERVATION',
+          entityType: 'CoverageReservation',
+          entityId: reservation.id,
+          details: {
+            caseNumber: reservation.preAuthCase.caseNumber,
+            releasedAmount: Money.toDbString(reservation.amount),
+          },
+        });
+
+        releasedTotalDec = Money.addDecimal(
+          releasedTotalDec,
+          reservation.amount,
+        );
+        expiredIds.push(reservation.id);
+      }
+
+      return {
+        expiredCount: expiredIds.length,
+        releasedAmountTotal: Money.toDbString(releasedTotalDec),
+        reservationIds: expiredIds,
+      };
     });
   }
 
@@ -2103,6 +3208,9 @@ export class ClearingService {
       batches,
       outboxCounts,
       auditIntegrity,
+      appeals,
+      settlements,
+      reservations,
     ] = await Promise.all([
       this.prisma.providerOrganization.findMany({ orderBy: { id: 'asc' } }),
       this.prisma.payerOrganization.findMany({ orderBy: { id: 'asc' } }),
@@ -2139,6 +3247,25 @@ export class ClearingService {
         _count: { _all: true },
       }),
       this.audit.verifyChainIntegrity(),
+      this.prisma.claimAppeal.findMany({
+        select: {
+          status: true,
+          disputedAmount: true,
+          approvedDeltaAmount: true,
+        },
+      }),
+      this.prisma.settlementDisbursement.findMany({
+        select: {
+          grossApprovedAmount: true,
+          netPayableAmount: true,
+        },
+      }),
+      this.prisma.coverageReservation.findMany({
+        select: {
+          status: true,
+          amount: true,
+        },
+      }),
     ]);
 
     let totalRequestedDec = Money.decimal(0);
@@ -2227,6 +3354,62 @@ export class ClearingService {
       };
     });
 
+    let totalSettledGrossDec = Money.decimal(0);
+    let totalSettledNetDec = Money.decimal(0);
+    for (const st of settlements) {
+      totalSettledGrossDec = Money.addDecimal(
+        totalSettledGrossDec,
+        st.grossApprovedAmount,
+      );
+      totalSettledNetDec = Money.addDecimal(
+        totalSettledNetDec,
+        st.netPayableAmount,
+      );
+    }
+
+    let appealsPending = 0;
+    let appealsApproved = 0;
+    let appealsPartiallyApproved = 0;
+    let appealsRejected = 0;
+    let totalDisputedDec = Money.decimal(0);
+    let totalAppealApprovedDeltaDec = Money.decimal(0);
+    for (const ap of appeals) {
+      totalDisputedDec = Money.addDecimal(totalDisputedDec, ap.disputedAmount);
+      if (ap.approvedDeltaAmount) {
+        totalAppealApprovedDeltaDec = Money.addDecimal(
+          totalAppealApprovedDeltaDec,
+          ap.approvedDeltaAmount,
+        );
+      }
+      if (
+        ap.status === AppealStatus.SUBMITTED ||
+        ap.status === AppealStatus.UNDER_REVIEW
+      ) {
+        appealsPending++;
+      } else if (ap.status === AppealStatus.APPROVED) {
+        appealsApproved++;
+      } else if (ap.status === AppealStatus.PARTIALLY_APPROVED) {
+        appealsPartiallyApproved++;
+      } else if (ap.status === AppealStatus.REJECTED) {
+        appealsRejected++;
+      }
+    }
+
+    let activeResCount = 0;
+    let expiredResCount = 0;
+    let consumedResCount = 0;
+    let activeResAmountDec = Money.decimal(0);
+    for (const res of reservations) {
+      if (res.status === ReservationStatus.ACTIVE) {
+        activeResCount++;
+        activeResAmountDec = Money.addDecimal(activeResAmountDec, res.amount);
+      } else if (res.status === ReservationStatus.EXPIRED) {
+        expiredResCount++;
+      } else if (res.status === ReservationStatus.CONSUMED) {
+        consumedResCount++;
+      }
+    }
+
     return {
       generatedAt: new Date().toISOString(),
       currency: 'LYD',
@@ -2244,6 +3427,8 @@ export class ClearingService {
         claimsTotalApprovedAmount: Money.toDbString(totalBatchApprovedDec),
         claimsTotalRejectedAmount: Money.toDbString(totalBatchRejectedDec),
         clearingFeesAccruedAmount: Money.toDbString(totalClearingFeesDec),
+        claimsTotalSettledAmount: Money.toDbString(totalSettledGrossDec),
+        claimsTotalNetDisbursedAmount: Money.toDbString(totalSettledNetDec),
       },
       slaMetrics: {
         decidedPreAuthCount: decidedCount,
@@ -2251,6 +3436,21 @@ export class ClearingService {
           decidedCount > 0
             ? Number((totalTurnaroundMs / decidedCount / 60000).toFixed(2))
             : 0,
+      },
+      appealsMetrics: {
+        total: appeals.length,
+        pending: appealsPending,
+        approved: appealsApproved,
+        partiallyApproved: appealsPartiallyApproved,
+        rejected: appealsRejected,
+        totalDisputedAmount: Money.toDbString(totalDisputedDec),
+        totalApprovedDeltaAmount: Money.toDbString(totalAppealApprovedDeltaDec),
+      },
+      reservationMetrics: {
+        activeCount: activeResCount,
+        activeAmount: Money.toDbString(activeResAmountDec),
+        expiredCount: expiredResCount,
+        consumedCount: consumedResCount,
       },
       outboxHealth: outboxCounts.map((row) => ({
         status: row.status,

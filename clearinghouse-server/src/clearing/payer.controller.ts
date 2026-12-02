@@ -8,7 +8,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ActorType, PreAuthStatus } from '@prisma/client';
+import { ActorType, AppealStatus, PreAuthStatus } from '@prisma/client';
 import {
   ActorScopes,
   ClearinghouseAuthGuard,
@@ -17,8 +17,10 @@ import {
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
 import {
   AdjudicateBatchDto,
+  DecideClaimAppealDto,
   DecidePreAuthDto,
   ReviewSingleClaimDto,
+  SettleClaimBatchDto,
 } from './clearing.dto';
 import { ClearingService } from './clearing.service';
 
@@ -92,5 +94,36 @@ export class PayerPortalController {
     @Body() dto: AdjudicateBatchDto,
   ) {
     return this.clearingService.adjudicateClaimBatch(actor, id, dto);
+  }
+
+  @Post('claim-batches/:id/settle')
+  settleClaimBatch(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SettleClaimBatchDto,
+  ) {
+    return this.clearingService.settleClaimBatch(actor, id, dto);
+  }
+
+  @Get('settlements')
+  listSettlements(@CurrentActor() actor: ClearinghouseJwtPayload) {
+    return this.clearingService.listPayerSettlements(actor);
+  }
+
+  @Get('appeals')
+  listAppeals(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('status') status?: AppealStatus,
+  ) {
+    return this.clearingService.listPayerAppeals(actor, status);
+  }
+
+  @Post('appeals/:id/decision')
+  decideAppeal(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecideClaimAppealDto,
+  ) {
+    return this.clearingService.decideClaimAppeal(actor, id, dto);
   }
 }

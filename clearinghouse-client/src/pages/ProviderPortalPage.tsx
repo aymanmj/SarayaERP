@@ -47,6 +47,56 @@ interface ProviderBatch {
   totalApprovedAmount: string;
   clearingFeeAmount: string;
   payer: { code: string; nameAr: string };
+  claims?: Array<{
+    id: number;
+    claimNumber: string;
+    externalClaimId: string;
+    claimedAmount: string;
+    approvedAmount: string | null;
+    status: string;
+    icd10Code: string;
+  }>;
+  settlement?: {
+    disbursementNumber: string;
+    bankTransferRef: string;
+    paymentChannel: string;
+    netPayableAmount: string;
+    valueDate: string;
+    fhirPaymentReconciliation?: unknown;
+  } | null;
+}
+
+interface ProviderAppeal {
+  id: number;
+  appealNumber: string;
+  externalAppealId: string;
+  disputedAmount: string;
+  approvedDeltaAmount: string | null;
+  justification: string;
+  decisionReason: string | null;
+  status: string;
+  payer: { code: string; nameAr: string };
+  claimEnvelope: {
+    claimNumber: string;
+    externalClaimId: string;
+    claimedAmount: string;
+    approvedAmount: string | null;
+    status: string;
+  };
+  batch: { batchNumber: string };
+}
+
+interface ScrubResult {
+  valid: boolean;
+  errorCount: number;
+  warningCount: number;
+  estimatedClearingFee: string;
+  findings: Array<{
+    externalClaimId: string;
+    severity: "ERROR" | "WARNING";
+    code: string;
+    message: string;
+  }>;
 }
 
 interface ProviderContract {
@@ -61,9 +111,10 @@ interface ProviderContract {
 }
 
 export const ProviderPortalPage: React.FC = () => {
-  const [tab, setTab] = useState<"preauth" | "batches" | "contracts">("preauth");
+  const [tab, setTab] = useState<"preauth" | "batches" | "appeals" | "contracts">("preauth");
   const [preAuths, setPreAuths] = useState<ProviderPreAuth[]>([]);
   const [batches, setBatches] = useState<ProviderBatch[]>([]);
+  const [appeals, setAppeals] = useState<ProviderAppeal[]>([]);
   const [contracts, setContracts] = useState<ProviderContract[]>([]);
 
   const [payerCode, setPayerCode] = useState("LY-PHIF");
@@ -85,6 +136,11 @@ export const ProviderPortalPage: React.FC = () => {
   const [batchServiceCode, setBatchServiceCode] = useState("MRI-BRAIN");
   const [batchAmount, setBatchAmount] = useState("120.000");
   const [batchPreAuthId, setBatchPreAuthId] = useState("");
+  const [scrubResult, setScrubResult] = useState<ScrubResult | null>(null);
+
+  const [appealTargetClaimId, setAppealTargetClaimId] = useState<number | null>(null);
+  const [appealDisputedAmount, setAppealDisputedAmount] = useState("");
+  const [appealJustification, setAppealJustification] = useState("");
 
   const [fhirPreview, setFhirPreview] = useState<unknown | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -92,14 +148,16 @@ export const ProviderPortalPage: React.FC = () => {
 
   const loadData = useCallback(async () => {
     try {
-      const [paRes, batchRes, ctrRes] = await Promise.all([
+      const [paRes, batchRes, aplRes, ctrRes] = await Promise.all([
         clhApi.get<ProviderPreAuth[]>("/provider/pre-auths"),
         clhApi.get<ProviderBatch[]>("/provider/claim-batches"),
+        clhApi.get<ProviderAppeal[]>("/provider/appeals"),
         clhApi.get<ProviderContract[]>("/provider/contracts"),
       ]);
-      setPreAuths(paRes.data);
-      setBatches(batchRes.data);
-      setContracts(ctrRes.data);
+      setPreAuths(Array.isArray(paRes.data) ? paRes.data : []);
+      setBatches(Array.isArray(batchRes.data) ? batchRes.data : []);
+      setAppeals(Array.isArray(aplRes.data) ? aplRes.data : []);
+      setContracts(Array.isArray(ctrRes.data) ? ctrRes.data : []);
       if (ctrRes.data.length) {
         const firstPayer = ctrRes.data[0].payer.code;
         setPayerCode((prev) => prev || firstPayer);
@@ -158,6 +216,64 @@ export const ProviderPortalPage: React.FC = () => {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message || "تعذر إرسال طلب الموافقة المسبقة",
+      );
+    }
+  };
+
+  const handleValidateBatch = async () => {
+    setError(null);
+    setMessage(null);
+    setScrubResult(null);
+    try {
+      const res = await clhApi.post<ScrubResult>("/provider/claim-batches/validate", {
+        externalBatchId: `SCRUB-${Date.now()}`,
+        payerCode: batchPayerCode,
+        claims: [
+          {
+            externalClaimId: `CLM-SCRUB-${Date.now()}`,
+            policyNumber: batchPolicyNumber,
+            memberNumber: batchMemberNumber,
+            ...(batchPreAuthId ? { preAuthCaseId: Number(batchPreAuthId) } : {}),
+            icd10Code: batchIcd10,
+            serviceCodes: [batchServiceCode],
+            claimedAmount: batchAmount,
+          },
+        ],
+      });
+      setScrubResult(res.data);
+      setMessage(
+        res.data.valid
+          ? `الفحص المسبق سليم (تنبيهات: ${res.data.warningCount})`
+          : `رصد الفحص المسبق ${res.data.errorCount} أخطاء قبل الإرسال`,
+      );
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر تشغيل الفحص المسبق للدفعة",
+      );
+    }
+  };
+
+  const handleSubmitAppeal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!appealTargetClaimId) return;
+    setError(null);
+    setMessage(null);
+    try {
+      await clhApi.post("/provider/appeals", {
+        externalAppealId: `APL-UI-${Date.now()}`,
+        claimEnvelopeId: appealTargetClaimId,
+        disputedAmount: appealDisputedAmount,
+        justification: appealJustification,
+      });
+      setMessage("تم تقديم الطعن التأميني للضامن عبر المنصة الوطنية بنجاح");
+      setAppealTargetClaimId(null);
+      setAppealJustification("");
+      await loadData();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر إرسال الطعن",
       );
     }
   };
@@ -224,6 +340,14 @@ export const ProviderPortalPage: React.FC = () => {
             }`}
           >
             دفعات المطالبات ({batches.length})
+          </button>
+          <button
+            onClick={() => setTab("appeals")}
+            className={`rounded-xl px-3 py-1.5 font-semibold ${
+              tab === "appeals" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
+            }`}
+          >
+            الطعون ({appeals.length})
           </button>
           <button
             onClick={() => setTab("contracts")}
@@ -480,12 +604,36 @@ export const ProviderPortalPage: React.FC = () => {
               placeholder="قيمة المطالبة (د.ل)"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
             />
-            <button
-              type="submit"
-              className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 py-2 font-semibold text-white"
-            >
-              إرسال الدفعة إلى المقاصة
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleValidateBatch()}
+                className="rounded-xl border border-sky-500/40 bg-sky-950/50 hover:bg-sky-900/50 py-2 font-semibold text-sky-200"
+              >
+                فحص مسبق (Scrub)
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 py-2 font-semibold text-white"
+              >
+                إرسال الدفعة إلى المقاصة
+              </button>
+            </div>
+            {scrubResult && (
+              <div className="rounded-xl border border-slate-700 bg-slate-950 p-3 space-y-1 text-[11px]">
+                <div className="font-semibold text-slate-200">
+                  نتيجة الفحص: أخطاء {scrubResult.errorCount} · تنبيهات {scrubResult.warningCount}
+                </div>
+                {scrubResult.findings.map((f, idx) => (
+                  <div
+                    key={idx}
+                    className={f.severity === "ERROR" ? "text-rose-300" : "text-amber-300"}
+                  >
+                    [{f.code}] {f.message}
+                  </div>
+                ))}
+              </div>
+            )}
           </form>
 
           <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
@@ -498,7 +646,7 @@ export const ProviderPortalPage: React.FC = () => {
                   <th className="py-2">المطالب</th>
                   <th className="py-2">المعتمد</th>
                   <th className="py-2">عمولة المقاصة</th>
-                  <th className="py-2">الحالة</th>
+                  <th className="py-2">الحالة والتسوية</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -511,7 +659,145 @@ export const ProviderPortalPage: React.FC = () => {
                       {Money.formatLyd(b.totalApprovedAmount)}
                     </td>
                     <td className="py-2">{Money.formatLyd(b.clearingFeeAmount)}</td>
-                    <td className="py-2">{b.status}</td>
+                    <td className="py-2 space-y-1">
+                      <div>{b.status}</div>
+                      {b.settlement && (
+                        <div className="text-[10px] text-emerald-300">
+                          مرجع التحويل: {b.settlement.bankTransferRef} · الصافي:{" "}
+                          {Money.formatLyd(b.settlement.netPayableAmount)}{" "}
+                          {Boolean(b.settlement.fhirPaymentReconciliation) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFhirPreview(b.settlement?.fhirPaymentReconciliation ?? null)
+                              }
+                              className="text-sky-400 underline mr-1"
+                            >
+                              FHIR
+                            </button>
+                          )}
+                        </div>
+                      )}
+                      {(b.status === "ADJUDICATED" || b.status === "SETTLED") &&
+                        b.claims
+                          ?.filter(
+                            (c) =>
+                              c.status === "REJECTED" ||
+                              c.status === "PARTIALLY_APPROVED",
+                          )
+                          .map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => {
+                                const diff = Money.decimal(c.claimedAmount)
+                                  .minus(Money.decimal(c.approvedAmount ?? 0))
+                                  .toFixed(3);
+                                setAppealTargetClaimId(c.id);
+                                setAppealDisputedAmount(diff);
+                                setAppealJustification(
+                                  "إرفاق المبررات السريرية لإعادة تقييم المطالبة",
+                                );
+                                setTab("appeals");
+                              }}
+                              className="block text-[10px] text-amber-300 hover:underline"
+                            >
+                              تقديم طعن ({c.externalClaimId})
+                            </button>
+                          ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === "appeals" && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 text-xs">
+          <form
+            onSubmit={handleSubmitAppeal}
+            className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-100">تقديم طعن تأميني</h3>
+            <select
+              value={appealTargetClaimId ?? ""}
+              onChange={(e) =>
+                setAppealTargetClaimId(e.target.value ? Number(e.target.value) : null)
+              }
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              required
+            >
+              <option value="">اختر مطالبة مرفوضة أو معتمدة جزئيًا...</option>
+              {batches
+                .filter((b) => b.status === "ADJUDICATED" || b.status === "SETTLED")
+                .flatMap((b) =>
+                  (b.claims ?? [])
+                    .filter(
+                      (c) =>
+                        c.status === "REJECTED" ||
+                        c.status === "PARTIALLY_APPROVED",
+                    )
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.externalClaimId} — {b.batchNumber} ({c.status})
+                      </option>
+                    )),
+                )}
+            </select>
+            <input
+              value={appealDisputedAmount}
+              onChange={(e) => setAppealDisputedAmount(e.target.value)}
+              placeholder="المبلغ المتنازع عليه (د.ل)"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              required
+            />
+            <textarea
+              value={appealJustification}
+              onChange={(e) => setAppealJustification(e.target.value)}
+              placeholder="المبررات الطبية والفواتير المساندة للطعن..."
+              rows={3}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              required
+            />
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-2 font-semibold text-white"
+            >
+              إرسال الطعن للجهة الضامنة
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3">
+            <h3 className="text-sm font-bold text-slate-100">سجل الطعون ({appeals.length})</h3>
+            <table className="w-full text-right">
+              <thead className="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="py-2">رقم الطعن</th>
+                  <th className="py-2">المطالبة</th>
+                  <th className="py-2">المتنازع عليه</th>
+                  <th className="py-2">الإضافة المعتمدة</th>
+                  <th className="py-2">الحالة والقرار</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {appeals.map((ap) => (
+                  <tr key={ap.id}>
+                    <td className="py-2 font-mono">{ap.appealNumber}</td>
+                    <td className="py-2">{ap.claimEnvelope.externalClaimId}</td>
+                    <td className="py-2">{Money.formatLyd(ap.disputedAmount)}</td>
+                    <td className="py-2 text-emerald-300">
+                      {ap.approvedDeltaAmount
+                        ? Money.formatLyd(ap.approvedDeltaAmount)
+                        : "-"}
+                    </td>
+                    <td className="py-2">
+                      <div>{ap.status}</div>
+                      {ap.decisionReason && (
+                        <div className="text-[10px] text-slate-400">{ap.decisionReason}</div>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

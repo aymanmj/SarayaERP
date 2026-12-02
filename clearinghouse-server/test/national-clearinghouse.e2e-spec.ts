@@ -752,4 +752,364 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       '10.000',
     );
   });
+
+  it('4) NCHIC Phase 2: executes dry-run claim scrubbing, appeal adjudication, bank PaymentReconciliation settlement, reservation expiry sweeper, and LISA KPIs', async () => {
+    // Seed an active policy for PHIF if needed (or use POL-PHIF-01 created in beforeAll)
+    // A. Dry-run scrubbing: catch invalid ICD-10 and detect 24h duplicate warning
+    const invalidScrub = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches/validate')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalBatchId: 'BTH-PH2-SCRUB-BAD',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-PH2-BAD-ICD',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            icd10Code: 'BADICD',
+            serviceCodes: ['LAB-A1C'],
+            claimedAmount: '15.000',
+          },
+        ],
+      })
+      .expect(201);
+
+    expect(invalidScrub.body.valid).toBe(false);
+    expect(invalidScrub.body.errorCount).toBeGreaterThanOrEqual(1);
+    expect(invalidScrub.body.findings[0].code).toBe('INVALID_ICD10_CODE');
+
+    // Verify submitClaimBatch blocks invalid ICD-10
+    await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalBatchId: 'BTH-PH2-SCRUB-BAD',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-PH2-BAD-ICD',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            icd10Code: 'BADICD',
+            serviceCodes: ['LAB-A1C'],
+            claimedAmount: '15.000',
+          },
+        ],
+      })
+      .expect(400);
+
+    // Dry-run duplicate check against CLM-INC-01 (E11.9, 10.000, LAB-A1C)
+    const dupScrub = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches/validate')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalBatchId: 'BTH-PH2-SCRUB-DUP',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-PH2-DUP-CHECK',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            icd10Code: 'E11.9',
+            serviceCodes: ['LAB-A1C'],
+            claimedAmount: '10.000',
+          },
+        ],
+      })
+      .expect(201);
+
+    expect(dupScrub.body.valid).toBe(true);
+    expect(dupScrub.body.warningCount).toBeGreaterThanOrEqual(1);
+    expect(
+      dupScrub.body.findings.some(
+        (f: any) => f.code === 'DUPLICATE_SERVICE_24H',
+      ),
+    ).toBe(true);
+
+    // Create dedicated Phase 2 beneficiary policy (1000.000 LYD ceiling) via Operator console
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/policies')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        payerCode: 'LY-PHIF',
+        nationalId: '119900778899',
+        globalPatientId: 'GPI-NAT-PH2',
+        memberNumber: 'MEM-PHIF-PH2',
+        policyNumber: 'POL-PHIF-PH2',
+        planCode: 'NAT-PLATINUM',
+        beneficiaryName: 'سالم الزليتني',
+        annualLimit: '1000.000',
+        copayPercent: '10.000000',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        effectiveTo: '2027-12-31T23:59:59.000Z',
+      })
+      .expect(201);
+
+    // B. Submit clean batch, reject 1 claim & approve 1 claim -> adjudicate -> appeal rejected claim -> approve appeal delta
+    const ph2Batch = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalBatchId: 'BTH-PH2-2026-01',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-PH2-APP-01',
+            policyNumber: 'POL-PHIF-PH2',
+            memberNumber: 'MEM-PHIF-PH2',
+            icd10Code: 'I10',
+            serviceCodes: ['ECHO-CARD'],
+            claimedAmount: '100.000',
+          },
+          {
+            externalClaimId: 'CLM-PH2-REJ-02',
+            policyNumber: 'POL-PHIF-PH2',
+            memberNumber: 'MEM-PHIF-PH2',
+            icd10Code: 'M54.5',
+            serviceCodes: ['PT-SESSION'],
+            claimedAmount: '20.000',
+          },
+        ],
+      })
+      .expect(201);
+
+    const claimAppId = ph2Batch.body.claims[0].id;
+    const claimRejId = ph2Batch.body.claims[1].id;
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/adjudicate`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        decisions: [
+          {
+            claimId: claimAppId,
+            status: 'APPROVED',
+            approvedAmount: '100.000',
+            reason: 'Cardiology study medically indicated',
+          },
+          {
+            claimId: claimRejId,
+            status: 'REJECTED',
+            reason: 'Missing physiotherapy session sheet',
+            denialCode: 'MISSING_DOC',
+          },
+        ],
+      })
+      .expect(201);
+
+    // Check remaining national ceiling before appeal decision
+    const eligBeforeAppeal = await request(app.getHttpServer())
+      .post('/api/v1/provider/eligibility/check')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-PH2',
+        memberNumber: 'MEM-PHIF-PH2',
+      })
+      .expect(201);
+
+    // Submit Claim Appeal for rejected claim
+    const appealRes = await request(app.getHttpServer())
+      .post('/api/v1/provider/appeals')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalAppealId: 'APL-PH2-EXT-01',
+        claimEnvelopeId: claimRejId,
+        disputedAmount: '20.000',
+        justification: 'Attached signed physiotherapy attendance log',
+        supportingDocRefs: ['DOC-PT-001.pdf'],
+      })
+      .expect(201);
+
+    expect(appealRes.body.status).toBe('SUBMITTED');
+    const appealId = appealRes.body.id;
+
+    // Cross-payer isolation: Libya Insurer cannot decide PHIF's appeal
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/appeals/${appealId}/decision`)
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .send({
+        decision: 'APPROVED',
+        approvedDeltaAmount: '15.000',
+        decisionReason: 'Cross-payer attempt',
+      })
+      .expect(403);
+
+    // PHIF approves partial delta 15.000 LYD on the appeal
+    capturedWebhooks.length = 0;
+    const appealDecision = await request(app.getHttpServer())
+      .post(`/api/v1/payer/appeals/${appealId}/decision`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        decision: 'PARTIALLY_APPROVED',
+        approvedDeltaAmount: '15.000',
+        decisionReason: 'Approved 3 of 4 PT sessions after doc review',
+      })
+      .expect(201);
+
+    expect(appealDecision.body.status).toBe('PARTIALLY_APPROVED');
+    expect(Money.toDbString(appealDecision.body.approvedDeltaAmount)).toBe(
+      '15.000',
+    );
+
+    // Ledger remaining amount decreased by exactly 15.000
+    const eligAfterAppeal = await request(app.getHttpServer())
+      .post('/api/v1/provider/eligibility/check')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-PH2',
+        memberNumber: 'MEM-PHIF-PH2',
+      })
+      .expect(201);
+
+    expect(
+      Money.toDbString(
+        Money.subtractDecimal(
+          eligBeforeAppeal.body.coverage.remainingAmount,
+          eligAfterAppeal.body.coverage.remainingAmount,
+        ),
+      ),
+    ).toBe('15.000');
+
+    // C. Bank Settlement Disbursement (RTGS + PaymentReconciliation) + Cross-Payer 403 + Double Settle 409
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/settle`)
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .send({
+        bankTransferRef: 'RTGS-CROSS-403',
+        paymentChannel: 'RTGS',
+        valueDate: '2026-12-03',
+      })
+      .expect(403);
+
+    const settleRes = await request(app.getHttpServer())
+      .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/settle`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        bankTransferRef: 'RTGS-LY-2026-8899',
+        paymentChannel: 'RTGS',
+        valueDate: '2026-12-03',
+        notes: 'Central bank RTGS disbursement',
+      })
+      .expect(201);
+
+    // Gross approved after appeal = 100.000 + 15.000 = 115.000; clearing fee on 120.000 at 1.5% = 1.800; net = 113.200
+    expect(Money.toDbString(settleRes.body.grossApprovedAmount)).toBe('115.000');
+    expect(Money.toDbString(settleRes.body.clearingFeeAmount)).toBe('1.800');
+    expect(Money.toDbString(settleRes.body.netPayableAmount)).toBe('113.200');
+    expect(settleRes.body.fhirPaymentReconciliation.resourceType).toBe(
+      'PaymentReconciliation',
+    );
+    expect(settleRes.body.fhirPaymentReconciliation.paymentAmount.value).toBe(
+      113.2,
+    );
+
+    // Double settlement rejected with 409
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/settle`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        bankTransferRef: 'RTGS-LY-2026-DUP',
+        paymentChannel: 'RTGS',
+        valueDate: '2026-12-03',
+      })
+      .expect(409);
+
+    // D. PreAuth Reservation Expiry Sweeper
+    const paExpReq = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalRequestId: 'REQ-PH2-EXP-01',
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-PH2',
+        memberNumber: 'MEM-PHIF-PH2',
+        serviceCode: 'CT-CHEST',
+        serviceDescription: 'CT Chest Scan',
+        icd10Code: 'J18.9',
+        requestedAmount: '40.000',
+        clinicalJustification: 'Suspected chest infiltrate',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/pre-auths/${paExpReq.body.id}/decision`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        decision: 'APPROVED',
+        approvedAmount: '40.000',
+        decisionReason: 'Approved with 30d expiry',
+      })
+      .expect(201);
+
+    // Backdate reservation expiresAt into the past and sweep via Operator endpoint
+    await prisma.coverageReservation.updateMany({
+      where: { preAuthCaseId: paExpReq.body.id },
+      data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+
+    const sweepRes = await request(app.getHttpServer())
+      .post('/api/v1/operator/reservations/expire-stale')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(201);
+
+    expect(sweepRes.body.expiredCount).toBeGreaterThanOrEqual(1);
+    expect(Money.isPositive(sweepRes.body.releasedAmountTotal)).toBe(true);
+
+    const expiredPa = await prisma.preAuthCase.findUniqueOrThrow({
+      where: { id: paExpReq.body.id },
+    });
+    expect(expiredPa.status).toBe('EXPIRED');
+
+    // Verify all Phase 2 signed webhooks (CLAIM_APPEAL_DECIDED, CLAIM_BATCH_SETTLED, PREAUTH_EXPIRED)
+    webhookMode = 'OK';
+    await outboxService.dispatchDueDeliveries({ limit: 30, baseRetryDelayMs: 5 });
+
+    const sarayaClient = await prisma.integrationClient.findFirstOrThrow({
+      where: { providerOrgId: sarayaOrgId, isActive: true },
+      orderBy: { id: 'desc' },
+    });
+
+    for (const evt of [
+      'CLAIM_APPEAL_DECIDED',
+      'CLAIM_BATCH_SETTLED',
+      'PREAUTH_EXPIRED',
+    ]) {
+      const hook = capturedWebhooks.find(
+        (w) =>
+          w.path.startsWith('/provider/saraya') &&
+          String(w.headers['x-saraya-event-type']) === evt,
+      );
+      expect(hook).toBeDefined();
+      expect(
+        verifyHmacSignature({
+          signingSecret: sarayaClient.hmacSigningSecret,
+          timestampIso: String(hook!.headers['x-saraya-timestamp']),
+          deliveryId: String(hook!.headers['x-saraya-delivery-id']),
+          rawPayload: hook!.rawBody,
+          signature: String(hook!.headers['x-saraya-signature']),
+        }).ok,
+      ).toBe(true);
+    }
+
+    // E. Regulator LISA Phase 2 Overview & Chained Audit Integrity
+    const regOverview = await request(app.getHttpServer())
+      .get('/api/v1/regulator/overview')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(200);
+
+    expect(regOverview.body.auditIntegrity.valid).toBe(true);
+    expect(regOverview.body.financialTotals.claimsTotalSettledAmount).toBe(
+      '115.000',
+    );
+    expect(regOverview.body.appealsMetrics.total).toBeGreaterThanOrEqual(1);
+    expect(
+      regOverview.body.appealsMetrics.partiallyApproved,
+    ).toBeGreaterThanOrEqual(1);
+    expect(regOverview.body.reservationMetrics.expiredCount).toBeGreaterThanOrEqual(
+      1,
+    );
+  });
 });

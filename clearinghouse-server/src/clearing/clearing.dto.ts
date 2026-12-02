@@ -21,6 +21,7 @@ import {
   ContractStatus,
   HisVendor,
   PayerType,
+  SettlementChannel,
   UserRole,
 } from '@prisma/client';
 
@@ -455,3 +456,67 @@ export class TestWebhookDto {
   @MinLength(2)
   orgCode!: string;
 }
+
+export class SubmitClaimAppealDto {
+  @IsString()
+  @MinLength(3)
+  externalAppealId!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  claimEnvelopeId?: number;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  externalClaimId?: string;
+
+  @Transform(coerceDecimalString)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  disputedAmount!: string;
+
+  @IsString()
+  @MinLength(5)
+  justification!: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  supportingDocRefs?: string[];
+}
+
+export class DecideClaimAppealDto {
+  @IsIn(['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'])
+  decision!: 'APPROVED' | 'PARTIALLY_APPROVED' | 'REJECTED';
+
+  @IsOptional()
+  @Transform(coerceDecimalString)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  approvedDeltaAmount?: string;
+
+  @IsString()
+  @MinLength(5)
+  decisionReason!: string;
+}
+
+export class SettleClaimBatchDto {
+  @IsString()
+  @MinLength(3)
+  bankTransferRef!: string;
+
+  @IsOptional()
+  @IsEnum(SettlementChannel)
+  paymentChannel?: SettlementChannel;
+
+  @IsDateString()
+  valueDate!: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+export class ValidateClaimBatchDto extends SubmitClaimBatchDto {}

@@ -748,4 +748,197 @@ describe('NationalClearinghouseConnectorService', () => {
     );
     expect(unmatchedRes).toMatchObject({ ok: true, matched: false });
   });
+
+  it('dispatches claim appeal to NCHIC and processes CLAIM_APPEAL_DECIDED, CLAIM_BATCH_SETTLED, and PREAUTH_EXPIRED machine webhooks', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'secret-value-1';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-secret-1';
+
+    const txMock = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      claim: { update: jest.fn().mockResolvedValue({ id: 77 }) },
+      claimHistory: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+      eRATransaction: { update: jest.fn().mockResolvedValue({ id: 19 }) },
+      preAuthorization: { update: jest.fn().mockResolvedValue({ id: 31 }) },
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 202 }),
+      },
+    };
+
+    const claimRecord = {
+      id: 77,
+      hospitalId: 4,
+      claimNumber: 'CLM-2026-0077',
+      status: 'REJECTED',
+      claimedAmount: '250.000',
+      paidAmount: '0.000',
+      appealNotes: null as string | null,
+      batch: { id: 10, batchNumber: 'CLH-2026-010' },
+    };
+
+    const batchRecord = {
+      id: 10,
+      hospitalId: 4,
+      batchNumber: 'CLH-2026-010',
+      eraTransaction: {
+        id: 19,
+        bankReference: null as string | null,
+        checkNumber: null as string | null,
+        notes: 'Initial ERA post',
+      },
+    };
+
+    const preAuthRecord = {
+      id: 31,
+      hospitalId: 4,
+      authCode: 'PA-NAT-2026-009',
+      status: 'APPROVED',
+      decisionReason: 'Approved earlier',
+    };
+
+    const prismaMock = {
+      claim: {
+        findFirst: jest.fn().mockResolvedValue(claimRecord),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            ...claimRecord,
+            status: 'APPEALED',
+            appealNotes: 'Dispute justification [NCHIC:APL-LY-1]',
+          },
+        ]),
+      },
+      claimBatch: {
+        findMany: jest.fn().mockResolvedValue([batchRecord]),
+      },
+      preAuthorization: {
+        findMany: jest.fn().mockResolvedValue([preAuthRecord]),
+      },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({ id: 99 }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation(
+          async (cb: (tx: typeof txMock) => Promise<unknown>) => cb(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({ access_token: 'tok-appeal' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () =>
+          Promise.resolve({
+            id: 501,
+            appealNumber: 'APL-LY-1',
+            status: 'SUBMITTED',
+          }),
+      } as Response);
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const dispatchRes = await service.dispatchClaimAppealToClearinghouse(
+      4,
+      99,
+      77,
+      {
+        requestId: '88888888-8888-4888-8888-888888888888',
+        justification: 'Attach radiology confirmation for procedure necessity',
+      },
+    );
+    expect(dispatchRes.appealNumber).toBe('APL-LY-1');
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://clh.example.ly/api/v1/provider/appeals',
+    );
+    expect(txMock.claim.update).toHaveBeenCalledWith({
+      where: { id: 77 },
+      data: {
+        status: 'APPEALED',
+        appealNotes:
+          'Attach radiology confirmation for procedure necessity [NCHIC:APL-LY-1]',
+      },
+    });
+
+    const headers = {
+      deliveryId: '99999999-9999-4999-8999-999999999999',
+      timestamp: new Date().toISOString(),
+      signature: `sha256=${'d'.repeat(64)}`,
+    };
+
+    const appealDecisionRes = await service.ingestMachineWebhookEvent(
+      'CLAIM_APPEAL_DECIDED',
+      headers,
+      {
+        appealNumber: 'APL-LY-1',
+        externalClaimId: 'CLM-2026-0077',
+        status: 'PARTIALLY_APPROVED',
+        approvedDeltaAmount: '150.000',
+        decisionReason: 'Approved after chart review',
+      },
+    );
+    expect(appealDecisionRes).toMatchObject({
+      ok: true,
+      matched: true,
+      status: 'APPEAL_ACCEPTED',
+    });
+
+    const settledRes = await service.ingestMachineWebhookEvent(
+      'CLAIM_BATCH_SETTLED',
+      headers,
+      {
+        externalBatchId: 'CLH-2026-010',
+        disbursementNumber: 'STL-LY-77',
+        bankTransferRef: 'RTGS-LY-2026-991',
+        paymentChannel: 'RTGS',
+        netPayableAmount: '985.000',
+        valueDate: '2026-12-03T00:00:00.000Z',
+      },
+    );
+    expect(settledRes).toMatchObject({
+      ok: true,
+      matched: true,
+      eraUpdated: true,
+      bankTransferRef: 'RTGS-LY-2026-991',
+    });
+    expect(txMock.eRATransaction.update).toHaveBeenCalledTimes(1);
+    const eraUpdateCall = txMock.eRATransaction.update.mock.calls[0] as [
+      {
+        where: { id: number };
+        data: { bankReference: string; checkNumber: string };
+      },
+    ];
+    expect(eraUpdateCall[0].where).toEqual({ id: 19 });
+    expect(eraUpdateCall[0].data.bankReference).toBe('RTGS-LY-2026-991');
+    expect(eraUpdateCall[0].data.checkNumber).toBe('STL-LY-77');
+
+    const expiredRes = await service.ingestMachineWebhookEvent(
+      'PREAUTH_EXPIRED',
+      headers,
+      {
+        caseNumber: 'PA-NAT-2026-009',
+      },
+    );
+    expect(expiredRes).toMatchObject({
+      ok: true,
+      matched: true,
+      status: 'EXPIRED',
+    });
+    expect(txMock.preAuthorization.update).toHaveBeenCalledTimes(1);
+    const preAuthExpiredCall = txMock.preAuthorization.update.mock.calls[0] as [
+      { where: { id: number }; data: { status: string } },
+    ];
+    expect(preAuthExpiredCall[0].where).toEqual({ id: 31 });
+    expect(preAuthExpiredCall[0].data.status).toBe('EXPIRED');
+  });
 });

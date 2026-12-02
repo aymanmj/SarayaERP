@@ -188,6 +188,11 @@ export class OperatorConsoleController {
     );
   }
 
+  @Post('reservations/expire-stale')
+  expireStaleReservations(@CurrentActor() actor: ClearinghouseJwtPayload) {
+    return this.clearingService.expireStaleReservations(actor);
+  }
+
   @Get('audit/verify')
   verifyAuditChain() {
     return this.auditChainService.verifyChainIntegrity();

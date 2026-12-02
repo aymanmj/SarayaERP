@@ -258,6 +258,21 @@ class DispatchPreAuthToClearinghouseDto {
   @IsOptional() @IsString() @MaxLength(500) clinicalJustification?: string;
 }
 
+class DispatchClaimAppealToClearinghouseDto {
+  @IsUUID('4') requestId!: string;
+  @IsOptional()
+  @Transform(coerceMoneyInput)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  disputedAmount?: string;
+  @IsString() @MinLength(5) @MaxLength(1000) justification!: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  supportingDocRefs?: string[];
+}
+
 /**
  * واجهة تحكم دورة الإيرادات (Revenue Cycle Management)
  *
@@ -971,6 +986,25 @@ export class ClaimController {
     @Body() data: DispatchBatchToClearinghouseDto,
   ) {
     return this.nationalClearinghouseConnector.submitBatchToClearinghouse(
+      user.hospitalId,
+      user.sub,
+      id,
+      data,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'Dispatch a SarayaERP claim appeal for a rejected or partially paid claim to the standalone National Clearinghouse',
+  })
+  @Post(':id/clearinghouse/appeal')
+  @Permissions('claims:update')
+  dispatchClaimAppealToNationalClearinghouse(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: DispatchClaimAppealToClearinghouseDto,
+  ) {
+    return this.nationalClearinghouseConnector.dispatchClaimAppealToClearinghouse(
       user.hospitalId,
       user.sub,
       id,

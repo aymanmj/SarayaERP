@@ -19,10 +19,27 @@ interface RegulatorOverview {
     claimsTotalApprovedAmount: string;
     claimsTotalRejectedAmount: string;
     clearingFeesAccruedAmount: string;
+    claimsTotalSettledAmount?: string;
+    claimsTotalNetDisbursedAmount?: string;
   };
   slaMetrics: {
     decidedPreAuthCount: number;
     avgPreAuthTurnaroundMinutes: number;
+  };
+  appealsMetrics?: {
+    total: number;
+    pending: number;
+    approved: number;
+    partiallyApproved: number;
+    rejected: number;
+    totalDisputedAmount: string;
+    totalApprovedDeltaAmount: string;
+  };
+  reservationMetrics?: {
+    activeCount: number;
+    activeAmount: string;
+    expiredCount: number;
+    consumedCount: number;
   };
   auditIntegrity: {
     valid: boolean;
@@ -105,6 +122,34 @@ export const RegulatorPortalPage: React.FC = () => {
                 {overview.auditIntegrity.valid
                   ? `سليمة (${overview.auditIntegrity.checkedEntries} قيد)`
                   : "تحذير سلامة"}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">إجمالي التسويات البنكية المعتمدة</div>
+              <div className="text-lg font-bold text-emerald-300 mt-1">
+                {Money.formatLyd(overview.financialTotals.claimsTotalSettledAmount ?? "0.000")}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">عمولات المقاصة المستحقة</div>
+              <div className="text-lg font-bold text-amber-300 mt-1">
+                {Money.formatLyd(overview.financialTotals.clearingFeesAccruedAmount ?? "0.000")}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">الطعون التأمينية (الإجمالي / المعلّق)</div>
+              <div className="text-lg font-bold text-sky-300 mt-1">
+                {overview.appealsMetrics?.total ?? 0} / {overview.appealsMetrics?.pending ?? 0}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">حجوزات السقف النشطة / المنتهية</div>
+              <div className="text-lg font-bold text-indigo-300 mt-1">
+                {overview.reservationMetrics?.activeCount ?? 0} /{" "}
+                {overview.reservationMetrics?.expiredCount ?? 0}
               </div>
             </div>
           </div>

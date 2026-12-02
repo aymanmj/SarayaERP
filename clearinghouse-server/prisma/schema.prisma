@@ -86,6 +86,21 @@ enum OutboxStatus {
   DEAD_LETTER
 }
 
+enum AppealStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+}
+
+enum SettlementChannel {
+  RTGS
+  SWIFT
+  LOCAL_CLEARING
+  BANK_TRANSFER
+}
+
 model ProviderOrganization {
   id            Int       @id @default(autoincrement())
   code          String    @unique
@@ -106,6 +121,8 @@ model ProviderOrganization {
   preAuthCases       PreAuthCase[]
   claimBatches       ClaimBatchEnvelope[]
   claimEnvelopes     ClaimEnvelope[]
+  appeals            ClaimAppeal[]
+  settlements        SettlementDisbursement[]
 }
 
 model PayerOrganization {
@@ -129,6 +146,8 @@ model PayerOrganization {
   preAuthCases        PreAuthCase[]
   claimBatches        ClaimBatchEnvelope[]
   claimEnvelopes      ClaimEnvelope[]
+  appeals             ClaimAppeal[]
+  settlements         SettlementDisbursement[]
 }
 
 model NetworkContract {
@@ -169,6 +188,8 @@ model ClearinghouseUser {
   provider        ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
   payer           PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
   decidedPreAuths PreAuthCase[]         @relation("PreAuthDecider")
+  decidedAppeals  ClaimAppeal[]         @relation("AppealDecider")
+  settledBatches  SettlementDisbursement[] @relation("BatchSettler")
 
   @@index([actorType, providerOrgId, payerOrgId])
 }
@@ -217,6 +238,7 @@ model NationalBeneficiaryPolicy {
   reservations CoverageReservation[]
   preAuthCases PreAuthCase[]
   claims       ClaimEnvelope[]
+  appeals      ClaimAppeal[]
 
   @@unique([payerOrgId, policyNumber, memberNumber])
   @@index([nationalId, payerOrgId])
@@ -314,10 +336,12 @@ model ClaimBatchEnvelope {
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
 
-  provider ProviderOrganization @relation(fields: [providerOrgId], references: [id])
-  payer    PayerOrganization    @relation(fields: [payerOrgId], references: [id])
-  contract NetworkContract      @relation(fields: [contractId], references: [id])
-  claims   ClaimEnvelope[]
+  provider   ProviderOrganization    @relation(fields: [providerOrgId], references: [id])
+  payer      PayerOrganization       @relation(fields: [payerOrgId], references: [id])
+  contract   NetworkContract         @relation(fields: [contractId], references: [id])
+  claims     ClaimEnvelope[]
+  appeals    ClaimAppeal[]
+  settlement SettlementDisbursement?
 
   @@unique([providerOrgId, externalBatchId])
   @@index([payerOrgId, status])
@@ -350,9 +374,71 @@ model ClaimEnvelope {
   payer       PayerOrganization         @relation(fields: [payerOrgId], references: [id])
   policy      NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
   preAuthCase PreAuthCase?              @relation(fields: [preAuthCaseId], references: [id])
+  appeals     ClaimAppeal[]
 
   @@unique([providerOrgId, externalClaimId])
   @@index([batchId, status])
+}
+
+model ClaimAppeal {
+  id                  Int          @id @default(autoincrement())
+  appealNumber        String       @unique
+  externalAppealId    String
+  claimEnvelopeId     Int
+  batchId             Int
+  providerOrgId       Int
+  payerOrgId          Int
+  policyId            Int
+  disputedAmount      Decimal      @db.Decimal(19, 3)
+  approvedDeltaAmount Decimal?     @db.Decimal(19, 3)
+  justification       String
+  supportingDocRefs   Json?
+  status              AppealStatus @default(SUBMITTED)
+  decisionReason      String?
+  decidedByUserId     Int?
+  decidedAt           DateTime?
+  fhirResponsePayload Json?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  claimEnvelope ClaimEnvelope             @relation(fields: [claimEnvelopeId], references: [id])
+  batch         ClaimBatchEnvelope        @relation(fields: [batchId], references: [id])
+  provider      ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
+  payer         PayerOrganization         @relation(fields: [payerOrgId], references: [id])
+  policy        NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
+  decidedBy     ClearinghouseUser?        @relation("AppealDecider", fields: [decidedByUserId], references: [id])
+
+  @@unique([providerOrgId, externalAppealId])
+  @@index([payerOrgId, status])
+  @@index([claimEnvelopeId, status])
+}
+
+model SettlementDisbursement {
+  id                        Int               @id @default(autoincrement())
+  disbursementNumber        String            @unique
+  batchId                   Int               @unique
+  providerOrgId             Int
+  payerOrgId                Int
+  grossApprovedAmount       Decimal           @db.Decimal(19, 3)
+  clearingFeeAmount         Decimal           @db.Decimal(19, 3)
+  netPayableAmount          Decimal           @db.Decimal(19, 3)
+  currency                  String            @default("LYD")
+  paymentChannel            SettlementChannel @default(BANK_TRANSFER)
+  bankTransferRef           String
+  valueDate                 DateTime
+  notes                     String?
+  settledByUserId           Int?
+  settledAt                 DateTime          @default(now())
+  fhirPaymentReconciliation Json
+  createdAt                 DateTime          @default(now())
+
+  batch     ClaimBatchEnvelope   @relation(fields: [batchId], references: [id])
+  provider  ProviderOrganization @relation(fields: [providerOrgId], references: [id])
+  payer     PayerOrganization    @relation(fields: [payerOrgId], references: [id])
+  settledBy ClearinghouseUser?   @relation("BatchSettler", fields: [settledByUserId], references: [id])
+
+  @@index([payerOrgId, valueDate])
+  @@index([providerOrgId, valueDate])
 }
 
 model OutboxDelivery {

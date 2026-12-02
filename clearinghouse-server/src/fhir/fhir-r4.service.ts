@@ -49,6 +49,22 @@ export type FhirClaimResponseInput = {
   denialCode?: string;
 };
 
+export type FhirPaymentReconciliationInput = {
+  id: string;
+  batchNumber: string;
+  payerCode: string;
+  payerName: string;
+  providerCode: string;
+  providerName: string;
+  paymentChannel: string;
+  bankTransferRef: string;
+  valueDateIso: string;
+  currency?: string;
+  grossApprovedAmount: MoneyValue;
+  clearingFeeAmount: MoneyValue;
+  netPayableAmount: MoneyValue;
+};
+
 @Injectable()
 export class FhirR4Service {
   buildCoverageResource(params: {
@@ -361,6 +377,74 @@ export class FhirR4Service {
           fullUrl: `urn:uuid:claim-${idx + 1}`,
           resource: claim,
         })),
+      ],
+    };
+  }
+
+  buildPaymentReconciliationResource(input: FhirPaymentReconciliationInput) {
+    const currency = input.currency || 'LYD';
+    return {
+      resourceType: 'PaymentReconciliation',
+      id: input.id,
+      meta: {
+        profile: [
+          'https://nchic.gov.ly/fhir/StructureDefinition/LibyaNationalPaymentReconciliation',
+        ],
+      },
+      status: 'active',
+      created: new Date().toISOString(),
+      paymentIssuer: {
+        reference: `Organization/${input.payerCode}`,
+        display: input.payerName,
+      },
+      request: {
+        identifier: {
+          system: 'https://nchic.gov.ly/fhir/claim-batch',
+          value: input.batchNumber,
+        },
+      },
+      requestor: {
+        reference: `Organization/${input.providerCode}`,
+        display: input.providerName,
+      },
+      outcome: 'complete',
+      paymentDate: input.valueDateIso.slice(0, 10),
+      paymentAmount: Money.toFhirMoney(input.netPayableAmount, currency),
+      paymentIdentifier: {
+        system: `https://nchic.gov.ly/fhir/payment-channel/${input.paymentChannel}`,
+        value: input.bankTransferRef,
+      },
+      detail: [
+        {
+          identifier: {
+            system: 'https://nchic.gov.ly/fhir/reconciliation-component',
+            value: 'GROSS_APPROVED',
+          },
+          type: {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/payment-type',
+                code: 'payment',
+              },
+            ],
+          },
+          amount: Money.toFhirMoney(input.grossApprovedAmount, currency),
+        },
+        {
+          identifier: {
+            system: 'https://nchic.gov.ly/fhir/reconciliation-component',
+            value: 'CLEARINGHOUSE_FEE',
+          },
+          type: {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/payment-type',
+                code: 'adjustment',
+              },
+            ],
+          },
+          amount: Money.toFhirMoney(input.clearingFeeAmount, currency),
+        },
       ],
     };
   }

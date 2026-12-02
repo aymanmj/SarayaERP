@@ -38,6 +38,13 @@ export type ClearinghousePreAuthDispatchInput = {
   clinicalJustification?: string;
 };
 
+export type ClearinghouseAppealDispatchInput = {
+  requestId: string;
+  disputedAmount?: string;
+  justification: string;
+  supportingDocRefs?: string[];
+};
+
 export type ClearinghouseCallbackHeaders = {
   deliveryId: string;
   timestamp: string;
@@ -648,6 +655,101 @@ export class NationalClearinghouseConnectorService {
     };
   }
 
+  async dispatchClaimAppealToClearinghouse(
+    hospitalId: number,
+    userId: number,
+    claimId: number,
+    input: ClearinghouseAppealDispatchInput,
+  ) {
+    const claim = await this.prisma.claim.findFirst({
+      where: { id: claimId, hospitalId },
+      include: { batch: true },
+    });
+    if (!claim) {
+      throw new NotFoundException('المطالبة التأمينية غير موجودة ضمن المنشأة');
+    }
+    if (claim.status !== 'REJECTED' && claim.status !== 'PARTIALLY_PAID') {
+      throw new BadRequestException(
+        'لا يمكن إرسال طعن للمنصة الوطنية إلا لمطالبة مرفوضة أو مدفوعة جزئيًا',
+      );
+    }
+
+    const maxDisputableDec = Money.subtractDecimal(
+      claim.claimedAmount,
+      claim.paidAmount ?? 0,
+    );
+    const disputedDec = input.disputedAmount
+      ? Money.roundDecimal(input.disputedAmount)
+      : maxDisputableDec;
+
+    if (!Money.isPositive(disputedDec) || disputedDec.gt(maxDisputableDec)) {
+      throw new BadRequestException(
+        `المبلغ المتنازع عليه غير صالح أو يتجاوز الرصيد غير المسدد (${Money.toDbString(maxDisputableDec)})`,
+      );
+    }
+
+    const cfg = this.getConfig();
+    const accessToken = await this.acquireOAuthToken(cfg);
+    const externalAppealId = `SARAYA-APL-${hospitalId}-${claim.id}`;
+
+    const { data: remoteAppeal } = await this.postSignedProviderJson<{
+      id: number;
+      appealNumber: string;
+      status: string;
+    }>(cfg, accessToken, '/provider/appeals', input.requestId, {
+      externalAppealId,
+      externalClaimId: claim.claimNumber,
+      disputedAmount: Money.toDbString(disputedDec),
+      justification: input.justification.trim(),
+      ...(input.supportingDocRefs?.length
+        ? { supportingDocRefs: input.supportingDocRefs }
+        : {}),
+    });
+
+    const appealSummary = `${input.justification.trim()} [NCHIC:${remoteAppeal.appealNumber}]`;
+
+    const updatedClaim = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.claim.update({
+        where: { id: claim.id },
+        data: {
+          status: 'APPEALED',
+          appealNotes: appealSummary,
+        },
+      });
+      await tx.claimHistory.create({
+        data: {
+          claimId: claim.id,
+          fromStatus: claim.status,
+          toStatus: 'APPEALED',
+          changedById: userId,
+          notes: `تم إرسال طعن للمنصة الوطنية برقم ${remoteAppeal.appealNumber}`,
+        },
+      });
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'Claim',
+        entityId: claim.id,
+        action: 'DISPATCH_CLAIM_APPEAL_TO_CLEARINGHOUSE',
+        details: {
+          claimId: claim.id,
+          claimNumber: claim.claimNumber,
+          appealNumber: remoteAppeal.appealNumber,
+          disputedAmount: Money.toDbString(disputedDec),
+        },
+      });
+      return updated;
+    });
+
+    return {
+      success: true,
+      claimId: updatedClaim.id,
+      claimNumber: updatedClaim.claimNumber,
+      appealNumber: remoteAppeal.appealNumber,
+      remoteAppeal,
+    };
+  }
+
   async submitBatchToClearinghouse(
     hospitalId: number,
     userId: number,
@@ -1170,6 +1272,386 @@ export class NationalClearinghouseConnectorService {
         },
         'INGEST_CLEARINGHOUSE_ADJUDICATION_WEBHOOK',
       );
+    }
+
+    if (normalizedEvent === 'CLAIM_APPEAL_DECIDED') {
+      const externalClaimId =
+        typeof payload?.externalClaimId === 'string'
+          ? payload.externalClaimId.trim()
+          : '';
+      const appealNumber =
+        typeof payload?.appealNumber === 'string'
+          ? payload.appealNumber.trim()
+          : '';
+      if (!externalClaimId) {
+        throw new BadRequestException(
+          'معرّف المطالبة (externalClaimId) مفقود في إشعار قرار الطعن',
+        );
+      }
+
+      const matches = await this.prisma.claim.findMany({
+        where: { claimNumber: externalClaimId },
+        take: 2,
+      });
+      if (matches.length === 0) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          externalClaimId,
+          eventType: 'CLAIM_APPEAL_DECIDED',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `تطابق رقم المطالبة (${externalClaimId}) مع أكثر من منشأة`,
+        );
+      }
+
+      const claim = matches[0];
+      const remoteStatus =
+        typeof payload?.status === 'string'
+          ? payload.status.trim().toUpperCase()
+          : '';
+      const nextStatus =
+        remoteStatus === 'REJECTED'
+          ? 'APPEAL_DENIED'
+          : remoteStatus === 'APPROVED' || remoteStatus === 'PARTIALLY_APPROVED'
+            ? 'APPEAL_ACCEPTED'
+            : null;
+      if (!nextStatus) {
+        throw new BadRequestException(
+          `حالة قرار الطعن غير صالحة: ${remoteStatus || 'EMPTY'}`,
+        );
+      }
+
+      const deliveryMarker = `[NCHIC-APL:${headers.deliveryId}]`;
+      if (
+        claim.status === nextStatus &&
+        claim.appealNotes?.includes(deliveryMarker)
+      ) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: true,
+          alreadyProcessed: true,
+          claimId: claim.id,
+          claimNumber: claim.claimNumber,
+          status: claim.status,
+          deliveryId: headers.deliveryId,
+        };
+      }
+
+      const actingUser = await this.prisma.user.findFirst({
+        where: { hospitalId: claim.hospitalId, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!actingUser) {
+        throw new BadRequestException(
+          `لا يوجد مستخدم نشط داخل المنشأة (${claim.hospitalId}) لتقييد قرار الطعن`,
+        );
+      }
+
+      const deltaRaw =
+        typeof payload?.approvedDeltaAmount === 'string' ||
+        typeof payload?.approvedDeltaAmount === 'number'
+          ? String(payload.approvedDeltaAmount)
+          : '0.000';
+      const decisionReason =
+        typeof payload?.decisionReason === 'string' &&
+        payload.decisionReason.trim()
+          ? payload.decisionReason.trim()
+          : 'قرار طعن صادر عن المنصة الوطنية للتأمين الصحي';
+
+      const nextNotes = [
+        claim.appealNotes,
+        `[${appealNumber || 'NCHIC-APPEAL'}] ${nextStatus} (+${Money.toDbString(deltaRaw)} LYD): ${decisionReason} ${deliveryMarker}`,
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
+      await this.prisma.$transaction(async (tx) => {
+        await tx.claim.update({
+          where: { id: claim.id },
+          data: {
+            status: nextStatus,
+            appealNotes: nextNotes,
+          },
+        });
+        await tx.claimHistory.create({
+          data: {
+            claimId: claim.id,
+            fromStatus: claim.status,
+            toStatus: nextStatus,
+            changedById: actingUser.id,
+            notes: `${appealNumber || 'NCHIC'}: ${decisionReason} (+${Money.toDbString(deltaRaw)})`,
+          },
+        });
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId: claim.hospitalId,
+          userId: actingUser.id,
+          entity: 'Claim',
+          entityId: claim.id,
+          action: 'INGEST_CLEARINGHOUSE_APPEAL_DECISION_WEBHOOK',
+          details: {
+            claimId: claim.id,
+            claimNumber: claim.claimNumber,
+            appealNumber,
+            remoteStatus,
+            nextStatus,
+            approvedDeltaAmount: Money.toDbString(deltaRaw),
+            deliveryId: headers.deliveryId,
+          },
+        });
+      });
+
+      return {
+        ok: true,
+        acknowledged: true,
+        matched: true,
+        claimId: claim.id,
+        claimNumber: claim.claimNumber,
+        status: nextStatus,
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
+    }
+
+    if (normalizedEvent === 'CLAIM_BATCH_SETTLED') {
+      const externalBatchId =
+        typeof payload?.externalBatchId === 'string'
+          ? payload.externalBatchId.trim()
+          : '';
+      const disbursementNumber =
+        typeof payload?.disbursementNumber === 'string'
+          ? payload.disbursementNumber.trim()
+          : '';
+      const bankTransferRef =
+        typeof payload?.bankTransferRef === 'string'
+          ? payload.bankTransferRef.trim()
+          : '';
+      if (!externalBatchId || !bankTransferRef) {
+        throw new BadRequestException(
+          'بيانات التسوية البنكية (externalBatchId / bankTransferRef) مفقودة في الإشعار',
+        );
+      }
+
+      const matches = await this.prisma.claimBatch.findMany({
+        where: { batchNumber: externalBatchId },
+        include: { eraTransaction: true },
+        take: 2,
+      });
+      if (matches.length === 0) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          externalBatchId,
+          eventType: 'CLAIM_BATCH_SETTLED',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `تطابقت الدفعة (${externalBatchId}) مع أكثر من منشأة`,
+        );
+      }
+
+      const batch = matches[0];
+      const settlementMarker = `[NCHIC-STL:${disbursementNumber || headers.deliveryId}]`;
+      if (
+        batch.eraTransaction?.bankReference === bankTransferRef &&
+        batch.eraTransaction?.notes?.includes(settlementMarker)
+      ) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: true,
+          alreadyProcessed: true,
+          batchId: batch.id,
+          disbursementNumber,
+          bankTransferRef,
+          deliveryId: headers.deliveryId,
+        };
+      }
+
+      const actingUser = await this.prisma.user.findFirst({
+        where: { hospitalId: batch.hospitalId, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!actingUser) {
+        throw new BadRequestException(
+          `لا يوجد مستخدم نشط داخل المنشأة (${batch.hospitalId}) لتقييد التسوية البنكية`,
+        );
+      }
+
+      const parsedValueDate =
+        typeof payload?.valueDate === 'string' &&
+        !Number.isNaN(new Date(payload.valueDate).getTime())
+          ? new Date(payload.valueDate)
+          : new Date();
+      const paymentChannel =
+        typeof payload?.paymentChannel === 'string'
+          ? payload.paymentChannel.trim()
+          : 'BANK_TRANSFER';
+      const netPayableAmount =
+        typeof payload?.netPayableAmount === 'string' ||
+        typeof payload?.netPayableAmount === 'number'
+          ? Money.toDbString(String(payload.netPayableAmount))
+          : null;
+
+      await this.prisma.$transaction(async (tx) => {
+        if (batch.eraTransaction) {
+          const nextNotes = [
+            batch.eraTransaction.notes,
+            `${settlementMarker} ${paymentChannel} Ref=${bankTransferRef}${netPayableAmount ? ` Net=${netPayableAmount}` : ''}`,
+          ]
+            .filter(Boolean)
+            .join(' | ');
+          await tx.eRATransaction.update({
+            where: { id: batch.eraTransaction.id },
+            data: {
+              bankReference: bankTransferRef,
+              checkNumber:
+                disbursementNumber || batch.eraTransaction.checkNumber,
+              paymentDate: parsedValueDate,
+              notes: nextNotes,
+            },
+          });
+        }
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId: batch.hospitalId,
+          userId: actingUser.id,
+          entity: 'ClaimBatch',
+          entityId: batch.id,
+          action: 'INGEST_CLEARINGHOUSE_BATCH_SETTLED_WEBHOOK',
+          details: {
+            batchId: batch.id,
+            batchNumber: batch.batchNumber,
+            disbursementNumber,
+            bankTransferRef,
+            paymentChannel,
+            netPayableAmount,
+            eraUpdated: Boolean(batch.eraTransaction),
+            deliveryId: headers.deliveryId,
+          },
+        });
+      });
+
+      return {
+        ok: true,
+        acknowledged: true,
+        matched: true,
+        batchId: batch.id,
+        eraUpdated: Boolean(batch.eraTransaction),
+        bankTransferRef,
+        disbursementNumber,
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
+    }
+
+    if (normalizedEvent === 'PREAUTH_EXPIRED') {
+      const caseNumber =
+        typeof payload?.caseNumber === 'string'
+          ? payload.caseNumber.trim()
+          : '';
+      if (!caseNumber) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          eventType: 'PREAUTH_EXPIRED',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+
+      const matches = await this.prisma.preAuthorization.findMany({
+        where: { authCode: caseNumber },
+        take: 2,
+      });
+      if (matches.length === 0) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          caseNumber,
+          eventType: 'PREAUTH_EXPIRED',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `تطابق رمز الموافقة الوطنية (${caseNumber}) مع أكثر من سجل`,
+        );
+      }
+
+      const preAuth = matches[0];
+      if (preAuth.status === 'EXPIRED') {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: true,
+          alreadyProcessed: true,
+          preAuthId: preAuth.id,
+          caseNumber,
+          status: 'EXPIRED',
+          deliveryId: headers.deliveryId,
+        };
+      }
+
+      const actingUser = await this.prisma.user.findFirst({
+        where: { hospitalId: preAuth.hospitalId, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!actingUser) {
+        throw new BadRequestException(
+          `لا يوجد مستخدم نشط داخل المنشأة (${preAuth.hospitalId}) لإنهاء صلاحية الموافقة`,
+        );
+      }
+
+      await this.prisma.$transaction(async (tx) => {
+        await tx.preAuthorization.update({
+          where: { id: preAuth.id },
+          data: {
+            status: 'EXPIRED',
+            decisionReason:
+              preAuth.decisionReason ||
+              'انتهت صلاحية حجز السقف الوطني في المنصة الوطنية للتأمين الصحي',
+          },
+        });
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId: preAuth.hospitalId,
+          userId: actingUser.id,
+          entity: 'PreAuthorization',
+          entityId: preAuth.id,
+          action: 'INGEST_CLEARINGHOUSE_PREAUTH_EXPIRED_WEBHOOK',
+          details: {
+            preAuthId: preAuth.id,
+            caseNumber,
+            deliveryId: headers.deliveryId,
+          },
+        });
+      });
+
+      return {
+        ok: true,
+        acknowledged: true,
+        matched: true,
+        preAuthId: preAuth.id,
+        caseNumber,
+        status: 'EXPIRED',
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
     }
 
     throw new BadRequestException(

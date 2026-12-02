@@ -31,7 +31,18 @@ interface PayerBatch {
   claimCount: number;
   totalClaimedAmount: string;
   totalApprovedAmount: string;
+  clearingFeeAmount?: string;
   provider: { code: string; nameAr: string; hisVendor: string };
+  settlement?: {
+    disbursementNumber: string;
+    bankTransferRef: string;
+    paymentChannel: string;
+    grossApprovedAmount: string;
+    clearingFeeAmount: string;
+    netPayableAmount: string;
+    valueDate: string;
+    fhirPaymentReconciliation?: unknown;
+  } | null;
   claims: Array<{
     id: number;
     claimNumber: string;
@@ -43,6 +54,32 @@ interface PayerBatch {
     status: string;
     icd10Code: string;
   }>;
+}
+
+interface PayerAppeal {
+  id: number;
+  appealNumber: string;
+  externalAppealId: string;
+  disputedAmount: string;
+  approvedDeltaAmount: string | null;
+  justification: string;
+  decisionReason: string | null;
+  status: string;
+  provider: { code: string; nameAr: string; hisVendor: string };
+  policy: {
+    beneficiaryName: string;
+    policyNumber: string;
+    annualLimit: string;
+    ledger?: { usedAmount: string; reservedAmount: string } | null;
+  };
+  claimEnvelope: {
+    claimNumber: string;
+    externalClaimId: string;
+    claimedAmount: string;
+    approvedAmount: string | null;
+    status: string;
+  };
+  batch: { batchNumber: string };
 }
 
 type ClaimReviewDraft = {
@@ -70,10 +107,26 @@ const isClaimReviewed = (status: string) =>
 export const PayerPortalPage: React.FC = () => {
   const [preAuths, setPreAuths] = useState<PayerPreAuth[]>([]);
   const [batches, setBatches] = useState<PayerBatch[]>([]);
+  const [appeals, setAppeals] = useState<PayerAppeal[]>([]);
   const [decisionReason, setDecisionReason] = useState(
     "مطابق للشروط السريرية والسقف الوطني المتاح",
   );
   const [customAmounts, setCustomAmounts] = useState<Record<number, string>>({});
+  const [appealAmounts, setAppealAmounts] = useState<Record<number, string>>({});
+  const [appealReason, setAppealReason] = useState(
+    "اعتماد بعد مراجعة المستندات السريرية المرفقة",
+  );
+  const [settlementDrafts, setSettlementDrafts] = useState<
+    Record<
+      number,
+      {
+        bankTransferRef: string;
+        paymentChannel: "BANK_TRANSFER" | "RTGS" | "SWIFT" | "LOCAL_CLEARING";
+        valueDate: string;
+        notes: string;
+      }
+    >
+  >({});
   const [claimDecisions, setClaimDecisions] = useState<
     Record<number, ClaimReviewDraft>
   >({});
@@ -88,12 +141,14 @@ export const PayerPortalPage: React.FC = () => {
 
   const loadInbox = useCallback(async () => {
     try {
-      const [paRes, batchRes] = await Promise.all([
+      const [paRes, batchRes, aplRes] = await Promise.all([
         clhApi.get<PayerPreAuth[]>("/payer/pre-auths"),
         clhApi.get<PayerBatch[]>("/payer/claim-batches"),
+        clhApi.get<PayerAppeal[]>("/payer/appeals"),
       ]);
       setPreAuths(Array.isArray(paRes.data) ? paRes.data : []);
       setBatches(Array.isArray(batchRes.data) ? batchRes.data : []);
+      setAppeals(Array.isArray(aplRes.data) ? aplRes.data : []);
     } catch {
       setError("تعذر تحميل صندوق وارد الجهة الضامنة");
     }
@@ -231,6 +286,60 @@ export const PayerPortalPage: React.FC = () => {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message || "تعذر حفظ المراجعة الجماعية للمطالبات المحددة",
+      );
+    } finally {
+      setBusyBatchId(null);
+    }
+  };
+
+  const handleDecideAppeal = async (
+    ap: PayerAppeal,
+    decision: "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED",
+  ) => {
+    setError(null);
+    setMessage(null);
+    const chosenDelta = appealAmounts[ap.id] ?? Money.toDbString(ap.disputedAmount);
+    try {
+      await clhApi.post(`/payer/appeals/${ap.id}/decision`, {
+        decision,
+        ...(decision !== "REJECTED" ? { approvedDeltaAmount: chosenDelta } : {}),
+        decisionReason: appealReason,
+      });
+      setMessage(`تم البت في الطعن ${ap.appealNumber} وتحديث رصيد السقف الوطني`);
+      await loadInbox();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر اعتماد قرار الطعن",
+      );
+    }
+  };
+
+  const handleSettleBatch = async (batch: PayerBatch) => {
+    const draft = settlementDrafts[batch.id] ?? {
+      bankTransferRef: `TR-${batch.id}-${Date.now()}`,
+      paymentChannel: "BANK_TRANSFER" as const,
+      valueDate: new Date().toISOString().slice(0, 10),
+      notes: "",
+    };
+    setError(null);
+    setMessage(null);
+    setBusyBatchId(batch.id);
+    try {
+      await clhApi.post(`/payer/claim-batches/${batch.id}/settle`, {
+        bankTransferRef: draft.bankTransferRef,
+        paymentChannel: draft.paymentChannel,
+        valueDate: draft.valueDate,
+        ...(draft.notes.trim() ? { notes: draft.notes.trim() } : {}),
+      });
+      setMessage(
+        `تمت التسوية البنكية للدفعة ${batch.batchNumber} وإصدار FHIR PaymentReconciliation`,
+      );
+      await loadInbox();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر تنفيذ التسوية البنكية للدفعة",
       );
     } finally {
       setBusyBatchId(null);
@@ -474,6 +583,132 @@ export const PayerPortalPage: React.FC = () => {
                 )}
               </div>
 
+              {b.status === "ADJUDICATED" &&
+                Money.decimal(b.totalApprovedAmount).gt(0) &&
+                !b.settlement && (
+                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">
+                    <div className="font-semibold text-emerald-300">
+                      التسوية البنكية (إجمالي المعتمد: {Money.formatLyd(b.totalApprovedAmount)}{" "}
+                      · عمولة المقاصة: {Money.formatLyd(b.clearingFeeAmount ?? 0)} · الصافي
+                      للتحويل:{" "}
+                      {Money.formatLyd(
+                        Money.decimal(b.totalApprovedAmount)
+                          .minus(Money.decimal(b.clearingFeeAmount ?? 0))
+                          .lt(0)
+                          ? 0
+                          : Money.decimal(b.totalApprovedAmount).minus(
+                              Money.decimal(b.clearingFeeAmount ?? 0),
+                            ),
+                      )}
+                      )
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={`قناة التحويل ${b.batchNumber}`}
+                        value={settlementDrafts[b.id]?.paymentChannel ?? "BANK_TRANSFER"}
+                        onChange={(e) =>
+                          setSettlementDrafts((prev) => ({
+                            ...prev,
+                            [b.id]: {
+                              bankTransferRef:
+                                prev[b.id]?.bankTransferRef ?? `TR-${b.id}-01`,
+                              valueDate:
+                                prev[b.id]?.valueDate ??
+                                new Date().toISOString().slice(0, 10),
+                              notes: prev[b.id]?.notes ?? "",
+                              paymentChannel: e.target.value as
+                                | "BANK_TRANSFER"
+                                | "RTGS"
+                                | "SWIFT"
+                                | "LOCAL_CLEARING",
+                            },
+                          }))
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                      >
+                        <option value="BANK_TRANSFER">BANK_TRANSFER</option>
+                        <option value="RTGS">RTGS</option>
+                        <option value="SWIFT">SWIFT</option>
+                        <option value="LOCAL_CLEARING">LOCAL_CLEARING</option>
+                      </select>
+                      <input
+                        aria-label={`مرجع الحوالة البنكية ${b.batchNumber}`}
+                        value={
+                          settlementDrafts[b.id]?.bankTransferRef ?? `TR-${b.id}-01`
+                        }
+                        onChange={(e) =>
+                          setSettlementDrafts((prev) => ({
+                            ...prev,
+                            [b.id]: {
+                              paymentChannel:
+                                prev[b.id]?.paymentChannel ?? "BANK_TRANSFER",
+                              valueDate:
+                                prev[b.id]?.valueDate ??
+                                new Date().toISOString().slice(0, 10),
+                              notes: prev[b.id]?.notes ?? "",
+                              bankTransferRef: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder="مرجع الحوالة البنكية"
+                        className="w-44 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                      />
+                      <input
+                        type="date"
+                        aria-label={`تاريخ الاستحقاق ${b.batchNumber}`}
+                        value={
+                          settlementDrafts[b.id]?.valueDate ??
+                          new Date().toISOString().slice(0, 10)
+                        }
+                        onChange={(e) =>
+                          setSettlementDrafts((prev) => ({
+                            ...prev,
+                            [b.id]: {
+                              paymentChannel:
+                                prev[b.id]?.paymentChannel ?? "BANK_TRANSFER",
+                              bankTransferRef:
+                                prev[b.id]?.bankTransferRef ?? `TR-${b.id}-01`,
+                              notes: prev[b.id]?.notes ?? "",
+                              valueDate: e.target.value,
+                            },
+                          }))
+                        }
+                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyBatchId === b.id}
+                        onClick={() => void handleSettleBatch(b)}
+                        className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1 font-semibold text-white"
+                      >
+                        تنفيذ التسوية البنكية
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+              {b.settlement && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/20 px-3 py-2 text-[11px]">
+                  <span className="text-sky-200">
+                    مسوّاة بنكيًا: {b.settlement.disbursementNumber} ·{" "}
+                    {b.settlement.paymentChannel} · المرجع{" "}
+                    <span className="font-mono">{b.settlement.bankTransferRef}</span> · الصافي:{" "}
+                    {Money.formatLyd(b.settlement.netPayableAmount)}
+                  </span>
+                  {Boolean(b.settlement.fhirPaymentReconciliation) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFhirPreview(b.settlement?.fhirPaymentReconciliation ?? null)
+                      }
+                      className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                    >
+                      <Eye className="h-3 w-3" /> FHIR PaymentReconciliation
+                    </button>
+                  )}
+                </div>
+              )}
+
               {b.status === "ROUTED_TO_PAYER" && (
                 <div className="space-y-2 border-t border-slate-800 pt-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -643,6 +878,71 @@ export const PayerPortalPage: React.FC = () => {
             </div>
           );
         })}
+      </div>
+
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-slate-200">
+            صندوق الطعون الواردة ({appeals.length})
+          </h3>
+          <input
+            value={appealReason}
+            onChange={(e) => setAppealReason(e.target.value)}
+            placeholder="سبب البت في الطعن..."
+            className="w-full md:w-96 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100"
+          />
+        </div>
+        {appeals.length === 0 ? (
+          <div className="text-xs text-slate-400">لا توجد طعون واردة حاليًا.</div>
+        ) : (
+          <div className="space-y-2">
+            {appeals.map((ap) => (
+              <div
+                key={ap.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950 p-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="font-bold text-slate-100">
+                    {ap.appealNumber} · {ap.claimEnvelope.externalClaimId} · {ap.provider.nameAr}
+                  </div>
+                  <div className="text-slate-400">
+                    المتنازع عليه: {Money.formatLyd(ap.disputedAmount)} · المبرر: {ap.justification} ·
+                    الحالة: {ap.status}
+                  </div>
+                </div>
+                {(ap.status === "SUBMITTED" || ap.status === "UNDER_REVIEW") && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      aria-label={`مبلغ قبول الطعن ${ap.appealNumber}`}
+                      value={appealAmounts[ap.id] ?? Money.toDbString(ap.disputedAmount)}
+                      onChange={(e) =>
+                        setAppealAmounts((prev) => ({
+                          ...prev,
+                          [ap.id]: e.target.value,
+                        }))
+                      }
+                      className="w-24 rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleDecideAppeal(ap, "APPROVED")}
+                      className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-white"
+                    >
+                      قبول الطعن
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDecideAppeal(ap, "REJECTED")}
+                      className="rounded-lg bg-rose-600 hover:bg-rose-500 px-2.5 py-1 text-white"
+                    >
+                      رفض الطعن
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {Boolean(fhirPreview) && (
