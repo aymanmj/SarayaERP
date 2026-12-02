@@ -15,7 +15,11 @@ import {
   CurrentActor,
 } from '../auth/auth.guard';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
-import { AdjudicateBatchDto, DecidePreAuthDto } from './clearing.dto';
+import {
+  AdjudicateBatchDto,
+  DecidePreAuthDto,
+  ReviewSingleClaimDto,
+} from './clearing.dto';
 import { ClearingService } from './clearing.service';
 
 @Controller('payer')
@@ -64,6 +68,21 @@ export class PayerPortalController {
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.clearingService.getPayerClaimBatchById(actor, id);
+  }
+
+  @Post('claim-batches/:id/claims/:claimId/review')
+  reviewSingleClaim(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('claimId', ParseIntPipe) claimId: number,
+    @Body() dto: ReviewSingleClaimDto,
+  ) {
+    return this.clearingService.reviewSingleClaimInBatch(
+      actor,
+      id,
+      claimId,
+      dto,
+    );
   }
 
   @Post('claim-batches/:id/adjudicate')

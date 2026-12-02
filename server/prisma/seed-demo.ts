@@ -2311,6 +2311,46 @@ async function main() {
   const expSalAcc = await accByCode('500100');
   const drugInvAcc = await accByCode('130100');
 
+  // قيد استحقاق الفاتورة المؤمّنة #2 المطابق لعقد originalInsuranceReceivable لتمكين ترحيل ERA التجريبي مباشرًة
+  await prisma.accountingEntry.create({
+    data: {
+      hospitalId: hospital.id,
+      entryDate: todayAt(10, 0),
+      description: 'قيد فاتورة العناية المركزة المؤمّنة — شركة ليبيا للتأمين',
+      financialYearId: mainYear.id,
+      financialPeriodId: novPeriodId,
+      sourceModule: AccountingSourceModule.BILLING,
+      sourceId: invPaid2.id,
+      postingKey: `invoice:${hospital.id}:${invPaid2.id}`,
+      createdById: accSamir.id,
+      lines: {
+        create: [
+          {
+            accountId: arInsAcc.id,
+            description: 'استحقاق تأمين (شركة ليبيا للتأمين الطبي)',
+            debit: '2880.000',
+            credit: '0.000',
+            costCenterId: ccOpd.id,
+          },
+          {
+            accountId: arPatAcc.id,
+            description: 'حصة المريض — فاتورة العناية المركزة',
+            debit: '320.000',
+            credit: '0.000',
+            costCenterId: ccOpd.id,
+          },
+          {
+            accountId: revIcuAcc.id,
+            description: 'إيراد خدمات العناية المركزة — فاتورة مؤمّنة',
+            debit: '0.000',
+            credit: '3200.000',
+            costCenterId: ccOpd.id,
+          },
+        ],
+      },
+    },
+  });
+
   await prisma.accountingEntry.create({
     data: {
       hospitalId: hospital.id,

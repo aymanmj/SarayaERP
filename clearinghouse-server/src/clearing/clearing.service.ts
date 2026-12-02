@@ -35,6 +35,7 @@ import type {
   CreatePortalUserDto,
   CreateProviderOrgDto,
   DecidePreAuthDto,
+  ReviewSingleClaimDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
   TestWebhookDto,
@@ -891,7 +892,11 @@ export class ClearingService {
           targetUrl: preAuth.provider.webhookUrl,
           payload: {
             caseNumber: preAuth.caseNumber,
+            externalRequestId: preAuth.externalRequestId,
             status: updated.status,
+            approvedAmount: Money.toDbString(approved),
+            decisionReason: dto.decisionReason.trim(),
+            expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
             fhirClaimResponse: fhirResponse,
           },
         });
@@ -954,6 +959,172 @@ export class ClearingService {
     return batch;
   }
 
+  private summarizeBatchReviewProgress(
+    claims: Array<{
+      status: ClaimEnvelopeStatus;
+      approvedAmount: Prisma.Decimal | null;
+    }>,
+  ) {
+    let approvedCount = 0;
+    let partialCount = 0;
+    let rejectedCount = 0;
+    let pendingCount = 0;
+    let projectedApprovedDec = Money.decimal(0);
+
+    for (const c of claims) {
+      if (c.status === ClaimEnvelopeStatus.APPROVED) {
+        approvedCount++;
+        projectedApprovedDec = Money.addDecimal(
+          projectedApprovedDec,
+          c.approvedAmount ?? 0,
+        );
+      } else if (c.status === ClaimEnvelopeStatus.PARTIALLY_APPROVED) {
+        partialCount++;
+        projectedApprovedDec = Money.addDecimal(
+          projectedApprovedDec,
+          c.approvedAmount ?? 0,
+        );
+      } else if (c.status === ClaimEnvelopeStatus.REJECTED) {
+        rejectedCount++;
+      } else {
+        pendingCount++;
+      }
+    }
+
+    const totalClaims = claims.length;
+    const reviewedClaims = totalClaims - pendingCount;
+    return {
+      totalClaims,
+      reviewedClaims,
+      pendingClaims: pendingCount,
+      approvedCount,
+      partialCount,
+      rejectedCount,
+      projectedApprovedTotal: Money.toDbString(projectedApprovedDec),
+      readyToFinalize: totalClaims > 0 && pendingCount === 0,
+    };
+  }
+
+  async reviewSingleClaimInBatch(
+    actor: ClearinghouseJwtPayload,
+    batchId: number,
+    claimId: number,
+    dto: ReviewSingleClaimDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      const batch = await tx.claimBatchEnvelope.findUnique({
+        where: { id: batchId },
+        include: {
+          claims: {
+            orderBy: { id: 'asc' },
+            include: { policy: { include: { ledger: true } } },
+          },
+        },
+      });
+      if (!batch) {
+        throw new NotFoundException('دفعة المطالبات غير موجودة');
+      }
+      if (batch.payerOrgId !== payerOrgId) {
+        throw new ForbiddenException(
+          'عزل الضامنين: لا تملك صلاحية مراجعة مطالبة ضمن دفعة تخص جهة ضامنة أخرى',
+        );
+      }
+      if (
+        batch.status === BatchStatus.ADJUDICATED ||
+        batch.status === BatchStatus.SETTLED
+      ) {
+        throw new ConflictException(
+          'تمت تسوية هذه الدفعة وإغلاقها مسبقًا ولا يمكن تعديل سطورها',
+        );
+      }
+
+      const targetClaim = batch.claims.find((c) => c.id === claimId);
+      if (!targetClaim) {
+        throw new NotFoundException(
+          `المطالبة #${claimId} غير موجودة ضمن الدفعة #${batchId}`,
+        );
+      }
+
+      let nextStatus: ClaimEnvelopeStatus;
+      let nextApproved: string | null = null;
+      let nextReason: string | null = null;
+      let nextDenialCode: string | null = null;
+
+      if (dto.status === 'VALIDATED') {
+        nextStatus = ClaimEnvelopeStatus.VALIDATED;
+      } else {
+        const cleanReason = (dto.reason ?? '').trim();
+        if (cleanReason.length < 3) {
+          throw new BadRequestException(
+            'يلزم إدخال سبب واضح (3 أحرف على الأقل) لقرار المطالبة',
+          );
+        }
+        nextReason = cleanReason;
+
+        if (dto.status === 'REJECTED') {
+          nextStatus = ClaimEnvelopeStatus.REJECTED;
+          nextApproved = Money.toDbString(0);
+          nextDenialCode = dto.denialCode?.trim() || null;
+        } else {
+          const claimedDec = Money.decimal(targetClaim.claimedAmount);
+          const approvedDec = Money.roundDecimal(
+            dto.approvedAmount ?? targetClaim.claimedAmount,
+          );
+          if (!Money.isPositive(approvedDec) || approvedDec.gt(claimedDec)) {
+            throw new BadRequestException(
+              `المبلغ المعتمد للمطالبة ${targetClaim.claimNumber} غير صالح أو يتجاوز المبلغ المطالب به`,
+            );
+          }
+          nextApproved = Money.toDbString(approvedDec);
+          nextStatus =
+            dto.status === 'PARTIALLY_APPROVED' || approvedDec.lt(claimedDec)
+              ? ClaimEnvelopeStatus.PARTIALLY_APPROVED
+              : ClaimEnvelopeStatus.APPROVED;
+        }
+      }
+
+      const updatedClaim = await tx.claimEnvelope.update({
+        where: { id: targetClaim.id },
+        data: {
+          status: nextStatus,
+          approvedAmount: nextApproved,
+          adjudicationReason: nextReason,
+          denialCode: nextDenialCode,
+        },
+      });
+
+      const updatedClaims = batch.claims.map((c) =>
+        c.id === updatedClaim.id ? updatedClaim : c,
+      );
+      const progress = this.summarizeBatchReviewProgress(updatedClaims);
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: batch.providerOrgId,
+        payerOrgId: batch.payerOrgId,
+        action: 'REVIEW_CLAIM_ENVELOPE',
+        entityType: 'ClaimEnvelope',
+        entityId: updatedClaim.id,
+        details: {
+          batchId: batch.id,
+          batchNumber: batch.batchNumber,
+          claimNumber: updatedClaim.claimNumber,
+          status: nextStatus,
+          approvedAmount: nextApproved,
+        },
+      });
+
+      return {
+        claim: updatedClaim,
+        progress,
+      };
+    });
+  }
+
   async adjudicateClaimBatch(
     actor: ClearinghouseJwtPayload,
     batchId: number,
@@ -998,8 +1169,40 @@ export class ClearingService {
         await this.lockPolicyCoverage(tx, policyId);
       }
 
-      const decisionByClaimId = new Map<number, (typeof dto.decisions)[number]>();
-      for (const dec of dto.decisions) {
+      type NormalizedBatchDecision = {
+        claimId?: number;
+        externalClaimId?: string;
+        status: 'APPROVED' | 'PARTIALLY_APPROVED' | 'REJECTED';
+        approvedAmount?: string;
+        reason: string;
+        denialCode?: string;
+      };
+
+      const decisionByClaimId = new Map<number, NormalizedBatchDecision>();
+
+      // Pre-populate from incremental per-claim review selections saved earlier
+      for (const claim of batch.claims) {
+        if (
+          claim.status === ClaimEnvelopeStatus.APPROVED ||
+          claim.status === ClaimEnvelopeStatus.PARTIALLY_APPROVED ||
+          claim.status === ClaimEnvelopeStatus.REJECTED
+        ) {
+          decisionByClaimId.set(claim.id, {
+            claimId: claim.id,
+            externalClaimId: claim.externalClaimId,
+            status: claim.status,
+            approvedAmount:
+              claim.approvedAmount != null
+                ? Money.toDbString(claim.approvedAmount)
+                : undefined,
+            reason:
+              claim.adjudicationReason?.trim() || 'اعتماد وفق العقد الشبكي',
+            denialCode: claim.denialCode ?? undefined,
+          });
+        }
+      }
+
+      for (const dec of dto.decisions ?? []) {
         const matched = batch.claims.find(
           (c) =>
             (dec.claimId && c.id === dec.claimId) ||
@@ -1016,7 +1219,7 @@ export class ClearingService {
 
       if (decisionByClaimId.size !== batch.claims.length) {
         throw new BadRequestException(
-          'يلزم إدخال قرار واضح لكل مطالبة داخل الدفعة عند البت',
+          'يلزم استكمال قرار جميع المطالبات داخل الدفعة قبل التسوية النهائية',
         );
       }
 

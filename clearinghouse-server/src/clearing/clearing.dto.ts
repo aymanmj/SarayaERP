@@ -211,12 +211,31 @@ export class BatchAdjudicationDecisionDto {
   denialCode?: string;
 }
 
+export class ReviewSingleClaimDto {
+  @IsIn(['VALIDATED', 'APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'])
+  status!: 'VALIDATED' | 'APPROVED' | 'PARTIALLY_APPROVED' | 'REJECTED';
+
+  @IsOptional()
+  @Transform(coerceDecimalString)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  approvedAmount?: string;
+
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @IsOptional()
+  @IsString()
+  denialCode?: string;
+}
+
 export class AdjudicateBatchDto {
+  @IsOptional()
   @IsArray()
-  @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => BatchAdjudicationDecisionDto)
-  decisions!: BatchAdjudicationDecisionDto[];
+  decisions?: BatchAdjudicationDecisionDto[];
 }
 
 export class CreateProviderOrgDto {

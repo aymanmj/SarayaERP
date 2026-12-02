@@ -6607,6 +6607,28 @@
       "attachmentsLabel": "المرفقات السريرية (اختياري)",
       "uploadHint": "اضغط لرفع تقارير طبية أو صور أشعة (PDF, JPG, PNG)",
       "submitBtn": "إرسال إلى نفيس"
+    },
+    "nchic": {
+      "eligibilityOpenBtn": "فحص الأهلية الوطنية (NCHIC)",
+      "eligibilityModalTitle": "فحص الأهلية والسقف الوطني (NCHIC)",
+      "eligibilitySubtitle": "تحقق فوري عبر الخوادم من سريان الوثيقة والرصيد المتبقي العابر للمستشفيات",
+      "payerCodeLabel": "رمز الضامن في المنصة الوطنية",
+      "policyNumberLabel": "رقم الوثيقة",
+      "memberNumberLabel": "رقم العضوية",
+      "nationalIdLabel": "الرقم الوطني (اختياري)",
+      "checkBtn": "فحص الأهلية الآن",
+      "eligibilitySuccess": "✅ المستفيد مؤهل في المنصة الوطنية والسقف نشط.",
+      "eligibilityFailed": "تعذر التحقق من الأهلية في المنصة الوطنية",
+      "annualLimitLabel": "السقف السنوي",
+      "usedLabel": "المستهلك",
+      "reservedLabel": "المحجوز (عابر للمنشآت)",
+      "remainingLabel": "المتبقي المتاح",
+      "dispatchRowBtn": "إرسال لـ NCHIC",
+      "dispatchModalTitle": "إرسال الموافقة المسبقة للمنصة الوطنية (NCHIC)",
+      "icd10Label": "رمز التشخيص (ICD-10)",
+      "serviceCodeLabel": "رمز الخدمة (اختياري)",
+      "dispatchSubmitBtn": "إرسال وحجز السقف الوطني",
+      "dispatchedSuccess": "✅ تم إرسال الموافقة للمنصة الوطنية — رقم الحالة: {{caseNumber}}"
     }
   },
   "insuranceClaims": {

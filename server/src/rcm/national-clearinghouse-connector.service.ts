@@ -23,6 +23,21 @@ export type ClearinghouseDispatchInput = {
   requestId: string;
 };
 
+export type NationalEligibilityInput = {
+  payerCode: string;
+  policyNumber: string;
+  memberNumber: string;
+  nationalId?: string;
+};
+
+export type ClearinghousePreAuthDispatchInput = {
+  payerCode: string;
+  requestId: string;
+  icd10Code?: string;
+  serviceCode?: string;
+  clinicalJustification?: string;
+};
+
 export type ClearinghouseCallbackHeaders = {
   deliveryId: string;
   timestamp: string;
@@ -344,25 +359,38 @@ export class NationalClearinghouseConnectorService {
     return { batch, bundle, fhirClaims };
   }
 
-  async submitBatchToClearinghouse(
-    hospitalId: number,
-    userId: number,
-    batchId: number,
-    input: ClearinghouseDispatchInput,
-  ) {
-    const cfg = this.getConfig();
+  private async extractRemoteErrorMessage(res: Response): Promise<string> {
+    const raw = await res.text().catch(() => '');
+    if (!raw.trim()) return `HTTP ${res.status} ${res.statusText}`;
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim().slice(0, 220);
+      }
+      if (Array.isArray(parsed.message) && parsed.message.length > 0) {
+        return parsed.message
+          .map((item) => String(item))
+          .join('، ')
+          .slice(0, 220);
+      }
+      if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        return parsed.error.trim().slice(0, 220);
+      }
+    } catch {
+      // Fallback to bounded raw body below
+    }
+    return raw.trim().slice(0, 220);
+  }
+
+  private async acquireOAuthToken(
+    cfg: ReturnType<NationalClearinghouseConnectorService['getConfig']>,
+  ): Promise<string> {
     if (!cfg.baseUrl || !cfg.clientId || !cfg.clientSecret) {
       throw new BadRequestException(
         'إعدادات ربط المنصة الوطنية (CLEARINGHOUSE_BASE_URL وCLEARINGHOUSE_CLIENT_ID وCLEARINGHOUSE_CLIENT_SECRET) غير مكتملة',
       );
     }
 
-    const { batch, bundle } = await this.buildCompliantFhirBatchBundle(
-      hospitalId,
-      batchId,
-    );
-
-    // Step 1: OAuth2 client_credentials exchange with standalone Clearinghouse
     let tokenRes: Response;
     try {
       tokenRes = await fetch(`${cfg.baseUrl}/oauth/token`, {
@@ -390,14 +418,249 @@ export class NationalClearinghouseConnectorService {
     }
 
     if (!tokenRes.ok) {
+      const detail = await this.extractRemoteErrorMessage(tokenRes);
       throw new UnauthorizedException(
-        `فشل الحصول على رمز OAuth2 من غرفة المقاصة (HTTP ${tokenRes.status})`,
+        `فشل الحصول على رمز OAuth2 من غرفة المقاصة (HTTP ${tokenRes.status}): ${detail}`,
       );
     }
+
     const tokenData = (await tokenRes.json()) as { access_token?: string };
     if (!tokenData.access_token) {
       throw new UnauthorizedException('استجابة OAuth2 لم تتضمن access_token');
     }
+    return tokenData.access_token;
+  }
+
+  private async postSignedProviderJson<T>(
+    cfg: ReturnType<NationalClearinghouseConnectorService['getConfig']>,
+    accessToken: string,
+    path: string,
+    requestId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{
+    data: T;
+    payloadSha: string;
+    signature: string;
+    timestampIso: string;
+  }> {
+    const rawBody = JSON.stringify(payload);
+    const payloadSha = sha256Hex(rawBody);
+    const timestampIso = new Date().toISOString();
+    const signature = cfg.hmacSecret
+      ? computePayerWebhookHmac(
+          cfg.hmacSecret,
+          timestampIso,
+          requestId,
+          payloadSha,
+        )
+      : '';
+
+    let res: Response;
+    try {
+      res = await fetch(`${cfg.baseUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          'X-Saraya-Delivery-Id': requestId,
+          'X-Saraya-Timestamp': timestampIso,
+          ...(signature ? { 'X-Saraya-Signature': signature } : {}),
+        },
+        body: rawBody,
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      throw new BadRequestException(
+        `تعذر التواصل مع المنصة الوطنية (${cfg.baseUrl}${path}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (!res.ok) {
+      const detail = await this.extractRemoteErrorMessage(res);
+      throw new BadRequestException(
+        `رفضت غرفة المقاصة الطلب (HTTP ${res.status}): ${detail}`,
+      );
+    }
+
+    const data = (await res.json()) as T;
+    return { data, payloadSha, signature, timestampIso };
+  }
+
+  async checkNationalEligibility(
+    hospitalId: number,
+    userId: number,
+    input: NationalEligibilityInput,
+  ) {
+    const cfg = this.getConfig();
+    const accessToken = await this.acquireOAuthToken(cfg);
+    const requestId = `elig-${hospitalId}-${Date.now()}`;
+
+    const { data } = await this.postSignedProviderJson<Record<string, unknown>>(
+      cfg,
+      accessToken,
+      '/provider/eligibility',
+      requestId,
+      {
+        payerCode: input.payerCode.trim(),
+        policyNumber: input.policyNumber.trim(),
+        memberNumber: input.memberNumber.trim(),
+        ...(input.nationalId?.trim()
+          ? { nationalId: input.nationalId.trim() }
+          : {}),
+      },
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'NationalEligibility',
+        entityId: hospitalId,
+        action: 'CHECK_NATIONAL_ELIGIBILITY',
+        details: {
+          payerCode: input.payerCode.trim(),
+          policyNumber: input.policyNumber.trim(),
+          memberNumber: input.memberNumber.trim(),
+          eligible: Boolean(data.eligible),
+        },
+      });
+    });
+
+    return data;
+  }
+
+  async dispatchPreAuthToClearinghouse(
+    hospitalId: number,
+    userId: number,
+    preAuthId: number,
+    input: ClearinghousePreAuthDispatchInput,
+  ) {
+    const preAuth = await this.prisma.preAuthorization.findFirst({
+      where: { id: preAuthId, hospitalId },
+      include: {
+        patient: {
+          select: {
+            id: true,
+            mrn: true,
+            fullName: true,
+            insuranceMemberId: true,
+          },
+        },
+        policy: {
+          select: {
+            id: true,
+            policyNumber: true,
+            insuranceProviderId: true,
+            provider: { select: { id: true, code: true, name: true } },
+          },
+        },
+        serviceItem: {
+          select: { id: true, code: true, cptCode: true, name: true },
+        },
+      },
+    });
+    if (!preAuth) {
+      throw new NotFoundException('طلب الموافقة المسبقة غير موجود ضمن المنشأة');
+    }
+    if (preAuth.status !== 'PENDING') {
+      throw new BadRequestException(
+        'لا يمكن إرسال إلا طلبات الموافقة المسبقة بحالة قيد الانتظار (PENDING)',
+      );
+    }
+    if (
+      !preAuth.requestedAmount ||
+      !Money.isPositive(preAuth.requestedAmount)
+    ) {
+      throw new BadRequestException(
+        'يلزم تحديد مبلغ مطلوب موجب لإرسال الموافقة المسبقة للمنصة الوطنية',
+      );
+    }
+
+    const cfg = this.getConfig();
+    const accessToken = await this.acquireOAuthToken(cfg);
+    const policyNumber =
+      preAuth.policy.policyNumber?.trim() ||
+      `POL-${preAuth.policy.insuranceProviderId}`;
+    const memberNumber =
+      preAuth.patient.insuranceMemberId?.trim() ||
+      preAuth.patient.mrn ||
+      `MEM-${preAuth.patient.id}`;
+    const serviceCode =
+      input.serviceCode?.trim() ||
+      preAuth.serviceItem?.cptCode ||
+      preAuth.serviceItem?.code ||
+      'GEN-PROC';
+    const serviceDescription =
+      preAuth.serviceItem?.name ||
+      preAuth.notes ||
+      'خدمة طبية تتطلب موافقة مسبقة';
+    const externalRequestId = `SARAYA-PA-${hospitalId}-${preAuth.id}`;
+
+    const { data: remoteCase } = await this.postSignedProviderJson<{
+      id: number;
+      caseNumber: string;
+      status: string;
+    }>(cfg, accessToken, '/provider/pre-auths', input.requestId, {
+      externalRequestId,
+      payerCode: input.payerCode.trim(),
+      policyNumber,
+      memberNumber,
+      serviceCode,
+      serviceDescription,
+      icd10Code: input.icd10Code?.trim() || 'R69',
+      clinicalJustification:
+        input.clinicalJustification?.trim() ||
+        preAuth.notes?.trim() ||
+        'طلب اعتماد مسبق صادر عن نظام السرايا الطبي',
+      requestedAmount: Money.toDbString(preAuth.requestedAmount),
+      currency: 'LYD',
+      priority: 'normal',
+    });
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.preAuthorization.update({
+        where: { id: preAuth.id },
+        data: {
+          authCode: remoteCase.caseNumber,
+        },
+      });
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'PreAuthorization',
+        entityId: preAuth.id,
+        action: 'DISPATCH_PREAUTH_TO_NATIONAL_CLEARINGHOUSE',
+        details: {
+          preAuthId: preAuth.id,
+          payerCode: input.payerCode.trim(),
+          caseNumber: remoteCase.caseNumber,
+          externalRequestId,
+        },
+      });
+      return next;
+    });
+
+    return {
+      success: true,
+      preAuthId: updated.id,
+      caseNumber: remoteCase.caseNumber,
+      remoteCase,
+    };
+  }
+
+  async submitBatchToClearinghouse(
+    hospitalId: number,
+    userId: number,
+    batchId: number,
+    input: ClearinghouseDispatchInput,
+  ) {
+    const cfg = this.getConfig();
+    const accessToken = await this.acquireOAuthToken(cfg);
+
+    const { batch, bundle } = await this.buildCompliantFhirBatchBundle(
+      hospitalId,
+      batchId,
+    );
 
     // Step 2: Dispatch signed FHIR R4 Bundle to standalone Clearinghouse
     const requestPayload = {
@@ -424,7 +687,7 @@ export class NationalClearinghouseConnectorService {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenData.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
           'X-Saraya-Delivery-Id': input.requestId,
           'X-Saraya-Timestamp': timestampIso,
           ...(signature ? { 'X-Saraya-Signature': signature } : {}),
@@ -439,9 +702,9 @@ export class NationalClearinghouseConnectorService {
     }
 
     if (!dispatchRes.ok) {
-      const errText = await dispatchRes.text().catch(() => '');
+      const errDetail = await this.extractRemoteErrorMessage(dispatchRes);
       throw new BadRequestException(
-        `رفضت غرفة المقاصة استلام الدفعة (HTTP ${dispatchRes.status}): ${errText}`,
+        `رفضت غرفة المقاصة استلام الدفعة (HTTP ${dispatchRes.status}): ${errDetail}`,
       );
     }
 
@@ -690,10 +953,142 @@ export class NationalClearinghouseConnectorService {
     }
 
     if (normalizedEvent === 'PREAUTH_DECISION') {
+      const caseNumber =
+        typeof payload?.caseNumber === 'string'
+          ? payload.caseNumber.trim()
+          : '';
+      if (!caseNumber) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          eventType: 'PREAUTH_DECISION',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+
+      const matches = await this.prisma.preAuthorization.findMany({
+        where: { authCode: caseNumber },
+        take: 2,
+      });
+      if (matches.length === 0) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          caseNumber,
+          eventType: 'PREAUTH_DECISION',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+      if (matches.length > 1) {
+        throw new BadRequestException(
+          `تطابق رمز الموافقة الوطنية (${caseNumber}) مع أكثر من سجل`,
+        );
+      }
+
+      const preAuth = matches[0];
+      const remoteStatus =
+        typeof payload?.status === 'string'
+          ? payload.status.trim().toUpperCase()
+          : '';
+      const nextStatus =
+        remoteStatus === 'REJECTED'
+          ? 'REJECTED'
+          : remoteStatus === 'APPROVED' || remoteStatus === 'PARTIALLY_APPROVED'
+            ? 'APPROVED'
+            : null;
+      if (!nextStatus) {
+        throw new BadRequestException(
+          `حالة قرار الموافقة المسبقة غير صالحة: ${remoteStatus || 'EMPTY'}`,
+        );
+      }
+
+      if (preAuth.status === nextStatus) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: true,
+          alreadyProcessed: true,
+          preAuthId: preAuth.id,
+          caseNumber,
+          deliveryId: headers.deliveryId,
+        };
+      }
+
+      const actingUser = await this.prisma.user.findFirst({
+        where: { hospitalId: preAuth.hospitalId, isActive: true },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!actingUser) {
+        throw new BadRequestException(
+          `لا يوجد مستخدم نشط داخل المنشأة (${preAuth.hospitalId}) لتحديث الموافقة المسبقة`,
+        );
+      }
+
+      const approvedRaw =
+        typeof payload?.approvedAmount === 'string' ||
+        typeof payload?.approvedAmount === 'number'
+          ? String(payload.approvedAmount)
+          : null;
+      const nextApprovedDb =
+        nextStatus === 'REJECTED'
+          ? Money.toDbString(0)
+          : approvedRaw && Money.isPositive(approvedRaw)
+            ? Money.toDbString(approvedRaw)
+            : preAuth.requestedAmount
+              ? Money.toDbString(preAuth.requestedAmount)
+              : null;
+      const decisionReason =
+        typeof payload?.decisionReason === 'string' &&
+        payload.decisionReason.trim()
+          ? payload.decisionReason.trim()
+          : 'قرار صادر عن المنصة الوطنية للتأمين الصحي';
+      const parsedExpiresAt =
+        typeof payload?.expiresAt === 'string' &&
+        !Number.isNaN(new Date(payload.expiresAt).getTime())
+          ? new Date(payload.expiresAt)
+          : null;
+
+      await this.prisma.$transaction(async (tx) => {
+        await tx.preAuthorization.update({
+          where: { id: preAuth.id },
+          data: {
+            status: nextStatus,
+            approvedAmount: nextApprovedDb,
+            decisionReason,
+            expiresAt: nextStatus === 'REJECTED' ? null : parsedExpiresAt,
+            reviewedAt: new Date(),
+            reviewedById: actingUser.id,
+          },
+        });
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId: preAuth.hospitalId,
+          userId: actingUser.id,
+          entity: 'PreAuthorization',
+          entityId: preAuth.id,
+          action: 'INGEST_CLEARINGHOUSE_PREAUTH_DECISION_WEBHOOK',
+          details: {
+            preAuthId: preAuth.id,
+            caseNumber,
+            remoteStatus,
+            nextStatus,
+            approvedAmount: nextApprovedDb,
+            deliveryId: headers.deliveryId,
+          },
+        });
+      });
+
       return {
         ok: true,
         acknowledged: true,
-        eventType: 'PREAUTH_DECISION',
+        matched: true,
+        preAuthId: preAuth.id,
+        caseNumber,
+        status: nextStatus,
         deliveryId: headers.deliveryId,
         receivedAt: new Date().toISOString(),
       };

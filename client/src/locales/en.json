@@ -6607,6 +6607,28 @@
       "attachmentsLabel": "Clinical Attachments (Optional)",
       "uploadHint": "Click to upload medical reports or radiology images (PDF, JPG, PNG)",
       "submitBtn": "Submit to NPHIES"
+    },
+    "nchic": {
+      "eligibilityOpenBtn": "National Eligibility Check (NCHIC)",
+      "eligibilityModalTitle": "National Eligibility & Annual Ceiling Check (NCHIC)",
+      "eligibilitySubtitle": "Live cross-server check of policy validity and remaining shared national ceiling",
+      "payerCodeLabel": "National Payer Code",
+      "policyNumberLabel": "Policy Number",
+      "memberNumberLabel": "Member Number",
+      "nationalIdLabel": "National ID (Optional)",
+      "checkBtn": "Check Eligibility Now",
+      "eligibilitySuccess": "✅ Beneficiary is eligible on NCHIC and policy is active.",
+      "eligibilityFailed": "Failed to verify NCHIC national eligibility",
+      "annualLimitLabel": "Annual Limit",
+      "usedLabel": "Used",
+      "reservedLabel": "Reserved (Cross-Hospital)",
+      "remainingLabel": "Remaining Available",
+      "dispatchRowBtn": "Send to NCHIC",
+      "dispatchModalTitle": "Dispatch Pre-Authorization to National Clearinghouse (NCHIC)",
+      "icd10Label": "Diagnosis Code (ICD-10)",
+      "serviceCodeLabel": "Service Code (Optional)",
+      "dispatchSubmitBtn": "Dispatch & Reserve National Cap",
+      "dispatchedSuccess": "✅ Pre-auth dispatched to NCHIC — Case Number: {{caseNumber}}"
     }
   },
   "insuranceClaims": {

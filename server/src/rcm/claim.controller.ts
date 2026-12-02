@@ -243,6 +243,21 @@ class DispatchBatchToClearinghouseDto {
   @IsUUID('4') requestId!: string;
 }
 
+class CheckNationalEligibilityDto {
+  @IsString() @MinLength(2) @MaxLength(100) payerCode!: string;
+  @IsString() @MinLength(2) @MaxLength(100) policyNumber!: string;
+  @IsString() @MinLength(2) @MaxLength(100) memberNumber!: string;
+  @IsOptional() @IsString() @MaxLength(50) nationalId?: string;
+}
+
+class DispatchPreAuthToClearinghouseDto {
+  @IsString() @MinLength(2) @MaxLength(100) payerCode!: string;
+  @IsUUID('4') requestId!: string;
+  @IsOptional() @IsString() @MaxLength(40) icd10Code?: string;
+  @IsOptional() @IsString() @MaxLength(80) serviceCode?: string;
+  @IsOptional() @IsString() @MaxLength(500) clinicalJustification?: string;
+}
+
 /**
  * واجهة تحكم دورة الإيرادات (Revenue Cycle Management)
  *
@@ -906,6 +921,42 @@ export class ClaimController {
   @Permissions('claims:read')
   getClearinghouseConnectorStatus() {
     return this.nationalClearinghouseConnector.getConnectorStatus();
+  }
+
+  @ApiOperation({
+    summary:
+      'Check live beneficiary eligibility & cross-hospital annual ceiling against the National Clearinghouse',
+  })
+  @Post('clearinghouse/eligibility')
+  @Permissions('claims:read')
+  checkNationalEligibility(
+    @CurrentUser() user: JwtPayload,
+    @Body() data: CheckNationalEligibilityDto,
+  ) {
+    return this.nationalClearinghouseConnector.checkNationalEligibility(
+      user.hospitalId,
+      user.sub,
+      data,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'Dispatch a SarayaERP PreAuthorization request to the standalone National Health Insurance Clearinghouse',
+  })
+  @Post('clearinghouse/pre-auths/:id/dispatch')
+  @Permissions('claims:update')
+  dispatchPreAuthToNationalClearinghouse(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: DispatchPreAuthToClearinghouseDto,
+  ) {
+    return this.nationalClearinghouseConnector.dispatchPreAuthToClearinghouse(
+      user.hospitalId,
+      user.sub,
+      id,
+      data,
+    );
   }
 
   @ApiOperation({

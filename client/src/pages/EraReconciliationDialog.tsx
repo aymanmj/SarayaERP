@@ -195,6 +195,10 @@ export function EraReconciliationDialog({
   const [eras, setEras] = useState<EraTransaction[]>();
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const queryParams = providerId ? { providerId: String(providerId) } : undefined;
 
@@ -220,22 +224,28 @@ export function EraReconciliationDialog({
   ) => {
     if (busy) return;
     setBusy(true);
+    setFeedback(null);
     try {
       await action();
     } catch (error) {
       const message = (
         error as { response?: { data?: { message?: unknown } } }
       ).response?.data?.message;
-      toast.error(
+      const text =
         typeof message === "string"
           ? message
-          : t("preAuth.toast.updateFailed"),
-      );
+          : Array.isArray(message)
+            ? message.map(String).join("، ")
+            : t("preAuth.toast.updateFailed");
+      setFeedback({ kind: "error", text });
+      toast.error(text);
       setBusy(false);
       return;
     }
     onSuccess();
-    toast.success(t("insuranceClaims.era.saved"));
+    const successText = t("insuranceClaims.era.saved");
+    setFeedback({ kind: "success", text: successText });
+    toast.success(successText);
     try {
       const { data } = await apiClient.get<EraTransaction[]>("/rcm/claims/era", {
         params: queryParams,
@@ -268,6 +278,26 @@ export function EraReconciliationDialog({
           {t("common.close")}
         </button>
       </header>
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
+            feedback.kind === "error"
+              ? "border-rose-500/50 bg-rose-950/60 text-rose-200"
+              : "border-emerald-500/50 bg-emerald-950/60 text-emerald-200"
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label={t("common.close")}
+            className="rounded px-1.5 py-0.5 text-[11px] opacity-80 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {failed ? (
         <p role="alert">{t("insuranceClaims.toast.loadFailed")}</p>
       ) : eras ? (

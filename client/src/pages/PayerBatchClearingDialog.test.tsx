@@ -134,4 +134,7 @@ it("displays NCHIC connection status banner and dispatches a claim batch idempot
   );
 
   expect(await screen.findByText("CLH-2026-9901")).toBeTruthy();
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "insuranceClaims.clearinghouse.nchicDispatchedMsg",
+  );
 });

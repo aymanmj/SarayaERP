@@ -536,4 +536,210 @@ describe('NationalClearinghouseConnectorService', () => {
       alreadyProcessed: true,
     });
   });
+
+  it('checks national eligibility, dispatches PreAuth to NCHIC, and applies inbound PREAUTH_DECISION webhook', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-123';
+
+    const txMock = {
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 9 }),
+      },
+      preAuthorization: {
+        update: jest
+          .fn<
+            Promise<{ id: number; authCode: string; status: string }>,
+            [
+              {
+                where: { id: number };
+                data: {
+                  authCode?: string;
+                  status?: string;
+                  approvedAmount?: string | null;
+                  decisionReason?: string;
+                };
+              },
+            ]
+          >()
+          .mockResolvedValue({
+            id: 31,
+            authCode: 'PA-NAT-2026-009',
+            status: 'PENDING',
+          }),
+      },
+    };
+
+    const prismaMock = {
+      preAuthorization: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 31,
+          hospitalId: 4,
+          status: 'PENDING',
+          requestedAmount: '450.000',
+          notes: 'MRI Lumbar Spine',
+          patient: {
+            id: 19,
+            mrn: 'MRN-19',
+            fullName: 'Salma Test',
+            insuranceMemberId: 'MEM-LY-9001',
+          },
+          policy: {
+            id: 5,
+            policyNumber: 'PHIF-2026-9001',
+            insuranceProviderId: 2,
+            provider: { id: 2, code: 'LY-PHIF', name: 'PHIF' },
+          },
+          serviceItem: {
+            id: 8,
+            code: 'RAD-MRI',
+            cptCode: '72148',
+            name: 'Lumbar MRI',
+          },
+        }),
+        findMany: jest
+          .fn()
+          .mockResolvedValueOnce([
+            {
+              id: 31,
+              hospitalId: 4,
+              authCode: 'PA-NAT-2026-009',
+              status: 'PENDING',
+              requestedAmount: '450.000',
+            },
+          ])
+          .mockResolvedValueOnce([
+            {
+              id: 31,
+              hospitalId: 4,
+              authCode: 'PA-NAT-2026-009',
+              status: 'APPROVED',
+              requestedAmount: '450.000',
+            },
+          ])
+          .mockResolvedValueOnce([]),
+      },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({ id: 99 }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    jest
+      .spyOn(globalThis, 'fetch')
+      // Eligibility OAuth + call
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({ access_token: 'tok-1' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () =>
+          Promise.resolve({
+            eligible: true,
+            coverage: { remainingAmount: '4550.000' },
+          }),
+      } as Response)
+      // PreAuth dispatch OAuth + call
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({ access_token: 'tok-2' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () =>
+          Promise.resolve({
+            id: 901,
+            caseNumber: 'PA-NAT-2026-009',
+            status: 'PENDING',
+          }),
+      } as Response);
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const elig = await service.checkNationalEligibility(4, 99, {
+      payerCode: 'LY-PHIF',
+      policyNumber: 'PHIF-2026-9001',
+      memberNumber: 'MEM-LY-9001',
+    });
+    expect(elig).toMatchObject({ eligible: true });
+
+    const dispatchRes = await service.dispatchPreAuthToClearinghouse(
+      4,
+      99,
+      31,
+      {
+        payerCode: 'LY-PHIF',
+        requestId: '66666666-6666-4666-8666-666666666666',
+        icd10Code: 'M54.5',
+      },
+    );
+    expect(dispatchRes.caseNumber).toBe('PA-NAT-2026-009');
+    expect(txMock.preAuthorization.update).toHaveBeenCalledWith({
+      where: { id: 31 },
+      data: { authCode: 'PA-NAT-2026-009' },
+    });
+
+    const webhookHeaders = {
+      deliveryId: '77777777-7777-4777-8777-777777777777',
+      timestamp: new Date().toISOString(),
+      signature: `sha256=${'c'.repeat(64)}`,
+    };
+    const decRes = await service.ingestMachineWebhookEvent(
+      'PREAUTH_DECISION',
+      webhookHeaders,
+      {
+        caseNumber: 'PA-NAT-2026-009',
+        status: 'PARTIALLY_APPROVED',
+        approvedAmount: '400.000',
+        decisionReason: 'Approved within ceiling',
+      },
+    );
+    expect(decRes).toMatchObject({
+      ok: true,
+      matched: true,
+      status: 'APPROVED',
+    });
+    expect(txMock.preAuthorization.update).toHaveBeenCalledTimes(2);
+    const secondUpdateArg = txMock.preAuthorization.update.mock.calls[1][0];
+    expect(secondUpdateArg.where).toEqual({ id: 31 });
+    expect(secondUpdateArg.data).toMatchObject({
+      status: 'APPROVED',
+      approvedAmount: '400.000',
+      decisionReason: 'Approved within ceiling',
+    });
+
+    // Idempotent duplicate delivery + unmatched graceful ack
+    const dupRes = await service.ingestMachineWebhookEvent(
+      'PREAUTH_DECISION',
+      webhookHeaders,
+      { caseNumber: 'PA-NAT-2026-009', status: 'APPROVED' },
+    );
+    expect(dupRes).toMatchObject({
+      ok: true,
+      matched: true,
+      alreadyProcessed: true,
+    });
+
+    const unmatchedRes = await service.ingestMachineWebhookEvent(
+      'PREAUTH_DECISION',
+      webhookHeaders,
+      { caseNumber: 'PA-EXTERNAL-ONLY', status: 'APPROVED' },
+    );
+    expect(unmatchedRes).toMatchObject({ ok: true, matched: false });
+  });
 });

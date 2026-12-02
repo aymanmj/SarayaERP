@@ -655,6 +655,10 @@ export function PayerBatchClearingDialog({
   const [showBankPanel, setShowBankPanel] = useState(false);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const [createProviderId, setCreateProviderId] = useState<string>(() =>
     String(initialProviderId ?? providers[0]?.id ?? ""),
   );
@@ -718,8 +722,10 @@ export function PayerBatchClearingDialog({
   const handleRun = async (action: () => Promise<unknown>, message: string) => {
     if (busy) return;
     setBusy(true);
+    setFeedback(null);
     try {
       await action();
+      setFeedback({ kind: "success", text: message });
       toast.success(message);
       await reloadBatches();
       await onChange();
@@ -727,11 +733,14 @@ export function PayerBatchClearingDialog({
       const errMsg = (
         error as { response?: { data?: { message?: unknown } } }
       ).response?.data?.message;
-      toast.error(
+      const text =
         typeof errMsg === "string"
           ? errMsg
-          : t("preAuth.toast.updateFailed"),
-      );
+          : Array.isArray(errMsg)
+            ? errMsg.map(String).join("، ")
+            : t("preAuth.toast.updateFailed");
+      setFeedback({ kind: "error", text });
+      toast.error(text);
     } finally {
       setBusy(false);
     }
@@ -791,6 +800,27 @@ export function PayerBatchClearingDialog({
           </button>
         </div>
       </header>
+
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium ${
+            feedback.kind === "error"
+              ? "border-rose-500/50 bg-rose-950/60 text-rose-200"
+              : "border-emerald-500/50 bg-emerald-950/60 text-emerald-200"
+          }`}
+        >
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            aria-label={t("common.close")}
+            className="rounded px-1.5 py-0.5 text-[11px] opacity-80 hover:opacity-100"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {connectorStatus && (
         <div

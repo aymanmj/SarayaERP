@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthContext } from "./context/AuthContext";
 import { PortalRouter } from "./App";
 import { clhApi } from "./api/client";
@@ -177,5 +177,87 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/النظرة العامة وخريطة الربط/i)).toBeInTheDocument();
     expect(screen.getByText(/مفاتيح الربط والحسابات/i)).toBeInTheDocument();
+  });
+
+  it("supports per-claim review saving without finalizing the entire Payer batch", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/payer/claim-batches") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 77,
+              batchNumber: "CLH-BTH-77",
+              status: "ROUTED_TO_PAYER",
+              claimCount: 2,
+              totalClaimedAmount: "150.000",
+              totalApprovedAmount: "0.000",
+              provider: {
+                code: "HOSP-SARAYA-01",
+                nameAr: "مستشفى السرايا",
+                hisVendor: "SARAYA_ERP",
+              },
+              claims: [
+                {
+                  id: 1001,
+                  claimNumber: "CLM-1",
+                  externalClaimId: "EXT-CLM-1",
+                  claimedAmount: "100.000",
+                  approvedAmount: null,
+                  status: "VALIDATED",
+                  icd10Code: "E11.9",
+                },
+                {
+                  id: 1002,
+                  claimNumber: "CLM-2",
+                  externalClaimId: "EXT-CLM-2",
+                  claimedAmount: "50.000",
+                  approvedAmount: null,
+                  status: "VALIDATED",
+                  icd10Code: "J06.9",
+                },
+              ],
+            },
+          ],
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 2,
+            username: "libya_reviewer",
+            fullName: "مراجع شركة ليبيا للتأمين",
+            actorType: "PAYER",
+            role: "PAYER_REVIEWER",
+            payerOrgId: 2,
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    expect(await screen.findByText(/EXT-CLM-1/)).toBeInTheDocument();
+    expect(screen.getByText(/محسوم: 0 \/ 2/)).toBeInTheDocument();
+
+    const saveButtons = screen.getAllByRole("button", { name: "حفظ القرار" });
+    fireEvent.click(saveButtons[0]);
+
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/payer/claim-batches/77/claims/1001/review",
+        expect.objectContaining({
+          status: "APPROVED",
+          approvedAmount: "100.000",
+        }),
+      ),
+    );
   });
 });

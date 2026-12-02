@@ -100,6 +100,114 @@ export default function PreAuthPage() {
   const [nphiesLoading, setNphiesLoading] = useState(false);
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
 
+  // National Clearinghouse (NCHIC) Eligibility & Pre-Auth Dispatch State
+  const [showNchicEligModal, setShowNchicEligModal] = useState(false);
+  const [nchicEligPayerCode, setNchicEligPayerCode] = useState("LY-PHIF");
+  const [nchicEligPolicyNumber, setNchicEligPolicyNumber] = useState("PHIF-2026-9001");
+  const [nchicEligMemberNumber, setNchicEligMemberNumber] = useState("MEM-LY-9001");
+  const [nchicEligNationalId, setNchicEligNationalId] = useState("");
+  const [nchicEligLoading, setNchicEligLoading] = useState(false);
+  const [nchicEligError, setNchicEligError] = useState<string | null>(null);
+  const [nchicEligResult, setNchicEligResult] = useState<{
+    eligible: boolean;
+    contractCode?: string;
+    payer?: { nameAr?: string; code?: string };
+    beneficiary?: { beneficiaryName?: string; policyNumber?: string; memberNumber?: string };
+    coverage?: {
+      annualLimit: string;
+      usedAmount: string;
+      reservedAmount: string;
+      remainingAmount: string;
+      copayPercent?: string;
+    };
+  } | null>(null);
+
+  const [nchicDispatchAuth, setNchicDispatchAuth] = useState<PreAuthorization | null>(null);
+  const [nchicDispatchPayerCode, setNchicDispatchPayerCode] = useState("LY-PHIF");
+  const [nchicDispatchIcd10, setNchicDispatchIcd10] = useState("R69");
+  const [nchicDispatchServiceCode, setNchicDispatchServiceCode] = useState("");
+  const [nchicDispatchLoading, setNchicDispatchLoading] = useState(false);
+  const [nchicDispatchError, setNchicDispatchError] = useState<string | null>(null);
+
+  const inferNationalPayerCode = (name?: string) => {
+    const raw = (name ?? "").toLowerCase();
+    if (raw.includes("ليبيا") || raw.includes("libya")) return "LY-LIBYA-INS";
+    if (raw.includes("الصحارى") || raw.includes("sahara")) return "LY-SAHARA-INS";
+    return "LY-PHIF";
+  };
+
+  const openNchicDispatchModal = (auth: PreAuthorization) => {
+    setNchicDispatchAuth(auth);
+    setNchicDispatchPayerCode(inferNationalPayerCode(auth.policy?.provider?.name));
+    setNchicDispatchIcd10("R69");
+    setNchicDispatchServiceCode("");
+    setNchicDispatchError(null);
+  };
+
+  const handleCheckNchicEligibility = async () => {
+    setNchicEligError(null);
+    setNchicEligResult(null);
+    setNchicEligLoading(true);
+    try {
+      const { data } = await apiClient.post("/rcm/claims/clearinghouse/eligibility", {
+        payerCode: nchicEligPayerCode.trim(),
+        policyNumber: nchicEligPolicyNumber.trim(),
+        memberNumber: nchicEligMemberNumber.trim(),
+        ...(nchicEligNationalId.trim() ? { nationalId: nchicEligNationalId.trim() } : {}),
+      });
+      setNchicEligResult(data);
+      toast.success(
+        t("preAuth.nchic.eligibilitySuccess", "✅ المستفيد مؤهل في المنصة الوطنية والسقف نشط."),
+      );
+    } catch (error) {
+      const msg = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      const text =
+        typeof msg === "string"
+          ? msg
+          : t("preAuth.nchic.eligibilityFailed", "تعذر التحقق من الأهلية في المنصة الوطنية");
+      setNchicEligError(text);
+      toast.error(text);
+    } finally {
+      setNchicEligLoading(false);
+    }
+  };
+
+  const handleDispatchPreAuthToNchic = async () => {
+    if (!nchicDispatchAuth) return;
+    setNchicDispatchError(null);
+    setNchicDispatchLoading(true);
+    try {
+      const { data } = await apiClient.post<{ caseNumber?: string }>(
+        `/rcm/claims/clearinghouse/pre-auths/${nchicDispatchAuth.id}/dispatch`,
+        {
+          payerCode: nchicDispatchPayerCode.trim(),
+          requestId: crypto.randomUUID(),
+          icd10Code: nchicDispatchIcd10.trim() || "R69",
+          ...(nchicDispatchServiceCode.trim()
+            ? { serviceCode: nchicDispatchServiceCode.trim() }
+            : {}),
+        },
+      );
+      toast.success(
+        t("preAuth.nchic.dispatchedSuccess", {
+          caseNumber: data?.caseNumber ?? "",
+        }),
+      );
+      setNchicDispatchAuth(null);
+      await loadData();
+    } catch (error) {
+      const msg = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      const text =
+        typeof msg === "string"
+          ? msg
+          : t("preAuth.toast.updateFailed", "فشل التحديث");
+      setNchicDispatchError(text);
+      toast.error(text);
+    } finally {
+      setNchicDispatchLoading(false);
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
@@ -348,7 +456,18 @@ export default function PreAuthPage() {
           <h1 className="text-2xl font-bold mb-1">{t("preAuth.title", "الموافقات المسبقة (Pre-Auth)")}</h1>
           <p className="text-sm text-slate-400">{t("preAuth.subtitle", "متابعة طلبات الموافقة الواردة والصادرة لشركات التأمين.")}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setNchicEligError(null);
+              setShowNchicEligModal(true);
+            }}
+            className="px-4 py-2 bg-emerald-700 hover:bg-emerald-600 rounded-xl text-sm font-bold flex items-center gap-1.5 transition"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            {t("preAuth.nchic.eligibilityOpenBtn", "فحص الأهلية الوطنية (NCHIC)")}
+          </button>
           <button
             onClick={loadData}
             className="px-4 py-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-sm transition"
@@ -462,6 +581,16 @@ export default function PreAuthPage() {
                           >
                             رفض
                           </button>}
+                          {!auth.isPrescriptionRequest && auth.status === "PENDING" && (
+                            <button
+                              type="button"
+                              onClick={() => openNchicDispatchModal(auth)}
+                              className="px-3 py-1 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 border border-indigo-500/30 rounded text-xs transition flex items-center gap-1"
+                            >
+                              <Upload className="w-3 h-3" />{" "}
+                              {t("preAuth.nchic.dispatchRowBtn", "إرسال لـ NCHIC")}
+                            </button>
+                          )}
                           {!auth.isPrescriptionRequest && <FeatureGuard feature="INSURANCE_INTEGRATION">
                             <button
                               onClick={() => openNphiesModal(auth)}
@@ -754,6 +883,189 @@ export default function PreAuthPage() {
                 className="px-6 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-sm font-bold rounded-xl shadow-lg transition flex items-center gap-2">
                 {nphiesLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
                 <span>{t("preAuth.nphies.submitBtn", "إرسال إلى نفيس")}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showNchicEligModal && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+          <div className="bg-slate-950 border border-emerald-500/40 rounded-2xl p-6 w-full max-w-lg shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-emerald-400 flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5" />
+                {t("preAuth.nchic.eligibilityModalTitle", "فحص الأهلية والسقف الوطني (NCHIC)")}
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                {t("preAuth.nchic.eligibilitySubtitle", "تحقق فوري عبر الخوادم من سريان الوثيقة والرصيد المتبقي العابر للمستشفيات")}
+              </p>
+            </div>
+
+            {nchicEligError && (
+              <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">
+                {nchicEligError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.payerCodeLabel", "رمز الضامن في المنصة الوطنية")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicEligPayerCode}
+                  onChange={(e) => setNchicEligPayerCode(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.policyNumberLabel", "رقم الوثيقة")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicEligPolicyNumber}
+                  onChange={(e) => setNchicEligPolicyNumber(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.memberNumberLabel", "رقم العضوية")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicEligMemberNumber}
+                  onChange={(e) => setNchicEligMemberNumber(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.nationalIdLabel", "الرقم الوطني (اختياري)")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicEligNationalId}
+                  onChange={(e) => setNchicEligNationalId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+            </div>
+
+            {nchicEligResult?.coverage && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 text-xs space-y-1.5">
+                <div className="font-bold text-emerald-300">
+                  {nchicEligResult.beneficiary?.beneficiaryName ?? "-"} · {nchicEligResult.payer?.nameAr ?? ""}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-slate-200">
+                  <div>
+                    {t("preAuth.nchic.annualLimitLabel", "السقف السنوي")}:{" "}
+                    <bdi className="font-mono font-bold">{Money.toFixed(nchicEligResult.coverage.annualLimit)}</bdi>
+                  </div>
+                  <div>
+                    {t("preAuth.nchic.usedLabel", "المستهلك")}:{" "}
+                    <bdi className="font-mono">{Money.toFixed(nchicEligResult.coverage.usedAmount)}</bdi>
+                  </div>
+                  <div>
+                    {t("preAuth.nchic.reservedLabel", "المحجوز (عابر للمنشآت)")}:{" "}
+                    <bdi className="font-mono text-amber-300">{Money.toFixed(nchicEligResult.coverage.reservedAmount)}</bdi>
+                  </div>
+                  <div>
+                    {t("preAuth.nchic.remainingLabel", "المتبقي المتاح")}:{" "}
+                    <bdi className="font-mono font-bold text-emerald-300">{Money.toFixed(nchicEligResult.coverage.remainingAmount)}</bdi>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowNchicEligModal(false)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl"
+              >
+                {t("common.cancel", "إلغاء")}
+              </button>
+              <button
+                type="button"
+                disabled={
+                  nchicEligLoading ||
+                  nchicEligPayerCode.trim().length < 2 ||
+                  nchicEligPolicyNumber.trim().length < 2 ||
+                  nchicEligMemberNumber.trim().length < 2
+                }
+                onClick={() => void handleCheckNchicEligibility()}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+              >
+                {nchicEligLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {t("preAuth.nchic.checkBtn", "فحص الأهلية الآن")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {nchicDispatchAuth && (
+        <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
+          <div className="bg-slate-950 border border-indigo-500/40 rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
+            <div>
+              <h3 className="text-lg font-bold text-indigo-300 flex items-center gap-2">
+                <Upload className="w-5 h-5" />
+                {t("preAuth.nchic.dispatchModalTitle", "إرسال الموافقة المسبقة للمنصة الوطنية (NCHIC)")}
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                {nchicDispatchAuth.patient.fullName} · {nchicDispatchAuth.policy.provider.name}
+              </p>
+            </div>
+
+            {nchicDispatchError && (
+              <div role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">
+                {nchicDispatchError}
+              </div>
+            )}
+
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.payerCodeLabel", "رمز الضامن في المنصة الوطنية")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicDispatchPayerCode}
+                  onChange={(e) => setNchicDispatchPayerCode(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.icd10Label", "رمز التشخيص (ICD-10)")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicDispatchIcd10}
+                  onChange={(e) => setNchicDispatchIcd10(e.target.value)}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-400">{t("preAuth.nchic.serviceCodeLabel", "رمز الخدمة (اختياري)")}</span>
+                <input
+                  dir="ltr"
+                  value={nchicDispatchServiceCode}
+                  onChange={(e) => setNchicDispatchServiceCode(e.target.value)}
+                  placeholder={nchicDispatchAuth.serviceItem?.name || "GEN-PROC"}
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 font-mono"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNchicDispatchAuth(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-xl"
+              >
+                {t("common.cancel", "إلغاء")}
+              </button>
+              <button
+                type="button"
+                disabled={nchicDispatchLoading || nchicDispatchPayerCode.trim().length < 2}
+                onClick={() => void handleDispatchPreAuthToNchic()}
+                className="px-5 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center gap-1.5"
+              >
+                {nchicDispatchLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {t("preAuth.nchic.dispatchSubmitBtn", "إرسال وحجز السقف الوطني")}
               </button>
             </div>
           </div>

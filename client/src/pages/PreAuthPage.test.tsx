@@ -295,4 +295,68 @@ describe('PreAuthPage', () => {
       );
     });
   });
+
+  it('checks national NCHIC eligibility and dispatches a PENDING PreAuth across servers', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: mockPreAuths });
+    vi.mocked(apiClient.post)
+      .mockClear()
+      .mockResolvedValueOnce({
+        data: {
+          eligible: true,
+          payer: { nameAr: 'صندوق التأمين الصحي العام' },
+          beneficiary: { beneficiaryName: 'عمر محمد الفيتوري' },
+          coverage: {
+            annualLimit: '5000.000',
+            usedAmount: '100.000',
+            reservedAmount: '200.000',
+            remainingAmount: '4700.000',
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          preAuthId: 1,
+          caseNumber: 'PA-2026-777',
+        },
+      });
+
+    render(<PreAuthPage />);
+
+    // Trigger national eligibility check modal
+    fireEvent.click(
+      await screen.findByRole('button', { name: /فحص الأهلية الوطنية/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /فحص الأهلية الآن/i }));
+
+    await waitFor(() => {
+      expect(apiClient.post).toHaveBeenCalledWith(
+        '/rcm/claims/clearinghouse/eligibility',
+        expect.objectContaining({
+          payerCode: 'LY-PHIF',
+          policyNumber: 'PHIF-2026-9001',
+          memberNumber: 'MEM-LY-9001',
+        }),
+      );
+    });
+    expect(await screen.findByText(/4,700.000|4700.000/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /إلغاء/i }));
+
+    // Trigger PreAuth NCHIC dispatch modal on row 1
+    fireEvent.click(screen.getByRole('button', { name: /إرسال لـ NCHIC/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /إرسال وحجز السقف الوطني/i }),
+    );
+
+    await waitFor(() => {
+      expect(apiClient.post).toHaveBeenCalledWith(
+        '/rcm/claims/clearinghouse/pre-auths/1/dispatch',
+        expect.objectContaining({
+          payerCode: expect.any(String),
+          requestId: expect.any(String),
+          icd10Code: 'R69',
+        }),
+      );
+    });
+  });
 });

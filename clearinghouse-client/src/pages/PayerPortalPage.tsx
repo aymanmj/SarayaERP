@@ -38,10 +38,34 @@ interface PayerBatch {
     externalClaimId: string;
     claimedAmount: string;
     approvedAmount: string | null;
+    adjudicationReason?: string | null;
+    denialCode?: string | null;
     status: string;
     icd10Code: string;
   }>;
 }
+
+type ClaimReviewDraft = {
+  status: "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED";
+  amount: string;
+  reason: string;
+  denialCode: string;
+};
+
+type BatchFilter = "ALL" | "PENDING" | "APPROVED" | "REJECTED";
+
+const CLAIM_STATUS_LABEL: Record<string, string> = {
+  RECEIVED: "قيد المراجعة",
+  VALIDATED: "قيد المراجعة",
+  APPROVED: "معتمدة",
+  PARTIALLY_APPROVED: "معتمدة جزئيًا",
+  REJECTED: "مرفوضة",
+};
+
+const isClaimReviewed = (status: string) =>
+  status === "APPROVED" ||
+  status === "PARTIALLY_APPROVED" ||
+  status === "REJECTED";
 
 export const PayerPortalPage: React.FC = () => {
   const [preAuths, setPreAuths] = useState<PayerPreAuth[]>([]);
@@ -51,8 +75,13 @@ export const PayerPortalPage: React.FC = () => {
   );
   const [customAmounts, setCustomAmounts] = useState<Record<number, string>>({});
   const [claimDecisions, setClaimDecisions] = useState<
-    Record<number, { status: "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED"; amount: string; reason: string }>
+    Record<number, ClaimReviewDraft>
   >({});
+  const [batchFilters, setBatchFilters] = useState<Record<number, BatchFilter>>({});
+  const [selectedClaimIds, setSelectedClaimIds] = useState<
+    Record<number, boolean>
+  >({});
+  const [busyBatchId, setBusyBatchId] = useState<number | null>(null);
   const [fhirPreview, setFhirPreview] = useState<unknown | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,8 +92,8 @@ export const PayerPortalPage: React.FC = () => {
         clhApi.get<PayerPreAuth[]>("/payer/pre-auths"),
         clhApi.get<PayerBatch[]>("/payer/claim-batches"),
       ]);
-      setPreAuths(paRes.data);
-      setBatches(batchRes.data);
+      setPreAuths(Array.isArray(paRes.data) ? paRes.data : []);
+      setBatches(Array.isArray(batchRes.data) ? batchRes.data : []);
     } catch {
       setError("تعذر تحميل صندوق وارد الجهة الضامنة");
     }
@@ -73,6 +102,26 @@ export const PayerPortalPage: React.FC = () => {
   useEffect(() => {
     void loadInbox();
   }, [loadInbox]);
+
+  const draftForClaim = (c: PayerBatch["claims"][number]): ClaimReviewDraft => {
+    const existingDraft = claimDecisions[c.id];
+    if (existingDraft) return existingDraft;
+    const savedStatus: ClaimReviewDraft["status"] =
+      c.status === "REJECTED"
+        ? "REJECTED"
+        : c.status === "PARTIALLY_APPROVED"
+          ? "PARTIALLY_APPROVED"
+          : "APPROVED";
+    return {
+      status: savedStatus,
+      amount:
+        c.approvedAmount != null
+          ? Money.toDbString(c.approvedAmount)
+          : Money.toDbString(c.claimedAmount),
+      reason: c.adjudicationReason || "اعتماد وفق العقد الشبكي",
+      denialCode: c.denialCode || "",
+    };
+  };
 
   const handleDecidePreAuth = async (
     pa: PayerPreAuth,
@@ -97,30 +146,124 @@ export const PayerPortalPage: React.FC = () => {
     }
   };
 
+  const handleReviewSingleClaim = async (
+    batch: PayerBatch,
+    claim: PayerBatch["claims"][number],
+    override?: Partial<ClaimReviewDraft> & { resetToPending?: boolean },
+  ) => {
+    setError(null);
+    setMessage(null);
+    setBusyBatchId(batch.id);
+    try {
+      const draft = { ...draftForClaim(claim), ...override };
+      const payload = override?.resetToPending
+        ? { status: "VALIDATED" }
+        : {
+            status: draft.status,
+            ...(draft.status === "REJECTED"
+              ? { denialCode: draft.denialCode.trim() || undefined }
+              : { approvedAmount: draft.amount || Money.toDbString(claim.claimedAmount) }),
+            reason: draft.reason.trim() || "اعتماد وفق العقد الشبكي",
+          };
+      await clhApi.post(
+        `/payer/claim-batches/${batch.id}/claims/${claim.id}/review`,
+        payload,
+      );
+      setMessage(
+        override?.resetToPending
+          ? `تمت إعادة المطالبة ${claim.externalClaimId} لقيد المراجعة`
+          : `تم حفظ قرار المطالبة ${claim.externalClaimId} داخل الدفعة دون إغلاقها`,
+      );
+      await loadInbox();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر حفظ قرار المطالبة",
+      );
+    } finally {
+      setBusyBatchId(null);
+    }
+  };
+
+  const handleBulkReviewSelected = async (
+    batch: PayerBatch,
+    targetStatus: "APPROVED" | "REJECTED",
+  ) => {
+    const selected = batch.claims.filter((c) => selectedClaimIds[c.id]);
+    if (selected.length === 0) {
+      setError("يرجى تحديد مطالبة واحدة على الأقل أولًا");
+      return;
+    }
+    setError(null);
+    setMessage(null);
+    setBusyBatchId(batch.id);
+    try {
+      for (const claim of selected) {
+        const draft = draftForClaim(claim);
+        await clhApi.post(
+          `/payer/claim-batches/${batch.id}/claims/${claim.id}/review`,
+          targetStatus === "REJECTED"
+            ? {
+                status: "REJECTED",
+                reason:
+                  draft.reason === "اعتماد وفق العقد الشبكي"
+                    ? "مرفوضة بعد المراجعة الطبية"
+                    : draft.reason,
+                denialCode: draft.denialCode.trim() || "CLINICAL_DENIAL",
+              }
+            : {
+                status: "APPROVED",
+                approvedAmount: Money.toDbString(claim.claimedAmount),
+                reason: draft.reason || "اعتماد وفق العقد الشبكي",
+              },
+        );
+      }
+      setSelectedClaimIds((prev) => {
+        const next = { ...prev };
+        for (const c of selected) delete next[c.id];
+        return next;
+      });
+      setMessage(
+        `تم حفظ قرار (${selected.length}) مطالبة محددة بنجاح — يمكنك متابعة بقية المطالبات قبل الإقفال النهائي`,
+      );
+      await loadInbox();
+    } catch (err: unknown) {
+      setError(
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر حفظ المراجعة الجماعية للمطالبات المحددة",
+      );
+    } finally {
+      setBusyBatchId(null);
+    }
+  };
+
   const handleAdjudicateBatch = async (batch: PayerBatch) => {
     setError(null);
     setMessage(null);
+    setBusyBatchId(batch.id);
     try {
       await clhApi.post(`/payer/claim-batches/${batch.id}/adjudicate`, {
         decisions: batch.claims.map((c) => {
-          const entry = claimDecisions[c.id];
+          const entry = draftForClaim(c);
           return {
             claimId: c.id,
-            status: entry?.status ?? "APPROVED",
-            ...(entry?.status === "REJECTED"
-              ? {}
-              : { approvedAmount: entry?.amount || Money.toDbString(c.claimedAmount) }),
-            reason: entry?.reason || "اعتماد وتسوية وفق العقد الشبكي والتسعيرة الوطنية",
+            status: entry.status,
+            ...(entry.status === "REJECTED"
+              ? { denialCode: entry.denialCode.trim() || undefined }
+              : { approvedAmount: entry.amount || Money.toDbString(c.claimedAmount) }),
+            reason: entry.reason || "اعتماد وتسوية وفق العقد الشبكي والتسعيرة الوطنية",
           };
         }),
       });
-      setMessage(`تمت تسوية الدفعة ${batch.batchNumber} وإصدار FHIR ClaimResponse`);
+      setMessage(`تمت تسوية الدفعة ${batch.batchNumber} وإصدار FHIR ClaimResponse وإرسال الإشعار للمستشفى`);
       await loadInbox();
     } catch (err: unknown) {
       setError(
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message || "تعذر تسوية الدفعة",
       );
+    } finally {
+      setBusyBatchId(null);
     }
   };
 
@@ -255,98 +398,251 @@ export const PayerPortalPage: React.FC = () => {
         <h3 className="text-sm font-semibold text-slate-200">
           دفعات المطالبات الواردة للبت ({batches.length})
         </h3>
-        {batches.map((b) => (
-          <div
-            key={b.id}
-            className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3 text-xs"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="font-bold text-slate-100">
-                  {b.batchNumber} · {b.provider.nameAr} ({b.provider.hisVendor})
-                </div>
-                <div className="text-slate-400">
-                  عدد المطالبات: {b.claimCount} · إجمالي المطالب:{" "}
-                  {Money.formatLyd(b.totalClaimedAmount)} · الحالة: {b.status}
-                </div>
-              </div>
-              {b.status === "ROUTED_TO_PAYER" && (
-                <button
-                  onClick={() => void handleAdjudicateBatch(b)}
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-2 font-semibold text-white"
-                >
-                  اعتماد وتسوية الدفعة ({b.claims.length})
-                </button>
-              )}
-            </div>
+        {batches.map((b) => {
+          const activeFilter = batchFilters[b.id] ?? "ALL";
+          const reviewedCount = b.claims.filter((c) => isClaimReviewed(c.status)).length;
+          const approvedCount = b.claims.filter((c) => c.status === "APPROVED").length;
+          const partialCount = b.claims.filter((c) => c.status === "PARTIALLY_APPROVED").length;
+          const rejectedCount = b.claims.filter((c) => c.status === "REJECTED").length;
+          const pendingCount = b.claims.length - reviewedCount;
+          const projectedApprovedTotal = b.claims.reduce((acc, c) => {
+            const st = draftForClaim(c);
+            if (st.status === "REJECTED") return acc;
+            return Money.sumMoney(acc, st.amount || "0");
+          }, "0.000");
 
-            {b.status === "ROUTED_TO_PAYER" && (
-              <div className="space-y-1.5 border-t border-slate-800 pt-2">
-                {b.claims.map((c) => {
-                  const st = claimDecisions[c.id] ?? {
-                    status: "APPROVED",
-                    amount: Money.toDbString(c.claimedAmount),
-                    reason: "اعتماد وفق العقد الشبكي",
-                  };
-                  return (
-                    <div
-                      key={c.id}
-                      className="flex flex-wrap items-center gap-2 bg-slate-900/70 rounded-lg p-2"
-                    >
-                      <span className="font-mono text-slate-200">{c.externalClaimId}</span>
-                      <span className="text-slate-400">
-                        ({c.icd10Code}) — {Money.formatLyd(c.claimedAmount)}
+          const visibleClaims = b.claims.filter((c) => {
+            if (activeFilter === "PENDING") return !isClaimReviewed(c.status);
+            if (activeFilter === "APPROVED") {
+              return c.status === "APPROVED" || c.status === "PARTIALLY_APPROVED";
+            }
+            if (activeFilter === "REJECTED") return c.status === "REJECTED";
+            return true;
+          });
+
+          const allVisibleSelected =
+            visibleClaims.length > 0 &&
+            visibleClaims.every((c) => selectedClaimIds[c.id]);
+
+          return (
+            <div
+              key={b.id}
+              className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="font-bold text-slate-100">
+                    {b.batchNumber} · {b.provider.nameAr} ({b.provider.hisVendor})
+                  </div>
+                  <div className="text-slate-400">
+                    عدد المطالبات: {b.claimCount} · إجمالي المطالب:{" "}
+                    {Money.formatLyd(b.totalClaimedAmount)} · المعتمد المحتسب:{" "}
+                    <span className="text-emerald-300 font-semibold">
+                      {Money.formatLyd(projectedApprovedTotal)}
+                    </span>{" "}
+                    · الحالة: {b.status}
+                  </div>
+                  {b.status === "ROUTED_TO_PAYER" && (
+                    <div className="flex flex-wrap gap-2 text-[11px] pt-0.5">
+                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-200">
+                        محسوم: {reviewedCount} / {b.claims.length}
                       </span>
-                      <select
-                        value={st.status}
-                        onChange={(e) =>
-                          setClaimDecisions((prev) => ({
-                            ...prev,
-                            [c.id]: {
-                              ...st,
-                              status: e.target.value as
-                                | "APPROVED"
-                                | "PARTIALLY_APPROVED"
-                                | "REJECTED",
-                            },
-                          }))
-                        }
-                        className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                      <span className="px-2 py-0.5 rounded bg-emerald-950/70 text-emerald-300">
+                        معتمدة: {approvedCount}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300">
+                        جزئية: {partialCount}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-rose-950/70 text-rose-300">
+                        مرفوضة: {rejectedCount}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-sky-950/70 text-sky-300">
+                        قيد المراجعة: {pendingCount}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {b.status === "ROUTED_TO_PAYER" && (
+                  <button
+                    type="button"
+                    disabled={busyBatchId === b.id}
+                    onClick={() => void handleAdjudicateBatch(b)}
+                    className="rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3.5 py-2 font-semibold text-white"
+                  >
+                    إقفال واعتماد التسوية النهائية وإرسال ERA ({b.claims.length})
+                  </button>
+                )}
+              </div>
+
+              {b.status === "ROUTED_TO_PAYER" && (
+                <div className="space-y-2 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          ["ALL", "الكل"],
+                          ["PENDING", `قيد المراجعة (${pendingCount})`],
+                          ["APPROVED", `المعتمدة (${approvedCount + partialCount})`],
+                          ["REJECTED", `المرفوضة (${rejectedCount})`],
+                        ] as Array<[BatchFilter, string]>
+                      ).map(([filterKey, label]) => (
+                        <button
+                          key={filterKey}
+                          type="button"
+                          onClick={() =>
+                            setBatchFilters((prev) => ({ ...prev, [b.id]: filterKey }))
+                          }
+                          className={`rounded-lg px-2.5 py-1 text-[11px] border ${
+                            activeFilter === filterKey
+                              ? "border-indigo-400 bg-indigo-950/60 text-indigo-200 font-semibold"
+                              : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedClaimIds((prev) => {
+                            const next = { ...prev };
+                            for (const c of visibleClaims) {
+                              next[c.id] = !allVisibleSelected;
+                            }
+                            return next;
+                          });
+                        }}
+                        className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
                       >
-                        <option value="APPROVED">APPROVED</option>
-                        <option value="PARTIALLY_APPROVED">PARTIALLY_APPROVED</option>
-                        <option value="REJECTED">REJECTED</option>
-                      </select>
-                      {st.status !== "REJECTED" && (
+                        {allVisibleSelected ? "إلغاء تحديد الظاهر" : "تحديد الظاهر"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyBatchId === b.id}
+                        onClick={() => void handleBulkReviewSelected(b, "APPROVED")}
+                        className="rounded border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-900/60 disabled:opacity-50"
+                      >
+                        اعتماد المحددة (حفظ)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyBatchId === b.id}
+                        onClick={() => void handleBulkReviewSelected(b, "REJECTED")}
+                        className="rounded border border-rose-500/40 bg-rose-950/60 px-2.5 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-900/60 disabled:opacity-50"
+                      >
+                        رفض المحددة (حفظ)
+                      </button>
+                    </div>
+                  </div>
+
+                  {visibleClaims.map((c) => {
+                    const st = draftForClaim(c);
+                    const savedBadge = CLAIM_STATUS_LABEL[c.status] ?? c.status;
+                    return (
+                      <div
+                        key={c.id}
+                        className="flex flex-wrap items-center gap-2 bg-slate-900/70 rounded-lg p-2.5 border border-slate-800/80"
+                      >
                         <input
-                          value={st.amount}
+                          type="checkbox"
+                          checked={Boolean(selectedClaimIds[c.id])}
+                          onChange={(e) =>
+                            setSelectedClaimIds((prev) => ({
+                              ...prev,
+                              [c.id]: e.target.checked,
+                            }))
+                          }
+                          aria-label={`تحديد المطالبة ${c.externalClaimId}`}
+                        />
+                        <span
+                          className={`rounded px-2 py-0.5 text-[10px] font-bold ${
+                            c.status === "APPROVED"
+                              ? "bg-emerald-950 text-emerald-300 border border-emerald-500/30"
+                              : c.status === "PARTIALLY_APPROVED"
+                                ? "bg-amber-950 text-amber-300 border border-amber-500/30"
+                                : c.status === "REJECTED"
+                                  ? "bg-rose-950 text-rose-300 border border-rose-500/30"
+                                  : "bg-slate-800 text-slate-300"
+                          }`}
+                        >
+                          {savedBadge}
+                        </span>
+                        <span className="font-mono text-slate-200">{c.externalClaimId}</span>
+                        <span className="text-slate-400">
+                          ({c.icd10Code}) — {Money.formatLyd(c.claimedAmount)}
+                        </span>
+                        <select
+                          value={st.status}
                           onChange={(e) =>
                             setClaimDecisions((prev) => ({
                               ...prev,
-                              [c.id]: { ...st, amount: e.target.value },
+                              [c.id]: {
+                                ...st,
+                                status: e.target.value as ClaimReviewDraft["status"],
+                              },
                             }))
                           }
-                          className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                          className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                        >
+                          <option value="APPROVED">APPROVED</option>
+                          <option value="PARTIALLY_APPROVED">PARTIALLY_APPROVED</option>
+                          <option value="REJECTED">REJECTED</option>
+                        </select>
+                        {st.status !== "REJECTED" ? (
+                          <input
+                            value={st.amount}
+                            onChange={(e) =>
+                              setClaimDecisions((prev) => ({
+                                ...prev,
+                                [c.id]: { ...st, amount: e.target.value },
+                              }))
+                            }
+                            aria-label={`المبلغ المعتمد ${c.externalClaimId}`}
+                            className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                          />
+                        ) : (
+                          <input
+                            value={st.denialCode}
+                            onChange={(e) =>
+                              setClaimDecisions((prev) => ({
+                                ...prev,
+                                [c.id]: { ...st, denialCode: e.target.value },
+                              }))
+                            }
+                            placeholder="رمز الرفض (مثال: NCOV)"
+                            className="w-32 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                          />
+                        )}
+                        <input
+                          value={st.reason}
+                          onChange={(e) =>
+                            setClaimDecisions((prev) => ({
+                              ...prev,
+                              [c.id]: { ...st, reason: e.target.value },
+                            }))
+                          }
+                          className="min-w-44 flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1"
+                          placeholder="سبب البت..."
                         />
-                      )}
-                      <input
-                        value={st.reason}
-                        onChange={(e) =>
-                          setClaimDecisions((prev) => ({
-                            ...prev,
-                            [c.id]: { ...st, reason: e.target.value },
-                          }))
-                        }
-                        className="flex-1 rounded border border-slate-700 bg-slate-950 px-2 py-1"
-                        placeholder="سبب البت..."
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        ))}
+                        <button
+                          type="button"
+                          disabled={busyBatchId === b.id}
+                          onClick={() => void handleReviewSingleClaim(b, c)}
+                          className="rounded border border-sky-500/40 bg-sky-950/60 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
+                        >
+                          حفظ القرار
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {Boolean(fhirPreview) && (

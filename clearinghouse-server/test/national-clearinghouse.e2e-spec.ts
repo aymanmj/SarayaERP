@@ -667,5 +667,89 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       })
       .expect(201);
     expect(newUser.body.username).toBe('new_ins_rev');
+
+    // Incremental claim-by-claim review: submit 2 claims -> review 1 -> verify premature finalize fails -> review 2nd -> finalize cleanly
+    const twoClaimBatch = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches')
+      .set('Authorization', `Bearer ${winningProviderToken}`)
+      .send({
+        externalBatchId: 'BTH-INC-2026-02',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-INC-01',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            icd10Code: 'E11.9',
+            serviceCodes: ['LAB-A1C'],
+            claimedAmount: '10.000',
+          },
+          {
+            externalClaimId: 'CLM-INC-02',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            icd10Code: 'J06.9',
+            serviceCodes: ['CONSULT-OPD'],
+            claimedAmount: '10.000',
+          },
+        ],
+      })
+      .expect(201);
+
+    const firstClaimId = twoClaimBatch.body.claims[0].id;
+    const secondClaimId = twoClaimBatch.body.claims[1].id;
+
+    const rev1 = await request(app.getHttpServer())
+      .post(
+        `/api/v1/payer/claim-batches/${twoClaimBatch.body.id}/claims/${firstClaimId}/review`,
+      )
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        status: 'APPROVED',
+        approvedAmount: '10.000',
+        reason: 'Approved first claim only',
+      })
+      .expect(201);
+    expect(rev1.body.progress.reviewedClaims).toBe(1);
+    expect(rev1.body.progress.pendingClaims).toBe(1);
+    expect(rev1.body.progress.readyToFinalize).toBe(false);
+
+    // Batch cannot finalize with empty decisions while 2nd claim is still pending
+    await request(app.getHttpServer())
+      .post(
+        `/api/v1/payer/claim-batches/${twoClaimBatch.body.id}/adjudicate`,
+      )
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({})
+      .expect(400);
+
+    // Review second claim as REJECTED, then finalize without needing to re-send decisions
+    const rev2 = await request(app.getHttpServer())
+      .post(
+        `/api/v1/payer/claim-batches/${twoClaimBatch.body.id}/claims/${secondClaimId}/review`,
+      )
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        status: 'REJECTED',
+        reason: 'Duplicate outpatient visit rejected',
+        denialCode: 'DUP_VISIT',
+      })
+      .expect(201);
+    expect(rev2.body.progress.readyToFinalize).toBe(true);
+
+    const finalizedInc = await request(app.getHttpServer())
+      .post(
+        `/api/v1/payer/claim-batches/${twoClaimBatch.body.id}/adjudicate`,
+      )
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({})
+      .expect(201);
+    expect(finalizedInc.body.status).toBe('ADJUDICATED');
+    expect(Money.toDbString(finalizedInc.body.totalApprovedAmount)).toBe(
+      '10.000',
+    );
+    expect(Money.toDbString(finalizedInc.body.totalRejectedAmount)).toBe(
+      '10.000',
+    );
   });
 });
