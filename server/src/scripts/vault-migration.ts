@@ -118,7 +118,8 @@ async function migrateToVault() {
         await axios.post(
           `${vaultUrl}/v1/sys/mounts/secret`,
           {
-            type: 'kv-v2',
+            type: 'kv',
+            options: { version: '2' },
           },
           { headers: { 'X-Vault-Token': vaultToken } },
         );

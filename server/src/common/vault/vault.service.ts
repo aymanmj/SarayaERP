@@ -54,10 +54,12 @@ export class VaultService implements OnModuleInit, OnModuleDestroy {
       'JWT_SECRET',
       'fallback_secret',
     );
-    this.vaultUrl = this.configService.get<string>(
-      'VAULT_ADDR',
-      'http://127.0.0.1:8200',
-    );
+    const configuredVaultUrl = (
+      this.configService.get<string>('VAULT_ADDR') ??
+      process.env.VAULT_ADDR ??
+      ''
+    ).trim();
+    this.vaultUrl = configuredVaultUrl.replace(/\/+$/, '');
     this.vaultToken = this.configService.get<string>(
       'VAULT_TOKEN',
       'saraya-root-token-dev',
@@ -72,13 +74,32 @@ export class VaultService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    // In production, require Vault. In dev, we can fallback gracefully.
-    const env = this.configService.get<string>('NODE_ENV', 'development');
-    this.isVaultEnabled = env === 'production' || !!process.env.VAULT_ADDR;
+    this.isVaultEnabled = this.isValidHttpUrl(this.vaultUrl);
+    if (this.vaultUrl && !this.isVaultEnabled) {
+      this.logger.warn(
+        `Invalid VAULT_ADDR ("${this.vaultUrl}"); Vault disabled, falling back to ENV variables.`,
+      );
+    }
+  }
+
+  private isValidHttpUrl(value: string): boolean {
+    if (!value) return false;
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
   }
 
   async onModuleInit() {
     this.logger.log('Initializing Key Management System (Vault)...');
+    if (!this.isVaultEnabled) {
+      this.logger.log(
+        'Vault disabled (VAULT_ADDR not configured); using ENV variables.',
+      );
+      return;
+    }
     try {
       await this.refreshKeys();
 

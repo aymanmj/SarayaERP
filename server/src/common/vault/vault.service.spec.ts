@@ -126,4 +126,27 @@ describe('VaultService (C-03 JWT kid Allowlist)', () => {
     );
     appRoleVault.onModuleDestroy();
   });
+
+  it('disables Vault cleanly in production when VAULT_ADDR is empty without throwing Invalid URL', async () => {
+    const configService = {
+      get: jest.fn((key: string, fallback?: string) => {
+        if (key === 'JWT_SECRET') return 'fallback-jwt-secret';
+        if (key === 'VAULT_ADDR') return '';
+        if (key === 'NODE_ENV') return 'production';
+        return fallback;
+      }),
+    } as unknown as ConfigService;
+
+    const getMock = jest.fn();
+    const httpService = { get: getMock } as unknown as HttpService;
+
+    const disabledVault = new VaultService(configService, httpService);
+    await expect(disabledVault.onModuleInit()).resolves.toBeUndefined();
+    await expect(disabledVault.refreshKeys()).resolves.toBeUndefined();
+    expect(getMock).not.toHaveBeenCalled();
+    await expect(disabledVault.getKeyOrSecret()).resolves.toBe(
+      'fallback-jwt-secret',
+    );
+    disabledVault.onModuleDestroy();
+  });
 });

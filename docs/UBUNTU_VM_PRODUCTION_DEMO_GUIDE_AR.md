@@ -162,6 +162,12 @@ sudo docker compose -f docker-compose.demo.yml --env-file .env.demo up -d
 
 > عند إقلاع `backend` مع الصورتين الجديدتين من `main` (Commit ما بعد الدفعة 43)، سيرفع `seed-demo.js` تلقائياً الـ 41 صورة DICOM إلى Orthanc ويربطها بطلبات الأشعة القائمة (`ACC-DEMO-2026-001/002/003`) دون مسح أي بيانات أخرى.
 
+### تفعيل HashiCorp Vault في نسخة الديمو (إدارة الأسرار المركزية)
+يتضمن [docker-compose.demo.yml](file:///d:/SarayaERP/docker-compose.demo.yml) حاوية `vault` (`hashicorp/vault:1.15`) محصورة على `127.0.0.1:8200`. عند إقلاع `backend` مع `VAULT_ADDR=http://vault:8200`:
+- يهيّئ الخادم تلقائيًا خزنة Vault ويفك قفلها ويحفظ مفاتيح العنقود في `/opt/saraya-demo/data/keys/vault-cluster.json` (بصلاحية `1000:1000` وإذن `0600`).
+- يرحّل تلقائيًا الأسرار من `.env.demo` (مثل `JWT_SECRET` و`ENCRYPTION_KEY` و`GEMINI_API_KEY`) إلى المسار `secret/data/saraya`.
+- تأكد من إدراج `/opt/saraya-demo/data/keys/vault-cluster.json` ضمن النسخ الإداري للمضيف وعدم حذفه عند الترقية.
+
 ### 3) حسابات العرض المجهزة مسبقاً
 * **المدير العام:** `admin` / `admin123`
 * **الأطباء والتمريض والخدمات:** `dr_ahmed`, `dr_sara`, `nurse_laila`, `reception_user`, `pharm_ali`, `cashier_mo`, `acc_samir`, `lab_user`, `rad_user`, `hr_muna` (كلمة المرور للجميع: `123456`)

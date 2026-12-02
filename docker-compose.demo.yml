@@ -54,6 +54,25 @@ services:
       retries: 5
     logging: *default_logging
 
+  vault:
+    image: hashicorp/vault:${VAULT_IMAGE_TAG:-1.15}
+    container_name: saraya_demo_vault
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      VAULT_LOCAL_CONFIG: '{"storage": {"file": {"path": "/vault/file"}}, "listener": {"tcp": {"address": "0.0.0.0:8200", "tls_disable": 1}}, "ui": true, "disable_mlock": true}'
+      VAULT_API_ADDR: "http://127.0.0.1:8200"
+    command: server
+    ports:
+      - "127.0.0.1:8200:8200"
+    volumes:
+      - saraya_demo_vaultdata:/vault/file
+    networks:
+      - saraya_demo_net
+    cap_add:
+      - IPC_LOCK
+    logging: *default_logging
+
   orthanc:
     image: orthancteam/orthanc@sha256:25738bcd515926ac8d33cacf09729a410a32c0a65d6cb8e61bd86fce81a4cd30
     container_name: saraya_demo_orthanc
@@ -112,8 +131,9 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY is required}
       ENCRYPTION_SALT: ${ENCRYPTION_SALT:?ENCRYPTION_SALT is required}
-      VAULT_ADDR: ""
-      VAULT_TOKEN: ""
+      VAULT_ADDR: ${VAULT_ADDR:-http://vault:8200}
+      VAULT_CACERT: ${VAULT_CACERT:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       SARAYA_DOMAIN: ${SARAYA_DOMAIN:?SARAYA_DOMAIN is required}
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
@@ -146,6 +166,8 @@ services:
         condition: service_healthy
       orthanc:
         condition: service_healthy
+      vault:
+        condition: service_started
     networks:
       - saraya_demo_net
     healthcheck:
@@ -241,6 +263,7 @@ volumes:
   saraya_demo_pgdata:
   saraya_demo_redisdata:
   saraya_demo_pacsdata:
+  saraya_demo_vaultdata:
 
 networks:
   saraya_demo_net:

@@ -211,39 +211,43 @@ fi
 # --------------------------------------------
 # 3. تهيئة وفك تشفير الـ Vault تلقائياً (Auto-Unseal)
 # --------------------------------------------
-# Vault is OPTIONAL — errors here must NOT crash the container
-set +e
-echo "🔐 Running Vault Auto-Unseal & Init..."
-export VAULT_KEYS_PATH="/app/data/keys/vault-cluster.json"
+# Vault is OPTIONAL — skip cleanly when VAULT_ADDR is empty, and errors must NOT crash the container
+if [ -n "$VAULT_ADDR" ]; then
+    set +e
+    echo "🔐 Running Vault Auto-Unseal & Init..."
+    export VAULT_KEYS_PATH="${VAULT_KEYS_PATH:-/app/data/keys/vault-cluster.json}"
 
-# Ensure keys directory exists and is writable
-mkdir -p /app/data/keys 2>/dev/null || true
+    # Ensure keys directory exists and is writable
+    mkdir -p "$(dirname "$VAULT_KEYS_PATH")" 2>/dev/null || true
 
-if [ -f "dist/src/scripts/vault-auto-unseal.js" ]; then
-    node dist/src/scripts/vault-auto-unseal.js 2>&1 || echo "⚠️  Vault auto-unseal failed (non-fatal). Continuing..."
-elif [ -f "dist/scripts/vault-auto-unseal.js" ]; then
-    node dist/scripts/vault-auto-unseal.js 2>&1 || echo "⚠️  Vault auto-unseal failed (non-fatal). Continuing..."
+    if [ -f "dist/src/scripts/vault-auto-unseal.js" ]; then
+        node dist/src/scripts/vault-auto-unseal.js 2>&1 || echo "⚠️  Vault auto-unseal failed (non-fatal). Continuing..."
+    elif [ -f "dist/scripts/vault-auto-unseal.js" ]; then
+        node dist/scripts/vault-auto-unseal.js 2>&1 || echo "⚠️  Vault auto-unseal failed (non-fatal). Continuing..."
+    else
+        echo "ℹ️  No vault-auto-unseal script found. Skipping."
+    fi
+
+    # Extract and export Vault Root Token safely so Nest and Migration use it unless already configured
+    if [ -z "$VAULT_TOKEN" ] && [ -z "$VAULT_ROLE_ID" ] && [ -f "$VAULT_KEYS_PATH" ]; then
+        export VAULT_TOKEN=$(node -e "console.log(require(process.env.VAULT_KEYS_PATH).root_token)" 2>/dev/null || echo "")
+    fi
+
+    # --------------------------------------------
+    # 3.5 ترحيل البيانات السريّة لـ HashiCorp Vault بسلاسة للعملاء الحاليين
+    # --------------------------------------------
+    echo "🔄 Running Vault Auto-Migration for Legacy Deployments..."
+    if [ -f "dist/src/scripts/vault-migration.js" ]; then
+        node dist/src/scripts/vault-migration.js 2>&1 || echo "⚠️  Vault migration failed (non-fatal). Continuing..."
+    elif [ -f "dist/scripts/vault-migration.js" ]; then
+        node dist/scripts/vault-migration.js 2>&1 || echo "⚠️  Vault migration failed (non-fatal). Continuing..."
+    else
+        echo "ℹ️  No vault-migration script found. Skipping."
+    fi
+    set -e
 else
-    echo "ℹ️  No vault-auto-unseal script found. Skipping."
+    echo "ℹ️  VAULT_ADDR is empty. Skipping Vault init and migration."
 fi
-
-# Extract and export Vault Root Token safely so Nest and Migration use it
-if [ -f "$VAULT_KEYS_PATH" ]; then
-    export VAULT_TOKEN=$(node -e "console.log(require('$VAULT_KEYS_PATH').root_token)" 2>/dev/null || echo "")
-fi
-
-# --------------------------------------------
-# 3.5 ترحيل البيانات السريّة لـ HashiCorp Vault بسلاسة للعملاء الحاليين
-# --------------------------------------------
-echo "🔄 Running Vault Auto-Migration for Legacy Deployments..."
-if [ -f "dist/src/scripts/vault-migration.js" ]; then
-    node dist/src/scripts/vault-migration.js 2>&1 || echo "⚠️  Vault migration failed (non-fatal). Continuing..."
-elif [ -f "dist/scripts/vault-migration.js" ]; then
-    node dist/scripts/vault-migration.js 2>&1 || echo "⚠️  Vault migration failed (non-fatal). Continuing..."
-else
-    echo "ℹ️  No vault-migration script found. Skipping."
-fi
-set -e
 
 # --------------------------------------------
 # 4. تشغيل الخادم (Start Server)
