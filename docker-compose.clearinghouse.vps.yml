@@ -91,7 +91,7 @@ services:
     logging: *default_logging
 
   clearinghouse_tunnel:
-    image: cloudflare/cloudflared:${CLOUDFLARED_IMAGE_TAG:-2025.2.1}
+    image: cloudflare/cloudflared:${CLOUDFLARED_IMAGE_TAG:-2026.11.2}
     container_name: saraya_clearinghouse_tunnel
     restart: always
     command: tunnel --no-autoupdate run
