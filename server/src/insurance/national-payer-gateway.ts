@@ -22,9 +22,35 @@ export type NationalCoverageBalanceResult = {
   globalPatientId: number | null;
   linkedHospitalsCount: number;
   networkUsedAmount: string;
+  networkReservedAmount: string;
   otherHospitalsUsedAmount: string;
   networkRemainingAmount: string | null;
 };
+
+export type NationalCoverageLockScope = {
+  hospitalId: number;
+  patientId: number;
+  globalPatientId?: number | null;
+  policyId: number;
+  policyNumber?: string | null;
+  insuranceMemberId?: string | null;
+};
+
+/**
+ * Serializes PreAuthorization approvals and national cap checks across all
+ * hospitals linked to the same national beneficiary & policy via MPI, avoiding
+ * cross-tenant advisory lock collisions on hospitalId=27009.
+ */
+export async function lockNationalCoverageScope(
+  tx: Pick<Prisma.TransactionClient, '$executeRaw'>,
+  scope: NationalCoverageLockScope,
+): Promise<void> {
+  const lockKey =
+    scope.globalPatientId != null
+      ? `national-coverage-cap:gp:${scope.globalPatientId}:${(scope.policyNumber?.trim() || scope.insuranceMemberId?.trim() || 'ALL').toUpperCase()}`
+      : `local-coverage-cap:h:${scope.hospitalId}:p:${scope.patientId}:pol:${scope.policyId}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+}
 
 export type PayerPreAuthDecisionInput = {
   requestId: string;
@@ -67,6 +93,79 @@ function parseMoneyInput(
   return Money.decimal(value);
 }
 
+type ReservedPreAuthRow = {
+  patientId: number;
+  policyId: number;
+  insuranceMemberId: string | null;
+  policyNumber: string | null;
+  approvedAmount: unknown;
+};
+
+async function readActiveNetworkReservations(
+  db: GatewayDb,
+  params: {
+    hospitalId: number;
+    patientId: number;
+    globalPatientId: number | null;
+    policyId: number;
+    policyNumber?: string | null;
+    insuranceMemberId?: string | null;
+  },
+): Promise<Prisma.Decimal> {
+  if (params.globalPatientId == null) {
+    const rows = await db.$queryRaw<Array<{ approvedAmount: unknown }>>`
+      SELECT pa."approvedAmount"
+      FROM "PreAuthorization" pa
+      LEFT JOIN "Prescription" pr ON pr."preAuthorizationId" = pa.id
+      WHERE pa."hospitalId" = ${params.hospitalId}::integer
+        AND pa."patientId" = ${params.patientId}::integer
+        AND pa."policyId" = ${params.policyId}::integer
+        AND pa.status = 'APPROVED'
+        AND pa."approvedAmount" IS NOT NULL
+        AND pa."approvedAmount" > 0
+        AND (pa."expiresAt" IS NULL OR pa."expiresAt" > NOW())
+        AND pr."prepaidInvoiceId" IS NULL
+    `;
+    return Money.sumDecimal(...rows.map((r) => r.approvedAmount as MoneyValue));
+  }
+
+  const rows = await db.$queryRaw<ReservedPreAuthRow[]>`
+    SELECT
+      pa."patientId",
+      pa."policyId",
+      p."insuranceMemberId",
+      pol."policyNumber",
+      pa."approvedAmount"
+    FROM "PreAuthorization" pa
+    INNER JOIN "Patient" p ON p.id = pa."patientId"
+    INNER JOIN "InsurancePolicy" pol ON pol.id = pa."policyId"
+    LEFT JOIN "Prescription" pr ON pr."preAuthorizationId" = pa.id
+    WHERE p."globalPatientId" = ${params.globalPatientId}::integer
+      AND p."isDeleted" = false
+      AND pa.status = 'APPROVED'
+      AND pa."approvedAmount" IS NOT NULL
+      AND pa."approvedAmount" > 0
+      AND (pa."expiresAt" IS NULL OR pa."expiresAt" > NOW())
+      AND pr."prepaidInvoiceId" IS NULL
+  `;
+
+  const localPolicyNumber = params.policyNumber?.trim() || null;
+  const localMemberId = params.insuranceMemberId?.trim() || null;
+  const segments: MoneyValue[] = [];
+  for (const row of rows) {
+    const sameMember =
+      localMemberId != null && row.insuranceMemberId?.trim() === localMemberId;
+    const samePolicy = row.policyId === params.policyId;
+    const samePolicyNumber =
+      localPolicyNumber != null &&
+      row.policyNumber?.trim() === localPolicyNumber;
+    if (samePolicy || samePolicyNumber || sameMember) {
+      segments.push(row.approvedAmount as MoneyValue);
+    }
+  }
+  return Money.sumDecimal(...segments);
+}
+
 export async function readNationalPatientCoverage(
   db: GatewayDb,
   hospitalId: number,
@@ -105,15 +204,42 @@ export async function readNationalPatientCoverage(
     cap: policy.maxCoverageAmount,
   });
 
+  const reservedDec = await readActiveNetworkReservations(db, {
+    hospitalId,
+    patientId,
+    globalPatientId: patient.globalPatientId,
+    policyId: policy.id,
+    policyNumber: policy.policyNumber,
+    insuranceMemberId: patient.insuranceMemberId,
+  });
+
   if (patient.globalPatientId == null) {
+    const localUsedPlusReserved = Money.addDecimal(
+      localBalance.usedAmount,
+      reservedDec,
+    );
+    const localRemaining =
+      policy.maxCoverageAmount == null || localBalance.requiresReconciliation
+        ? null
+        : Money.toDbString(
+            Money.decimalMax(
+              0,
+              Money.subtractDecimal(
+                policy.maxCoverageAmount,
+                localUsedPlusReserved,
+              ),
+            ),
+          );
     return {
       ...localBalance,
+      remainingAmount: localRemaining,
       mpiLinked: false,
       globalPatientId: null,
       linkedHospitalsCount: 1,
       networkUsedAmount: localBalance.usedAmount,
+      networkReservedAmount: Money.toDbString(reservedDec),
       otherHospitalsUsedAmount: '0.000',
-      networkRemainingAmount: localBalance.remainingAmount,
+      networkRemainingAmount: localRemaining,
     };
   }
 
@@ -161,13 +287,14 @@ export async function readNationalPatientCoverage(
     0,
     Money.subtractDecimal(networkUsedDec, localUsedDec),
   );
+  const totalCommittedDec = Money.addDecimal(networkUsedDec, reservedDec);
   const networkRemainingAmount =
     policy.maxCoverageAmount == null || localBalance.requiresReconciliation
       ? null
       : Money.toDbString(
           Money.decimalMax(
             0,
-            Money.subtractDecimal(policy.maxCoverageAmount, networkUsedDec),
+            Money.subtractDecimal(policy.maxCoverageAmount, totalCommittedDec),
           ),
         );
 
@@ -177,6 +304,7 @@ export async function readNationalPatientCoverage(
     globalPatientId: patient.globalPatientId,
     linkedHospitalsCount: hospitalSet.size,
     networkUsedAmount: Money.toDbString(networkUsedDec),
+    networkReservedAmount: Money.toDbString(reservedDec),
     otherHospitalsUsedAmount: Money.toDbString(otherHospitalsDec),
     networkRemainingAmount,
   };
@@ -292,8 +420,6 @@ export async function reviewPayerPreAuth(
   try {
     return await prisma.$transaction(
       async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(27009, ${ctx.hospitalId}::integer)`;
-
         const activeUser = await tx.user.findFirst({
           where: {
             id: ctx.userId,
@@ -306,6 +432,30 @@ export async function reviewPayerPreAuth(
         if (!activeUser) {
           throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
         }
+
+        const preScope = await tx.preAuthorization.findFirst({
+          where: { id: ctx.preAuthId, hospitalId: ctx.hospitalId },
+          select: {
+            patientId: true,
+            policyId: true,
+            patient: {
+              select: { globalPatientId: true, insuranceMemberId: true },
+            },
+            policy: { select: { policyNumber: true } },
+          },
+        });
+        if (!preScope) {
+          throw new NotFoundException('طلب الموافقة المسبقة غير موجود');
+        }
+
+        await lockNationalCoverageScope(tx, {
+          hospitalId: ctx.hospitalId,
+          patientId: preScope.patientId,
+          globalPatientId: preScope.patient.globalPatientId,
+          policyId: preScope.policyId,
+          policyNumber: preScope.policy.policyNumber,
+          insuranceMemberId: preScope.patient.insuranceMemberId,
+        });
 
         const lockedRows = await tx.$queryRaw<Array<{ id: number }>>`
           SELECT id FROM "PreAuthorization"
@@ -340,9 +490,11 @@ export async function reviewPayerPreAuth(
         if (input.decision === 'APPROVED') {
           const effectiveApproved =
             parsedApprovedInput ??
-            (existing.requestedAmount != null
-              ? Money.decimal(existing.requestedAmount)
-              : null);
+            (existing.serviceItem?.type === 'PHARMACY'
+              ? null
+              : existing.requestedAmount != null
+                ? Money.decimal(existing.requestedAmount)
+                : null);
 
           if (
             existing.requestedAmount != null &&

@@ -276,11 +276,14 @@ export default function PreAuthPage() {
       });
       if (res.data?.accepted) {
         toast.success(t("preAuth.toast.nphiesAccepted", { claimId: res.data.nphiesClaimId || "—", defaultValue: `✅ تم قبول الموافقة المسبقة — رقم NPHIES: ${res.data.nphiesClaimId || "—"}` }));
-        // Auto-update local record if auth code returned
+        // Route NPHIES electronic approval through the unified governed decision pipeline
         if (res.data.nphiesClaimId) {
-          await apiClient.patch(`/insurance/pre-auth/${nphiesAuth.id}`, {
-            status: "APPROVED",
+          await apiClient.post(`/insurance/payer-portal/pre-auths/${nphiesAuth.id}/decision`, {
+            requestId: crypto.randomUUID(),
+            decision: "APPROVED",
+            decisionReason: "اعتماد إلكتروني فوري عبر منصة نفيس (NPHIES)",
             authCode: res.data.nphiesClaimId,
+            ...(nphiesAuth.requestedAmount ? { approvedAmount: String(nphiesAuth.requestedAmount) } : {}),
           }).catch(() => {});
         }
         setShowNphiesModal(false);
@@ -297,7 +300,7 @@ export default function PreAuthPage() {
 
   const handleActionSubmit = async () => {
     if (!selectedAuth) return;
-    if (selectedAuth.isPrescriptionRequest && decisionReason.trim().length < 5) {
+    if (decisionReason.trim().length < 5) {
       toast.warning(t("preAuth.prescription.reasonRequired", "أدخل سبب القرار بخمسة أحرف على الأقل."));
       return;
     }
@@ -311,13 +314,24 @@ export default function PreAuthPage() {
     }
 
     try {
-      await apiClient.patch(`/insurance/pre-auth/${selectedAuth.id}`, {
-        status: actionType,
-        authCode: actionType === "APPROVED" ? authCode.trim() : null,
-        approvedAmount: actionType === "APPROVED" && approvedAmount ? approvedAmount : null,
-        expiresAt: actionType === "APPROVED" && expiresAt ? new Date(expiresAt).toISOString() : null,
-        ...(selectedAuth.isPrescriptionRequest ? { decisionReason: decisionReason.trim() } : {}),
-      });
+      if (selectedAuth.isPrescriptionRequest) {
+        await apiClient.patch(`/insurance/pre-auth/${selectedAuth.id}`, {
+          status: actionType,
+          authCode: actionType === "APPROVED" ? authCode.trim() : null,
+          approvedAmount: actionType === "APPROVED" && approvedAmount ? approvedAmount : null,
+          expiresAt: actionType === "APPROVED" && expiresAt ? new Date(expiresAt).toISOString() : null,
+          decisionReason: decisionReason.trim(),
+        });
+      } else {
+        await apiClient.post(`/insurance/payer-portal/pre-auths/${selectedAuth.id}/decision`, {
+          requestId: crypto.randomUUID(),
+          decision: actionType,
+          decisionReason: decisionReason.trim(),
+          authCode: actionType === "APPROVED" ? authCode.trim() : undefined,
+          approvedAmount: actionType === "APPROVED" && approvedAmount ? approvedAmount : undefined,
+          expiresAt: actionType === "APPROVED" && expiresAt ? new Date(expiresAt).toISOString() : undefined,
+        });
+      }
       toast.success(t("preAuth.toast.updatedSuccess", "تم تحديث حالة الموافقة بنجاح"));
       setShowActionModal(false);
       loadData();
@@ -633,17 +647,22 @@ export default function PreAuthPage() {
               </div>
             )}
 
-            {selectedAuth.isPrescriptionRequest && (
-              <label className="mt-3 block text-sm text-slate-300">
-                {t("preAuth.prescription.reason", "سبب القرار")}
-                <textarea
-                  value={decisionReason}
-                  maxLength={1000}
-                  onChange={(event) => setDecisionReason(event.target.value)}
-                  className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2"
-                />
-              </label>
-            )}
+            <div className="mt-3">
+              <div className="flex items-center gap-1 text-sm text-slate-300">
+                <label htmlFor="preauth-decision-reason">
+                  {t("preAuth.prescription.reason", "سبب القرار")}
+                </label>
+                <span aria-hidden="true" className="text-rose-500">*</span>
+              </div>
+              <textarea
+                id="preauth-decision-reason"
+                value={decisionReason}
+                maxLength={1000}
+                placeholder={t("preAuth.action.reasonPlaceholder", "اذكر المبرر الطبي أو التأميني للقرار (5 أحرف على الأقل)...")}
+                onChange={(event) => setDecisionReason(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-slate-700 bg-slate-900 p-2 text-xs"
+              />
+            </div>
 
             <div className="flex justify-end gap-3 mt-6">
               <button onClick={() => setShowActionModal(false)} className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-sm rounded-xl">{t("common.cancel", "إلغاء")}</button>

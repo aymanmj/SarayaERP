@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   Injectable,
   BadRequestException,
@@ -20,6 +21,7 @@ import { dispensedPrescriptionClaim } from '../pharmacy/prescription-prepayment'
 import { PharmacyService } from '../pharmacy/pharmacy.service';
 import {
   listPayerPreAuthInbox,
+  lockNationalCoverageScope,
   readNationalPatientCoverage,
   reviewPayerPreAuth,
   type PayerPreAuthDecisionInput,
@@ -414,12 +416,28 @@ export class InsuranceService {
 
     const [patient, policy] = await Promise.all([
       this.prisma.patient.findFirst({
-        where: { id: patientId, hospitalId },
+        where: { id: patientId, hospitalId, isDeleted: false },
+        select: {
+          id: true,
+          hospitalId: true,
+          insurancePolicyId: true,
+          globalPatientId: true,
+          insuranceMemberId: true,
+        },
       }),
       this.prisma.insurancePolicy.findFirst({
         where: {
           id: policyId,
           provider: { hospitalId },
+        },
+        select: {
+          id: true,
+          policyNumber: true,
+          isActive: true,
+          startDate: true,
+          endDate: true,
+          maxCoverageAmount: true,
+          provider: { select: { id: true, hospitalId: true, isActive: true } },
         },
       }),
     ]);
@@ -429,6 +447,23 @@ export class InsuranceService {
     }
     if (!policy) {
       throw new NotFoundException('بوليصة التأمين غير موجودة');
+    }
+    if (patient.insurancePolicyId !== policyId) {
+      throw new BadRequestException(
+        'البوليصة المختارة ليست بوليصة التأمين السارية المسجلة لهذا المريض',
+      );
+    }
+    if (!policy.isActive || !policy.provider.isActive) {
+      throw new BadRequestException(
+        'بوليصة التأمين أو الشركة الضامنة غير فعالة',
+      );
+    }
+    const now = new Date();
+    if (policy.startDate && policy.startDate.getTime() > now.getTime()) {
+      throw new BadRequestException('لم يبدأ سريان بوليصة التأمين بعد');
+    }
+    if (policy.endDate && policy.endDate.getTime() < now.getTime()) {
+      throw new BadRequestException('انتهت صلاحية بوليصة التأمين');
     }
 
     let serviceItemId: number | undefined;
@@ -448,9 +483,21 @@ export class InsuranceService {
         throw new BadRequestException('المبلغ المطلوب يجب أن يكون أكبر من صفر');
       }
       requestedAmount = Money.toDbString(data.requestedAmount);
-      if (policy.maxCoverageAmount != null) {
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await lockNationalCoverageScope(tx, {
+        hospitalId,
+        patientId,
+        globalPatientId: patient.globalPatientId,
+        policyId,
+        policyNumber: policy.policyNumber,
+        insuranceMemberId: patient.insuranceMemberId,
+      });
+
+      if (requestedAmount && policy.maxCoverageAmount != null) {
         const nationalCoverage = await readNationalPatientCoverage(
-          this.prisma,
+          tx,
           hospitalId,
           patientId,
         );
@@ -465,21 +512,21 @@ export class InsuranceService {
           );
         }
       }
-    }
 
-    return this.prisma.preAuthorization.create({
-      data: {
-        hospitalId,
-        patientId,
-        policyId,
-        serviceItemId,
-        diagnosisCodeId: data.diagnosisCodeId
-          ? Number(data.diagnosisCodeId)
-          : undefined,
-        requestedAmount,
-        notes: data.notes,
-        status: 'PENDING',
-      },
+      return tx.preAuthorization.create({
+        data: {
+          hospitalId,
+          patientId,
+          policyId,
+          serviceItemId,
+          diagnosisCodeId: data.diagnosisCodeId
+            ? Number(data.diagnosisCodeId)
+            : undefined,
+          requestedAmount,
+          notes: data.notes,
+          status: 'PENDING',
+        },
+      });
     });
   }
 
@@ -571,38 +618,34 @@ export class InsuranceService {
       );
     }
 
-    let approvedAmount: string | undefined;
-    if (data.approvedAmount != null && data.approvedAmount !== '') {
-      if (Money.lt(data.approvedAmount, 0)) {
-        throw new BadRequestException('المبلغ المعتمد لا يمكن أن يكون سالباً');
-      }
-      approvedAmount = Money.toDbString(data.approvedAmount);
+    if (data.status !== 'APPROVED' && data.status !== 'REJECTED') {
+      throw new BadRequestException(
+        'يرجى استخدام مسار قرار الجهة الضامنة المعتمد (APPROVED أو REJECTED)',
+      );
     }
 
-    const { authCode, status } = data as {
-      authCode?: unknown;
-      status?: unknown;
-    };
     if (
-      existing.serviceItem?.type === 'PHARMACY' &&
-      status === 'APPROVED' &&
-      (typeof authCode !== 'string' ||
-        !authCode.trim() ||
-        !Money.isPositive(approvedAmount))
-    )
-      throw new BadRequestException(
-        'تتطلب موافقة الصيدلية رمز اعتماد ومبلغًا معتمدًا موجبًا',
-      );
+      data.approvedAmount != null &&
+      data.approvedAmount !== '' &&
+      Money.lt(data.approvedAmount, 0)
+    ) {
+      throw new BadRequestException('المبلغ المعتمد لا يمكن أن يكون سالباً');
+    }
 
-    return this.prisma.preAuthorization.update({
-      where: { id },
-      data: {
-        status: data.status,
+    return reviewPayerPreAuth(
+      this.prisma,
+      { hospitalId, userId, preAuthId: id },
+      {
+        requestId: randomUUID(),
+        decision: data.status,
+        decisionReason: data.decisionReason ?? '',
         authCode: data.authCode,
-        approvedAmount,
-        expiresAt: data.expiresAt ? new Date(data.expiresAt) : undefined,
+        approvedAmount: data.approvedAmount ?? undefined,
+        expiresAt: data.expiresAt
+          ? new Date(data.expiresAt).toISOString()
+          : undefined,
       },
-    });
+    );
   }
 
   listPreAuthAttachments(hospitalId: number, preAuthId: number) {
@@ -749,6 +792,7 @@ export class InsuranceService {
         claims: {
           select: {
             id: true,
+            claimNumber: true,
             status: true,
             batchId: true,
             paidAmount: true,

@@ -395,7 +395,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .send({ status: 'APPROVED', authCode: 'HACK-AUTH' })
       .expect(404);
 
-    // Approve with expired date (yesterday)
+    // Approve with expired date (yesterday) using governed decisionReason
     await request(app.getHttpServer())
       .patch(`/insurance/pre-auth/${preAuthId}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -403,9 +403,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         status: 'APPROVED',
         authCode: 'AUTH-EXPIRED-001',
         approvedAmount: 155,
+        decisionReason: 'اعتماد مبدئي مع تاريخ انتهاء ماضٍ للاختبار',
         expiresAt: new Date(now.getTime() - 86400000).toISOString(),
       })
       .expect(200);
+
+    // Re-deciding an already-decided PreAuth via PATCH must be blocked (409)
+    await request(app.getHttpServer())
+      .patch(`/insurance/pre-auth/${preAuthId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        status: 'APPROVED',
+        authCode: 'AUTH-VALID-2026',
+        approvedAmount: 155,
+        decisionReason: 'محاولة إعادة فتح قرار معتمد مسبقاً',
+        expiresAt: new Date(now.getTime() + 14 * 86400000).toISOString(),
+      })
+      .expect(409);
 
     const covExpiredAuth = await calcService.calculateCoverage(
       patient.id,
@@ -415,14 +429,28 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(covExpiredAuth.requiresPreAuth).toBe(true);
     expect(covExpiredAuth.preAuthCode).toBeUndefined();
 
-    // 5c. Update Pre-Auth with valid future expiration -> requiresPreAuth = false & preAuthCode returned
+    // 5c. Create a fresh Pre-Auth and approve with valid future expiration -> requiresPreAuth = false & preAuthCode returned
+    const validPreAuthRes = await request(app.getHttpServer())
+      .post('/insurance/pre-auth')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        patientId: patient.id,
+        policyId,
+        serviceItemId: serviceItem.id,
+        requestedAmount: 155,
+        notes: 'طلب موافقة رنين مغناطيسي ساري',
+      })
+      .expect(201);
+    const validPreAuthId = responseBody<TestResponse>(validPreAuthRes).id;
+
     await request(app.getHttpServer())
-      .patch(`/insurance/pre-auth/${preAuthId}`)
+      .patch(`/insurance/pre-auth/${validPreAuthId}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         status: 'APPROVED',
         authCode: 'AUTH-VALID-2026',
         approvedAmount: 155,
+        decisionReason: 'موافقة سارية المفعول عبر مسار الضامن الموحد',
         expiresAt: new Date(now.getTime() + 14 * 86400000).toISOString(),
       })
       .expect(200);
@@ -2588,7 +2616,10 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     await request(app.getHttpServer())
       .patch(`/insurance/pre-auth/${preAuthId}`)
       .auth(adminToken, { type: 'bearer' })
-      .send({ status: 'REJECTED' })
+      .send({
+        status: 'REJECTED',
+        decisionReason: 'مرفوض لعدم اكتمال المبررات السريرية المطلوبة',
+      })
       .expect(200);
 
     await request(app.getHttpServer())
@@ -3939,5 +3970,214 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(layer5Actions.has('PROCESS_PAYER_FHIR_CLAIM_RESPONSE_WEBHOOK')).toBe(
       true,
     );
+  });
+
+  it('Wave 3 Acceptance: enforces active policy ownership/validity on createPreAuth, requires governed decisionReason on PATCH, and serializes concurrent cross-hospital PreAuth approvals against shared 100 LYD national MPI ceiling', async () => {
+    const unique = Date.now();
+    const gp = await db.globalPatient.create({
+      data: {
+        nationalId: `219900${String(unique).slice(-6)}`,
+        fullName: 'National Beneficiary Wave 3',
+        gender: 'MALE',
+      },
+    });
+
+    // Hospital A & B providers with shared policyNumber 'NAT-POL-W3' and 100.000 LYD cap
+    const provA = await db.insuranceProvider.create({
+      data: {
+        hospitalId,
+        code: `PROV-A-W3-${unique}`,
+        name: 'Payer A',
+        isActive: true,
+      },
+    });
+    const provB = await db.insuranceProvider.create({
+      data: {
+        hospitalId: otherHospitalId,
+        code: `PROV-B-W3-${unique}`,
+        name: 'Payer B',
+        isActive: true,
+      },
+    });
+
+    const startPast = new Date(Date.now() - 86_400_000);
+    const endFuture = new Date(Date.now() + 90 * 86_400_000);
+    const endExpired = new Date(Date.now() - 1_000);
+
+    const polA = await db.insurancePolicy.create({
+      data: {
+        insuranceProviderId: provA.id,
+        name: 'National Gold A',
+        policyNumber: `NAT-POL-W3-${unique}`,
+        startDate: startPast,
+        endDate: endFuture,
+        maxCoverageAmount: '100.000',
+        patientCopayRate: '0.000000',
+        isActive: true,
+      },
+    });
+    const polOtherOwned = await db.insurancePolicy.create({
+      data: {
+        insuranceProviderId: provA.id,
+        name: 'Other Plan',
+        policyNumber: `NAT-POL-OTHER-${unique}`,
+        startDate: startPast,
+        endDate: endFuture,
+        maxCoverageAmount: '500.000',
+        patientCopayRate: '0.000000',
+        isActive: true,
+      },
+    });
+    const polExpired = await db.insurancePolicy.create({
+      data: {
+        insuranceProviderId: provA.id,
+        name: 'Expired Plan',
+        policyNumber: `NAT-POL-EXP-${unique}`,
+        startDate: new Date(Date.now() - 10 * 86_400_000),
+        endDate: endExpired,
+        maxCoverageAmount: '500.000',
+        patientCopayRate: '0.000000',
+        isActive: true,
+      },
+    });
+    const polB = await db.insurancePolicy.create({
+      data: {
+        insuranceProviderId: provB.id,
+        name: 'National Gold B',
+        policyNumber: `NAT-POL-W3-${unique}`,
+        startDate: startPast,
+        endDate: endFuture,
+        maxCoverageAmount: '100.000',
+        patientCopayRate: '0.000000',
+        isActive: true,
+      },
+    });
+
+    const patA = await db.patient.create({
+      data: {
+        hospitalId,
+        mrn: `W3-A-${unique}`,
+        fullName: 'Wave 3 Patient A',
+        gender: 'MALE',
+        globalPatientId: gp.id,
+        insurancePolicyId: polA.id,
+        insuranceMemberId: `MEM-W3-${unique}`,
+      },
+    });
+    const patB = await db.patient.create({
+      data: {
+        hospitalId: otherHospitalId,
+        mrn: `W3-B-${unique}`,
+        fullName: 'Wave 3 Patient B',
+        gender: 'MALE',
+        globalPatientId: gp.id,
+        insurancePolicyId: polB.id,
+        insuranceMemberId: `MEM-W3-${unique}`,
+      },
+    });
+    const patExpired = await db.patient.create({
+      data: {
+        hospitalId,
+        mrn: `W3-EXP-${unique}`,
+        fullName: 'Wave 3 Expired Patient',
+        gender: 'MALE',
+        insurancePolicyId: polExpired.id,
+      },
+    });
+
+    // 1. Rejects mismatched policy, expired policy, and ungoverned PATCH without decisionReason
+    await request(app.getHttpServer())
+      .post('/insurance/pre-auth')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        patientId: patA.id,
+        policyId: polOtherOwned.id,
+        requestedAmount: 50,
+      })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/insurance/pre-auth')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        patientId: patExpired.id,
+        policyId: polExpired.id,
+        requestedAmount: 50,
+      })
+      .expect(400);
+
+    // 2. Both Hospital A and Hospital B submit 80.000 LYD PreAuths under 100.000 LYD national cap
+    const preAuthARes = await request(app.getHttpServer())
+      .post('/insurance/pre-auth')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        patientId: patA.id,
+        policyId: polA.id,
+        requestedAmount: 80,
+        notes: 'Hospital A surgery PreAuth',
+      })
+      .expect(201);
+    const preAuthAId = responseBody<{ id: number }>(preAuthARes).id;
+
+    // PATCH without decisionReason is blocked (400)
+    await request(app.getHttpServer())
+      .patch(`/insurance/pre-auth/${preAuthAId}`)
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        status: 'APPROVED',
+        authCode: 'BYPASS-01',
+        approvedAmount: 80,
+      })
+      .expect(400);
+
+    const preAuthBRes = await request(app.getHttpServer())
+      .post('/insurance/pre-auth')
+      .auth(otherToken, { type: 'bearer' })
+      .send({
+        patientId: patB.id,
+        policyId: polB.id,
+        requestedAmount: 80,
+        notes: 'Hospital B concurrent PreAuth',
+      })
+      .expect(201);
+    const preAuthBId = responseBody<{ id: number }>(preAuthBRes).id;
+
+    // 3. Concurrent payer approval (80 + 80 against 100 cap across two DIFFERENT hospitals!) -> [201, 400]
+    const [decA, decB] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/insurance/payer-portal/pre-auths/${preAuthAId}/decision`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          decision: 'APPROVED',
+          decisionReason: 'اعتماد متزامن من المستشفى أ',
+          authCode: 'W3-AUTH-A',
+          approvedAmount: '80.000',
+        }),
+      request(app.getHttpServer())
+        .post(`/insurance/payer-portal/pre-auths/${preAuthBId}/decision`)
+        .auth(otherToken, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          decision: 'APPROVED',
+          decisionReason: 'اعتماد متزامن من المستشفى ب',
+          authCode: 'W3-AUTH-B',
+          approvedAmount: '80.000',
+        }),
+    ]);
+
+    expect([decA.status, decB.status].sort()).toEqual([201, 400]);
+
+    // Coverage balance shows 80.000 reserved & 20.000 networkRemainingAmount across both hospitals
+    const covCheckA = await request(app.getHttpServer())
+      .get(`/insurance/coverage-balance/${patA.id}`)
+      .auth(adminToken, { type: 'bearer' })
+      .expect(200);
+    expect(covCheckA.body).toMatchObject({
+      cap: '100.000',
+      networkUsedAmount: '0.000',
+      networkReservedAmount: '80.000',
+      networkRemainingAmount: '20.000',
+    });
   });
 });

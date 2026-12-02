@@ -737,3 +737,52 @@ it("exports an HMAC-signed FHIR R4 claim batch bundle via PayerBatchClearingDial
     restoreDialog();
   }
 });
+
+it("creates an RCM claim from a pending insurance invoice and scrubs it", async () => {
+  let stage: "NO_CLAIM" | "DRAFT_CLAIM" = "NO_CLAIM";
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === "/insurance/claims" && (config?.params as { status?: string } | undefined)?.status === "PENDING") {
+      return {
+        data: [{
+          id: 55,
+          claimStatus: "PENDING",
+          createdAt: "2026-12-01T08:00:00Z",
+          insuranceShare: "120.000",
+          patientShare: "30.000",
+          insuranceProviderId: 7,
+          insuranceProvider: { name: "National Insurer" },
+          patient: { fullName: "Salim Ali", mrn: "MRN-55", insuranceMemberId: "MEM-55" },
+          claims: stage === "NO_CLAIM" ? [] : [{
+            id: 701,
+            claimNumber: "CLM-2026-0701",
+            status: "DRAFT",
+            batchId: null,
+            paidAmount: "0.000",
+          }],
+        }],
+      };
+    }
+    return { data: [] };
+  });
+  vi.mocked(apiClient.post).mockClear().mockImplementation(async (path) => {
+    if (path === "/rcm/claims/claims") {
+      stage = "DRAFT_CLAIM";
+      return { data: { id: 701, claimNumber: "CLM-2026-0701" } };
+    }
+    if (path === "/rcm/claims/claims/701/scrub") {
+      return { data: { passed: true, scrubResults: [] } };
+    }
+    return { data: {} };
+  });
+
+  render(<InsuranceClaimsPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "إنشاء مطالبة RCM" }));
+  await waitFor(() =>
+    expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/claims", { invoiceId: 55 }),
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "تدقيق (Scrub)" }));
+  await waitFor(() =>
+    expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/claims/701/scrub"),
+  );
+});

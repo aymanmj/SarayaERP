@@ -262,4 +262,37 @@ describe('PreAuthPage', () => {
       );
     });
   });
+
+  it('routes non-prescription PreAuth approvals through governed payer decision endpoint with decisionReason', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: mockPreAuths });
+    vi.mocked(apiClient.post).mockClear().mockResolvedValue({ data: { id: 1, status: 'APPROVED' } });
+    vi.mocked(apiClient.patch).mockClear();
+
+    render(<PreAuthPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'تأكيد' }));
+    fireEvent.change(screen.getByPlaceholderText('مثال: AUTH-987654321'), {
+      target: { value: 'AUTH-GOV-01' },
+    });
+    const confirmBtn = screen.getByRole('button', { name: 'تأكيد الموافقة' });
+    fireEvent.click(confirmBtn);
+    expect(apiClient.post).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/سبب القرار/), {
+      target: { value: 'موافقة لجنة التأمين ضمن السقف المتاح' },
+    });
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(apiClient.patch).not.toHaveBeenCalled();
+      expect(apiClient.post).toHaveBeenCalledWith(
+        '/insurance/payer-portal/pre-auths/1/decision',
+        expect.objectContaining({
+          requestId: expect.any(String),
+          decision: 'APPROVED',
+          decisionReason: 'موافقة لجنة التأمين ضمن السقف المتاح',
+          authCode: 'AUTH-GOV-01',
+        }),
+      );
+    });
+  });
 });

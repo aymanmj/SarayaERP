@@ -1877,7 +1877,10 @@ describe('Pharmacy dispensing atomicity and exact money (PostgreSQL)', () => {
     const auth = await db.preAuthorization.findFirstOrThrow({
       where: { patientId, policyId: policy.id, serviceItemId: service.id },
     });
-    const approve = (approvedAmount: string | null) =>
+    const approve = (
+      approvedAmount: string | null,
+      decisionReason = 'Approved by clinical insurance panel',
+    ) =>
       request(server)
         .patch(`/insurance/pre-auth/${auth.id}`)
         .auth(manager.accessToken, { type: 'bearer' })
@@ -1885,11 +1888,12 @@ describe('Pharmacy dispensing atomicity and exact money (PostgreSQL)', () => {
           status: 'APPROVED',
           authCode: 'SYNTH-PHARM',
           approvedAmount,
+          decisionReason,
           expiresAt: new Date(Date.now() + 86400000).toISOString(),
         });
     await approve(null).expect(400);
-    await approve('3.332').expect(200);
     await approve('3.333').expect(200);
+    await approve('3.333').expect(409);
     const rx = await createPrepaid();
     expect(rx.preAuthorizationId).toBe(auth.id);
     const next = await createPrepaid();

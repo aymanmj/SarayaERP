@@ -670,9 +670,17 @@ export function PayerBatchClearingDialog({
       }}
     >
       <header className="flex items-center justify-between gap-3">
-        <h2 id="payer-clearinghouse-title" className="text-lg font-bold">
-          {t("insuranceClaims.clearinghouse.title")}
-        </h2>
+        <div>
+          <h2 id="payer-clearinghouse-title" className="text-lg font-bold">
+            {t("insuranceClaims.clearinghouse.title")}
+          </h2>
+          <p className="mt-0.5 text-[11px] text-amber-300/90">
+            {t(
+              "insuranceClaims.clearinghouse.roleNotice",
+              "نطاق المستشفى (مقدم الخدمة): تجميع الدفعات، الإرسال، وتصدير FHIR. إجراءات البت المالي للضامن ورسوم المشغّل تنتقل لمنصة المقاصة الوطنية المستقلة.",
+            )}
+          </p>
+        </div>
         <div className="flex items-center gap-2">
           <button
             type="button"

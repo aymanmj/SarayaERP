@@ -45,7 +45,7 @@ type ClaimInvoice = {
   claimStatus: string | null;
   coveragePolicyId?: number | null;
   prepaidPrescription?: { id: number } | null;
-  claims?: { status: string; batchId: number | null; paidAmount: number | string | null; _count?: { receipts: number } }[];
+  claims?: { id?: number; claimNumber?: string; status: string; batchId: number | null; paidAmount: number | string | null; _count?: { receipts: number } }[];
   claimWithdrawal?: { payerReference: string; reason: string; createdAt: string } | null;
   settlementOutstanding?: string | null;
   settlementEffectiveShare?: string;
@@ -433,6 +433,58 @@ export default function InsuranceClaimsPage() {
     }
   };
 
+  const handleCreateRcmClaim = async (invoiceId: number) => {
+    try {
+      const res = await apiClient.post<{ id: number; claimNumber?: string }>("/rcm/claims/claims", { invoiceId });
+      const label = res.data?.claimNumber ? ` (${res.data.claimNumber})` : "";
+      toast.success(t("insuranceClaims.rcm.createdSingle", "تم إنشاء مطالبة RCM بنجاح") + label);
+      await loadClaims();
+    } catch (error) {
+      const message = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      toast.error(typeof message === "string" ? message : t("insuranceClaims.rcm.createFailed", "فشل إنشاء مطالبة RCM."));
+    }
+  };
+
+  const handleCreateBatchRcmClaims = async () => {
+    const eligibleIds = claims
+      .filter((c) => selectedIds.includes(c.id) && !(c.claims && c.claims.length > 0))
+      .map((c) => c.id);
+    if (eligibleIds.length === 0) {
+      toast.warning(t("insuranceClaims.rcm.noEligibleSelected", "الفواتير المحددة لها مطالبات RCM مسبقاً."));
+      return;
+    }
+    try {
+      await apiClient.post("/rcm/claims/claims/batch", { invoiceIds: eligibleIds });
+      toast.success(t("insuranceClaims.rcm.createdBatch", "تم إنشاء مطالبات RCM للمحدد بنجاح."));
+      await loadClaims();
+    } catch (error) {
+      const message = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      toast.error(typeof message === "string" ? message : t("insuranceClaims.rcm.createFailed", "فشل إنشاء مطالبات RCM."));
+    }
+  };
+
+  const handleScrubRcmClaim = async (claimId: number) => {
+    try {
+      const res = await apiClient.post<{
+        passed?: boolean;
+        scrubResults?: Array<{ ruleCode: string; severity: string; message?: string }>;
+      }>(`/rcm/claims/claims/${claimId}/scrub`);
+      if (res.data?.passed) {
+        toast.success(t("insuranceClaims.rcm.scrubPassed", "اجتازت المطالبة التدقيق (SCRUBBED) وأصبحت جاهزة للتجميع."));
+      } else {
+        const errors = (res.data?.scrubResults ?? [])
+          .filter((r) => r.severity === "ERROR")
+          .map((r) => r.message || r.ruleCode)
+          .join(" • ");
+        toast.warning(errors || t("insuranceClaims.rcm.scrubNeedsCorrection", "تحتاج المطالبة إلى تصحيح بيانات قبل الإرسال."));
+      }
+      await loadClaims();
+    } catch (error) {
+      const message = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+      toast.error(typeof message === "string" ? message : t("insuranceClaims.rcm.scrubFailed", "فشل تدقيق المطالبة."));
+    }
+  };
+
   const handleRejectSubmit = async () => {
     if (!rejectionReason.trim()) {
       toast.warning(t("insuranceClaims.toast.reasonRequired", "يرجى إدخال سبب الرفض"));
@@ -738,12 +790,21 @@ export default function InsuranceClaimsPage() {
           </div>
           <div className="flex gap-2">
             {statusFilter === "PENDING" && (
-              <button
-                onClick={() => handleUpdateStatus("SUBMITTED")}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm rounded-xl font-bold shadow-lg transition-colors flex items-center gap-2"
-              >
-                <CheckCircle2 className="w-4 h-4" /> {t("insuranceClaims.action.submitBtn", "إرسال المطالبة للشركة")}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleCreateBatchRcmClaims}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm rounded-xl font-bold shadow-lg transition-colors flex items-center gap-2"
+                >
+                  <FileText className="w-4 h-4" /> {t("insuranceClaims.rcm.createBatchBtn", "إنشاء مطالبات RCM للمحدد")}
+                </button>
+                <button
+                  onClick={() => handleUpdateStatus("SUBMITTED")}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm rounded-xl font-bold shadow-lg transition-colors flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> {t("insuranceClaims.action.submitBtn", "إرسال المطالبة للشركة")}
+                </button>
+              </>
             )}
             {statusFilter === "PENDING" && (
               <FeatureGuard feature="INSURANCE_INTEGRATION">
@@ -925,6 +986,35 @@ export default function InsuranceClaimsPage() {
                         {t("insuranceClaims.withdrawal.open", "توثيق سحب المطالبة")}
                       </button>
                     )}
+                    {(!c.claims || c.claims.length === 0) &&
+                      c.claimStatus !== "WITHDRAWN" &&
+                      !c.claimWithdrawal &&
+                      (statusFilter === "PENDING" || c.claimStatus === "PENDING") && (
+                        <button
+                          type="button"
+                          className="mt-1 block text-xs text-indigo-300 underline"
+                          onClick={() => handleCreateRcmClaim(c.id)}
+                        >
+                          {t("insuranceClaims.rcm.createBtn", "إنشاء مطالبة RCM")}
+                        </button>
+                      )}
+                    {(c.claims ?? []).map((rcmClaim, idx) => (
+                      <div key={rcmClaim.id ?? idx} className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-indigo-300 border border-indigo-500/30">
+                          {rcmClaim.claimNumber ?? `CLM-${rcmClaim.id ?? idx + 1}`} · {rcmClaim.status}
+                        </span>
+                        {rcmClaim.id != null &&
+                          ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION"].includes(rcmClaim.status) && (
+                            <button
+                              type="button"
+                              className="text-xs text-emerald-300 underline"
+                              onClick={() => handleScrubRcmClaim(rcmClaim.id!)}
+                            >
+                              {t("insuranceClaims.rcm.scrubBtn", "تدقيق (Scrub)")}
+                            </button>
+                          )}
+                      </div>
+                    ))}
                     {c.claims?.length === 1 && c.claims[0].batchId == null && !!c.claims[0]._count?.receipts && (
                       <button className="mt-1 block text-xs text-sky-300 underline" onClick={() => setRefundInvoice(c.id)}>
                         {t("insuranceClaims.refund.title")}
