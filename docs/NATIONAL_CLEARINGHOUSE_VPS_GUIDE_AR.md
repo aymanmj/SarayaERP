@@ -138,7 +138,7 @@ curl -fsS https://clearinghouse.alsarayatech.ly/api/v1/health
    - `POST https://clearinghouse.alsarayatech.ly/api/v1/oauth/token`
    - Body JSON: `{ "grant_type": "client_credentials", "client_id": "...", "client_secret": "..." }`
 3. **إرسال الطلبات الطبية والمالية (`Authorization: Bearer <access_token>` + توقيع `HMAC-SHA256`):**
-   - `POST /api/v1/provider/eligibility` (التحقق الفوري من أهلية المريض ورصيد السقف الوطني).
+   - `POST /api/v1/provider/eligibility/check` (التحقق الفوري من أهلية المريض ورصيد السقف الوطني).
    - `POST /api/v1/provider/pre-auths` (طلب موافقة مسبقة وحجز السقف الوطني العابر للمنشآت).
    - `POST /api/v1/provider/claim-batches` (إرسال حزمة `HL7 FHIR R4 Bundle` المكونة من `Organization + Coverage + Claim`).
 4. **استقبال قرارات الضامنين (`Inbound Signed Webhook`):**

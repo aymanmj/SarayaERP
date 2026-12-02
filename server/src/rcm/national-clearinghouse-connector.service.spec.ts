@@ -632,7 +632,7 @@ describe('NationalClearinghouseConnectorService', () => {
         ),
     } as unknown as PrismaService;
 
-    jest
+    const fetchSpy = jest
       .spyOn(globalThis, 'fetch')
       // Eligibility OAuth + call
       .mockResolvedValueOnce({
@@ -677,6 +677,9 @@ describe('NationalClearinghouseConnectorService', () => {
       memberNumber: 'MEM-LY-9001',
     });
     expect(elig).toMatchObject({ eligible: true });
+    expect(fetchSpy.mock.calls[1][0]).toBe(
+      'https://clh.example.ly/api/v1/provider/eligibility/check',
+    );
 
     const dispatchRes = await service.dispatchPreAuthToClearinghouse(
       4,
@@ -689,6 +692,9 @@ describe('NationalClearinghouseConnectorService', () => {
       },
     );
     expect(dispatchRes.caseNumber).toBe('PA-NAT-2026-009');
+    expect(fetchSpy.mock.calls[3][0]).toBe(
+      'https://clh.example.ly/api/v1/provider/pre-auths',
+    );
     expect(txMock.preAuthorization.update).toHaveBeenCalledWith({
       where: { id: 31 },
       data: { authCode: 'PA-NAT-2026-009' },

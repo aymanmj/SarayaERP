@@ -498,7 +498,7 @@ export class NationalClearinghouseConnectorService {
     const { data } = await this.postSignedProviderJson<Record<string, unknown>>(
       cfg,
       accessToken,
-      '/provider/eligibility',
+      '/provider/eligibility/check',
       requestId,
       {
         payerCode: input.payerCode.trim(),
