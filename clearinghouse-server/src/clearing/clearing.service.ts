@@ -1,0 +1,1636 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  ActorType,
+  BatchStatus,
+  ClaimEnvelopeStatus,
+  ContractStatus,
+  PolicyStatus,
+  PreAuthStatus,
+  Prisma,
+  ReservationStatus,
+} from '@prisma/client';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { AuditChainService } from '../audit/audit-chain.service';
+import type { ClearinghouseJwtPayload } from '../auth/auth.types';
+import { sha256Hex } from '../common/utils/crypto.util';
+import { Money } from '../common/utils/money.util';
+import { FhirR4Service } from '../fhir/fhir-r4.service';
+import { OutboxService } from '../outbox/outbox.service';
+import { PrismaService } from '../prisma/prisma.service';
+import type {
+  AdjudicateBatchDto,
+  CheckEligibilityDto,
+  CreateBeneficiaryPolicyDto,
+  CreateIntegrationClientDto,
+  CreateNetworkContractDto,
+  CreatePayerOrgDto,
+  CreateProviderOrgDto,
+  DecidePreAuthDto,
+  SubmitClaimBatchDto,
+  SubmitPreAuthDto,
+} from './clearing.dto';
+
+@Injectable()
+export class ClearingService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fhir: FhirR4Service,
+    private readonly outbox: OutboxService,
+    private readonly audit: AuditChainService,
+  ) {}
+
+  private async lockPolicyCoverage(
+    tx: Prisma.TransactionClient,
+    policyId: number,
+  ) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`clh-policy-cap:${policyId}`}, 0))`;
+  }
+
+  private assertProviderOrg(actor: ClearinghouseJwtPayload): number {
+    if (actor.actorType !== ActorType.PROVIDER || !actor.providerOrgId) {
+      throw new ForbiddenException('رمز الطرف لا يحمل هوية مقدم خدمة معتمد');
+    }
+    return actor.providerOrgId;
+  }
+
+  private assertPayerOrg(actor: ClearinghouseJwtPayload): number {
+    if (actor.actorType !== ActorType.PAYER || !actor.payerOrgId) {
+      throw new ForbiddenException('رمز الطرف لا يحمل هوية جهة ضامنة معتمدة');
+    }
+    return actor.payerOrgId;
+  }
+
+  private async resolveActiveContractAndPolicy(
+    tx: Prisma.TransactionClient,
+    providerOrgId: number,
+    payerCode: string,
+    policyNumber: string,
+    memberNumber: string,
+  ) {
+    const now = new Date();
+    const payer = await tx.payerOrganization.findFirst({
+      where: { code: payerCode.trim(), isActive: true },
+    });
+    if (!payer) {
+      throw new NotFoundException(`الجهة الضامنة (${payerCode}) غير مسجلة أو غير نشطة`);
+    }
+
+    const contract = await tx.networkContract.findFirst({
+      where: {
+        providerOrgId,
+        payerOrgId: payer.id,
+        status: ContractStatus.ACTIVE,
+        effectiveFrom: { lte: now },
+        effectiveTo: { gte: now },
+      },
+    });
+    if (!contract) {
+      throw new ForbiddenException(
+        'لا يوجد عقد شبكي نشط وساري بين هذه المنشأة والجهة الضامنة',
+      );
+    }
+
+    const policy = await tx.nationalBeneficiaryPolicy.findFirst({
+      where: {
+        payerOrgId: payer.id,
+        policyNumber: policyNumber.trim(),
+        memberNumber: memberNumber.trim(),
+      },
+      include: { ledger: true },
+    });
+    if (!policy) {
+      throw new NotFoundException('وثيقة المستفيد غير مسجلة في المنصة الوطنية');
+    }
+
+    if (
+      policy.status !== PolicyStatus.ACTIVE ||
+      policy.effectiveFrom > now ||
+      policy.effectiveTo < now
+    ) {
+      throw new BadRequestException('وثيقة المستفيد غير سارية أو معلّقة');
+    }
+
+    return { payer, contract, policy };
+  }
+
+  private computeLedgerSummary(policy: {
+    id: number;
+    annualLimit: Prisma.Decimal;
+    copayPercent: Prisma.Decimal;
+    currency: string;
+    ledger?: {
+      usedAmount: Prisma.Decimal;
+      reservedAmount: Prisma.Decimal;
+      settledAmount: Prisma.Decimal;
+    } | null;
+  }) {
+    const annualLimit = Money.decimal(policy.annualLimit);
+    const usedAmount = Money.decimal(policy.ledger?.usedAmount ?? 0);
+    const reservedAmount = Money.decimal(policy.ledger?.reservedAmount ?? 0);
+    const settledAmount = Money.decimal(policy.ledger?.settledAmount ?? 0);
+    const consumedTotal = Money.addDecimal(usedAmount, reservedAmount);
+    const remainingRaw = Money.subtractDecimal(annualLimit, consumedTotal);
+    const remainingAmount = remainingRaw.lt(0) ? Money.decimal(0) : remainingRaw;
+
+    return {
+      policyId: policy.id,
+      currency: policy.currency,
+      annualLimit: Money.toDbString(annualLimit),
+      usedAmount: Money.toDbString(usedAmount),
+      reservedAmount: Money.toDbString(reservedAmount),
+      settledAmount: Money.toDbString(settledAmount),
+      remainingAmount: Money.toDbString(remainingAmount),
+      copayPercent: Money.toRateDbString(policy.copayPercent),
+    };
+  }
+
+  // =====================================================
+  // PROVIDER PORTAL SERVICES
+  // =====================================================
+
+  async checkEligibility(
+    actor: ClearinghouseJwtPayload,
+    dto: CheckEligibilityDto,
+  ) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.$transaction(async (tx) => {
+      const { payer, contract, policy } =
+        await this.resolveActiveContractAndPolicy(
+          tx,
+          providerOrgId,
+          dto.payerCode,
+          dto.policyNumber,
+          dto.memberNumber,
+        );
+
+      if (dto.nationalId && dto.nationalId.trim() !== policy.nationalId) {
+        throw new BadRequestException('الرقم الوطني لا يطابق الوثيقة المسجلة');
+      }
+
+      const ledgerSummary = this.computeLedgerSummary(policy);
+      const coverage = this.fhir.buildCoverageResource({
+        id: `cov-${policy.id}`,
+        globalPatientId: policy.globalPatientId,
+        beneficiaryName: policy.beneficiaryName,
+        payerCode: payer.code,
+        payerName: payer.nameAr,
+        memberNumber: policy.memberNumber,
+        policyNumber: policy.policyNumber,
+        effectiveFrom: policy.effectiveFrom,
+        effectiveTo: policy.effectiveTo,
+      });
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId,
+        payerOrgId: payer.id,
+        action: 'ELIGIBILITY_CHECK',
+        entityType: 'NationalBeneficiaryPolicy',
+        entityId: policy.id,
+        details: {
+          contractCode: contract.contractCode,
+          remainingAmount: ledgerSummary.remainingAmount,
+        },
+      });
+
+      return {
+        eligible: true,
+        contractCode: contract.contractCode,
+        payer: {
+          id: payer.id,
+          code: payer.code,
+          nameAr: payer.nameAr,
+          payerType: payer.payerType,
+        },
+        beneficiary: {
+          beneficiaryName: policy.beneficiaryName,
+          nationalId: policy.nationalId,
+          globalPatientId: policy.globalPatientId,
+          memberNumber: policy.memberNumber,
+          policyNumber: policy.policyNumber,
+          planCode: policy.planCode,
+        },
+        coverage: ledgerSummary,
+        fhirCoverage: coverage,
+      };
+    });
+  }
+
+  async submitPreAuth(actor: ClearinghouseJwtPayload, dto: SubmitPreAuthDto) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    if (!Money.isPositive(dto.requestedAmount)) {
+      throw new BadRequestException('المبلغ المطلوب يجب أن يكون أكبر من صفر');
+    }
+
+    if (dto.fhirClaim) {
+      this.fhir.validateFhirClaim(dto.fhirClaim);
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.preAuthCase.findUnique({
+        where: { externalRequestId: dto.externalRequestId.trim() },
+      });
+      if (existing) {
+        if (existing.providerOrgId !== providerOrgId) {
+          throw new ConflictException('معرّف الطلب مستخدم لمنشأة أخرى');
+        }
+        return existing;
+      }
+
+      const provider = await tx.providerOrganization.findUniqueOrThrow({
+        where: { id: providerOrgId },
+      });
+      const { payer, contract, policy } =
+        await this.resolveActiveContractAndPolicy(
+          tx,
+          providerOrgId,
+          dto.payerCode,
+          dto.policyNumber,
+          dto.memberNumber,
+        );
+
+      const caseNumber = `PA-LY-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+      const fhirClaimPayload =
+        dto.fhirClaim ??
+        this.fhir.buildClaimResource({
+          id: caseNumber,
+          use: 'preauthorization',
+          priority: dto.priority ?? 'normal',
+          patientId: policy.globalPatientId,
+          patientName: policy.beneficiaryName,
+          globalPatientId: policy.globalPatientId,
+          providerCode: provider.code,
+          providerName: provider.nameAr,
+          payerCode: payer.code,
+          payerName: payer.nameAr,
+          coverageId: `cov-${policy.id}`,
+          icd10Code: dto.icd10Code.trim(),
+          currency: dto.currency || policy.currency,
+          items: [
+            {
+              serviceCode: dto.serviceCode.trim(),
+              serviceDisplay: dto.serviceDescription.trim(),
+              quantity: 1,
+              unitPrice: dto.requestedAmount,
+              netAmount: dto.requestedAmount,
+            },
+          ],
+          totalAmount: dto.requestedAmount,
+        });
+
+      const created = await tx.preAuthCase.create({
+        data: {
+          caseNumber,
+          externalRequestId: dto.externalRequestId.trim(),
+          providerOrgId,
+          payerOrgId: payer.id,
+          contractId: contract.id,
+          policyId: policy.id,
+          sourceSystem: provider.hisVendor,
+          externalRefId: dto.externalRefId?.trim() || null,
+          serviceCode: dto.serviceCode.trim(),
+          serviceDescription: dto.serviceDescription.trim(),
+          icd10Code: dto.icd10Code.trim(),
+          clinicalJustification: dto.clinicalJustification.trim(),
+          requestedAmount: Money.toDbString(dto.requestedAmount),
+          currency: dto.currency || policy.currency,
+          status: PreAuthStatus.PENDING,
+          fhirClaimPayload: fhirClaimPayload as Prisma.InputJsonValue,
+        },
+        include: {
+          provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+          payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+          policy: {
+            select: {
+              id: true,
+              beneficiaryName: true,
+              policyNumber: true,
+              memberNumber: true,
+              annualLimit: true,
+            },
+          },
+        },
+      });
+
+      if (payer.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PAYER,
+          targetOrgId: payer.id,
+          eventType: 'PREAUTH_REQUESTED',
+          entityType: 'PreAuthCase',
+          entityId: created.id,
+          targetUrl: payer.webhookUrl,
+          payload: {
+            caseNumber: created.caseNumber,
+            providerCode: provider.code,
+            payerCode: payer.code,
+            fhirClaim: fhirClaimPayload,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId,
+        payerOrgId: payer.id,
+        action: 'SUBMIT_PREAUTH_TO_CLEARINGHOUSE',
+        entityType: 'PreAuthCase',
+        entityId: created.id,
+        details: {
+          caseNumber: created.caseNumber,
+          requestedAmount: Money.toDbString(created.requestedAmount),
+          sourceSystem: created.sourceSystem,
+        },
+      });
+
+      return created;
+    });
+  }
+
+  listProviderPreAuths(actor: ClearinghouseJwtPayload) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.preAuthCase.findMany({
+      where: { providerOrgId },
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+        policy: {
+          select: {
+            id: true,
+            beneficiaryName: true,
+            policyNumber: true,
+            memberNumber: true,
+          },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  listProviderContracts(actor: ClearinghouseJwtPayload) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.networkContract.findMany({
+      where: { providerOrgId },
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async submitClaimBatch(
+    actor: ClearinghouseJwtPayload,
+    dto: SubmitClaimBatchDto,
+  ) {
+    const providerOrgId = this.assertProviderOrg(actor);
+
+    let structuredClaims = dto.claims ?? [];
+    if (dto.fhirBundle) {
+      const validatedClaims = this.fhir.validateFhirBundle(dto.fhirBundle);
+      if (structuredClaims.length === 0) {
+        // Extract structured envelope metadata directly from validated FHIR R4 Bundle Claims
+        structuredClaims = validatedClaims.map((fc, idx) => {
+          const totalObj = fc.total as { value: number };
+          const diagArr = fc.diagnosis as Array<{
+            diagnosisCodeableConcept?: { coding?: Array<{ code?: string }> };
+          }>;
+          const itemsArr = fc.item as Array<{
+            productOrService?: { coding?: Array<{ code?: string }> };
+          }>;
+          const insArr = fc.insurance as Array<{
+            coverage?: { reference?: string };
+            preAuthRef?: string[];
+          }>;
+          const patientIdent = (fc.patient as { identifier?: { value?: string } })
+            ?.identifier?.value;
+          const extId =
+            (fc.identifier as Array<{ value?: string }> | undefined)?.[0]
+              ?.value || `${dto.externalBatchId}-C-${idx + 1}`;
+          return {
+            externalClaimId: extId,
+            policyNumber:
+              insArr?.[0]?.coverage?.reference?.replace('Coverage/', '') || '',
+            memberNumber: patientIdent || '',
+            icd10Code:
+              diagArr?.[0]?.diagnosisCodeableConcept?.coding?.[0]?.code || 'R69',
+            serviceCodes: itemsArr.map(
+              (it) => it.productOrService?.coding?.[0]?.code || 'SRV-1',
+            ),
+            claimedAmount: Money.toDbString(totalObj.value),
+          };
+        });
+      }
+    }
+
+    if (!structuredClaims.length) {
+      throw new BadRequestException(
+        'يلزم إرسال مطالبة واحدة على الأقل أو حزمة FHIR R4 صالحة',
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const existingBatch = await tx.claimBatchEnvelope.findUnique({
+        where: {
+          providerOrgId_externalBatchId: {
+            providerOrgId,
+            externalBatchId: dto.externalBatchId.trim(),
+          },
+        },
+        include: { claims: true },
+      });
+      if (existingBatch) {
+        return existingBatch;
+      }
+
+      const provider = await tx.providerOrganization.findUniqueOrThrow({
+        where: { id: providerOrgId },
+      });
+      const payer = await tx.payerOrganization.findFirst({
+        where: { code: dto.payerCode.trim(), isActive: true },
+      });
+      if (!payer) {
+        throw new NotFoundException(`الجهة الضامنة (${dto.payerCode}) غير موجودة`);
+      }
+
+      const now = new Date();
+      const contract = await tx.networkContract.findFirst({
+        where: {
+          providerOrgId,
+          payerOrgId: payer.id,
+          status: ContractStatus.ACTIVE,
+          effectiveFrom: { lte: now },
+          effectiveTo: { gte: now },
+        },
+      });
+      if (!contract) {
+        throw new ForbiddenException(
+          'لا يوجد عقد شبكي نشط بين مقدم الخدمة والجهة الضامنة',
+        );
+      }
+
+      const resolvedClaims: Array<{
+        item: (typeof structuredClaims)[number];
+        policy: Awaited<
+          ReturnType<typeof this.resolveActiveContractAndPolicy>
+        >['policy'];
+        preAuthCaseId: number | null;
+        preAuthNumber?: string;
+      }> = [];
+
+      let totalClaimedDec = Money.decimal(0);
+      const coverages: Array<Record<string, unknown>> = [];
+      const fhirClaims: Array<Record<string, unknown>> = [];
+
+      for (const item of structuredClaims) {
+        if (!Money.isPositive(item.claimedAmount)) {
+          throw new BadRequestException(
+            `قيمة المطالبة ${item.externalClaimId} يجب أن تكون موجبة`,
+          );
+        }
+
+        const { policy } = await this.resolveActiveContractAndPolicy(
+          tx,
+          providerOrgId,
+          payer.code,
+          item.policyNumber,
+          item.memberNumber,
+        );
+
+        let preAuthCaseId: number | null = null;
+        let preAuthNumber: string | undefined;
+        if (item.preAuthCaseId) {
+          const pa = await tx.preAuthCase.findFirst({
+            where: {
+              id: item.preAuthCaseId,
+              providerOrgId,
+              payerOrgId: payer.id,
+              policyId: policy.id,
+            },
+          });
+          if (!pa) {
+            throw new BadRequestException(
+              `الموافقة المسبقة #${item.preAuthCaseId} لا تنتمي لهذه المنشأة أو المستفيد`,
+            );
+          }
+          preAuthCaseId = pa.id;
+          preAuthNumber = pa.caseNumber;
+        }
+
+        totalClaimedDec = Money.addDecimal(totalClaimedDec, item.claimedAmount);
+
+        coverages.push(
+          this.fhir.buildCoverageResource({
+            id: `cov-${policy.id}`,
+            globalPatientId: policy.globalPatientId,
+            beneficiaryName: policy.beneficiaryName,
+            payerCode: payer.code,
+            payerName: payer.nameAr,
+            memberNumber: policy.memberNumber,
+            policyNumber: policy.policyNumber,
+            effectiveFrom: policy.effectiveFrom,
+            effectiveTo: policy.effectiveTo,
+          }),
+        );
+
+        const fhirClaim = this.fhir.buildClaimResource({
+          id: item.externalClaimId,
+          use: 'claim',
+          priority: item.priority ?? 'normal',
+          patientId: policy.globalPatientId,
+          patientName: policy.beneficiaryName,
+          globalPatientId: policy.globalPatientId,
+          providerCode: provider.code,
+          providerName: provider.nameAr,
+          payerCode: payer.code,
+          payerName: payer.nameAr,
+          coverageId: `cov-${policy.id}`,
+          preAuthRef: preAuthNumber,
+          icd10Code: item.icd10Code,
+          currency: dto.currency || policy.currency,
+          items: [
+            {
+              serviceCode: item.serviceCodes[0],
+              serviceDisplay: item.serviceCodes.join(', '),
+              quantity: 1,
+              unitPrice: item.claimedAmount,
+              netAmount: item.claimedAmount,
+            },
+          ],
+          totalAmount: item.claimedAmount,
+        });
+        this.fhir.validateFhirClaim(fhirClaim);
+        fhirClaims.push(fhirClaim);
+        resolvedClaims.push({ item, policy, preAuthCaseId, preAuthNumber });
+      }
+
+      const batchNumber = `CLH-BTH-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
+      const bundle =
+        dto.fhirBundle ??
+        this.fhir.buildClaimBatchBundle({
+          batchNumber,
+          providerCode: provider.code,
+          providerName: provider.nameAr,
+          payerCode: payer.code,
+          payerName: payer.nameAr,
+          coverages,
+          claims: fhirClaims,
+        });
+
+      const bundleSha = sha256Hex(JSON.stringify(bundle));
+      const clearingFeeDec = Money.roundDecimal(
+        Money.rateDecimal(totalClaimedDec, contract.clearingFeeRate),
+      );
+
+      const createdBatch = await tx.claimBatchEnvelope.create({
+        data: {
+          batchNumber,
+          externalBatchId: dto.externalBatchId.trim(),
+          providerOrgId,
+          payerOrgId: payer.id,
+          contractId: contract.id,
+          status: BatchStatus.ROUTED_TO_PAYER,
+          claimCount: resolvedClaims.length,
+          totalClaimedAmount: Money.toDbString(totalClaimedDec),
+          clearingFeeAmount: Money.toDbString(clearingFeeDec),
+          currency: dto.currency || 'LYD',
+          fhirBundlePayload: bundle as Prisma.InputJsonValue,
+          fhirBundleSha256: bundleSha,
+          claims: {
+            create: resolvedClaims.map((rc, idx) => ({
+              claimNumber: `CLH-CLM-${Date.now()}-${idx + 1}-${randomBytes(2).toString('hex').toUpperCase()}`,
+              externalClaimId: rc.item.externalClaimId.trim(),
+              providerOrgId,
+              payerOrgId: payer.id,
+              policyId: rc.policy.id,
+              preAuthCaseId: rc.preAuthCaseId,
+              icd10Code: rc.item.icd10Code.trim(),
+              serviceCodes: rc.item.serviceCodes as Prisma.InputJsonValue,
+              claimedAmount: Money.toDbString(rc.item.claimedAmount),
+              status: ClaimEnvelopeStatus.VALIDATED,
+              fhirClaimResource: fhirClaims[idx] as Prisma.InputJsonValue,
+            })),
+          },
+        },
+        include: {
+          claims: true,
+          provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+          payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+        },
+      });
+
+      if (payer.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PAYER,
+          targetOrgId: payer.id,
+          eventType: 'CLAIM_BATCH_ROUTED',
+          entityType: 'ClaimBatchEnvelope',
+          entityId: createdBatch.id,
+          targetUrl: payer.webhookUrl,
+          payload: {
+            batchNumber: createdBatch.batchNumber,
+            providerCode: provider.code,
+            payerCode: payer.code,
+            fhirBundle: bundle,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId,
+        payerOrgId: payer.id,
+        action: 'SUBMIT_CLAIM_BATCH_TO_CLEARINGHOUSE',
+        entityType: 'ClaimBatchEnvelope',
+        entityId: createdBatch.id,
+        details: {
+          batchNumber: createdBatch.batchNumber,
+          claimCount: createdBatch.claimCount,
+          totalClaimedAmount: Money.toDbString(createdBatch.totalClaimedAmount),
+          clearingFeeAmount: Money.toDbString(createdBatch.clearingFeeAmount),
+        },
+      });
+
+      return createdBatch;
+    });
+  }
+
+  listProviderClaimBatches(actor: ClearinghouseJwtPayload) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    return this.prisma.claimBatchEnvelope.findMany({
+      where: { providerOrgId },
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+        claims: { orderBy: { id: 'asc' } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  // =====================================================
+  // PAYER / PHIF PORTAL SERVICES (STRICT CROSS-PAYER ISOLATION)
+  // =====================================================
+
+  listPayerPreAuths(
+    actor: ClearinghouseJwtPayload,
+    filters?: { providerCode?: string; status?: PreAuthStatus },
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.preAuthCase.findMany({
+      where: {
+        payerOrgId,
+        ...(filters?.status ? { status: filters.status } : {}),
+        ...(filters?.providerCode
+          ? { provider: { code: filters.providerCode.trim() } }
+          : {}),
+      },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        policy: {
+          include: { ledger: true },
+        },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async getPayerPreAuthById(actor: ClearinghouseJwtPayload, id: number) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    const record = await this.prisma.preAuthCase.findUnique({
+      where: { id },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        payer: { select: { id: true, code: true, nameAr: true } },
+        policy: { include: { ledger: true } },
+        reservation: true,
+      },
+    });
+    if (!record) {
+      throw new NotFoundException('طلب الموافقة المسبقة غير موجود');
+    }
+    if (record.payerOrgId !== payerOrgId) {
+      throw new ForbiddenException(
+        'عزل الضامنين: لا تملك صلاحية الاطلاع على ملف جهة ضامنة أخرى',
+      );
+    }
+    return {
+      ...record,
+      coverageBalance: this.computeLedgerSummary(record.policy),
+    };
+  }
+
+  async decidePreAuth(
+    actor: ClearinghouseJwtPayload,
+    id: number,
+    dto: DecidePreAuthDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.$transaction(async (tx) => {
+      const preAuthHeader = await tx.preAuthCase.findUnique({
+        where: { id },
+        select: { id: true, payerOrgId: true, policyId: true },
+      });
+      if (!preAuthHeader) {
+        throw new NotFoundException('طلب الموافقة المسبقة غير موجود');
+      }
+      if (preAuthHeader.payerOrgId !== payerOrgId) {
+        throw new ForbiddenException(
+          'عزل الضامنين: لا يمكن البت في موافقة تخص جهة ضامنة أخرى',
+        );
+      }
+
+      // Lock beneficiary's national coverage cap across ALL connected hospitals (Saraya & external HIS)
+      await this.lockPolicyCoverage(tx, preAuthHeader.policyId);
+
+      const preAuth = await tx.preAuthCase.findUniqueOrThrow({
+        where: { id },
+        include: {
+          provider: true,
+          payer: true,
+          policy: { include: { ledger: true } },
+        },
+      });
+
+      if (preAuth.status !== PreAuthStatus.PENDING) {
+        throw new ConflictException(
+          `تم حسم طلب الموافقة مسبقًا بحالة (${preAuth.status})`,
+        );
+      }
+
+      const ledger =
+        preAuth.policy.ledger ??
+        (await tx.nationalCoverageLedger.create({
+          data: { policyId: preAuth.policyId },
+        }));
+
+      const requested = Money.decimal(preAuth.requestedAmount);
+      let approved = Money.decimal(0);
+      let patientCopay = Money.decimal(0);
+      let nextStatus: PreAuthStatus = PreAuthStatus.REJECTED;
+
+      if (
+        dto.decision === 'APPROVED' ||
+        dto.decision === 'PARTIALLY_APPROVED'
+      ) {
+        const targetAmount = dto.approvedAmount ?? preAuth.requestedAmount;
+        approved = Money.roundDecimal(targetAmount);
+        if (!Money.isPositive(approved)) {
+          throw new BadRequestException(
+            'المبلغ المعتمد يجب أن يكون أكبر من صفر',
+          );
+        }
+        if (approved.gt(requested)) {
+          throw new BadRequestException(
+            'لا يمكن اعتماد مبلغ أكبر من المبلغ المطلوب',
+          );
+        }
+
+        const remaining = Money.subtractDecimal(
+          preAuth.policy.annualLimit,
+          Money.addDecimal(ledger.usedAmount, ledger.reservedAmount),
+        );
+        if (approved.gt(remaining)) {
+          throw new BadRequestException(
+            `يتجاوز السقف الوطني المتاح للمستفيد (المتبقي: ${Money.toDbString(remaining)} د.ل، المطلوب: ${Money.toDbString(approved)} د.ل)`,
+          );
+        }
+
+        const split = Money.splitShareDecimal(
+          approved,
+          preAuth.policy.copayPercent,
+        );
+        patientCopay = split.patientShare;
+        nextStatus =
+          dto.decision === 'PARTIALLY_APPROVED' || approved.lt(requested)
+            ? PreAuthStatus.PARTIALLY_APPROVED
+            : PreAuthStatus.APPROVED;
+
+        const nextReserved = Money.addDecimal(ledger.reservedAmount, approved);
+        await tx.nationalCoverageLedger.update({
+          where: { policyId: preAuth.policyId },
+          data: { reservedAmount: Money.toDbString(nextReserved) },
+        });
+
+        await tx.coverageReservation.create({
+          data: {
+            policyId: preAuth.policyId,
+            preAuthCaseId: preAuth.id,
+            providerOrgId: preAuth.providerOrgId,
+            payerOrgId: preAuth.payerOrgId,
+            amount: Money.toDbString(approved),
+            status: ReservationStatus.ACTIVE,
+            expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          },
+        });
+      }
+
+      const fhirResponse = this.fhir.buildClaimResponseResource({
+        id: `PARESP-${preAuth.caseNumber}`,
+        requestClaimRef: preAuth.caseNumber,
+        outcome:
+          nextStatus === PreAuthStatus.APPROVED
+            ? 'complete'
+            : nextStatus === PreAuthStatus.PARTIALLY_APPROVED
+              ? 'partial'
+              : 'error',
+        disposition: dto.decisionReason.trim(),
+        payerCode: preAuth.payer.code,
+        payerName: preAuth.payer.nameAr,
+        patientId: preAuth.policy.globalPatientId,
+        currency: preAuth.currency,
+        submittedAmount: requested,
+        benefitAmount: approved,
+        copayAmount: patientCopay,
+      });
+
+      const updated = await tx.preAuthCase.update({
+        where: { id: preAuth.id },
+        data: {
+          status: nextStatus,
+          approvedAmount: Money.toDbString(approved),
+          patientCopayAmount: Money.toDbString(patientCopay),
+          decisionReason: dto.decisionReason.trim(),
+          decidedByUserId: typeof actor.sub === 'number' ? actor.sub : null,
+          decidedAt: new Date(),
+          expiresAt:
+            nextStatus === PreAuthStatus.REJECTED
+              ? null
+              : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          fhirResponsePayload: fhirResponse as Prisma.InputJsonValue,
+        },
+        include: {
+          provider: { select: { id: true, code: true, nameAr: true } },
+          payer: { select: { id: true, code: true, nameAr: true } },
+          policy: { include: { ledger: true } },
+        },
+      });
+
+      if (preAuth.provider.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PROVIDER,
+          targetOrgId: preAuth.providerOrgId,
+          eventType: 'PREAUTH_DECISION',
+          entityType: 'PreAuthCase',
+          entityId: preAuth.id,
+          targetUrl: preAuth.provider.webhookUrl,
+          payload: {
+            caseNumber: preAuth.caseNumber,
+            status: updated.status,
+            fhirClaimResponse: fhirResponse,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: preAuth.providerOrgId,
+        payerOrgId: preAuth.payerOrgId,
+        action: 'DECIDE_PREAUTH_CASE',
+        entityType: 'PreAuthCase',
+        entityId: preAuth.id,
+        details: {
+          caseNumber: preAuth.caseNumber,
+          decision: updated.status,
+          approvedAmount: Money.toDbString(approved),
+          reason: dto.decisionReason.trim(),
+        },
+      });
+
+      return {
+        ...updated,
+        coverageBalance: this.computeLedgerSummary(updated.policy),
+      };
+    });
+  }
+
+  listPayerClaimBatches(actor: ClearinghouseJwtPayload) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.claimBatchEnvelope.findMany({
+      where: { payerOrgId },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        claims: { orderBy: { id: 'asc' } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async getPayerClaimBatchById(actor: ClearinghouseJwtPayload, id: number) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    const batch = await this.prisma.claimBatchEnvelope.findUnique({
+      where: { id },
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        payer: { select: { id: true, code: true, nameAr: true } },
+        claims: { orderBy: { id: 'asc' } },
+      },
+    });
+    if (!batch) {
+      throw new NotFoundException('دفعة المطالبات غير موجودة');
+    }
+    if (batch.payerOrgId !== payerOrgId) {
+      throw new ForbiddenException(
+        'عزل الضامنين: لا تملك صلاحية الاطلاع على دفعة تخص جهة ضامنة أخرى',
+      );
+    }
+    return batch;
+  }
+
+  async adjudicateClaimBatch(
+    actor: ClearinghouseJwtPayload,
+    batchId: number,
+    dto: AdjudicateBatchDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+
+    return this.prisma.$transaction(async (tx) => {
+      const batch = await tx.claimBatchEnvelope.findUnique({
+        where: { id: batchId },
+        include: {
+          provider: true,
+          payer: true,
+          claims: {
+            orderBy: { id: 'asc' },
+            include: {
+              policy: { include: { ledger: true } },
+            },
+          },
+        },
+      });
+      if (!batch) {
+        throw new NotFoundException('دفعة المطالبات غير موجودة');
+      }
+      if (batch.payerOrgId !== payerOrgId) {
+        throw new ForbiddenException(
+          'عزل الضامنين: لا تملك صلاحية البت في دفعة تخص جهة ضامنة أخرى',
+        );
+      }
+      if (
+        batch.status === BatchStatus.ADJUDICATED ||
+        batch.status === BatchStatus.SETTLED
+      ) {
+        throw new ConflictException('تمت تسوية/بت هذه الدفعة مسبقًا');
+      }
+
+      // Lock all affected beneficiary policies in ascending order to prevent deadlocks
+      const uniquePolicyIds = [
+        ...new Set(batch.claims.map((c) => c.policyId)),
+      ].sort((a, b) => a - b);
+      for (const policyId of uniquePolicyIds) {
+        await this.lockPolicyCoverage(tx, policyId);
+      }
+
+      const decisionByClaimId = new Map<number, (typeof dto.decisions)[number]>();
+      for (const dec of dto.decisions) {
+        const matched = batch.claims.find(
+          (c) =>
+            (dec.claimId && c.id === dec.claimId) ||
+            (dec.externalClaimId &&
+              c.externalClaimId === dec.externalClaimId.trim()),
+        );
+        if (!matched) {
+          throw new BadRequestException(
+            `القرار يشير إلى مطالبة غير موجودة ضمن الدفعة #${batchId}`,
+          );
+        }
+        decisionByClaimId.set(matched.id, dec);
+      }
+
+      if (decisionByClaimId.size !== batch.claims.length) {
+        throw new BadRequestException(
+          'يلزم إدخال قرار واضح لكل مطالبة داخل الدفعة عند البت',
+        );
+      }
+
+      let batchApprovedDec = Money.decimal(0);
+      let batchRejectedDec = Money.decimal(0);
+      const claimResponses: Array<Record<string, unknown>> = [];
+
+      for (const claim of batch.claims) {
+        const decision = decisionByClaimId.get(claim.id)!;
+        const claimedDec = Money.decimal(claim.claimedAmount);
+        let approvedDec = Money.decimal(0);
+        let copayDec = Money.decimal(0);
+        let status: ClaimEnvelopeStatus = ClaimEnvelopeStatus.REJECTED;
+
+        const ledger =
+          (await tx.nationalCoverageLedger.findUnique({
+            where: { policyId: claim.policyId },
+          })) ??
+          (await tx.nationalCoverageLedger.create({
+            data: { policyId: claim.policyId },
+          }));
+
+        let currentUsed = Money.decimal(ledger.usedAmount);
+        let currentReserved = Money.decimal(ledger.reservedAmount);
+        let currentSettled = Money.decimal(ledger.settledAmount);
+
+        let reservationDelta = Money.decimal(0);
+        if (claim.preAuthCaseId) {
+          const reservation = await tx.coverageReservation.findFirst({
+            where: {
+              preAuthCaseId: claim.preAuthCaseId,
+              status: ReservationStatus.ACTIVE,
+            },
+          });
+          if (reservation) {
+            reservationDelta = Money.decimal(reservation.amount);
+            currentReserved = Money.subtractDecimal(
+              currentReserved,
+              reservationDelta,
+            );
+            if (currentReserved.lt(0)) currentReserved = Money.decimal(0);
+
+            await tx.coverageReservation.update({
+              where: { id: reservation.id },
+              data: {
+                status:
+                  decision.status === 'REJECTED'
+                    ? ReservationStatus.RELEASED
+                    : ReservationStatus.CONSUMED,
+                releasedAt: new Date(),
+              },
+            });
+          }
+        }
+
+        if (decision.status !== 'REJECTED') {
+          approvedDec = Money.roundDecimal(
+            decision.approvedAmount ?? claim.claimedAmount,
+          );
+          if (!Money.isPositive(approvedDec) || approvedDec.gt(claimedDec)) {
+            throw new BadRequestException(
+              `المبلغ المعتمد للمطالبة ${claim.claimNumber} غير صالح`,
+            );
+          }
+
+          const availableWithReleasedReservation = Money.subtractDecimal(
+            claim.policy.annualLimit,
+            Money.addDecimal(currentUsed, currentReserved),
+          );
+          if (approvedDec.gt(availableWithReleasedReservation)) {
+            throw new BadRequestException(
+              `تجاوز السقف الوطني المتاح للمطالبة ${claim.claimNumber}`,
+            );
+          }
+
+          copayDec = Money.splitShareDecimal(
+            approvedDec,
+            claim.policy.copayPercent,
+          ).patientShare;
+          currentUsed = Money.addDecimal(currentUsed, approvedDec);
+          currentSettled = Money.addDecimal(currentSettled, approvedDec);
+
+          status =
+            decision.status === 'PARTIALLY_APPROVED' ||
+            approvedDec.lt(claimedDec)
+              ? ClaimEnvelopeStatus.PARTIALLY_APPROVED
+              : ClaimEnvelopeStatus.APPROVED;
+        }
+
+        await tx.nationalCoverageLedger.update({
+          where: { policyId: claim.policyId },
+          data: {
+            usedAmount: Money.toDbString(currentUsed),
+            reservedAmount: Money.toDbString(currentReserved),
+            settledAmount: Money.toDbString(currentSettled),
+          },
+        });
+
+        const rejectedPortion = Money.subtractDecimal(claimedDec, approvedDec);
+        batchApprovedDec = Money.addDecimal(batchApprovedDec, approvedDec);
+        batchRejectedDec = Money.addDecimal(batchRejectedDec, rejectedPortion);
+
+        const fhirResp = this.fhir.buildClaimResponseResource({
+          id: `CLMRESP-${claim.claimNumber}`,
+          requestClaimRef: claim.externalClaimId,
+          outcome:
+            status === ClaimEnvelopeStatus.APPROVED
+              ? 'complete'
+              : status === ClaimEnvelopeStatus.PARTIALLY_APPROVED
+                ? 'partial'
+                : 'error',
+          disposition: decision.reason.trim(),
+          payerCode: batch.payer.code,
+          payerName: batch.payer.nameAr,
+          patientId: claim.policy.globalPatientId,
+          currency: batch.currency,
+          submittedAmount: claimedDec,
+          benefitAmount: approvedDec,
+          copayAmount: copayDec,
+          denialCode: decision.denialCode,
+        });
+        claimResponses.push(fhirResp);
+
+        await tx.claimEnvelope.update({
+          where: { id: claim.id },
+          data: {
+            approvedAmount: Money.toDbString(approvedDec),
+            patientCopayAmount: Money.toDbString(copayDec),
+            status,
+            adjudicationReason: decision.reason.trim(),
+            denialCode: decision.denialCode?.trim() || null,
+            fhirClaimResponseResource: fhirResp as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      const updatedBatch = await tx.claimBatchEnvelope.update({
+        where: { id: batch.id },
+        data: {
+          status: BatchStatus.ADJUDICATED,
+          totalApprovedAmount: Money.toDbString(batchApprovedDec),
+          totalRejectedAmount: Money.toDbString(batchRejectedDec),
+          adjudicatedAt: new Date(),
+        },
+        include: {
+          provider: { select: { id: true, code: true, nameAr: true } },
+          payer: { select: { id: true, code: true, nameAr: true } },
+          claims: { orderBy: { id: 'asc' } },
+        },
+      });
+
+      if (batch.provider.webhookUrl) {
+        await this.outbox.enqueueInTransaction(tx, {
+          targetActorType: ActorType.PROVIDER,
+          targetOrgId: batch.providerOrgId,
+          eventType: 'CLAIM_BATCH_ADJUDICATED',
+          entityType: 'ClaimBatchEnvelope',
+          entityId: batch.id,
+          targetUrl: batch.provider.webhookUrl,
+          payload: {
+            resourceType: 'ClaimResponse',
+            batchNumber: batch.batchNumber,
+            externalBatchId: batch.externalBatchId,
+            payerCode: batch.payer.code,
+            totalApprovedAmount: Money.toDbString(batchApprovedDec),
+            totalRejectedAmount: Money.toDbString(batchRejectedDec),
+            decisions: updatedBatch.claims.map((c) => ({
+              externalClaimId: c.externalClaimId,
+              status: c.status,
+              approvedAmount: Money.toDbString(c.approvedAmount ?? 0),
+              reason: c.adjudicationReason,
+              denialCode: c.denialCode,
+            })),
+            fhirClaimResponses: claimResponses,
+          },
+        });
+      }
+
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: batch.providerOrgId,
+        payerOrgId: batch.payerOrgId,
+        action: 'ADJUDICATE_CLAIM_BATCH',
+        entityType: 'ClaimBatchEnvelope',
+        entityId: batch.id,
+        details: {
+          batchNumber: batch.batchNumber,
+          totalApprovedAmount: Money.toDbString(batchApprovedDec),
+          totalRejectedAmount: Money.toDbString(batchRejectedDec),
+        },
+      });
+
+      return updatedBatch;
+    });
+  }
+
+  // =====================================================
+  // CLEARINGHOUSE OPERATOR CONSOLE SERVICES
+  // =====================================================
+
+  listProviders() {
+    return this.prisma.providerOrganization.findMany({
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  async createProvider(
+    actor: ClearinghouseJwtPayload,
+    dto: CreateProviderOrgDto,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.providerOrganization.create({
+        data: {
+          code: dto.code.trim(),
+          nameAr: dto.nameAr.trim(),
+          nameEn: dto.nameEn.trim(),
+          hisVendor: dto.hisVendor,
+          licenseNumber: dto.licenseNumber.trim(),
+          webhookUrl: dto.webhookUrl?.trim() || null,
+          mtlsSubjectDn: dto.mtlsSubjectDn?.trim() || null,
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        action: 'CREATE_PROVIDER_ORG',
+        entityType: 'ProviderOrganization',
+        entityId: created.id,
+        details: { code: created.code, hisVendor: created.hisVendor },
+      });
+      return created;
+    });
+  }
+
+  listPayers() {
+    return this.prisma.payerOrganization.findMany({
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  async createPayer(actor: ClearinghouseJwtPayload, dto: CreatePayerOrgDto) {
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.payerOrganization.create({
+        data: {
+          code: dto.code.trim(),
+          nameAr: dto.nameAr.trim(),
+          nameEn: dto.nameEn.trim(),
+          payerType: dto.payerType,
+          licenseNumber: dto.licenseNumber.trim(),
+          webhookUrl: dto.webhookUrl?.trim() || null,
+          mtlsSubjectDn: dto.mtlsSubjectDn?.trim() || null,
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        action: 'CREATE_PAYER_ORG',
+        entityType: 'PayerOrganization',
+        entityId: created.id,
+        details: { code: created.code, payerType: created.payerType },
+      });
+      return created;
+    });
+  }
+
+  listContracts() {
+    return this.prisma.networkContract.findMany({
+      include: {
+        provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
+        payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+      },
+      orderBy: { id: 'desc' },
+    });
+  }
+
+  async createContract(
+    actor: ClearinghouseJwtPayload,
+    dto: CreateNetworkContractDto,
+  ) {
+    const provider = await this.prisma.providerOrganization.findUnique({
+      where: { code: dto.providerCode.trim() },
+    });
+    const payer = await this.prisma.payerOrganization.findUnique({
+      where: { code: dto.payerCode.trim() },
+    });
+    if (!provider || !payer) {
+      throw new NotFoundException('مقدم الخدمة أو الجهة الضامنة غير موجود');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.networkContract.create({
+        data: {
+          providerOrgId: provider.id,
+          payerOrgId: payer.id,
+          contractCode: dto.contractCode.trim(),
+          effectiveFrom: new Date(dto.effectiveFrom),
+          effectiveTo: new Date(dto.effectiveTo),
+          clearingFeeRate: Money.toRateDbString(dto.clearingFeeRate),
+          defaultCopayRate: Money.toRateDbString(dto.defaultCopayRate),
+          status: dto.status ?? ContractStatus.ACTIVE,
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId: provider.id,
+        payerOrgId: payer.id,
+        action: 'CREATE_NETWORK_CONTRACT',
+        entityType: 'NetworkContract',
+        entityId: created.id,
+        details: { contractCode: created.contractCode },
+      });
+      return created;
+    });
+  }
+
+  listPolicies() {
+    return this.prisma.nationalBeneficiaryPolicy.findMany({
+      include: {
+        payer: { select: { id: true, code: true, nameAr: true } },
+        ledger: true,
+      },
+      orderBy: { id: 'desc' },
+      take: 100,
+    });
+  }
+
+  async createPolicy(
+    actor: ClearinghouseJwtPayload,
+    dto: CreateBeneficiaryPolicyDto,
+  ) {
+    const payer = await this.prisma.payerOrganization.findUnique({
+      where: { code: dto.payerCode.trim() },
+    });
+    if (!payer) {
+      throw new NotFoundException('الجهة الضامنة غير موجودة');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.nationalBeneficiaryPolicy.create({
+        data: {
+          payerOrgId: payer.id,
+          nationalId: dto.nationalId.trim(),
+          globalPatientId: dto.globalPatientId.trim(),
+          memberNumber: dto.memberNumber.trim(),
+          policyNumber: dto.policyNumber.trim(),
+          planCode: dto.planCode.trim(),
+          beneficiaryName: dto.beneficiaryName.trim(),
+          annualLimit: Money.toDbString(dto.annualLimit),
+          copayPercent: Money.toRateDbString(dto.copayPercent),
+          effectiveFrom: new Date(dto.effectiveFrom),
+          effectiveTo: new Date(dto.effectiveTo),
+          ledger: { create: {} },
+        },
+        include: { ledger: true },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        payerOrgId: payer.id,
+        action: 'CREATE_BENEFICIARY_POLICY',
+        entityType: 'NationalBeneficiaryPolicy',
+        entityId: created.id,
+        details: { policyNumber: created.policyNumber, annualLimit: Money.toDbString(created.annualLimit) },
+      });
+      return created;
+    });
+  }
+
+  async createIntegrationClient(
+    actor: ClearinghouseJwtPayload,
+    dto: CreateIntegrationClientDto,
+  ) {
+    let providerOrgId: number | null = null;
+    let payerOrgId: number | null = null;
+    if (dto.actorType === ActorType.PROVIDER) {
+      const org = await this.prisma.providerOrganization.findUnique({
+        where: { code: (dto.orgCode ?? '').trim() },
+      });
+      if (!org) throw new NotFoundException('مقدم الخدمة غير موجود');
+      providerOrgId = org.id;
+    } else if (dto.actorType === ActorType.PAYER) {
+      const org = await this.prisma.payerOrganization.findUnique({
+        where: { code: (dto.orgCode ?? '').trim() },
+      });
+      if (!org) throw new NotFoundException('الجهة الضامنة غير موجودة');
+      payerOrgId = org.id;
+    }
+
+    const rawSecret = `clh_sec_${randomBytes(24).toString('hex')}`;
+    const hmacSigningSecret = randomBytes(32).toString('hex');
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const client = await tx.integrationClient.create({
+        data: {
+          clientId: dto.clientId.trim(),
+          actorType: dto.actorType,
+          providerOrgId,
+          payerOrgId,
+          clientSecretHash: sha256Hex(rawSecret),
+          hmacSigningSecret,
+          mtlsSubjectDn: dto.mtlsSubjectDn?.trim() || null,
+          allowedScopes:
+            dto.allowedScopes?.trim() ||
+            'Eligibility.read PreAuth.write ClaimBatch.write',
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        providerOrgId,
+        payerOrgId,
+        action: 'PROVISION_INTEGRATION_CLIENT',
+        entityType: 'IntegrationClient',
+        entityId: client.id,
+        details: {
+          clientId: client.clientId,
+          mtlsBound: Boolean(client.mtlsSubjectDn),
+        },
+      });
+      return client;
+    });
+
+    return {
+      id: created.id,
+      clientId: created.clientId,
+      clientSecret: rawSecret,
+      hmacSigningSecret,
+      actorType: created.actorType,
+      mtlsSubjectDn: created.mtlsSubjectDn,
+      allowedScopes: created.allowedScopes,
+    };
+  }
+
+  // =====================================================
+  // LISA REGULATOR SUPERVISORY READ-ONLY SERVICES
+  // =====================================================
+
+  async getRegulatorOverview() {
+    const [
+      providers,
+      payers,
+      activeContractsCount,
+      preAuths,
+      batches,
+      outboxCounts,
+      auditIntegrity,
+    ] = await Promise.all([
+      this.prisma.providerOrganization.findMany({ orderBy: { id: 'asc' } }),
+      this.prisma.payerOrganization.findMany({ orderBy: { id: 'asc' } }),
+      this.prisma.networkContract.count({
+        where: { status: ContractStatus.ACTIVE },
+      }),
+      this.prisma.preAuthCase.findMany({
+        select: {
+          id: true,
+          payerOrgId: true,
+          providerOrgId: true,
+          status: true,
+          requestedAmount: true,
+          approvedAmount: true,
+          createdAt: true,
+          decidedAt: true,
+        },
+      }),
+      this.prisma.claimBatchEnvelope.findMany({
+        select: {
+          id: true,
+          payerOrgId: true,
+          providerOrgId: true,
+          status: true,
+          claimCount: true,
+          totalClaimedAmount: true,
+          totalApprovedAmount: true,
+          totalRejectedAmount: true,
+          clearingFeeAmount: true,
+        },
+      }),
+      this.prisma.outboxDelivery.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
+      this.audit.verifyChainIntegrity(),
+    ]);
+
+    let totalRequestedDec = Money.decimal(0);
+    let totalPreAuthApprovedDec = Money.decimal(0);
+    let totalTurnaroundMs = 0;
+    let decidedCount = 0;
+
+    for (const pa of preAuths) {
+      totalRequestedDec = Money.addDecimal(totalRequestedDec, pa.requestedAmount);
+      if (pa.approvedAmount) {
+        totalPreAuthApprovedDec = Money.addDecimal(
+          totalPreAuthApprovedDec,
+          pa.approvedAmount,
+        );
+      }
+      if (pa.decidedAt) {
+        decidedCount++;
+        totalTurnaroundMs += pa.decidedAt.getTime() - pa.createdAt.getTime();
+      }
+    }
+
+    let totalClaimedDec = Money.decimal(0);
+    let totalBatchApprovedDec = Money.decimal(0);
+    let totalBatchRejectedDec = Money.decimal(0);
+    let totalClearingFeesDec = Money.decimal(0);
+
+    for (const b of batches) {
+      totalClaimedDec = Money.addDecimal(totalClaimedDec, b.totalClaimedAmount);
+      totalBatchApprovedDec = Money.addDecimal(
+        totalBatchApprovedDec,
+        b.totalApprovedAmount,
+      );
+      totalBatchRejectedDec = Money.addDecimal(
+        totalBatchRejectedDec,
+        b.totalRejectedAmount,
+      );
+      totalClearingFeesDec = Money.addDecimal(
+        totalClearingFeesDec,
+        b.clearingFeeAmount,
+      );
+    }
+
+    const payerPerformance = payers.map((payer) => {
+      const pPreAuths = preAuths.filter((pa) => pa.payerOrgId === payer.id);
+      const pBatches = batches.filter((b) => b.payerOrgId === payer.id);
+      const approvedCount = pPreAuths.filter(
+        (pa) =>
+          pa.status === PreAuthStatus.APPROVED ||
+          pa.status === PreAuthStatus.PARTIALLY_APPROVED,
+      ).length;
+      const pClaimed = Money.sumDecimal(
+        ...pBatches.map((b) => b.totalClaimedAmount),
+      );
+      const pApproved = Money.sumDecimal(
+        ...pBatches.map((b) => b.totalApprovedAmount),
+      );
+      return {
+        id: payer.id,
+        code: payer.code,
+        nameAr: payer.nameAr,
+        payerType: payer.payerType,
+        preAuthTotal: pPreAuths.length,
+        preAuthApprovedCount: approvedCount,
+        batchCount: pBatches.length,
+        totalClaimedAmount: Money.toDbString(pClaimed),
+        totalApprovedAmount: Money.toDbString(pApproved),
+      };
+    });
+
+    const providerBreakdown = providers.map((prov) => {
+      const hPreAuths = preAuths.filter((pa) => pa.providerOrgId === prov.id);
+      const hBatches = batches.filter((b) => b.providerOrgId === prov.id);
+      return {
+        id: prov.id,
+        code: prov.code,
+        nameAr: prov.nameAr,
+        hisVendor: prov.hisVendor,
+        preAuthTotal: hPreAuths.length,
+        batchCount: hBatches.length,
+        totalClaimedAmount: Money.toDbString(
+          Money.sumDecimal(...hBatches.map((b) => b.totalClaimedAmount)),
+        ),
+        totalApprovedAmount: Money.toDbString(
+          Money.sumDecimal(...hBatches.map((b) => b.totalApprovedAmount)),
+        ),
+      };
+    });
+
+    return {
+      generatedAt: new Date().toISOString(),
+      currency: 'LYD',
+      networkCounts: {
+        providers: providers.length,
+        payers: payers.length,
+        activeContracts: activeContractsCount,
+        preAuthCases: preAuths.length,
+        claimBatches: batches.length,
+      },
+      financialTotals: {
+        preAuthRequestedAmount: Money.toDbString(totalRequestedDec),
+        preAuthApprovedAmount: Money.toDbString(totalPreAuthApprovedDec),
+        claimsTotalSubmittedAmount: Money.toDbString(totalClaimedDec),
+        claimsTotalApprovedAmount: Money.toDbString(totalBatchApprovedDec),
+        claimsTotalRejectedAmount: Money.toDbString(totalBatchRejectedDec),
+        clearingFeesAccruedAmount: Money.toDbString(totalClearingFeesDec),
+      },
+      slaMetrics: {
+        decidedPreAuthCount: decidedCount,
+        avgPreAuthTurnaroundMinutes:
+          decidedCount > 0
+            ? Number((totalTurnaroundMs / decidedCount / 60000).toFixed(2))
+            : 0,
+      },
+      outboxHealth: outboxCounts.map((row) => ({
+        status: row.status,
+        count: row._count._all,
+      })),
+      auditIntegrity,
+      payerPerformance,
+      providerBreakdown,
+    };
+  }
+
+  async getRegulatorAuditLog(limit = 50) {
+    const [integrity, entries] = await Promise.all([
+      this.audit.verifyChainIntegrity(),
+      this.prisma.chainedAuditLog.findMany({
+        orderBy: { id: 'desc' },
+        take: Math.min(Math.max(limit, 1), 200),
+      }),
+    ]);
+
+    return {
+      integrity,
+      entries,
+    };
+  }
+}

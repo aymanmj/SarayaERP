@@ -3,6 +3,7 @@ import type { JwtPayload } from '../auth/jwt-payload.type';
 import {
   Controller,
   Get,
+  Headers,
   Post,
   Put,
   Param,
@@ -21,6 +22,10 @@ import {
 import { BatchSubmissionService } from './batch-submission.service';
 import { GatewayClearingLedgerService } from './gateway-clearing-ledger.service';
 import { PayerFhirGatewayService } from './payer-fhir-gateway.service';
+import {
+  type ClearinghouseAdjudicationCallbackPayload,
+  NationalClearinghouseConnectorService,
+} from './national-clearinghouse-connector.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { PermissionsGuard } from '../auth/permissions.guard';
@@ -233,6 +238,11 @@ class InboundSignedClaimResponseWebhookDto {
   fhirClaimResponse!: FhirClaimResponseWebhookPayloadDto;
 }
 
+class DispatchBatchToClearinghouseDto {
+  @IsString() @MinLength(2) @MaxLength(100) payerCode!: string;
+  @IsUUID('4') requestId!: string;
+}
+
 /**
  * واجهة تحكم دورة الإيرادات (Revenue Cycle Management)
  *
@@ -256,6 +266,7 @@ export class ClaimController {
     private batchService: BatchSubmissionService,
     private gatewayLedgerService: GatewayClearingLedgerService,
     private payerFhirGatewayService: PayerFhirGatewayService,
+    private nationalClearinghouseConnector: NationalClearinghouseConnectorService,
   ) {}
 
   // ============================================
@@ -884,6 +895,46 @@ export class ClaimController {
       user.hospitalId,
       user.sub,
       data,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'Dispatch a SarayaERP claim batch to the standalone National Health Insurance Clearinghouse (HL7 FHIR R4)',
+  })
+  @Post('batches/:id/clearinghouse-dispatch')
+  @Permissions('claims:update')
+  dispatchBatchToNationalClearinghouse(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: DispatchBatchToClearinghouseDto,
+  ) {
+    return this.nationalClearinghouseConnector.submitBatchToClearinghouse(
+      user.hospitalId,
+      user.sub,
+      id,
+      data,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'Ingest an HMAC-SHA256 signed ClaimResponse adjudication callback from the standalone National Clearinghouse',
+  })
+  @Post('clearinghouse/callback')
+  @Permissions('claims:update')
+  ingestClearinghouseCallback(
+    @CurrentUser() user: JwtPayload,
+    @Headers('x-saraya-delivery-id') deliveryId: string,
+    @Headers('x-saraya-timestamp') timestamp: string,
+    @Headers('x-saraya-signature') signature: string,
+    @Body() payload: ClearinghouseAdjudicationCallbackPayload,
+  ) {
+    return this.nationalClearinghouseConnector.ingestClearinghouseAdjudicationCallback(
+      user.hospitalId,
+      user.sub,
+      { deliveryId, timestamp, signature },
+      payload,
     );
   }
 }

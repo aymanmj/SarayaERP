@@ -1,0 +1,77 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ActorType, PreAuthStatus } from '@prisma/client';
+import {
+  ActorScopes,
+  ClearinghouseAuthGuard,
+  CurrentActor,
+} from '../auth/auth.guard';
+import type { ClearinghouseJwtPayload } from '../auth/auth.types';
+import { AdjudicateBatchDto, DecidePreAuthDto } from './clearing.dto';
+import { ClearingService } from './clearing.service';
+
+@Controller('payer')
+@UseGuards(ClearinghouseAuthGuard)
+@ActorScopes(ActorType.PAYER)
+export class PayerPortalController {
+  constructor(private readonly clearingService: ClearingService) {}
+
+  @Get('pre-auths')
+  listPreAuths(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('providerCode') providerCode?: string,
+    @Query('status') status?: PreAuthStatus,
+  ) {
+    return this.clearingService.listPayerPreAuths(actor, {
+      providerCode,
+      status,
+    });
+  }
+
+  @Get('pre-auths/:id')
+  getPreAuthById(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clearingService.getPayerPreAuthById(actor, id);
+  }
+
+  @Post('pre-auths/:id/decision')
+  decidePreAuth(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DecidePreAuthDto,
+  ) {
+    return this.clearingService.decidePreAuth(actor, id, dto);
+  }
+
+  @Get('claim-batches')
+  listClaimBatches(@CurrentActor() actor: ClearinghouseJwtPayload) {
+    return this.clearingService.listPayerClaimBatches(actor);
+  }
+
+  @Get('claim-batches/:id')
+  getClaimBatchById(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clearingService.getPayerClaimBatchById(actor, id);
+  }
+
+  @Post('claim-batches/:id/adjudicate')
+  adjudicateBatch(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: AdjudicateBatchDto,
+  ) {
+    return this.clearingService.adjudicateClaimBatch(actor, id, dto);
+  }
+}

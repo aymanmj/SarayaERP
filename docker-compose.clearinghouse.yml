@@ -1,0 +1,78 @@
+services:
+  clearinghouse_postgres:
+    image: postgres:15-alpine
+    container_name: saraya_clearinghouse_db
+    restart: unless-stopped
+    command: ["postgres", "-c", "max_locks_per_transaction=256"]
+    environment:
+      POSTGRES_USER: ${CLEARINGHOUSE_DB_USER:-clh_admin}
+      POSTGRES_PASSWORD: ${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}
+      POSTGRES_DB: ${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}
+      TZ: Africa/Tripoli
+    volumes:
+      - clearinghouse_pg_data:/var/lib/postgresql/data
+    networks:
+      - clearinghouse_net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${CLEARINGHOUSE_DB_USER:-clh_admin} -d ${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  clearinghouse_server:
+    build:
+      context: ./clearinghouse-server
+      dockerfile: Dockerfile
+    container_name: saraya_clearinghouse_server
+    restart: unless-stopped
+    depends_on:
+      clearinghouse_postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4100
+      DATABASE_URL: "postgresql://${CLEARINGHOUSE_DB_USER:-clh_admin}:${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}@clearinghouse_postgres:5432/${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}?schema=public"
+      CLEARINGHOUSE_JWT_SECRET: ${CLEARINGHOUSE_JWT_SECRET:?CLEARINGHOUSE_JWT_SECRET is required}
+      CLEARINGHOUSE_FALLBACK_HMAC_SECRET: ${CLEARINGHOUSE_FALLBACK_HMAC_SECRET:?CLEARINGHOUSE_FALLBACK_HMAC_SECRET is required}
+      OUTBOX_WORKER_ENABLED: ${OUTBOX_WORKER_ENABLED:-true}
+      OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-5000}
+      CLEARINGHOUSE_CORS_ORIGIN: ${CLEARINGHOUSE_CORS_ORIGIN:-*}
+      TZ: Africa/Tripoli
+    networks:
+      - clearinghouse_net
+
+  clearinghouse_client:
+    build:
+      context: ./clearinghouse-client
+      dockerfile: Dockerfile
+    container_name: saraya_clearinghouse_client
+    restart: unless-stopped
+    depends_on:
+      - clearinghouse_server
+    networks:
+      - clearinghouse_net
+
+  clearinghouse_edge:
+    image: nginx:1.27-alpine
+    container_name: saraya_clearinghouse_edge
+    restart: unless-stopped
+    depends_on:
+      - clearinghouse_server
+      - clearinghouse_client
+    ports:
+      - "${CLEARINGHOUSE_EDGE_PORT:-8095}:80"
+    volumes:
+      - ./docker/clearinghouse-nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - clearinghouse_net
+
+networks:
+  clearinghouse_net:
+    driver: bridge
+
+volumes:
+  clearinghouse_pg_data:

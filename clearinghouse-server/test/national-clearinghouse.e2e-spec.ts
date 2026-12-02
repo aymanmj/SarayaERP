@@ -1,0 +1,636 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import {
+  ActorType,
+  ContractStatus,
+  HisVendor,
+  OutboxStatus,
+  PayerType,
+  PolicyStatus,
+  UserRole,
+} from '@prisma/client';
+import * as bcrypt from 'bcrypt';
+import * as http from 'node:http';
+import request from 'supertest';
+import { AppModule } from '../src/app.module';
+import { sha256Hex, verifyHmacSignature } from '../src/common/utils/crypto.util';
+import { Money } from '../src/common/utils/money.util';
+import { OutboxService } from '../src/outbox/outbox.service';
+import { PrismaService } from '../src/prisma/prisma.service';
+
+describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  let outboxService: OutboxService;
+
+  let webhookServer: http.Server;
+  let webhookBaseUrl: string;
+  let webhookMode: 'OK' | 'FAIL' = 'OK';
+  const capturedWebhooks: Array<{
+    path: string;
+    headers: http.IncomingHttpHeaders;
+    rawBody: string;
+    parsed: any;
+  }> = [];
+
+  let sarayaProvToken: string;
+  let extProvToken: string;
+  let phifToken: string;
+  let libyaToken: string;
+  let operatorToken: string;
+  let regulatorToken: string;
+
+  let sarayaOrgId: number;
+  let extOrgId: number;
+  let phifOrgId: number;
+  let libyaOrgId: number;
+  let phifPolicyId: number;
+
+  const phifHmacSecret = 'phif_webhook_hmac_secret_2026_only';
+  const sarayaHmacSecret = 'saraya_provider_hmac_secret_2026_only';
+  const sarayaMtlsDn = 'CN=saraya-hosp-01.alsarayatech.ly,O=SarayaHealth';
+  const sarayaClientSecret = 'saraya_client_secret_e2e_2026';
+
+  beforeAll(async () => {
+    webhookServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk) => chunks.push(chunk as Buffer));
+      req.on('end', () => {
+        const rawBody = Buffer.concat(chunks).toString('utf8');
+        if (webhookMode === 'FAIL') {
+          res.statusCode = 503;
+          res.end('Upstream Unavailable');
+          return;
+        }
+        capturedWebhooks.push({
+          path: req.url || '/',
+          headers: req.headers,
+          rawBody,
+          parsed: JSON.parse(rawBody),
+        });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ received: true }));
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      webhookServer.listen(0, '127.0.0.1', () => {
+        const addr = webhookServer.address();
+        if (addr && typeof addr === 'object') {
+          webhookBaseUrl = `http://127.0.0.1:${addr.port}`;
+        }
+        resolve();
+      });
+    });
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    app.setGlobalPrefix('api/v1');
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        transform: true,
+        forbidNonWhitelisted: true,
+      }),
+    );
+    await app.init();
+
+    prisma = app.get(PrismaService);
+    outboxService = app.get(OutboxService);
+
+    const passwordHash = await bcrypt.hash('ClhTest@2026!', 10);
+
+    const sarayaOrg = await prisma.providerOrganization.create({
+      data: {
+        code: 'HOSP-SARAYA-01',
+        nameAr: 'مستشفى السرايا',
+        nameEn: 'Al-Saraya Hospital',
+        hisVendor: HisVendor.SARAYA_ERP,
+        licenseNumber: 'MOH-001',
+        webhookUrl: `${webhookBaseUrl}/provider/saraya`,
+      },
+    });
+    sarayaOrgId = sarayaOrg.id;
+
+    const extOrg = await prisma.providerOrganization.create({
+      data: {
+        code: 'HOSP-EXT-02',
+        nameAr: 'مستشفى طرابلس الخارجي',
+        nameEn: 'External HIS Hospital',
+        hisVendor: HisVendor.EXTERNAL_HIS,
+        licenseNumber: 'MOH-002',
+        webhookUrl: `${webhookBaseUrl}/provider/external`,
+      },
+    });
+    extOrgId = extOrg.id;
+
+    const phifOrg = await prisma.payerOrganization.create({
+      data: {
+        code: 'LY-PHIF',
+        nameAr: 'صندوق التأمين الصحي العام',
+        nameEn: 'PHIF',
+        payerType: PayerType.PUBLIC_FUND,
+        licenseNumber: 'LISA-PUB-001',
+        webhookUrl: `${webhookBaseUrl}/payer/phif`,
+      },
+    });
+    phifOrgId = phifOrg.id;
+
+    const libyaOrg = await prisma.payerOrganization.create({
+      data: {
+        code: 'LY-LIBYA-INS',
+        nameAr: 'شركة ليبيا للتأمين',
+        nameEn: 'Libya Insurance Co.',
+        payerType: PayerType.PRIVATE_INSURER,
+        licenseNumber: 'LISA-PRV-014',
+        webhookUrl: `${webhookBaseUrl}/payer/libya`,
+      },
+    });
+    libyaOrgId = libyaOrg.id;
+
+    const start = new Date('2026-01-01T00:00:00.000Z');
+    const end = new Date('2027-12-31T23:59:59.000Z');
+
+    for (const [provId, payId, code] of [
+      [sarayaOrgId, phifOrgId, 'CTR-SAR-PHIF'],
+      [sarayaOrgId, libyaOrgId, 'CTR-SAR-LIB'],
+      [extOrgId, phifOrgId, 'CTR-EXT-PHIF'],
+      [extOrgId, libyaOrgId, 'CTR-EXT-LIB'],
+    ] as const) {
+      await prisma.networkContract.create({
+        data: {
+          providerOrgId: provId,
+          payerOrgId: payId,
+          contractCode: code,
+          effectiveFrom: start,
+          effectiveTo: end,
+          clearingFeeRate: Money.toRateDbString('0.015000'),
+          defaultCopayRate: Money.toRateDbString('10.000000'),
+          status: ContractStatus.ACTIVE,
+        },
+      });
+    }
+
+    const phifPol = await prisma.nationalBeneficiaryPolicy.create({
+      data: {
+        payerOrgId: phifOrgId,
+        nationalId: '119900112233',
+        globalPatientId: 'GPI-NAT-01',
+        memberNumber: 'MEM-PHIF-01',
+        policyNumber: 'POL-PHIF-01',
+        planCode: 'NAT-GOLD',
+        beneficiaryName: 'عمر الفيتوري',
+        annualLimit: Money.toDbString('100.000'),
+        copayPercent: Money.toRateDbString('10.000000'),
+        effectiveFrom: start,
+        effectiveTo: end,
+        status: PolicyStatus.ACTIVE,
+        ledger: { create: {} },
+      },
+    });
+    phifPolicyId = phifPol.id;
+
+    await prisma.nationalBeneficiaryPolicy.create({
+      data: {
+        payerOrgId: libyaOrgId,
+        nationalId: '119900445566',
+        globalPatientId: 'GPI-LIB-02',
+        memberNumber: 'MEM-LIB-02',
+        policyNumber: 'POL-LIB-02',
+        planCode: 'PRV-SILVER',
+        beneficiaryName: 'سالم الصادق',
+        annualLimit: Money.toDbString('500.000'),
+        copayPercent: Money.toRateDbString('20.000000'),
+        effectiveFrom: start,
+        effectiveTo: end,
+        status: PolicyStatus.ACTIVE,
+        ledger: { create: {} },
+      },
+    });
+
+    await prisma.integrationClient.create({
+      data: {
+        clientId: 'saraya-hosp-01-client',
+        actorType: ActorType.PROVIDER,
+        providerOrgId: sarayaOrgId,
+        clientSecretHash: sha256Hex(sarayaClientSecret),
+        hmacSigningSecret: sarayaHmacSecret,
+        mtlsSubjectDn: sarayaMtlsDn,
+        allowedScopes: 'Eligibility.read PreAuth.write ClaimBatch.write',
+        isActive: true,
+      },
+    });
+
+    await prisma.integrationClient.create({
+      data: {
+        clientId: 'phif-payer-client',
+        actorType: ActorType.PAYER,
+        payerOrgId: phifOrgId,
+        clientSecretHash: sha256Hex('phif_secret'),
+        hmacSigningSecret: phifHmacSecret,
+        allowedScopes: 'PreAuth.decide ClaimBatch.adjudicate',
+        isActive: true,
+      },
+    });
+
+    await prisma.clearinghouseUser.createMany({
+      data: [
+        {
+          username: 'saraya_biller',
+          email: 'saraya@test.ly',
+          passwordHash,
+          fullName: 'Saraya Biller',
+          actorType: ActorType.PROVIDER,
+          role: UserRole.PROVIDER_ADMIN,
+          providerOrgId: sarayaOrgId,
+        },
+        {
+          username: 'ext_biller',
+          email: 'ext@test.ly',
+          passwordHash,
+          fullName: 'External HIS Biller',
+          actorType: ActorType.PROVIDER,
+          role: UserRole.PROVIDER_ADMIN,
+          providerOrgId: extOrgId,
+        },
+        {
+          username: 'phif_rev',
+          email: 'phif@test.ly',
+          passwordHash,
+          fullName: 'PHIF Reviewer',
+          actorType: ActorType.PAYER,
+          role: UserRole.PAYER_REVIEWER,
+          payerOrgId: phifOrgId,
+        },
+        {
+          username: 'libya_rev',
+          email: 'libya@test.ly',
+          passwordHash,
+          fullName: 'Libya Ins Reviewer',
+          actorType: ActorType.PAYER,
+          role: UserRole.PAYER_REVIEWER,
+          payerOrgId: libyaOrgId,
+        },
+        {
+          username: 'op_admin',
+          email: 'op@test.ly',
+          passwordHash,
+          fullName: 'Operator Admin',
+          actorType: ActorType.CLEARINGHOUSE_OPERATOR,
+          role: UserRole.OPERATOR_ADMIN,
+        },
+        {
+          username: 'lisa_auditor',
+          email: 'lisa@test.ly',
+          passwordHash,
+          fullName: 'LISA Auditor',
+          actorType: ActorType.REGULATOR,
+          role: UserRole.REGULATOR_AUDITOR,
+        },
+      ],
+    });
+
+    const login = async (username: string) => {
+      const res = await request(app.getHttpServer())
+        .post('/api/v1/auth/login')
+        .send({ username, password: 'ClhTest@2026!' })
+        .expect(201);
+      return res.body.accessToken as string;
+    };
+
+    sarayaProvToken = await login('saraya_biller');
+    extProvToken = await login('ext_biller');
+    phifToken = await login('phif_rev');
+    libyaToken = await login('libya_rev');
+    operatorToken = await login('op_admin');
+    regulatorToken = await login('lisa_auditor');
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => webhookServer.close(() => resolve()));
+    await app.close();
+  });
+
+  it('1) enforces OAuth2 client_credentials + edge mTLS subject DN verification', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/oauth/token')
+      .send({
+        client_id: 'saraya-hosp-01-client',
+        client_secret: sarayaClientSecret,
+      })
+      .expect(403);
+
+    const tokenRes = await request(app.getHttpServer())
+      .post('/api/v1/oauth/token')
+      .set('x-ssl-client-verify', 'SUCCESS')
+      .set('x-ssl-client-s-dn', sarayaMtlsDn)
+      .send({
+        client_id: 'saraya-hosp-01-client',
+        client_secret: sarayaClientSecret,
+      })
+      .expect(201);
+
+    expect(tokenRes.body.access_token).toBeTruthy();
+    expect(tokenRes.body.actorType).toBe('PROVIDER');
+    expect(tokenRes.body.providerOrgId).toBe(sarayaOrgId);
+  });
+
+  it('2) isolates payers (PHIF vs Libya Ins) across 2 heterogeneous hospitals and enforces concurrent 80/80 LYD national ceiling lock against 100 LYD cap', async () => {
+    // Reject invalid FHIR R4 PreAuth Claim with 422 OperationOutcome
+    const badFhirRes = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalRequestId: 'REQ-BAD-FHIR-1',
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-01',
+        memberNumber: 'MEM-PHIF-01',
+        serviceCode: 'MRI-01',
+        serviceDescription: 'Brain MRI',
+        icd10Code: 'G43.9',
+        clinicalJustification: 'Severe chronic migraine evaluation',
+        requestedAmount: '80.000',
+        fhirClaim: { resourceType: 'Claim', status: 'active' },
+      })
+      .expect(422);
+
+    expect(badFhirRes.body.resourceType).toBe('OperationOutcome');
+
+    // Submit 2 concurrent-competing PreAuths (80 LYD each) from Saraya ERP and External HIS to PHIF
+    const paSaraya = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalRequestId: 'REQ-SARAYA-PHIF-80',
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-01',
+        memberNumber: 'MEM-PHIF-01',
+        serviceCode: 'MRI-BRAIN',
+        serviceDescription: 'Brain MRI',
+        icd10Code: 'G43.9',
+        clinicalJustification: 'Persistent migraine rule-out',
+        requestedAmount: '80.000',
+      })
+      .expect(201);
+
+    const paExt = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${extProvToken}`)
+      .send({
+        externalRequestId: 'REQ-EXT-PHIF-80',
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-PHIF-01',
+        memberNumber: 'MEM-PHIF-01',
+        serviceCode: 'CT-CHEST',
+        serviceDescription: 'Chest CT',
+        icd10Code: 'J18.9',
+        clinicalJustification: 'Suspected complicated pneumonia',
+        requestedAmount: '80.000',
+      })
+      .expect(201);
+
+    // Submit 1 PreAuth from Saraya ERP to Libya Insurance (Private Insurer)
+    const paLibya = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        externalRequestId: 'REQ-SARAYA-LIBYA-150',
+        payerCode: 'LY-LIBYA-INS',
+        policyNumber: 'POL-LIB-02',
+        memberNumber: 'MEM-LIB-02',
+        serviceCode: 'LAB-PANEL',
+        serviceDescription: 'Comprehensive metabolic panel',
+        icd10Code: 'E11.9',
+        clinicalJustification: 'Diabetes mellitus follow-up',
+        requestedAmount: '150.000',
+      })
+      .expect(201);
+
+    // Zero-Trust Cross-Payer Isolation: PHIF sees BOTH Saraya + Ext PHIF requests, ZERO Libya Ins requests
+    const phifInbox = await request(app.getHttpServer())
+      .get('/api/v1/payer/pre-auths')
+      .set('Authorization', `Bearer ${phifToken}`)
+      .expect(200);
+
+    const phifIds = (phifInbox.body as Array<{ id: number }>).map((x) => x.id);
+    expect(phifIds).toContain(paSaraya.body.id);
+    expect(phifIds).toContain(paExt.body.id);
+    expect(phifIds).not.toContain(paLibya.body.id);
+
+    // Direct ID access by PHIF to Libya Ins PreAuth MUST fail with 403 Forbidden
+    await request(app.getHttpServer())
+      .get(`/api/v1/payer/pre-auths/${paLibya.body.id}`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .expect(403);
+
+    // Libya Ins reviewer sees only Libya Ins PreAuth and gets 403 on PHIF PreAuth
+    const libyaInbox = await request(app.getHttpServer())
+      .get('/api/v1/payer/pre-auths')
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .expect(200);
+    expect(libyaInbox.body.map((x: { id: number }) => x.id)).toEqual([
+      paLibya.body.id,
+    ]);
+    await request(app.getHttpServer())
+      .post(`/api/v1/payer/pre-auths/${paSaraya.body.id}/decision`)
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .send({
+        decision: 'APPROVED',
+        approvedAmount: '80.000',
+        decisionReason: 'Unauthorized cross-payer attempt',
+      })
+      .expect(403);
+
+    // Concurrent PHIF decision race on both 80.000 LYD PreAuths sharing 100.000 LYD national cap
+    const [decA, decB] = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/payer/pre-auths/${paSaraya.body.id}/decision`)
+        .set('Authorization', `Bearer ${phifToken}`)
+        .send({
+          decision: 'APPROVED',
+          approvedAmount: '80.000',
+          decisionReason: 'Medically indicated imaging covered under PHIF cap',
+        }),
+      request(app.getHttpServer())
+        .post(`/api/v1/payer/pre-auths/${paExt.body.id}/decision`)
+        .set('Authorization', `Bearer ${phifToken}`)
+        .send({
+          decision: 'APPROVED',
+          approvedAmount: '80.000',
+          decisionReason: 'Medically indicated imaging covered under PHIF cap',
+        }),
+    ]);
+
+    const sortedStatuses = [decA.status, decB.status].sort((x, y) => x - y);
+    expect(sortedStatuses).toEqual([201, 400]);
+
+    const ledgerAfterRace = await prisma.nationalCoverageLedger.findUniqueOrThrow({
+      where: { policyId: phifPolicyId },
+    });
+    expect(Money.toDbString(ledgerAfterRace.reservedAmount)).toBe('80.000');
+    expect(Money.toDbString(ledgerAfterRace.usedAmount)).toBe('0.000');
+  });
+
+  it('3) handles full Claim Batch submission, HL7 FHIR R4 adjudication, reservation consumption, Outbox retry/DLQ/replay, and LISA read-only audit governance', async () => {
+    // Identify the approved PreAuth & owning provider token
+    const approvedPreAuth = await prisma.preAuthCase.findFirstOrThrow({
+      where: { payerOrgId: phifOrgId, status: 'APPROVED' },
+    });
+    const winningProviderToken =
+      approvedPreAuth.providerOrgId === sarayaOrgId
+        ? sarayaProvToken
+        : extProvToken;
+
+    // Submit claim batch consuming the approved PreAuth
+    const batchRes = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches')
+      .set('Authorization', `Bearer ${winningProviderToken}`)
+      .send({
+        externalBatchId: 'BTH-NAT-2026-01',
+        payerCode: 'LY-PHIF',
+        claims: [
+          {
+            externalClaimId: 'CLM-NAT-01',
+            policyNumber: 'POL-PHIF-01',
+            memberNumber: 'MEM-PHIF-01',
+            preAuthCaseId: approvedPreAuth.id,
+            icd10Code: 'G43.9',
+            serviceCodes: ['MRI-BRAIN'],
+            claimedAmount: '80.000',
+          },
+        ],
+      })
+      .expect(201);
+
+    expect(batchRes.body.status).toBe('ROUTED_TO_PAYER');
+    expect(Money.toDbString(batchRes.body.clearingFeeAmount)).toBe('1.200');
+    const fhirEntryClaim = (batchRes.body.fhirBundlePayload.entry as any[]).find(
+      (e) => e.resource?.resourceType === 'Claim',
+    ).resource;
+    expect(fhirEntryClaim.priority.coding[0].code).toBe('normal');
+    expect(fhirEntryClaim.insurance[0].focal).toBe(true);
+    expect(typeof fhirEntryClaim.total.value).toBe('number');
+
+    // PHIF adjudicates the claim batch -> reservation moves to usedAmount & settledAmount
+    const adjRes = await request(app.getHttpServer())
+      .post(`/api/v1/payer/claim-batches/${batchRes.body.id}/adjudicate`)
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        decisions: [
+          {
+            externalClaimId: 'CLM-NAT-01',
+            status: 'APPROVED',
+            approvedAmount: '80.000',
+            reason: 'Pre-authorized imaging claim verified and settled',
+          },
+        ],
+      })
+      .expect(201);
+
+    expect(adjRes.body.status).toBe('ADJUDICATED');
+    expect(Money.toDbString(adjRes.body.totalApprovedAmount)).toBe('80.000');
+
+    const ledgerSettled = await prisma.nationalCoverageLedger.findUniqueOrThrow({
+      where: { policyId: phifPolicyId },
+    });
+    expect(Money.toDbString(ledgerSettled.reservedAmount)).toBe('0.000');
+    expect(Money.toDbString(ledgerSettled.usedAmount)).toBe('80.000');
+    expect(Money.toDbString(ledgerSettled.settledAmount)).toBe('80.000');
+
+    // Outbox HTTP Delivery + HMAC verification + Failure -> DEAD_LETTER -> Replay -> DELIVERED
+    webhookMode = 'OK';
+    const firstDispatch = await outboxService.dispatchDueDeliveries({
+      limit: 20,
+      baseRetryDelayMs: 50,
+    });
+    expect(firstDispatch.delivered).toBeGreaterThanOrEqual(2);
+
+    const phifWebhook = capturedWebhooks.find((w) =>
+      w.path.startsWith('/payer/phif'),
+    );
+    expect(phifWebhook).toBeDefined();
+    expect(
+      verifyHmacSignature({
+        signingSecret: phifHmacSecret,
+        timestampIso: String(phifWebhook!.headers['x-saraya-timestamp']),
+        deliveryId: String(phifWebhook!.headers['x-saraya-delivery-id']),
+        rawPayload: phifWebhook!.rawBody,
+        signature: String(phifWebhook!.headers['x-saraya-signature']),
+      }).ok,
+    ).toBe(true);
+
+    // Enqueue a synthetic OutboxDelivery with maxAttempts=2 and failing endpoint -> DEAD_LETTER
+    webhookMode = 'FAIL';
+    const dlqTarget = await prisma.outboxDelivery.create({
+      data: {
+        deliveryId: '99999999-9999-4999-8999-999999999999',
+        targetActorType: ActorType.PROVIDER,
+        targetOrgId: sarayaOrgId,
+        eventType: 'CLAIM_BATCH_ADJUDICATED',
+        entityType: 'ClaimBatchEnvelope',
+        entityId: batchRes.body.id,
+        targetUrl: `${webhookBaseUrl}/provider/saraya`,
+        hmacSignature: 'sha256=' + '0'.repeat(64),
+        payloadSha256: sha256Hex('{"ping":"dlq"}'),
+        payload: { ping: 'dlq' },
+        status: OutboxStatus.PENDING,
+        maxAttempts: 2,
+        nextAttemptAt: new Date(Date.now() - 1000),
+      },
+    });
+
+    await outboxService.dispatchDueDeliveries({
+      limit: 10,
+      baseRetryDelayMs: 1,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    await outboxService.dispatchDueDeliveries({
+      limit: 10,
+      baseRetryDelayMs: 1,
+    });
+
+    const dlqRow = await prisma.outboxDelivery.findUniqueOrThrow({
+      where: { id: dlqTarget.id },
+    });
+    expect(dlqRow.status).toBe(OutboxStatus.DEAD_LETTER);
+
+    // Restore receiver and replay via Operator endpoint
+    webhookMode = 'OK';
+    const replayRes = await request(app.getHttpServer())
+      .post(`/api/v1/operator/outbox/${dlqTarget.id}/replay`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(201);
+    expect(replayRes.body.replayed.status).toBe(OutboxStatus.DELIVERED);
+
+    // LISA Supervisory Regulator Read-Only Governance & Strict Write Rejection
+    const overviewRes = await request(app.getHttpServer())
+      .get('/api/v1/regulator/overview')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(200);
+
+    expect(overviewRes.body.auditIntegrity.valid).toBe(true);
+    expect(overviewRes.body.financialTotals.claimsTotalApprovedAmount).toBe(
+      '80.000',
+    );
+    expect(overviewRes.body.networkCounts.providers).toBe(2);
+    expect(overviewRes.body.networkCounts.payers).toBe(2);
+
+    // Regulator cannot mutate or access Provider / Payer / Operator routes
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/outbox/dispatch')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get('/api/v1/payer/pre-auths')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(403);
+  });
+});

@@ -1,0 +1,400 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ActorType {
+  PROVIDER
+  PAYER
+  CLEARINGHOUSE_OPERATOR
+  REGULATOR
+}
+
+enum UserRole {
+  PROVIDER_BILLER
+  PROVIDER_ADMIN
+  PAYER_REVIEWER
+  PAYER_DIRECTOR
+  OPERATOR_ADMIN
+  REGULATOR_AUDITOR
+}
+
+enum PayerType {
+  PRIVATE_INSURER
+  PUBLIC_FUND
+}
+
+enum HisVendor {
+  SARAYA_ERP
+  EXTERNAL_HIS
+}
+
+enum ContractStatus {
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+}
+
+enum PolicyStatus {
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CONSUMED
+  RELEASED
+  EXPIRED
+}
+
+enum PreAuthStatus {
+  PENDING
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  EXPIRED
+  CANCELLED
+}
+
+enum BatchStatus {
+  RECEIVED
+  VALIDATED
+  ROUTED_TO_PAYER
+  ADJUDICATED
+  SETTLED
+  REJECTED
+}
+
+enum ClaimEnvelopeStatus {
+  RECEIVED
+  VALIDATED
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  RETRY_SCHEDULED
+  DEAD_LETTER
+}
+
+model ProviderOrganization {
+  id            Int       @id @default(autoincrement())
+  code          String    @unique
+  nameAr        String
+  nameEn        String
+  hisVendor     HisVendor
+  licenseNumber String
+  webhookUrl    String?
+  mtlsSubjectDn String?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  contracts          NetworkContract[]
+  users              ClearinghouseUser[]
+  integrationClients IntegrationClient[]
+  reservations       CoverageReservation[]
+  preAuthCases       PreAuthCase[]
+  claimBatches       ClaimBatchEnvelope[]
+  claimEnvelopes     ClaimEnvelope[]
+}
+
+model PayerOrganization {
+  id            Int       @id @default(autoincrement())
+  code          String    @unique
+  nameAr        String
+  nameEn        String
+  payerType     PayerType
+  licenseNumber String
+  webhookUrl    String?
+  mtlsSubjectDn String?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  contracts           NetworkContract[]
+  users               ClearinghouseUser[]
+  integrationClients  IntegrationClient[]
+  beneficiaryPolicies NationalBeneficiaryPolicy[]
+  reservations        CoverageReservation[]
+  preAuthCases        PreAuthCase[]
+  claimBatches        ClaimBatchEnvelope[]
+  claimEnvelopes      ClaimEnvelope[]
+}
+
+model NetworkContract {
+  id               Int            @id @default(autoincrement())
+  providerOrgId    Int
+  payerOrgId       Int
+  contractCode     String         @unique
+  effectiveFrom    DateTime
+  effectiveTo      DateTime
+  clearingFeeRate  Decimal        @default(0) @db.Decimal(19, 6)
+  defaultCopayRate Decimal        @default(0) @db.Decimal(19, 6)
+  status           ContractStatus @default(ACTIVE)
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  provider     ProviderOrganization @relation(fields: [providerOrgId], references: [id])
+  payer        PayerOrganization    @relation(fields: [payerOrgId], references: [id])
+  preAuthCases PreAuthCase[]
+  claimBatches ClaimBatchEnvelope[]
+
+  @@index([providerOrgId, payerOrgId, status])
+}
+
+model ClearinghouseUser {
+  id            Int       @id @default(autoincrement())
+  username      String    @unique
+  email         String    @unique
+  passwordHash  String
+  fullName      String
+  actorType     ActorType
+  role          UserRole
+  providerOrgId Int?
+  payerOrgId    Int?
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  provider        ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
+  payer           PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
+  decidedPreAuths PreAuthCase[]         @relation("PreAuthDecider")
+
+  @@index([actorType, providerOrgId, payerOrgId])
+}
+
+model IntegrationClient {
+  id                Int       @id @default(autoincrement())
+  clientId          String    @unique
+  actorType         ActorType
+  providerOrgId     Int?
+  payerOrgId        Int?
+  clientSecretHash  String
+  hmacSigningSecret String
+  mtlsSubjectDn     String?
+  allowedScopes     String
+  isActive          Boolean   @default(true)
+  rotatedAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  provider ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
+  payer    PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
+
+  @@index([actorType, providerOrgId, payerOrgId])
+}
+
+model NationalBeneficiaryPolicy {
+  id              Int          @id @default(autoincrement())
+  payerOrgId      Int
+  nationalId      String
+  globalPatientId String
+  memberNumber    String
+  policyNumber    String
+  planCode        String
+  beneficiaryName String
+  annualLimit     Decimal      @db.Decimal(19, 3)
+  copayPercent    Decimal      @default(0) @db.Decimal(19, 6)
+  currency        String       @default("LYD")
+  effectiveFrom   DateTime
+  effectiveTo     DateTime
+  status          PolicyStatus @default(ACTIVE)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  payer        PayerOrganization       @relation(fields: [payerOrgId], references: [id])
+  ledger       NationalCoverageLedger?
+  reservations CoverageReservation[]
+  preAuthCases PreAuthCase[]
+  claims       ClaimEnvelope[]
+
+  @@unique([payerOrgId, policyNumber, memberNumber])
+  @@index([nationalId, payerOrgId])
+  @@index([globalPatientId, payerOrgId])
+}
+
+model NationalCoverageLedger {
+  id             Int      @id @default(autoincrement())
+  policyId       Int      @unique
+  usedAmount     Decimal  @default(0) @db.Decimal(19, 3)
+  reservedAmount Decimal  @default(0) @db.Decimal(19, 3)
+  settledAmount  Decimal  @default(0) @db.Decimal(19, 3)
+  updatedAt      DateTime @updatedAt
+
+  policy NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
+}
+
+model CoverageReservation {
+  id            Int               @id @default(autoincrement())
+  policyId      Int
+  preAuthCaseId Int               @unique
+  providerOrgId Int
+  payerOrgId    Int
+  amount        Decimal           @db.Decimal(19, 3)
+  status        ReservationStatus @default(ACTIVE)
+  expiresAt     DateTime
+  createdAt     DateTime          @default(now())
+  releasedAt    DateTime?
+
+  policy      NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
+  preAuthCase PreAuthCase               @relation(fields: [preAuthCaseId], references: [id])
+  provider    ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
+  payer       PayerOrganization         @relation(fields: [payerOrgId], references: [id])
+
+  @@index([policyId, status])
+}
+
+model PreAuthCase {
+  id                    Int           @id @default(autoincrement())
+  caseNumber            String        @unique
+  externalRequestId     String        @unique
+  providerOrgId         Int
+  payerOrgId            Int
+  contractId            Int
+  policyId              Int
+  sourceSystem          HisVendor
+  externalRefId         String?
+  serviceCode           String
+  serviceDescription    String
+  icd10Code             String
+  clinicalJustification String
+  requestedAmount       Decimal       @db.Decimal(19, 3)
+  approvedAmount        Decimal?      @db.Decimal(19, 3)
+  patientCopayAmount    Decimal?      @db.Decimal(19, 3)
+  currency              String        @default("LYD")
+  status                PreAuthStatus @default(PENDING)
+  decisionReason        String?
+  decidedByUserId       Int?
+  decidedAt             DateTime?
+  expiresAt             DateTime?
+  fhirClaimPayload      Json
+  fhirResponsePayload   Json?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  provider       ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
+  payer          PayerOrganization         @relation(fields: [payerOrgId], references: [id])
+  contract       NetworkContract           @relation(fields: [contractId], references: [id])
+  policy         NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
+  decidedBy      ClearinghouseUser?        @relation("PreAuthDecider", fields: [decidedByUserId], references: [id])
+  reservation    CoverageReservation?
+  claimEnvelopes ClaimEnvelope[]
+
+  @@index([payerOrgId, status])
+  @@index([providerOrgId, status])
+}
+
+model ClaimBatchEnvelope {
+  id                  Int         @id @default(autoincrement())
+  batchNumber         String      @unique
+  externalBatchId     String
+  providerOrgId       Int
+  payerOrgId          Int
+  contractId          Int
+  status              BatchStatus @default(RECEIVED)
+  claimCount          Int
+  totalClaimedAmount  Decimal     @db.Decimal(19, 3)
+  totalApprovedAmount Decimal     @default(0) @db.Decimal(19, 3)
+  totalRejectedAmount Decimal     @default(0) @db.Decimal(19, 3)
+  clearingFeeAmount   Decimal     @default(0) @db.Decimal(19, 3)
+  currency            String      @default("LYD")
+  fhirBundlePayload   Json
+  fhirBundleSha256    String
+  adjudicatedAt       DateTime?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  provider ProviderOrganization @relation(fields: [providerOrgId], references: [id])
+  payer    PayerOrganization    @relation(fields: [payerOrgId], references: [id])
+  contract NetworkContract      @relation(fields: [contractId], references: [id])
+  claims   ClaimEnvelope[]
+
+  @@unique([providerOrgId, externalBatchId])
+  @@index([payerOrgId, status])
+}
+
+model ClaimEnvelope {
+  id                        Int                 @id @default(autoincrement())
+  batchId                   Int
+  claimNumber               String              @unique
+  externalClaimId           String
+  providerOrgId             Int
+  payerOrgId                Int
+  policyId                  Int
+  preAuthCaseId             Int?
+  icd10Code                 String
+  serviceCodes              Json
+  claimedAmount             Decimal             @db.Decimal(19, 3)
+  approvedAmount            Decimal?            @db.Decimal(19, 3)
+  patientCopayAmount        Decimal?            @db.Decimal(19, 3)
+  status                    ClaimEnvelopeStatus @default(RECEIVED)
+  adjudicationReason        String?
+  denialCode                String?
+  fhirClaimResource         Json
+  fhirClaimResponseResource Json?
+  createdAt                 DateTime            @default(now())
+  updatedAt                 DateTime            @updatedAt
+
+  batch       ClaimBatchEnvelope        @relation(fields: [batchId], references: [id])
+  provider    ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
+  payer       PayerOrganization         @relation(fields: [payerOrgId], references: [id])
+  policy      NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
+  preAuthCase PreAuthCase?              @relation(fields: [preAuthCaseId], references: [id])
+
+  @@unique([providerOrgId, externalClaimId])
+  @@index([batchId, status])
+}
+
+model OutboxDelivery {
+  id              Int          @id @default(autoincrement())
+  deliveryId      String       @unique
+  targetActorType ActorType
+  targetOrgId     Int
+  eventType       String
+  entityType      String
+  entityId        Int
+  targetUrl       String
+  hmacSignature   String
+  payloadSha256   String
+  payload         Json
+  status          OutboxStatus @default(PENDING)
+  attemptCount    Int          @default(0)
+  maxAttempts     Int          @default(5)
+  nextAttemptAt   DateTime     @default(now())
+  lastHttpStatus  Int?
+  lastError       String?
+  deliveredAt     DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([status, nextAttemptAt])
+}
+
+model ChainedAuditLog {
+  id            Int       @id @default(autoincrement())
+  actorType     ActorType
+  actorUserId   Int?
+  actorClientId String?
+  providerOrgId Int?
+  payerOrgId    Int?
+  action        String
+  entityType    String
+  entityId      Int
+  details       Json
+  prevHash      String
+  entryHash     String    @unique
+  createdAt     DateTime  @default(now())
+
+  @@index([createdAt])
+  @@index([entityType, entityId])
+}

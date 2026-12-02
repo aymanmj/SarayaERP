@@ -9,6 +9,7 @@ import { InsuranceContractService } from './insurance-contract.service';
 import { BatchSubmissionService } from './batch-submission.service';
 import { GatewayClearingLedgerService } from './gateway-clearing-ledger.service';
 import { PayerFhirGatewayService } from './payer-fhir-gateway.service';
+import { NationalClearinghouseConnectorService } from './national-clearinghouse-connector.service';
 import { NphiesModule } from '../integration/nphies/nphies.module';
 
 /**
@@ -34,6 +35,7 @@ import { NphiesModule } from '../integration/nphies/nphies.module';
     BatchSubmissionService,
     GatewayClearingLedgerService,
     PayerFhirGatewayService,
+    NationalClearinghouseConnectorService,
   ],
   exports: [
     ClaimService,
@@ -44,6 +46,7 @@ import { NphiesModule } from '../integration/nphies/nphies.module';
     BatchSubmissionService,
     GatewayClearingLedgerService,
     PayerFhirGatewayService,
+    NationalClearinghouseConnectorService,
   ],
 })
 export class RcmModule {}
