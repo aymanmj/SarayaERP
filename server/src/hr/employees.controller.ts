@@ -28,6 +28,7 @@ import type { JwtPayload } from '../auth/jwt-payload.type';
 import { RequireFeature } from '../licensing/license.decorator';
 import { AuditInTransaction } from '../audit/audit.decorator';
 import type { UploadedAttachmentFile } from '../insurance/preauth-attachments';
+import { buildContentDisposition } from '../common/http/content-disposition.util';
 import { EmployeesService } from './employees.service';
 import {
   BulkImportEmployeesDto,
@@ -448,10 +449,13 @@ export class EmployeesController {
       );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
-    const safeName = encodeURIComponent(originalName || `document-${docId}`);
     return new StreamableFile(buffer, {
       type: mimeType,
-      disposition: `attachment; filename*=UTF-8''${safeName}`,
+      disposition: buildContentDisposition(
+        'attachment',
+        originalName,
+        `document-${docId}`,
+      ),
     });
   }
 

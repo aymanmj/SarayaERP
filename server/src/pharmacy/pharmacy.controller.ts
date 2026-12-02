@@ -27,6 +27,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { StockTransactionType, PaymentMethod } from '@prisma/client';
 import { AuditInTransaction, Sensitive } from '../audit/audit.decorator';
 import { RequireFeature } from '../licensing/license.decorator';
+import { Money } from '../common/utils/money.util';
 
 type PrescriptionItemPayload = {
   drugItemId?: number | string;
@@ -338,7 +339,7 @@ export class PharmacyController {
     body: {
       notes?: string;
       paymentMethod: PaymentMethod;
-      amountPaid: number;
+      amountPaid: number | string;
       items?: {
         prescriptionItemId: number;
         quantity: number;
@@ -346,8 +347,20 @@ export class PharmacyController {
       }[];
     },
   ) {
-    // تحقق بسيط
-    if (!body.amountPaid || body.amountPaid <= 0) {
+    let amountPaidDec: ReturnType<typeof Money.decimal>;
+    try {
+      if (
+        body.amountPaid === undefined ||
+        body.amountPaid === null ||
+        body.amountPaid === ''
+      ) {
+        throw new Error('Missing amountPaid');
+      }
+      amountPaidDec = Money.decimal(body.amountPaid);
+    } catch {
+      throw new BadRequestException('يجب تحديد المبلغ المدفوع.');
+    }
+    if (amountPaidDec.lte(0)) {
       throw new BadRequestException('يجب تحديد المبلغ المدفوع.');
     }
 
@@ -357,7 +370,7 @@ export class PharmacyController {
       pharmacistId: req.user.sub,
       notes: body.notes,
       paymentMethod: body.paymentMethod || 'CASH',
-      amountPaid: Number(body.amountPaid),
+      amountPaid: Money.toDbString(amountPaidDec),
       items: body.items,
     });
   }

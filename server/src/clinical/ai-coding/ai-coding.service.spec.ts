@@ -251,4 +251,94 @@ describe('AiCodingService', () => {
       ).rejects.toThrow(ServiceUnavailableException);
     });
   });
+
+  describe('applyCodes billing Money precision', () => {
+    it('computes unitPrice (4dp) and totalAmount (3dp) using Money.postedUnitLine', async () => {
+      const chargeCreateMock = jest.fn().mockResolvedValue({ id: 501 });
+      const txMock = {
+        serviceItem: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 77,
+            hospitalId: 1,
+            code: '99213',
+            defaultPrice: '19.9950',
+          }),
+        },
+        encounterCharge: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: chargeCreateMock,
+        },
+      };
+
+      const localPrisma = {
+        encounter: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 300,
+            hospitalId: 1,
+            status: 'OPEN',
+            doctorId: 88,
+            patient: { id: 40, insurancePolicy: null },
+          }),
+        },
+        $transaction: jest.fn(
+          async <T>(cb: (tx: typeof txMock) => Promise<T>): Promise<T> =>
+            cb(txMock),
+        ),
+      };
+
+      const localServices = {
+        explodeServiceCharges: jest
+          .fn()
+          .mockResolvedValue([{ serviceItemId: 77, quantity: 3 }]),
+      };
+      const localPriceLists = {
+        getServicePrice: jest.fn().mockRejectedValue(new Error('No override')),
+      };
+      const localBilling = {
+        createInvoiceForEncounter: jest.fn().mockResolvedValue({ id: 900 }),
+      };
+
+      const module: TestingModule = await Test.createTestingModule({
+        providers: [
+          AiCodingService,
+          { provide: ConfigService, useValue: configService },
+          { provide: VaultService, useValue: vaultService },
+          { provide: PrismaService, useValue: localPrisma },
+          { provide: PriceListsService, useValue: localPriceLists },
+          { provide: BillingService, useValue: localBilling },
+          { provide: ServicesService, useValue: localServices },
+          { provide: EventEmitter2, useValue: { emit: jest.fn() } },
+        ],
+      }).compile();
+
+      const codingService = module.get<AiCodingService>(AiCodingService);
+      const res = await codingService.applySuggestedCodes(
+        {
+          encounterId: 300,
+          selectedDiagnoses: [],
+          selectedProcedures: [
+            { code: '99213', nameEn: 'Office visit', nameAr: 'كشف' },
+          ],
+        },
+        9,
+        1,
+      );
+
+      expect(res.proceduresSaved).toBe(1);
+      expect(chargeCreateMock.mock.calls).toMatchObject([
+        [
+          {
+            data: {
+              hospitalId: 1,
+              encounterId: 300,
+              serviceItemId: 77,
+              quantity: 3,
+              unitPrice: '19.9950',
+              totalAmount: '59.985',
+            },
+          },
+        ],
+      ]);
+    });
+  });
 });

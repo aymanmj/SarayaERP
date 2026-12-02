@@ -25,6 +25,7 @@ import {
 } from '@prisma/client';
 import { ServicesService } from '../../services/services.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Money, type MoneyValue } from '../../common/utils/money.util';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.1-flash-lite';
 const DEFAULT_GEMINI_FALLBACK_MODELS = [
@@ -589,16 +590,21 @@ ${sanitizedClinicalNote}
             );
 
           for (const expItem of explodedItems) {
-            let itemPrice = 0;
+            let rawItemPrice: MoneyValue = serviceItem.defaultPrice ?? 0;
             try {
-              itemPrice = await this.priceService.getServicePrice(
+              rawItemPrice = await this.priceService.getServicePrice(
                 hospitalId,
                 expItem.serviceItemId,
                 insurancePolicyId,
               );
             } catch {
-              itemPrice = Number(serviceItem.defaultPrice || 0); // Should ideally be child's defaultPrice, but this fallback is rare
+              rawItemPrice = serviceItem.defaultPrice ?? 0; // Should ideally be child's defaultPrice, but this fallback is rare
             }
+
+            const lineTotals = Money.postedUnitLine(
+              rawItemPrice,
+              expItem.quantity,
+            );
 
             // Create EncounterCharge
             await tx.encounterCharge.create({
@@ -607,9 +613,9 @@ ${sanitizedClinicalNote}
                 encounterId,
                 serviceItemId: expItem.serviceItemId,
                 sourceType: ChargeSource.MANUAL,
-                quantity: expItem.quantity,
-                unitPrice: itemPrice,
-                totalAmount: itemPrice * expItem.quantity,
+                quantity: lineTotals.quantity,
+                unitPrice: lineTotals.unitPriceDb,
+                totalAmount: lineTotals.totalPriceDb,
                 performerId: encounter.doctorId ?? userId,
               },
             });

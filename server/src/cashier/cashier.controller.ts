@@ -34,6 +34,10 @@ import type { PaymentReceiptDto } from './cashier.service';
 import { PdfService } from '../pdf/pdf.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { Money } from '../common/utils/money.util';
+import {
+  resolveHospitalAddress,
+  resolveHospitalDisplayName,
+} from '../common/utils/hospital-identity.util';
 import type { Response } from 'express';
 
 class RecordPaymentDto {
@@ -164,10 +168,8 @@ export class CashierController {
     });
 
     const organization = {
-      displayName: hospital?.displayName || hospital?.name || 'Saraya Hospital',
-      address: [hospital?.addressLine1, hospital?.addressLine2, hospital?.city]
-        .filter(Boolean)
-        .join(' - '),
+      displayName: resolveHospitalDisplayName(hospital, 'ar'),
+      address: resolveHospitalAddress(hospital, 'ar'),
       phone: hospital?.phone || '',
       email: hospital?.email || '',
     };

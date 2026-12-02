@@ -1128,17 +1128,42 @@ export class AppointmentsService {
       slotDuration?: number;
       workDays?: string;
       specialty?: string;
-      consultationPrice?: number | null; // ✅ جديد
+      consultationPrice?: string | number | null; // ✅ جديد
     },
   ) {
+    let normalizedConsultationPrice: string | null | undefined;
+    if (data.consultationPrice !== undefined) {
+      if (data.consultationPrice === null || data.consultationPrice === '') {
+        normalizedConsultationPrice = null;
+      } else {
+        let priceDec: ReturnType<typeof Money.decimal>;
+        try {
+          priceDec = Money.decimal(data.consultationPrice);
+        } catch {
+          throw new BadRequestException('سعر الكشف غير صالح.');
+        }
+        if (priceDec.lt(0)) {
+          throw new BadRequestException('سعر الكشف لا يمكن أن يكون سالباً.');
+        }
+        normalizedConsultationPrice = Money.toUnitDbString(priceDec);
+      }
+    }
+
+    const payload = {
+      ...data,
+      ...(normalizedConsultationPrice !== undefined
+        ? { consultationPrice: normalizedConsultationPrice }
+        : {}),
+    };
+
     return this.prisma.doctorSchedule.upsert({
       where: { doctorId },
       create: {
         hospitalId,
         doctorId,
-        ...data,
+        ...payload,
       },
-      update: data,
+      update: payload,
     });
   }
 

@@ -22,6 +22,13 @@ import { ServiceType } from '@prisma/client';
 export class ServicesController {
   constructor(private readonly servicesService: ServicesService) {}
 
+  private readPriceInput(value: unknown): string | number {
+    if (typeof value === 'number' || typeof value === 'string') {
+      return value;
+    }
+    return '';
+  }
+
   @Permissions('services:view', 'services:manage')
   @Get()
   async list(@Req() req: any, @Query('type') type?: ServiceType) {
@@ -56,7 +63,7 @@ export class ServicesController {
       code: body.code,
       name: body.name,
       type: body.type,
-      defaultPrice: Number(body.defaultPrice),
+      defaultPrice: this.readPriceInput(body.defaultPrice),
       categoryId: body.categoryId ? Number(body.categoryId) : undefined,
     });
   }
@@ -71,7 +78,9 @@ export class ServicesController {
     return this.servicesService.update(req.user.hospitalId, id, {
       name: body.name,
       defaultPrice:
-        body.defaultPrice !== undefined ? Number(body.defaultPrice) : undefined,
+        body.defaultPrice !== undefined
+          ? this.readPriceInput(body.defaultPrice)
+          : undefined,
       categoryId:
         body.categoryId !== undefined
           ? body.categoryId

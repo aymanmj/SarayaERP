@@ -1648,7 +1648,7 @@ export class PharmacyService {
     prescriptionId: number;
     pharmacistId: number;
     paymentMethod: PaymentMethod;
-    amountPaid: number;
+    amountPaid: number | string;
     notes?: string;
     items?: {
       prescriptionItemId: number;
@@ -1665,6 +1665,16 @@ export class PharmacyService {
       notes,
       items,
     } = params;
+
+    let amountPaidDec: ReturnType<typeof Money.decimal>;
+    try {
+      amountPaidDec = Money.roundDecimal(amountPaid);
+    } catch {
+      throw new BadRequestException('قيمة المبلغ المدفوع غير صالحة');
+    }
+    if (amountPaidDec.lte(0)) {
+      throw new BadRequestException('يجب أن يكون المبلغ المدفوع أكبر من صفر');
+    }
 
     if (!['CASH', 'CARD', 'TRANSFER'].includes(paymentMethod))
       throw new BadRequestException('طريقة التحصيل غير مدعومة');
@@ -1867,7 +1877,7 @@ export class PharmacyService {
 
       if (
         prescription.patient.insurancePolicyId ||
-        !Money.eq(amountPaid, invoiceTotal)
+        !Money.eq(amountPaidDec, invoiceTotal)
       )
         throw new BadRequestException(
           'الدفع الفوري يتطلب سداد المبلغ كاملًا دون تأمين',
@@ -1880,7 +1890,7 @@ export class PharmacyService {
           status: InvoiceStatus.PAID,
           totalAmount: Money.toDbString(invoiceTotal),
           patientShare: Money.toDbString(invoiceTotal),
-          paidAmount: Money.toDbString(amountPaid),
+          paidAmount: Money.toDbString(amountPaidDec),
           currency: 'LYD',
         },
       });
@@ -1889,7 +1899,7 @@ export class PharmacyService {
         data: {
           hospitalId,
           invoiceId: invoice.id,
-          amount: Money.toDbString(amountPaid),
+          amount: Money.toDbString(amountPaidDec),
           sessionId: paymentMethod === 'CASH' ? session?.id : null,
           method: paymentMethod,
           paidAt: new Date(),

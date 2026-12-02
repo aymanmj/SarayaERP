@@ -13,6 +13,7 @@ interface PortalPatient {
   id: number;
   fullName: string;
   mrn: string;
+  hospitalName?: string;
 }
 
 interface PortalAuthState {

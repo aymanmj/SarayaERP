@@ -170,4 +170,75 @@ describe('AppointmentsController', () => {
     expect(res.set).toHaveBeenCalled();
     expect(res.end).toHaveBeenCalledWith(Buffer.from('pdf'));
   });
+
+  it('prefers localized hospital display name and does not fall back to Saraya Hospital', async () => {
+    const getBookingReceiptDataMock = jest.fn().mockResolvedValue({
+      appointmentId: 8,
+      patientName: 'Omar',
+    });
+    const findUniqueHospitalMock = jest
+      .fn()
+      .mockResolvedValueOnce({
+        id: 2,
+        displayName: 'Benghazi Specialty',
+        displayNameAr: 'مستشفى بنغازي التخصصي',
+        addressLine1Ar: 'شارع جمال عبد الناصر',
+        city: 'بنغازي',
+        printHeaderFooter: false,
+      })
+      .mockResolvedValueOnce(null);
+    const generatePdfMock = jest
+      .fn<Promise<Buffer>, [string, Record<string, unknown>]>()
+      .mockResolvedValue(Buffer.from('pdf'));
+
+    const localModule: TestingModule = await Test.createTestingModule({
+      controllers: [AppointmentsController],
+      providers: [
+        {
+          provide: AppointmentsService,
+          useValue: { getBookingReceiptData: getBookingReceiptDataMock },
+        },
+        { provide: PdfService, useValue: { generatePdf: generatePdfMock } },
+        {
+          provide: PrismaService,
+          useValue: { hospital: { findUnique: findUniqueHospitalMock } },
+        },
+      ],
+    })
+      .overrideGuard(PermissionsGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+
+    const localController = localModule.get<AppointmentsController>(
+      AppointmentsController,
+    );
+
+    const res = {
+      set: jest.fn(),
+      end: jest.fn(),
+    };
+
+    await localController.downloadReceipt(
+      '8',
+      adminUser as never,
+      res as never,
+    );
+    expect(generatePdfMock.mock.calls[0]?.[0]).toBe('booking-receipt');
+    expect(generatePdfMock.mock.calls[0]?.[1]).toMatchObject({
+      hospitalName: 'مستشفى بنغازي التخصصي',
+      address: 'شارع جمال عبد الناصر - بنغازي',
+      printHeaderFooter: false,
+    });
+
+    await localController.downloadReceipt(
+      '8',
+      adminUser as never,
+      res as never,
+    );
+    expect(generatePdfMock.mock.calls[1]?.[0]).toBe('booking-receipt');
+    expect(generatePdfMock.mock.calls[1]?.[1]).toMatchObject({
+      hospitalName: '',
+      address: '',
+    });
+  });
 });

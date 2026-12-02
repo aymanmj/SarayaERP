@@ -49,7 +49,7 @@ export class IcuService {
     encounterId: number;
     serviceCode: string;
     quantity: number;
-    overridePrice?: number;
+    overridePrice?: string | number;
     sourceId?: number;
     performerId?: number;
   }) {
@@ -783,13 +783,17 @@ export class IcuService {
 
   async createEquipmentUsage(hospitalId: number, dto: CreateEquipmentUsageDto) {
     await this.assertEncounterInHospital(hospitalId, dto.encounterId, true);
+    const normalizedDailyRate =
+      dto.dailyRate !== undefined && dto.dailyRate !== ''
+        ? Money.toUnitDbString(dto.dailyRate)
+        : undefined;
     const usage = await this.prisma.iCUEquipmentUsage.create({
       data: {
         hospitalId,
         encounterId: dto.encounterId,
         equipmentType: dto.equipmentType,
         equipmentName: dto.equipmentName,
-        dailyRate: dto.dailyRate,
+        dailyRate: normalizedDailyRate,
         notes: dto.notes,
       },
     });
@@ -801,7 +805,7 @@ export class IcuService {
       encounterId: dto.encounterId,
       serviceCode,
       quantity: 1,
-      overridePrice: dto.dailyRate ? Number(dto.dailyRate) : undefined,
+      overridePrice: normalizedDailyRate,
       sourceId: usage.id,
     });
 

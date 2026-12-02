@@ -26,6 +26,7 @@ import { AppointmentsService } from '../appointments/appointments.service';
 import { PatientJwtPayload } from './interfaces/patient-context.interface';
 import { VaultService } from '../common/vault/vault.service';
 import { Money } from '../common/utils/money.util';
+import { resolveHospitalDisplayName } from '../common/utils/hospital-identity.util';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 
@@ -63,6 +64,20 @@ export class PatientPortalService {
   async verifyOtpAndLogin(mrn: string, code: string) {
     const patient = await this.otpService.verifyOtp(mrn, code);
 
+    const hospital =
+      patient.hospitalId && this.prisma.hospital?.findUnique
+        ? await this.prisma.hospital.findUnique({
+            where: { id: patient.hospitalId },
+            select: {
+              name: true,
+              nameAr: true,
+              displayName: true,
+              displayNameAr: true,
+            },
+          })
+        : null;
+    const hospitalName = resolveHospitalDisplayName(hospital, 'ar');
+
     const accessToken = await this.generateAccessToken(patient);
     const refreshToken = await this.generateRefreshToken(patient.id);
 
@@ -73,6 +88,7 @@ export class PatientPortalService {
         id: patient.id,
         fullName: patient.fullName,
         mrn: patient.mrn,
+        ...(hospitalName ? { hospitalName } : {}),
       },
     };
   }
@@ -192,7 +208,15 @@ export class PatientPortalService {
         isActive: true,
         createdAt: true,
         telegramChatId: true,
-        hospital: { select: { id: true, name: true } },
+        hospital: {
+          select: {
+            id: true,
+            name: true,
+            nameAr: true,
+            displayName: true,
+            displayNameAr: true,
+          },
+        },
         insurancePolicy: {
           select: {
             id: true,

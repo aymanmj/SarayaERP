@@ -7,8 +7,18 @@ import { useTranslation } from "react-i18next";
 
 import { useEffect, useState } from 'react';
 import { portalApi } from '../../api/portalApi';
+import { usePortalAuthStore } from '../../stores/portalAuthStore';
 import { FileText, Activity, FlaskConical, Pill, AlertTriangle, Stethoscope, Loader2, Download } from 'lucide-react';
 import { toast } from 'sonner';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 type Tab = 'vitals' | 'labs' | 'medications' | 'allergies' | 'diagnoses' | 'encounters';
 
@@ -23,13 +33,17 @@ const tabs: { key: Tab; label: string; icon: any }[] = [
 ];
 
 export default function PortalMedicalRecords() {
-  const { t, i18n } = useTranslation();
+  const { i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
+  const patient = usePortalAuthStore((state) => state.patient);
 
   const [activeTab, setActiveTab] = useState<Tab>('vitals');
    
   const [data, setData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hospitalName, setHospitalName] = useState<string>(
+    patient?.hospitalName || '',
+  );
 
   const endpoints: Record<Tab, string> = {
     vitals: '/medical/vitals',
@@ -39,6 +53,26 @@ export default function PortalMedicalRecords() {
     diagnoses: '/medical/diagnoses',
     encounters: '/medical/encounters',
   };
+
+  useEffect(() => {
+    let active = true;
+    portalApi
+      .get('/auth/me')
+      .then((res) => {
+        if (!active) return;
+        const h = res.data?.hospital;
+        const resolved = isRtl
+          ? h?.displayNameAr || h?.nameAr || h?.displayName || h?.name
+          : h?.displayName || h?.name || h?.displayNameAr || h?.nameAr;
+        if (typeof resolved === 'string' && resolved.trim()) {
+          setHospitalName(resolved.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isRtl]);
 
   useEffect(() => {
      
@@ -58,11 +92,32 @@ export default function PortalMedicalRecords() {
       toast.error('يرجى السماح بالنوافذ المنبثقة (Pop-ups)');
       return;
     }
+
+    const facilityTitle =
+      hospitalName.trim() ||
+      patient?.hospitalName?.trim() ||
+      (isRtl ? 'المؤسسة الصحية' : 'Medical Facility');
+    const safeFacilityTitle = escapeHtml(facilityTitle);
+    const safeTestName = escapeHtml(item.test?.name || 'تحليل');
+    const safeTestLabel = escapeHtml(item.test?.name || 'غير محدد');
+    const safeDate = escapeHtml(
+      item.createdAt ? new Date(item.createdAt).toLocaleDateString('ar-LY') : '',
+    );
+    const safeStatus = escapeHtml(
+      item.resultStatus === 'FINAL' ? 'نهائية' : 'مبدئية',
+    );
+    const safeResult = escapeHtml(
+      item.resultValue || 'تم إرفاق النتيجة في النظام.',
+    );
+    const safeRefRange = item.referenceRange
+      ? escapeHtml(item.referenceRange)
+      : '';
+    const safeNotes = item.notes ? escapeHtml(item.notes) : '';
     
     printWindow.document.write(`
-      <html dir={isRtl ? "rtl" : "ltr"} lang="ar">
+      <html dir="${isRtl ? 'rtl' : 'ltr'}" lang="${isRtl ? 'ar' : 'en'}">
         <head>
-          <title>نتيجة تحليل - ${item.test?.name || 'تحليل'}</title>
+          <title>نتيجة تحليل - ${safeTestName}</title>
           <style>
             body { font-family: 'Tajawal', system-ui, sans-serif; padding: 40px; color: #333; }
             .header { text-align: center; border-bottom: 2px solid #2B5E7D; padding-bottom: 20px; margin-bottom: 30px; }
@@ -76,22 +131,22 @@ export default function PortalMedicalRecords() {
         </head>
         <body>
           <div class="header">
-            <h1>مستشفى السرايا التخصصي</h1>
+            <h1>${safeFacilityTitle}</h1>
             <h2>تقرير نتيجة تحليل طبي</h2>
           </div>
           <table class="info-table">
-            <tr><td class="label">اسم التحليل</td><td>${item.test?.name || 'غير محدد'}</td></tr>
-            <tr><td class="label">تاريخ النتيجة</td><td>${new Date(item.createdAt).toLocaleDateString('ar-LY')}</td></tr>
-            <tr><td class="label">حالة النتيجة</td><td>${item.resultStatus === 'FINAL' ? 'نهائية' : 'مبدئية'}</td></tr>
+            <tr><td class="label">اسم التحليل</td><td>${safeTestLabel}</td></tr>
+            <tr><td class="label">تاريخ النتيجة</td><td>${safeDate}</td></tr>
+            <tr><td class="label">حالة النتيجة</td><td>${safeStatus}</td></tr>
           </table>
           <div class="result-box">
             <h3 style="margin-top:0">النتيجة:</h3>
-            <p>${item.resultValue || 'تم إرفاق النتيجة في النظام.'}</p>
-            ${item.referenceRange ? `<p><small>المعدل الطبيعي: ${item.referenceRange}</small></p>` : ''}
-            ${item.notes ? `<p><strong>ملاحظات:</strong> ${item.notes}</p>` : ''}
+            <p>${safeResult}</p>
+            ${safeRefRange ? `<p><small>المعدل الطبيعي: ${safeRefRange}</small></p>` : ''}
+            ${safeNotes ? `<p><strong>ملاحظات:</strong> ${safeNotes}</p>` : ''}
           </div>
           <div class="footer">
-            <p>هذا التقرير صادر إلكترونياً من بوابة المريض - نظام السرايا الطبي</p>
+            <p>هذا التقرير صادر إلكترونياً من بوابة المريض - ${safeFacilityTitle}</p>
           </div>
           <script>
             window.onload = function() { window.print(); window.close(); }

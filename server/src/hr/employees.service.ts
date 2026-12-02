@@ -1678,11 +1678,23 @@ export class EmployeesService {
         const nationality = normalizeOptionalText(row.nationality);
         const qualification = normalizeOptionalText(row.qualification);
         const rawSalary = row.basicSalary ?? row.baseSalary ?? 0;
-        const salaryNum = Number(rawSalary);
-        const salaryStr =
-          Number.isFinite(salaryNum) && salaryNum > 0
-            ? Money.toDbString(salaryNum)
-            : '0.000';
+        let salaryStr = '0.000';
+        let hasPositiveSalary = false;
+        if (
+          rawSalary !== null &&
+          rawSalary !== undefined &&
+          String(rawSalary).trim() !== ''
+        ) {
+          try {
+            const salaryDec = Money.decimal(rawSalary);
+            if (salaryDec.gt(0)) {
+              salaryStr = Money.toDbString(salaryDec);
+              hasPositiveSalary = true;
+            }
+          } catch {
+            salaryStr = '0.000';
+          }
+        }
 
         const fullName = buildArabicFullName({
           firstNameAr: fName,
@@ -1710,8 +1722,9 @@ export class EmployeesService {
               departmentId: departmentId || existingMatch.departmentId,
               jobTitleId: jobTitleId || existingMatch.jobTitleId,
               staffCategory,
-              basicSalary:
-                salaryNum > 0 ? salaryStr : existingMatch.basicSalary,
+              basicSalary: hasPositiveSalary
+                ? salaryStr
+                : existingMatch.basicSalary,
               nationalId: nationalId || existingMatch.nationalId,
               nationality: nationality || existingMatch.nationality,
               dateOfBirth: dateOfBirth || existingMatch.dateOfBirth,

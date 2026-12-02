@@ -23,6 +23,16 @@ import { RequireFeature } from '../licensing/license.decorator';
 export class AssetsController {
   constructor(private readonly assetsService: AssetsService) {}
 
+  private readMoneyInput(
+    value: unknown,
+    fallback?: string | number,
+  ): string | number {
+    if (typeof value === 'number' || typeof value === 'string') {
+      return value;
+    }
+    return fallback ?? '';
+  }
+
   // --- Assets CRUD ---
   @Post()
   @Permissions('assets:manage')
@@ -33,9 +43,9 @@ export class AssetsController {
       tagNumber: body.tagNumber,
       serialNumber: body.serialNumber,
       purchaseDate: new Date(body.purchaseDate),
-      purchaseCost: Number(body.purchaseCost),
+      purchaseCost: this.readMoneyInput(body.purchaseCost),
       usefulLifeYears: Number(body.usefulLifeYears),
-      salvageValue: body.salvageValue ? Number(body.salvageValue) : 0,
+      salvageValue: this.readMoneyInput(body.salvageValue, 0),
       departmentId: body.departmentId ? Number(body.departmentId) : undefined,
     });
   }
@@ -107,7 +117,7 @@ export class AssetsController {
       userId: req.user.sub,
       ticketId: id,
       notes: body.notes,
-      cost: Number(body.cost || 0),
+      cost: this.readMoneyInput(body.cost, 0),
       newStatus: body.status as TicketStatus,
     });
   }

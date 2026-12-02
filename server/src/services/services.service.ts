@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ServiceType } from '@prisma/client';
+import { Money } from '../common/utils/money.util';
 
 @Injectable()
 export class ServicesService {
@@ -71,10 +72,20 @@ export class ServicesService {
       code: string;
       name: string;
       type: ServiceType;
-      defaultPrice: number;
+      defaultPrice: string | number;
       categoryId?: number;
     },
   ) {
+    let priceDec: ReturnType<typeof Money.decimal>;
+    try {
+      priceDec = Money.decimal(data.defaultPrice);
+    } catch {
+      throw new BadRequestException('سعر الخدمة يجب أن يكون رقماً صالحاً.');
+    }
+    if (priceDec.lt(0)) {
+      throw new BadRequestException('سعر الخدمة لا يمكن أن يكون سالباً.');
+    }
+
     // التحقق من تكرار الكود
     const exists = await this.prisma.serviceItem.findFirst({
       where: { hospitalId, code: data.code },
@@ -89,7 +100,7 @@ export class ServicesService {
         code: data.code,
         name: data.name,
         type: data.type,
-        defaultPrice: data.defaultPrice,
+        defaultPrice: Money.toUnitDbString(priceDec),
         categoryId: data.categoryId,
         isActive: true,
         isBillable: true,
@@ -102,16 +113,38 @@ export class ServicesService {
     id: number,
     data: {
       name?: string;
-      defaultPrice?: number;
+      defaultPrice?: string | number;
       categoryId?: number | null;
       isActive?: boolean;
     },
   ) {
+    const existing = await this.prisma.serviceItem.findFirst({
+      where: { id, hospitalId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('الخدمة غير موجودة.');
+    }
+
+    let normalizedDefaultPrice: string | undefined;
+    if (data.defaultPrice !== undefined) {
+      let priceDec: ReturnType<typeof Money.decimal>;
+      try {
+        priceDec = Money.decimal(data.defaultPrice);
+      } catch {
+        throw new BadRequestException('سعر الخدمة يجب أن يكون رقماً صالحاً.');
+      }
+      if (priceDec.lt(0)) {
+        throw new BadRequestException('سعر الخدمة لا يمكن أن يكون سالباً.');
+      }
+      normalizedDefaultPrice = Money.toUnitDbString(priceDec);
+    }
+
     return this.prisma.serviceItem.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
         name: data.name,
-        defaultPrice: data.defaultPrice,
+        defaultPrice: normalizedDefaultPrice,
         categoryId: data.categoryId,
         isActive: data.isActive,
       },

@@ -34,24 +34,38 @@ export class CommissionService {
     data: {
       serviceType: ServiceType;
       doctorId?: number | null;
-      doctorRate: number;
+      doctorRate: string | number;
     },
     tx?: Prisma.TransactionClient,
   ) {
     const client = tx ?? this.prisma;
-    if (
-      typeof data.doctorRate !== 'number' ||
-      !Number.isFinite(data.doctorRate) ||
-      data.doctorRate < 0 ||
-      data.doctorRate > 100
-    ) {
+    let rateDec: ReturnType<typeof Money.decimal>;
+    try {
+      if (
+        data.doctorRate === undefined ||
+        data.doctorRate === null ||
+        data.doctorRate === ''
+      ) {
+        throw new Error('Missing doctorRate');
+      }
+      rateDec = Money.decimal(data.doctorRate);
+    } catch {
       throw new BadRequestException(
         'نسبة عمولة الطبيب يجب أن تكون بين 0 و 100',
       );
     }
 
-    const doctorRate = Money.to2dp(data.doctorRate);
-    const hospitalRate = Money.to2dp(Money.sub(100, doctorRate));
+    if (rateDec.lt(0) || rateDec.gt(100)) {
+      throw new BadRequestException(
+        'نسبة عمولة الطبيب يجب أن تكون بين 0 و 100',
+      );
+    }
+
+    const normalizedDoctorRateDec = Money.roundDecimal(rateDec, 6);
+    const doctorRate = Money.toRateDbString(normalizedDoctorRateDec);
+    const hospitalRate = Money.toRateDbString(
+      Money.subtractDecimal(100, normalizedDoctorRateDec),
+    );
     const doctorId = data.doctorId ?? null;
 
     if (doctorId !== null) {
@@ -95,7 +109,7 @@ export class CommissionService {
     rules: Array<{
       serviceType: ServiceType;
       doctorId?: number | null;
-      doctorRate: number;
+      doctorRate: string | number;
     }>,
   ) {
     return this.prisma.$transaction(async (tx) => {

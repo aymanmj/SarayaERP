@@ -28,6 +28,7 @@ import {
   type UploadedAttachmentFile,
 } from '../insurance/preauth-attachments';
 import { StaffCredentialingService } from './staff-credentialing.service';
+import { buildContentDisposition } from '../common/http/content-disposition.util';
 import {
   CreateStaffCredentialDto,
   SuspendStaffCredentialDto,
@@ -206,7 +207,11 @@ export class StaffCredentialingController {
     res.setHeader('Cache-Control', 'private, no-store');
     return new StreamableFile(buffer, {
       type: contentType,
-      disposition: `attachment; filename="${fileName}"`,
+      disposition: buildContentDisposition(
+        'attachment',
+        fileName,
+        `credential-${id}`,
+      ),
     });
   }
 }

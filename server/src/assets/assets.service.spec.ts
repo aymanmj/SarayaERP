@@ -192,4 +192,93 @@ describe('AssetsService Money depreciation & tenant isolation (FLOW04 & SEC03)',
       ],
     ]);
   });
+
+  it('accepts decimal string inputs and rejects malformed numeric strings in registerAsset and resolveTicket', async () => {
+    const createAssetMock = jest.fn().mockResolvedValue({ id: 22 });
+    const updateTicketMock = jest.fn().mockResolvedValue({ id: 55 });
+    const prismaMock = {
+      $transaction: jest.fn(
+        async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> =>
+          cb(prismaMock),
+      ),
+      asset: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: createAssetMock,
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      maintenanceTicket: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 55, hospitalId: 1, assetId: 22 }),
+        update: updateTicketMock,
+      },
+    };
+
+    const service = new AssetsService(
+      prismaMock as unknown as PrismaService,
+      {} as AccountingService,
+    );
+
+    await service.registerAsset({
+      hospitalId: 1,
+      name: 'جهاز تخدير',
+      tagNumber: 'AST-STR-01',
+      purchaseDate: new Date('2026-02-01'),
+      purchaseCost: '15000.125',
+      salvageValue: '500.025',
+      usefulLifeYears: 5,
+    });
+
+    expect(createAssetMock.mock.calls).toMatchObject([
+      [
+        {
+          data: {
+            purchaseCost: '15000.125',
+            salvageValue: '500.025',
+            currentValue: '15000.125',
+          },
+        },
+      ],
+    ]);
+
+    await expect(
+      service.registerAsset({
+        hospitalId: 1,
+        name: 'جهاز',
+        tagNumber: 'AST-BAD-STR',
+        purchaseDate: new Date('2026-02-01'),
+        purchaseCost: 'invalid-cost',
+        usefulLifeYears: 5,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await service.resolveTicket({
+      hospitalId: 1,
+      userId: 3,
+      ticketId: 55,
+      notes: 'استبدال قطعة',
+      cost: '240.375',
+      newStatus: TicketStatus.CLOSED,
+    });
+
+    expect(updateTicketMock.mock.calls).toMatchObject([
+      [
+        {
+          where: { id: 55 },
+          data: { cost: '240.375' },
+        },
+      ],
+    ]);
+
+    await expect(
+      service.resolveTicket({
+        hospitalId: 1,
+        userId: 3,
+        ticketId: 55,
+        notes: 'خطأ',
+        cost: 'bad-cost',
+        newStatus: TicketStatus.CLOSED,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
 });

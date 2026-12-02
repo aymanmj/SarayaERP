@@ -26,12 +26,17 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  Matches,
   Min,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { AppointmentStatus, AppointmentType } from '@prisma/client';
 import { PdfService } from '../pdf/pdf.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  resolveHospitalAddress,
+  resolveHospitalDisplayName,
+} from '../common/utils/hospital-identity.util';
 import type { Response } from 'express';
 
 // ============================================
@@ -182,10 +187,18 @@ class UpsertDoctorScheduleDto {
   specialty?: string;
 
   @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  consultationPrice?: number;
+  @Transform(({ value }) => {
+    if (value === undefined) return undefined;
+    if (value === null || value === '') return null;
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? String(value) : 'invalid';
+    }
+    if (typeof value === 'string') return value.trim();
+    return 'invalid';
+  })
+  @IsString()
+  @Matches(/^(0|[1-9]\d{0,14})(\.\d{1,4})?$/)
+  consultationPrice?: string | null;
 }
 
 // ============================================
@@ -396,10 +409,8 @@ export class AppointmentsController {
     const finalData = {
       ...data,
       hospitalName:
-        hospital?.displayName || hospital?.name || 'Saraya Hospital',
-      address: [hospital?.addressLine1, hospital?.addressLine2, hospital?.city]
-        .filter(Boolean)
-        .join(' - '),
+        resolveHospitalDisplayName(hospital, 'ar') || data.hospitalName || '',
+      address: resolveHospitalAddress(hospital, 'ar') || data.address || '',
       printHeaderFooter: hospital?.printHeaderFooter ?? true, // ✅
     };
 

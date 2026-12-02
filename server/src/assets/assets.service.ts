@@ -33,15 +33,23 @@ export class AssetsService {
     tagNumber: string; // Barcode
     serialNumber?: string;
     purchaseDate: Date;
-    purchaseCost: number;
+    purchaseCost: string | number;
     usefulLifeYears: number;
-    salvageValue?: number;
+    salvageValue?: string | number;
     departmentId?: number;
     roomId?: number;
   }) {
     // التحقق من صحة التكلفة والخردة والعمر الإنتاجي
-    const purchaseCostDec = Money.decimal(data.purchaseCost);
-    const salvageValueDec = Money.decimal(data.salvageValue ?? 0);
+    let purchaseCostDec: ReturnType<typeof Money.decimal>;
+    let salvageValueDec: ReturnType<typeof Money.decimal>;
+    try {
+      purchaseCostDec = Money.decimal(data.purchaseCost);
+      salvageValueDec = Money.decimal(data.salvageValue ?? 0);
+    } catch {
+      throw new BadRequestException(
+        'تكلفة الشراء وقيمة الخردة يجب أن تكون أرقاماً صالحة.',
+      );
+    }
     if (
       purchaseCostDec.lt(0) ||
       salvageValueDec.lt(0) ||
@@ -349,11 +357,16 @@ export class AssetsService {
     userId: number; // الفني أو المدير
     ticketId: number;
     notes: string;
-    cost: number;
+    cost: string | number;
     newStatus: TicketStatus; // RESOLVED or CLOSED
   }) {
     const { hospitalId, ticketId, notes, cost, newStatus } = params;
-    const costDec = Money.decimal(cost ?? 0);
+    let costDec: ReturnType<typeof Money.decimal>;
+    try {
+      costDec = Money.decimal(cost ?? 0);
+    } catch {
+      throw new BadRequestException('تكلفة الصيانة يجب أن تكون رقماً صالحاً.');
+    }
     if (costDec.lt(0)) {
       throw new BadRequestException('تكلفة الصيانة لا يمكن أن تكون سالبة.');
     }

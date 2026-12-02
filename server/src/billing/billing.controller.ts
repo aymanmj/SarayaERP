@@ -26,6 +26,10 @@ import { PatientDepositService } from './patient-deposit.service';
 import { AuditInTransaction } from '../audit/audit.decorator';
 import { Money } from '../common/utils/money.util';
 import {
+  resolveHospitalAddress,
+  resolveHospitalDisplayName,
+} from '../common/utils/hospital-identity.util';
+import {
   CreatePatientDepositDto,
   ApplyDepositDto,
   RefundDepositDto,
@@ -236,10 +240,8 @@ export class BillingController {
     });
 
     const hospitalInfo = {
-      name: hospital?.displayName || hospital?.name || 'Saraya Hospital',
-      address: [hospital?.addressLine1, hospital?.addressLine2, hospital?.city]
-        .filter(Boolean)
-        .join(' - '),
+      name: resolveHospitalDisplayName(hospital, 'ar'),
+      address: resolveHospitalAddress(hospital, 'ar'),
       phone: hospital?.phone || '',
       email: hospital?.email || '',
       printHeaderFooter: hospital?.printHeaderFooter ?? true, // ✅

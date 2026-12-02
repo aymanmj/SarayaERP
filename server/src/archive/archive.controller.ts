@@ -31,6 +31,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { AuditInTransaction } from '../audit/audit.decorator';
 import type { UploadedAttachmentFile } from '../insurance/preauth-attachments';
+import { buildContentDisposition } from '../common/http/content-disposition.util';
 import { ArchiveService } from './archive.service';
 import {
   AcknowledgeRoutingDto,
@@ -421,11 +422,14 @@ export class ArchiveController {
       );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
-    const safeName = encodeURIComponent(originalName || `document-${id}`);
     const disp = inline === '1' || inline === 'true' ? 'inline' : 'attachment';
     return new StreamableFile(buffer, {
       type: mimeType,
-      disposition: `${disp}; filename*=UTF-8''${safeName}`,
+      disposition: buildContentDisposition(
+        disp,
+        originalName,
+        `document-${id}`,
+      ),
     });
   }
 
@@ -452,11 +456,14 @@ export class ArchiveController {
       );
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
-    const safeName = encodeURIComponent(originalName || `version-${versionId}`);
     const disp = inline === '1' || inline === 'true' ? 'inline' : 'attachment';
     return new StreamableFile(buffer, {
       type: mimeType,
-      disposition: `${disp}; filename*=UTF-8''${safeName}`,
+      disposition: buildContentDisposition(
+        disp,
+        originalName,
+        `version-${versionId}`,
+      ),
     });
   }
 

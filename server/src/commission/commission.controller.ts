@@ -21,6 +21,13 @@ import { Permissions } from '../auth/permissions.decorator';
 export class CommissionController {
   constructor(private readonly commissionService: CommissionService) {}
 
+  private readRateInput(value: unknown): string | number {
+    if (typeof value === 'number' || typeof value === 'string') {
+      return value;
+    }
+    return '';
+  }
+
   /**
    * GET /commission-rules — جلب جميع القواعد
    */
@@ -39,7 +46,7 @@ export class CommissionController {
     return this.commissionService.upsert(req.user.hospitalId, {
       serviceType: body.serviceType,
       doctorId: body.doctorId || null,
-      doctorRate: Number(body.doctorRate),
+      doctorRate: this.readRateInput(body.doctorRate),
     });
   }
 

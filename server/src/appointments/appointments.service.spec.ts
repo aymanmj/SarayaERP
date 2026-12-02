@@ -433,5 +433,57 @@ describe('AppointmentsService', () => {
         data: { status: AppointmentStatus.CANCELLED },
       });
     });
+
+    it('normalizes decimal consultationPrice with 4dp Money precision in upsertDoctorSchedule', async () => {
+      const upsertMock = jest.fn().mockResolvedValue({ id: 7 });
+      const localModule: TestingModule = await Test.createTestingModule({
+        providers: [
+          AppointmentsService,
+          {
+            provide: PrismaService,
+            useValue: { doctorSchedule: { upsert: upsertMock } },
+          },
+          { provide: PriceListsService, useValue: priceService },
+          { provide: AccountingService, useValue: accountingService },
+        ],
+      }).compile();
+      const localService =
+        localModule.get<AppointmentsService>(AppointmentsService);
+
+      await localService.upsertDoctorSchedule(1, 5, {
+        consultationPrice: '45.500',
+      });
+
+      expect(upsertMock).toHaveBeenCalledWith({
+        where: { doctorId: 5 },
+        create: {
+          hospitalId: 1,
+          doctorId: 5,
+          consultationPrice: '45.5000',
+        },
+        update: {
+          consultationPrice: '45.5000',
+        },
+      });
+
+      await localService.upsertDoctorSchedule(1, 5, {});
+      expect(upsertMock).toHaveBeenLastCalledWith({
+        where: { doctorId: 5 },
+        create: { hospitalId: 1, doctorId: 5 },
+        update: {},
+      });
+
+      await expect(
+        localService.upsertDoctorSchedule(1, 5, {
+          consultationPrice: '-10',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        localService.upsertDoctorSchedule(1, 5, {
+          consultationPrice: 'invalid',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    });
   });
 });
