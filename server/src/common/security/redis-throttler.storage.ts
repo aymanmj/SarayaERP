@@ -1,11 +1,19 @@
-import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { ThrottlerStorage } from '@nestjs/throttler';
 import type { ThrottlerStorageRecord } from '@nestjs/throttler/dist/throttler-storage-record.interface';
 import Redis from 'ioredis';
+import { randomUUID } from 'node:crypto';
 
 type MemoryThrottleEntry = {
   hits: number;
+  acceptedAt?: number[];
   expiresAt: number;
   blockExpiresAt: number;
 };
@@ -52,6 +60,27 @@ end
 return { hits, hitPttl, 0, 0 }
 `;
 
+const SLIDING_WINDOW_LUA = `
+local window, block = KEYS[1], KEYS[2]
+local ttl, limit = tonumber(ARGV[1]), tonumber(ARGV[2])
+local remaining = redis.call('PTTL', block)
+if remaining > 0 then return {limit + 1, ttl, 1, remaining} end
+local clock = redis.call('TIME')
+local now = clock[1] * 1000 + math.floor(clock[2] / 1000)
+redis.call('ZREMRANGEBYSCORE', window, '-inf', now - ttl)
+local count = redis.call('ZCARD', window)
+local oldest = redis.call('ZRANGE', window, 0, 0, 'WITHSCORES')
+local reset = oldest[2] and (tonumber(oldest[2]) + ttl - now) or ttl
+if count >= limit then
+  local duration = tonumber(ARGV[3])
+  redis.call('SET', block, '1', 'PX', duration)
+  return {count + 1, reset, 1, duration}
+end
+redis.call('ZADD', window, now, ARGV[4])
+redis.call('PEXPIRE', window, ttl)
+return {count + 1, reset, 0, 0}
+`;
+
 function createOptionalRedisClient(
   config: ConfigService | undefined,
   logger: Logger,
@@ -80,8 +109,9 @@ function createOptionalRedisClient(
     enableOfflineQueue: false,
     maxRetriesPerRequest: 1,
     connectTimeout: 1500,
-    retryStrategy: (times: number) =>
-      times > 2 ? null : Math.min(times * 200, 500),
+    commandTimeout: 2000,
+    autoResendUnfulfilledCommands: false,
+    retryStrategy: (times: number) => Math.min(times * 200, 5000),
   });
 
   client.on('error', (err: Error) => {
@@ -98,6 +128,9 @@ export class RedisThrottlerStorage
   private readonly logger = new Logger(RedisThrottlerStorage.name);
   private readonly client: Redis | null;
   private readonly memoryStore = new Map<string, MemoryThrottleEntry>();
+  private nextCleanup = 0;
+  private connecting?: Promise<void>;
+  private redisUnavailable = false;
 
   constructor(
     @Optional() config?: ConfigService,
@@ -119,23 +152,32 @@ export class RedisThrottlerStorage
     const safeTtl = Math.max(1, ttl);
     const effectiveBlockDuration = blockDuration > 0 ? blockDuration : safeTtl;
 
+    const sensitive = key.startsWith('identity:');
     if (this.client) {
       try {
         if (this.client.status === 'wait') {
-          await this.client.connect();
+          this.connecting = this.client.connect().finally(() => {
+            this.connecting = undefined;
+          });
         }
+        if (this.connecting) await this.connecting;
         const hitKey = `saraya:throttle:${throttlerName}:${key}`;
         const blockKey = `saraya:throttle:block:${throttlerName}:${key}`;
         const raw = (await this.client.eval(
-          THROTTLE_LUA,
+          sensitive ? SLIDING_WINDOW_LUA : THROTTLE_LUA,
           2,
           hitKey,
           blockKey,
           String(safeTtl),
           String(limit),
           String(effectiveBlockDuration),
+          ...(sensitive ? [randomUUID()] : []),
         )) as [number, number, number, number];
 
+        if (this.redisUnavailable) {
+          this.logger.log('Distributed throttle storage restored');
+          this.redisUnavailable = false;
+        }
         const [hits, hitPttl, blockedFlag, blockPttl] = raw;
         return {
           totalHits: Number(hits),
@@ -143,19 +185,25 @@ export class RedisThrottlerStorage
           isBlocked: Number(blockedFlag) === 1,
           timeToBlockExpire: Math.max(0, Math.ceil(Number(blockPttl) / 1000)),
         };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.logger.debug(
-          `Redis throttler unavailable, using local fallback: ${msg}`,
-        );
+      } catch {
+        if (!this.redisUnavailable) {
+          this.logger.warn('Distributed throttle storage unavailable');
+          this.redisUnavailable = true;
+        }
       }
     }
 
+    if (sensitive && process.env.NODE_ENV === 'production') {
+      throw new ServiceUnavailableException(
+        'تعذر التحقق من حد طلبات المصادقة مؤقتًا',
+      );
+    }
     return this.incrementMemory(
       `${throttlerName}:${key}`,
       safeTtl,
       limit,
       effectiveBlockDuration,
+      sensitive,
     );
   }
 
@@ -164,24 +212,19 @@ export class RedisThrottlerStorage
     ttlMs: number,
     limit: number,
     blockDurationMs: number,
+    sensitive: boolean,
   ): ThrottlerStorageRecord {
     const now = Date.now();
+    if (now >= this.nextCleanup) {
+      for (const [key, entry] of this.memoryStore) {
+        if (Math.max(entry.expiresAt, entry.blockExpiresAt) <= now)
+          this.memoryStore.delete(key);
+      }
+      this.nextCleanup = now + 60_000;
+    }
     let entry = this.memoryStore.get(compositeKey);
 
-    if (entry && entry.blockExpiresAt > 0 && entry.blockExpiresAt <= now) {
-      this.memoryStore.delete(compositeKey);
-      entry = undefined;
-    }
-
-    if (!entry || entry.expiresAt <= now) {
-      entry = {
-        hits: 0,
-        expiresAt: now + ttlMs,
-        blockExpiresAt: 0,
-      };
-    }
-
-    if (entry.blockExpiresAt > now) {
+    if (entry && entry.blockExpiresAt > now) {
       return {
         totalHits: Math.max(entry.hits, limit + 1),
         timeToExpire: Math.max(0, Math.ceil((entry.expiresAt - now) / 1000)),
@@ -193,6 +236,18 @@ export class RedisThrottlerStorage
       };
     }
 
+    if (!entry || entry.expiresAt <= now) {
+      entry = { hits: 0, expiresAt: now + ttlMs, blockExpiresAt: 0 };
+    }
+    if (sensitive) {
+      const times = (entry.acceptedAt ?? []).filter(
+        (time) => time > now - ttlMs,
+      );
+      entry.hits = times.length;
+      if (times.length < limit) times.push(now);
+      entry.acceptedAt = times;
+      entry.expiresAt = times[times.length - 1] + ttlMs;
+    }
     entry.hits += 1;
     let isBlocked = false;
     let timeToBlockExpire = 0;

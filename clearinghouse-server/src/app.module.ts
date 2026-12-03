@@ -8,9 +8,12 @@ import { FhirModule } from './fhir/fhir.module';
 import { OutboxModule } from './outbox/outbox.module';
 import { PrismaModule } from './prisma/prisma.module';
 
+import { RateLimitModule } from './common/rate-limit';
+
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    RateLimitModule,
     PrismaModule,
     AuditModule,
     AuthModule,

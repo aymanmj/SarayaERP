@@ -20,6 +20,9 @@ docker exec $containerName psql -U saraya_test -d postgres -c "CREATE DATABASE $
 if ($LASTEXITCODE -ne 0) { throw "Failed to create clearinghouse test database" }
 
 $prevEnv = @{
+    CLEARINGHOUSE_REDIS_HOST = $env:CLEARINGHOUSE_REDIS_HOST
+    CLEARINGHOUSE_REDIS_PORT = $env:CLEARINGHOUSE_REDIS_PORT
+    CLEARINGHOUSE_REDIS_PASSWORD = $env:CLEARINGHOUSE_REDIS_PASSWORD
     DATABASE_URL = [Environment]::GetEnvironmentVariable('DATABASE_URL', 'Process')
     NODE_ENV = [Environment]::GetEnvironmentVariable('NODE_ENV', 'Process')
     CLEARINGHOUSE_JWT_SECRET = [Environment]::GetEnvironmentVariable('CLEARINGHOUSE_JWT_SECRET', 'Process')
@@ -27,6 +30,9 @@ $prevEnv = @{
 }
 
 try {
+    $env:CLEARINGHOUSE_REDIS_HOST = '127.0.0.1'
+    $env:CLEARINGHOUSE_REDIS_PORT = '16379'
+    $env:CLEARINGHOUSE_REDIS_PASSWORD = 'local_repair_test_only_20261106'
     [Environment]::SetEnvironmentVariable('DATABASE_URL', $dbUrl, 'Process')
     [Environment]::SetEnvironmentVariable('NODE_ENV', 'test', 'Process')
     [Environment]::SetEnvironmentVariable('CLEARINGHOUSE_JWT_SECRET', 'synthetic_clearinghouse_e2e_jwt_secret_2026', 'Process')

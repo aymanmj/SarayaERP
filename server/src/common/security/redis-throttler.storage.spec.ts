@@ -65,6 +65,60 @@ describe('RedisThrottlerStorage & LoginLockoutStore', () => {
     storage.onModuleDestroy();
   });
 
+  it('retains an active fallback block after the counting window expires', async () => {
+    jest.useFakeTimers();
+    try {
+      const storage = new RedisThrottlerStorage(undefined, null);
+      const attempt = () => storage.increment('sample', 1000, 1, 5000, 'short');
+      await attempt();
+      expect((await attempt()).isBlocked).toBe(true);
+      jest.advanceTimersByTime(1100);
+      expect((await attempt()).isBlocked).toBe(true);
+      jest.advanceTimersByTime(4000);
+      expect((await attempt()).isBlocked).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('expires each local identity admission on its individual deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const storage = new RedisThrottlerStorage(undefined, null);
+      const attempt = () =>
+        storage.increment('identity:sample', 1000, 2, 1000, 'short');
+      await attempt();
+      jest.advanceTimersByTime(750);
+      await attempt();
+      jest.advanceTimersByTime(350);
+      expect((await attempt()).totalHits).toBe(2);
+      expect((await attempt()).isBlocked).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns 503 for production identity checks until Redis is available again', async () => {
+    const env = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const redis = {
+        status: 'ready',
+        eval: jest
+          .fn()
+          .mockRejectedValueOnce(new Error('offline'))
+          .mockResolvedValue([1, 60000, 0, 0]),
+      } as unknown as Redis;
+      const storage = new RedisThrottlerStorage(undefined, redis);
+      const verify = () =>
+        storage.increment('identity:test', 60000, 5, 60000, 'short');
+      await expect(verify()).rejects.toMatchObject({ status: 503 });
+      await expect(verify()).resolves.toMatchObject({ isBlocked: false });
+    } finally {
+      process.env.NODE_ENV = env;
+    }
+  });
+
   it('tracks login lockout across calls in Redis and clears on success', async () => {
     const store = new Map<string, string>();
     const fakeRedis = {

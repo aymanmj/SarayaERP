@@ -505,39 +505,27 @@ export class PatientOtpService implements OnModuleInit {
       );
     }
 
-    // Check attempts
-    if (otp.attempts >= this.MAX_ATTEMPTS) {
-      // Invalidate this OTP
-      await this.prisma.patientOtp.update({
-        where: { id: otp.id },
-        data: { verified: true },
-      });
-      throw new UnauthorizedException(
-        'تم تجاوز عدد المحاولات المسموحة. اطلب رمزاً جديداً.',
-      );
-    }
-
-    // Increment attempts
-    await this.prisma.patientOtp.update({
-      where: { id: otp.id },
+    // Reserve one attempt across replicas before spending time on bcrypt.
+    const attempt = await this.prisma.patientOtp.updateMany({
+      where: {
+        id: otp.id,
+        verified: false,
+        expiresAt: { gt: new Date() },
+        attempts: { lt: this.MAX_ATTEMPTS },
+      },
       data: { attempts: { increment: 1 } },
     });
-
-    // Verify the code (timing-safe bcrypt comparison)
-    const isValid = await bcrypt.compare(code, otp.code);
-
-    if (!isValid) {
-      const remaining = this.MAX_ATTEMPTS - otp.attempts - 1;
-      throw new UnauthorizedException(
-        `رمز التحقق غير صحيح. ${remaining > 0 ? `لديك ${remaining} محاولة متبقية.` : 'اطلب رمزاً جديداً.'}`,
-      );
+    if (!attempt.count || !(await bcrypt.compare(code, otp.code))) {
+      throw new UnauthorizedException('رمز التحقق غير صحيح أو انتهت محاولاته.');
     }
 
-    // Mark OTP as verified (consumed)
-    await this.prisma.patientOtp.update({
-      where: { id: otp.id },
+    const consumed = await this.prisma.patientOtp.updateMany({
+      where: { id: otp.id, verified: false, expiresAt: { gt: new Date() } },
       data: { verified: true },
     });
+    if (!consumed.count) {
+      throw new UnauthorizedException('رمز التحقق مستخدم أو منتهي الصلاحية.');
+    }
 
     this.logger.log(`✅ OTP verified for Patient/${patient.id}`);
 

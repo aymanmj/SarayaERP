@@ -45,6 +45,7 @@ cd /opt/saraya-clearinghouse
 # تنزيل ملف Compose وإعداد Nginx ومثال البيئة من المستودع (أو نسخها عبر scp/git)
 curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/docker-compose.clearinghouse.vps.yml -o docker-compose.clearinghouse.vps.yml
 curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/docker/clearinghouse-nginx.conf -o docker/clearinghouse-nginx.conf
+curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/docker/clearinghouse-tunnel-realip.conf -o docker/clearinghouse-tunnel-realip.conf
 curl -fsSL https://raw.githubusercontent.com/aymanmj/SarayaERP/main/.env.clearinghouse.vps.example -o .env.clearinghouse
 ```
 
@@ -55,6 +56,8 @@ chmod 600 .env.clearinghouse
 # ولّد مفاتيح قوية باستخدام: openssl rand -hex 32
 nano .env.clearinghouse
 ```
+
+عند ترقية تثبيت قائم احتفظ بملف البيئة الحالي وأضف إليه `CLEARINGHOUSE_REDIS_PASSWORD` عشوائيًا مستقلًا. نزّل ملفي Nginx من الإصدار نفسه. تتحقق البوابة من عنوان نفق Cloudflare على شبكة `172.31.253.0/29`، ويجب التأكد من عدم تعارضها مع شبكات الموقع. حدود البدء لكل منشأة هي 100 مطالبة للدفعة ورصيد 200 بمعدل تجدد 10 مطالبات في الثانية. للتحقق المسبق وللتقديم رصيدان مستقلان. تُحسب المطالبات المقبولة للمعالجة حتى إن رفضها التحقق التجاري لاحقًا. اتفق مع الشريك على القيم قبل التشغيل.
 
 شغّل المكدس:
 

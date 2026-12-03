@@ -174,7 +174,7 @@ describe('PatientOtpService', () => {
         verified: false,
         expiresAt: new Date(Date.now() + 300000),
       });
-      mockPrisma.patientOtp.update.mockResolvedValue({ id: 1 });
+      mockPrisma.patientOtp.updateMany.mockResolvedValue({ count: 1 });
 
       const result = await service.verifyOtp('MRN-0001', plainCode);
 
@@ -193,7 +193,7 @@ describe('PatientOtpService', () => {
         verified: false,
         expiresAt: new Date(Date.now() + 300000),
       });
-      mockPrisma.patientOtp.update.mockResolvedValue({ id: 1 });
+      mockPrisma.patientOtp.updateMany.mockResolvedValue({ count: 1 });
 
       await expect(service.verifyOtp('MRN-0001', '999999')).rejects.toThrow(
         UnauthorizedException,
@@ -220,7 +220,7 @@ describe('PatientOtpService', () => {
         verified: false,
         expiresAt: new Date(Date.now() + 300000),
       });
-      mockPrisma.patientOtp.update.mockResolvedValue({ id: 1 });
+      mockPrisma.patientOtp.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(service.verifyOtp('MRN-0001', '123456')).rejects.toThrow(
         UnauthorizedException,

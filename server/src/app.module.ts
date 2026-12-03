@@ -4,7 +4,7 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { PrismaModule } from './prisma/prisma.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler'; // ✅ Rate Limiting
+import { ThrottlerModule } from '@nestjs/throttler'; // ✅ Rate Limiting
 
 import { AiCodingModule } from './clinical/ai-coding/ai-coding.module';
 import { TelehealthModule } from './clinical/telehealth/telehealth.module';
@@ -96,6 +96,7 @@ import { RcmModule } from './rcm/rcm.module'; // ✅ [NEW] Phase 1: Revenue Cycl
 import { NphiesModule } from './integration/nphies/nphies.module'; // ✅ [NEW] Phase 1: NPHIES (Saudi eClaims)
 import { StartupSecurityValidator } from './common/security/startup-security.validator';
 import { CsrfOriginGuard } from './common/security/csrf-origin.guard'; // ✅ [NEW] Security Guard
+import { SarayaThrottlerGuard } from './common/security/sensitive-throttle';
 import { RedisThrottlerStorage } from './common/security/redis-throttler.storage';
 import { ConnectivityModule } from './common/services/connectivity.module'; // ✅ [NEW] Offline-First: Internet Connectivity Monitor
 import { QualityModule } from './quality/quality.module'; // ✅ [NEW] Quality & Patient Safety — Incident/CAPA
@@ -283,7 +284,7 @@ import { ArchiveModule } from './archive/archive.module'; // ✅ [NEW] Electroni
     // ✅ Rate Limiting Guard (global)
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: SarayaThrottlerGuard,
     },
     // ✅ CSRF Origin / Sec-Fetch-Site Guard for cookie-authenticated mutations
     {

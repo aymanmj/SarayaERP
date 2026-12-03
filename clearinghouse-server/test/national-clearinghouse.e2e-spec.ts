@@ -14,6 +14,8 @@ import * as http from 'node:http';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { sha256Hex, verifyHmacSignature } from '../src/common/utils/crypto.util';
+import { ClearinghouseRateLimits } from '../src/common/rate-limit';
+import { randomInt, randomUUID } from 'node:crypto';
 import { Money } from '../src/common/utils/money.util';
 import { OutboxService } from '../src/outbox/outbox.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -486,7 +488,7 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
         : extProvToken;
 
     // Submit claim batch consuming the approved PreAuth
-    const batchRes = await request(app.getHttpServer())
+    const submitBatch = () => request(app.getHttpServer())
       .post('/api/v1/provider/claim-batches')
       .set('Authorization', `Bearer ${winningProviderToken}`)
       .send({
@@ -505,6 +507,12 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
         ],
       })
       .expect(201);
+
+    const admission = jest.spyOn(app.get(ClearinghouseRateLimits), 'claims');
+    const [batchRes, replayedBatch] = await Promise.all([submitBatch(), submitBatch()]);
+    expect(replayedBatch.body.id).toBe(batchRes.body.id);
+    expect(admission).toHaveBeenCalledTimes(1);
+    admission.mockRestore();
 
     expect(batchRes.body.status).toBe('ROUTED_TO_PAYER');
     expect(Money.toDbString(batchRes.body.clearingFeeAmount)).toBe('1.200');
@@ -1111,5 +1119,25 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(regOverview.body.reservationMetrics.expiredCount).toBeGreaterThanOrEqual(
       1,
     );
+  });
+
+  it('meters admission by claim count and isolates provider budgets', async () => {
+    const limits = app.get(ClearinghouseRateLimits);
+    const provider = randomInt(1000000, 1000000000);
+    await expect(limits.claims(provider, 'submit', 101)).rejects.toMatchObject({status: 413});
+    const results = await Promise.allSettled([1, 2, 3].map(() => limits.claims(provider, 'submit', 100)));
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(2);
+    expect(results.find(r => r.status === 'rejected')).toMatchObject({reason: {status: 429}});
+    await expect(limits.claims(provider + 1, 'submit', 100)).resolves.toBeUndefined();
+    await expect(limits.claims(provider, 'validate', 100)).resolves.toBeUndefined();
+  });
+
+  it('gives the client an HTTP retry deadline when an identity quota is full', async () => {
+    const identifier = 'fixture-' + randomUUID();
+    const limits = app.get(ClearinghouseRateLimits);
+    for (let i = 0; i < 5; i++) await limits.auth('login-account', identifier, 5);
+    const res = await request(app.getHttpServer()).post('/api/v1/auth/login')
+      .send({username: identifier, password: 'fixture-only'}).expect(429);
+    expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
   });
 });

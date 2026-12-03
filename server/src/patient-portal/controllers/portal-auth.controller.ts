@@ -2,7 +2,7 @@
  * Patient Portal — Auth Controller (Enterprise Hardened)
  *
  * Security:
- * - Rate limiting: request-otp (5/min), verify-otp (10/min), refresh (20/min)
+ * - Rate limiting: request-otp (3/min), verify-otp (5/min), refresh (10/min)
  * - All responses use generic error messages to prevent enumeration
  * - OTP codes are never logged or returned to the client
  *
@@ -29,7 +29,7 @@ import {
   ApiOperation,
   ApiResponse,
 } from '@nestjs/swagger';
-import { Throttle } from '@nestjs/throttler';
+import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
 import { PatientPortalService } from '../patient-portal.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
@@ -45,7 +45,7 @@ export class PortalAuthController {
   constructor(private readonly portalService: PatientPortalService) {}
 
   @Post('request-otp')
-  @Throttle({ short: { limit: 3, ttl: 60000 } }) // 3 requests/minute (strict — prevents abuse)
+  @SensitiveThrottle(3) // 3 requests/minute (strict — prevents abuse)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'طلب رمز تحقق OTP',
@@ -63,7 +63,7 @@ export class PortalAuthController {
   }
 
   @Post('verify-otp')
-  @Throttle({ short: { limit: 5, ttl: 60000 } }) // 5/minute (allows retry but limits brute force)
+  @SensitiveThrottle(5) // 5/minute (allows retry but limits brute force)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'التحقق من رمز OTP',
@@ -77,7 +77,7 @@ export class PortalAuthController {
   }
 
   @Post('refresh')
-  @Throttle({ short: { limit: 10, ttl: 60000 } }) // 10/minute (mobile apps may retry)
+  @SensitiveThrottle(10) // 10/minute (mobile apps may retry)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary: 'تجديد Access Token',
@@ -114,7 +114,7 @@ export class PortalAuthController {
 
   @Post('telegram-link')
   @UseGuards(PatientAuthGuard)
-  @Throttle({ short: { limit: 3, ttl: 60000 } })
+  @SensitiveThrottle(3)
   async requestTelegramLink(@CurrentPatient() patient: { sub: number }) {
     return this.portalService.requestTelegramLink(patient.sub);
   }

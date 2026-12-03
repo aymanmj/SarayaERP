@@ -1,3 +1,4 @@
+import { ClearinghouseRateLimits } from '../common/rate-limit';
 import {
   BadRequestException,
   ConflictException,
@@ -71,6 +72,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     private readonly fhir: FhirR4Service,
     private readonly outbox: OutboxService,
     private readonly audit: AuditChainService,
+    private readonly limits: ClearinghouseRateLimits,
   ) {}
 
   onModuleInit() {
@@ -451,8 +453,13 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
 
   private extractStructuredClaims(dto: SubmitClaimBatchDto) {
     let structuredClaims = dto.claims ?? [];
+    this.limits.assertBatchSize(structuredClaims.length);
     if (dto.fhirBundle) {
       const validatedClaims = this.fhir.validateFhirBundle(dto.fhirBundle);
+      this.limits.assertBatchSize(validatedClaims.length);
+      if (structuredClaims.length && structuredClaims.length !== validatedClaims.length) {
+        throw new BadRequestException('عدد المطالبات لا يطابق حزمة FHIR');
+      }
       if (structuredClaims.length === 0) {
         structuredClaims = validatedClaims.map((fc, idx) => {
           const totalObj = fc.total as { value: number };
@@ -631,6 +638,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
   ) {
     const providerOrgId = this.assertProviderOrg(actor);
     const structuredClaims = this.extractStructuredClaims(dto);
+    await this.limits.claims(providerOrgId, 'validate', structuredClaims.length);
 
     return this.prisma.$transaction(async (tx) => {
       const payer = await tx.payerOrganization.findFirst({
@@ -750,9 +758,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     dto: SubmitClaimBatchDto,
   ) {
     const providerOrgId = this.assertProviderOrg(actor);
-    const structuredClaims = this.extractStructuredClaims(dto);
 
     return this.prisma.$transaction(async (tx) => {
+      // Serialize retries of the same provider batch before charging its admission budget.
+      const batchKey = JSON.stringify([providerOrgId, dto.externalBatchId.trim()]);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${batchKey}, 0))`;
       const existingBatch = await tx.claimBatchEnvelope.findUnique({
         where: {
           providerOrgId_externalBatchId: {
@@ -765,6 +775,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       if (existingBatch) {
         return existingBatch;
       }
+      const structuredClaims = this.extractStructuredClaims(dto);
+      await this.limits.claims(providerOrgId, 'submit', structuredClaims.length);
 
       const provider = await tx.providerOrganization.findUniqueOrThrow({
         where: { id: providerOrgId },

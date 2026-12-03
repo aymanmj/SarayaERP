@@ -208,6 +208,8 @@ services:
       frontend:
         condition: service_started
     networks:
+      demo_tunnel_net:
+        aliases: [saraya_nginx]
       saraya_demo_net:
         aliases:
           - saraya_nginx
@@ -261,7 +263,8 @@ services:
       - 1.1.1.1
       - 8.8.8.8
     networks:
-      - saraya_demo_net
+      demo_tunnel_net:
+        ipv4_address: 172.31.253.10
     logging: *default_logging
 
 volumes:
@@ -271,5 +274,9 @@ volumes:
   saraya_demo_vaultdata:
 
 networks:
+  demo_tunnel_net:
+    ipam:
+      config:
+        - subnet: 172.31.253.8/29
   saraya_demo_net:
     driver: bridge

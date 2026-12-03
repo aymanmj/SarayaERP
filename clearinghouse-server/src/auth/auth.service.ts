@@ -4,6 +4,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { ClearinghouseRateLimits } from '../common/rate-limit';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { ActorType } from '@prisma/client';
@@ -18,6 +19,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly audit: AuditChainService,
+    private readonly limits: ClearinghouseRateLimits,
   ) {}
 
   async loginUser(usernameOrEmail: string, password: string) {
@@ -167,6 +169,7 @@ export class AuthService {
       }
     }
 
+    await this.limits.auth('oauth-client', client.clientId, 10);
     const allowed = client.allowedScopes
       .split(/\s+/)
       .map((s) => s.trim())

@@ -41,6 +41,23 @@ jobs:
       - name: Verify every controller route permission declaration
         run: node generate-audit-report.cjs --check
 
+      - name: Validate Nginx deployment configurations
+        shell: bash
+        run: |
+          cert_dir=$(mktemp -d)
+          trap 'rm -f "$cert_dir/fullchain.pem" "$cert_dir/privkey.pem"; rmdir "$cert_dir"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=fixture.invalid \
+            -keyout "$cert_dir/privkey.pem" -out "$cert_dir/fullchain.pem"
+          for config in production/nginx/{nginx,nginx-http,nginx.demo}.conf docker/clearinghouse-nginx.conf; do
+            docker run --rm --network none \
+              --add-host backend:127.0.0.1 --add-host frontend:127.0.0.1 \
+              --add-host orthanc:127.0.0.1 --add-host portainer:127.0.0.1 \
+              --add-host clearinghouse_server:127.0.0.1 --add-host clearinghouse_client:127.0.0.1 \
+              -v "$cert_dir:/etc/nginx/certs:ro" -v "$PWD/$config:/etc/nginx/nginx.conf:ro" \
+              -v "$PWD/docker/clearinghouse-tunnel-realip.conf:/etc/nginx/saraya-trust/tunnel.conf:ro" \
+              nginx:1.27-alpine nginx -t
+          done
+
       - name: Verify safe migration startup
         run: bash tests/entrypoint-migrations.test.sh
 
@@ -146,6 +163,21 @@ jobs:
     name: Clearinghouse Checks & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: clh_test
+          POSTGRES_PASSWORD: synthetic_ci_only
+          POSTGRES_DB: clearinghouse_ci_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -170,6 +202,17 @@ jobs:
           npm test
         env:
           DATABASE_URL: "postgresql://dummy:dummy@localhost:5432/dummy"
+
+      - name: Verify national clearinghouse admission, settlement and isolation
+        working-directory: ./clearinghouse-server
+        env:
+          DATABASE_URL: postgresql://clh_test:synthetic_ci_only@127.0.0.1:5432/clearinghouse_ci_test
+          CLEARINGHOUSE_REDIS_HOST: 127.0.0.1
+          CLEARINGHOUSE_JWT_SECRET: synthetic_ci_jwt_for_disposable_fixtures
+          OUTBOX_WORKER_ENABLED: 'false'
+        run: |
+          npx prisma migrate deploy
+          npm run test:e2e
 
       - name: Install, build & test clearinghouse-client
         working-directory: ./clearinghouse-client

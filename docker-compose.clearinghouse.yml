@@ -23,6 +23,20 @@ services:
       timeout: 5s
       retries: 5
 
+  clearinghouse_redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${CLEARINGHOUSE_REDIS_PASSWORD:?CLEARINGHOUSE_REDIS_PASSWORD is required}
+    command: ["sh", "-ec", 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    networks: [quota_net]
+    volumes: [clearinghouse_quota_data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   clearinghouse_server:
     build:
       context: ./clearinghouse-server
@@ -30,19 +44,27 @@ services:
     container_name: saraya_clearinghouse_server
     restart: unless-stopped
     depends_on:
+      clearinghouse_redis:
+        condition: service_healthy
       clearinghouse_postgres:
         condition: service_healthy
     environment:
       NODE_ENV: production
       PORT: 4100
+      CLEARINGHOUSE_REDIS_HOST: clearinghouse_redis
+      CLEARINGHOUSE_REDIS_PASSWORD: ${CLEARINGHOUSE_REDIS_PASSWORD:?CLEARINGHOUSE_REDIS_PASSWORD is required}
+      CLEARINGHOUSE_MAX_BATCH_CLAIMS: ${CLEARINGHOUSE_MAX_BATCH_CLAIMS:-100}
+      CLEARINGHOUSE_CLAIM_BURST: ${CLEARINGHOUSE_CLAIM_BURST:-200}
+      CLEARINGHOUSE_CLAIMS_PER_SECOND: ${CLEARINGHOUSE_CLAIMS_PER_SECOND:-10}
       DATABASE_URL: "postgresql://${CLEARINGHOUSE_DB_USER:-clh_admin}:${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}@clearinghouse_postgres:5432/${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}?schema=public"
       CLEARINGHOUSE_JWT_SECRET: ${CLEARINGHOUSE_JWT_SECRET:?CLEARINGHOUSE_JWT_SECRET is required}
       CLEARINGHOUSE_FALLBACK_HMAC_SECRET: ${CLEARINGHOUSE_FALLBACK_HMAC_SECRET:?CLEARINGHOUSE_FALLBACK_HMAC_SECRET is required}
       OUTBOX_WORKER_ENABLED: ${OUTBOX_WORKER_ENABLED:-true}
       OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-5000}
-      CLEARINGHOUSE_CORS_ORIGIN: ${CLEARINGHOUSE_CORS_ORIGIN:-*}
+      CLEARINGHOUSE_CORS_ORIGIN: ${CLEARINGHOUSE_CORS_ORIGIN:?CLEARINGHOUSE_CORS_ORIGIN is required}
       TZ: Africa/Tripoli
     networks:
+      - quota_net
       - clearinghouse_net
 
   clearinghouse_client:
@@ -73,8 +95,11 @@ services:
       - clearinghouse_net
 
 networks:
+  quota_net:
+    internal: true
   clearinghouse_net:
     driver: bridge
 
 volumes:
+  clearinghouse_quota_data:
   clearinghouse_pg_data:
