@@ -45,7 +45,16 @@ type ClaimInvoice = {
   claimStatus: string | null;
   coveragePolicyId?: number | null;
   prepaidPrescription?: { id: number } | null;
-  claims?: { id?: number; claimNumber?: string; status: string; batchId: number | null; paidAmount: number | string | null; _count?: { receipts: number } }[];
+  claims?: {
+    id?: number;
+    claimNumber?: string;
+    status: string;
+    batchId: number | null;
+    claimedAmount?: number | string | null;
+    paidAmount: number | string | null;
+    appealNotes?: string | null;
+    _count?: { receipts: number };
+  }[];
   claimWithdrawal?: { payerReference: string; reason: string; createdAt: string } | null;
   settlementOutstanding?: string | null;
   settlementEffectiveShare?: string;
@@ -166,6 +175,16 @@ export default function InsuranceClaimsPage() {
   const [writeOffInvoice, setWriteOffInvoice] = useState<number | null>(null);
   const [showEraDialog, setShowEraDialog] = useState(false);
   const [showClearinghouseDialog, setShowClearinghouseDialog] = useState(false);
+  const [nchicAppealTarget, setNchicAppealTarget] = useState<{
+    claimId: number;
+    claimNumber: string;
+    maxDisputable: string;
+  } | null>(null);
+  const [appealDisputedAmount, setAppealDisputedAmount] = useState("");
+  const [appealJustification, setAppealJustification] = useState("");
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealFeedback, setAppealFeedback] = useState<string | null>(null);
+  const appealDialog = useRef<HTMLDialogElement>(null);
   const settlementFilter = ["SUBMITTED", "PARTIALLY_PAID"].includes(statusFilter);
   const selectable = claims.filter((claim) => settlementFilter ? canSettleClaim(claim) :
     !claim.claimWithdrawal && !claim.insuranceSettlementAllocations?.length && !hasRcmPrescriptionClaim(claim));
@@ -482,6 +501,80 @@ export default function InsuranceClaimsPage() {
     } catch (error) {
       const message = (error as { response?: { data?: { message?: unknown } } }).response?.data?.message;
       toast.error(typeof message === "string" ? message : t("insuranceClaims.rcm.scrubFailed", "فشل تدقيق المطالبة."));
+    }
+  };
+
+  useEffect(() => {
+    if (nchicAppealTarget) appealDialog.current?.showModal();
+  }, [nchicAppealTarget]);
+
+  const openNchicAppeal = (
+    invoice: ClaimInvoice,
+    rcmClaim: NonNullable<ClaimInvoice["claims"]>[number],
+  ) => {
+    if (rcmClaim.id == null) return;
+    const rawDiff = Money.decimal(rcmClaim.claimedAmount ?? effectiveClaimShare(invoice)).minus(
+      Money.decimal(rcmClaim.paidAmount ?? 0),
+    );
+    const defaultDisputed = formatMoney(rawDiff.lt(0) ? 0 : rawDiff);
+    setAppealDisputedAmount(defaultDisputed);
+    setAppealJustification("");
+    setAppealFeedback(null);
+    setNchicAppealTarget({
+      claimId: rcmClaim.id,
+      claimNumber: rcmClaim.claimNumber ?? `CLM-${rcmClaim.id}`,
+      maxDisputable: defaultDisputed,
+    });
+  };
+
+  const submitNchicAppeal = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!nchicAppealTarget || appealBusy) return;
+    const trimmedAmount = appealDisputedAmount.trim();
+    const trimmedJustification = appealJustification.trim();
+    if (
+      !MONEY_RE.test(trimmedAmount) ||
+      !Money.decimal(trimmedAmount).gt(0) ||
+      trimmedJustification.length < 5
+    ) {
+      return;
+    }
+    setAppealBusy(true);
+    setAppealFeedback(null);
+    try {
+      await apiClient.post(
+        `/rcm/claims/${nchicAppealTarget.claimId}/clearinghouse/appeal`,
+        {
+          requestId: crypto.randomUUID(),
+          disputedAmount: trimmedAmount,
+          justification: trimmedJustification,
+        },
+      );
+      toast.success(
+        t(
+          "insuranceClaims.nchicAppeal.submitted",
+          "تم إرسال الطعن إلى المنصة الوطنية بنجاح",
+        ),
+      );
+      setNchicAppealTarget(null);
+      await loadClaims();
+    } catch (error) {
+      const message = (
+        error as { response?: { data?: { message?: unknown } } }
+      ).response?.data?.message;
+      const errText =
+        typeof message === "string"
+          ? message
+          : Array.isArray(message)
+            ? message.map(String).join("، ")
+            : t(
+                "insuranceClaims.nchicAppeal.failed",
+                "تعذر إرسال الطعن إلى المنصة الوطنية",
+              );
+      setAppealFeedback(errText);
+      toast.error(errText);
+    } finally {
+      setAppealBusy(false);
     }
   };
 
@@ -999,20 +1092,38 @@ export default function InsuranceClaimsPage() {
                         </button>
                       )}
                     {(c.claims ?? []).map((rcmClaim, idx) => (
-                      <div key={rcmClaim.id ?? idx} className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                        <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-indigo-300 border border-indigo-500/30">
-                          {rcmClaim.claimNumber ?? `CLM-${rcmClaim.id ?? idx + 1}`} · {rcmClaim.status}
-                        </span>
-                        {rcmClaim.id != null &&
-                          ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION"].includes(rcmClaim.status) && (
-                            <button
-                              type="button"
-                              className="text-xs text-emerald-300 underline"
-                              onClick={() => handleScrubRcmClaim(rcmClaim.id!)}
-                            >
-                              {t("insuranceClaims.rcm.scrubBtn", "تدقيق (Scrub)")}
-                            </button>
-                          )}
+                      <div key={rcmClaim.id ?? idx} className="mt-1 space-y-1 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-indigo-300 border border-indigo-500/30">
+                            {rcmClaim.claimNumber ?? `CLM-${rcmClaim.id ?? idx + 1}`} · {rcmClaim.status}
+                          </span>
+                          {rcmClaim.id != null &&
+                            ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION"].includes(rcmClaim.status) && (
+                              <button
+                                type="button"
+                                className="text-xs text-emerald-300 underline"
+                                onClick={() => handleScrubRcmClaim(rcmClaim.id!)}
+                              >
+                                {t("insuranceClaims.rcm.scrubBtn", "تدقيق (Scrub)")}
+                              </button>
+                            )}
+                          {rcmClaim.id != null &&
+                            ["REJECTED", "PARTIALLY_PAID"].includes(rcmClaim.status) && (
+                              <button
+                                type="button"
+                                className="text-xs text-amber-300 underline"
+                                onClick={() => openNchicAppeal(c, rcmClaim)}
+                              >
+                                {t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
+                              </button>
+                            )}
+                        </div>
+                        {rcmClaim.appealNotes && (
+                          <p className="text-[10px] text-amber-200/80 max-w-xs break-words">
+                            {t("insuranceClaims.nchicAppeal.statusNote", "سجل الطعن الوطني")}:{" "}
+                            <bdi>{rcmClaim.appealNotes}</bdi>
+                          </p>
+                        )}
                       </div>
                     ))}
                     {c.claims?.length === 1 && c.claims[0].batchId == null && !!c.claims[0]._count?.receipts && (
@@ -1242,6 +1353,90 @@ export default function InsuranceClaimsPage() {
           onClose={() => setShowClearinghouseDialog(false)}
           onChange={loadClaims}
         />
+      )}
+      {nchicAppealTarget && (
+        <dialog
+          ref={appealDialog}
+          dir={i18n.dir()}
+          aria-labelledby="nchic-appeal-title"
+          className="m-auto max-h-[85vh] w-[min(92vw,30rem)] overflow-y-auto rounded-2xl border border-amber-500/40 bg-slate-900 p-6 text-slate-100 backdrop:bg-slate-950/80"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!appealBusy) setNchicAppealTarget(null);
+          }}
+        >
+          <form className="space-y-4" onSubmit={(event) => void submitNchicAppeal(event)}>
+            <h2 id="nchic-appeal-title" className="text-base font-bold text-amber-300">
+              {t("insuranceClaims.nchicAppeal.title", "تقديم طعن تأميني عبر المنصة الوطنية (NCHIC)")}
+            </h2>
+            <p className="text-xs text-slate-300">
+              {t("insuranceClaims.nchicAppeal.claimLabel", "رقم المطالبة")}:{" "}
+              <bdi className="font-mono font-bold text-slate-100">
+                {nchicAppealTarget.claimNumber}
+              </bdi>
+            </p>
+            {appealFeedback && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+              >
+                {appealFeedback}
+              </div>
+            )}
+            <fieldset disabled={appealBusy} className="space-y-3 text-sm">
+              <label className="block">
+                {t("insuranceClaims.nchicAppeal.disputedAmount", "المبلغ المتنازع عليه (د.ل)")}
+                <input
+                  dir="ltr"
+                  inputMode="decimal"
+                  required
+                  maxLength={19}
+                  value={appealDisputedAmount}
+                  onChange={(event) => setAppealDisputedAmount(event.target.value)}
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono"
+                />
+              </label>
+              <label className="block">
+                {t("insuranceClaims.nchicAppeal.justification", "المبررات الطبية والمستندات المساندة (إلزامي)")}
+                <textarea
+                  required
+                  minLength={5}
+                  maxLength={1000}
+                  rows={3}
+                  placeholder={t(
+                    "insuranceClaims.nchicAppeal.justificationPlaceholder",
+                    "أدخل المبرر السريري وأرقام المستندات الداعمة (5 أحرف على الأقل)...",
+                  )}
+                  value={appealJustification}
+                  onChange={(event) => setAppealJustification(event.target.value)}
+                  className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-xs"
+                />
+              </label>
+            </fieldset>
+            <div className="flex justify-end gap-3 text-sm">
+              <button
+                type="button"
+                onClick={() => setNchicAppealTarget(null)}
+                disabled={appealBusy}
+                className="rounded border border-slate-700 px-4 py-2 text-slate-300"
+              >
+                {t("common.cancel", "إلغاء")}
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  appealBusy ||
+                  !MONEY_RE.test(appealDisputedAmount.trim()) ||
+                  !Money.decimal(appealDisputedAmount.trim()).gt(0) ||
+                  appealJustification.trim().length < 5
+                }
+                className="rounded bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                {t("insuranceClaims.nchicAppeal.submitBtn", "إرسال الطعن إلى المنصة الوطنية")}
+              </button>
+            </div>
+          </form>
+        </dialog>
       )}
       {withdrawalInvoice != null && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-4">

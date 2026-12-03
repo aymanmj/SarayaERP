@@ -17,7 +17,7 @@ import {
   getHL7Date,
   CR,
 } from './hl7.utils';
-import { IntegrationDirection, IntegrationProtocol } from '@prisma/client';
+import { IntegrationDirection } from '@prisma/client';
 
 @Injectable()
 export class IntegrationService implements OnModuleInit, OnModuleDestroy {
@@ -30,11 +30,11 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
     @InjectQueue('hl7-queue') private hl7Queue: Queue,
   ) {}
 
-  async onModuleInit() {
+  onModuleInit() {
     this.startHL7Listener(this.LISTENER_PORT);
   }
 
-  async onModuleDestroy() {
+  onModuleDestroy() {
     if (this.server) {
       this.server.close();
       this.logger.log('🛑 LIS Integration Server stopped.');
@@ -47,30 +47,32 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
       const clientAddr = socket.remoteAddress?.replace('::ffff:', '');
       this.logger.log(`🔌 Device connected: ${clientAddr}`);
       let buffer = '';
-      socket.on('data', async (data) => {
+      socket.on('data', (data) => {
         buffer += data.toString();
         const { messages, remainingBuffer } = extractMessagesFromBuffer(buffer);
         buffer = remainingBuffer;
-        for (const cleanMsg of messages) {
-          try {
-            const logEntry = await this.saveInboundMessage(
-              cleanMsg,
-              clientAddr,
-            );
-            await this.hl7Queue.add(
-              'process-hl7',
-              { logId: logEntry.id, rawMessage: cleanMsg },
-              { attempts: 3, removeOnComplete: true },
-            );
-            this.logger.debug(`📨 Inbound HL7 Queued (Log #${logEntry.id})`);
-            const ack = createACK(cleanMsg, 'AA');
-            socket.write(wrapInMLLP(ack));
-          } catch (e) {
-            this.logger.error('❌ Critical Error', e);
-            const nack = createACK(cleanMsg, 'AE', 'Internal Error');
-            socket.write(wrapInMLLP(nack));
+        void (async () => {
+          for (const cleanMsg of messages) {
+            try {
+              const logEntry = await this.saveInboundMessage(
+                cleanMsg,
+                clientAddr,
+              );
+              await this.hl7Queue.add(
+                'process-hl7',
+                { logId: logEntry.id, rawMessage: cleanMsg },
+                { attempts: 3, removeOnComplete: true },
+              );
+              this.logger.debug(`📨 Inbound HL7 Queued (Log #${logEntry.id})`);
+              const ack = createACK(cleanMsg, 'AA');
+              socket.write(wrapInMLLP(ack));
+            } catch (e) {
+              this.logger.error('❌ Critical Error', e);
+              const nack = createACK(cleanMsg, 'AE', 'Internal Error');
+              socket.write(wrapInMLLP(nack));
+            }
           }
-        }
+        })();
       });
       socket.on('error', (err) =>
         this.logger.error(`Socket error: ${err.message}`),
@@ -78,7 +80,7 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
     });
 
     // Add Error Handler for Server Binding
-    this.server.on('error', (err: any) => {
+    this.server.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'EACCES') {
         this.logger.error(
           `❌ Permission Denied on port ${port}. Try running as Admin or change port.`,
@@ -210,8 +212,9 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.sendToSocket(device, mllpMessage, log.id);
       this.logger.log(`✅ Success: Order #${orderId} sent to ${device.name}`);
-    } catch (err: any) {
-      this.logger.error(`❌ Failed to send Order #${orderId}: ${err.message}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`❌ Failed to send Order #${orderId}: ${msg}`);
     }
   }
 
@@ -254,8 +257,9 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.sendToSocket(device, mllpMessage, log.id);
       this.logger.log(`✅ Success: Radiology Order #${orderId} sent`);
-    } catch (err: any) {
-      this.logger.error(`❌ Failed: ${err.message}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error(`❌ Failed: ${msg}`);
     }
   }
 
@@ -282,57 +286,65 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
       const client = new net.Socket();
       client.setTimeout(5000); // 5s timeout
 
-      client.connect(device.port, device.ipAddress, async () => {
-        this.logger.debug(
-          `Sending data to ${device.ipAddress}:${device.port}...`,
-        );
-        client.write(message);
+      client.connect(device.port, device.ipAddress, () => {
+        void (async () => {
+          this.logger.debug(
+            `Sending data to ${device.ipAddress}:${device.port}...`,
+          );
+          client.write(message);
 
-        await this.prisma.integrationLog.update({
-          where: { id: logId },
-          data: { status: 'SENT' },
-        });
-      });
-
-      client.on('data', async (data) => {
-        const response = data.toString();
-        this.logger.debug(`📩 ACK Received: ${response.substring(0, 20)}...`);
-
-        if (response.includes('MSA|AA') || response.includes('MSA|CA')) {
           await this.prisma.integrationLog.update({
             where: { id: logId },
-            data: { status: 'SUCCESS', parsedData: { ack: 'AA' } },
+            data: { status: 'SENT' },
           });
-          resolve();
-        } else {
+        })().catch(reject);
+      });
+
+      client.on('data', (data) => {
+        void (async () => {
+          const response = data.toString();
+          this.logger.debug(`📩 ACK Received: ${response.substring(0, 20)}...`);
+
+          if (response.includes('MSA|AA') || response.includes('MSA|CA')) {
+            await this.prisma.integrationLog.update({
+              where: { id: logId },
+              data: { status: 'SUCCESS', parsedData: { ack: 'AA' } },
+            });
+            resolve();
+          } else {
+            await this.prisma.integrationLog.update({
+              where: { id: logId },
+              data: { status: 'REJECTED', errorMessage: 'Negative ACK' },
+            });
+            resolve(); // نعتبره تم (استلمنا رد حتى لو رفض)
+          }
+          client.destroy();
+        })().catch(reject);
+      });
+
+      client.on('timeout', () => {
+        void (async () => {
+          const err = `Timeout connecting to ${device.ipAddress}:${device.port}`;
+          this.logger.error(err);
           await this.prisma.integrationLog.update({
             where: { id: logId },
-            data: { status: 'REJECTED', errorMessage: 'Negative ACK' },
+            data: { status: 'TIMEOUT', errorMessage: err },
           });
-          resolve(); // نعتبره تم (استلمنا رد حتى لو رفض)
-        }
-        client.destroy();
+          client.destroy();
+          reject(new Error(err));
+        })().catch(reject);
       });
 
-      client.on('timeout', async () => {
-        const err = `Timeout connecting to ${device.ipAddress}:${device.port}`;
-        this.logger.error(err);
-        await this.prisma.integrationLog.update({
-          where: { id: logId },
-          data: { status: 'TIMEOUT', errorMessage: err },
-        });
-        client.destroy();
-        reject(new Error(err));
-      });
-
-      client.on('error', async (err) => {
-        this.logger.error(`Socket Error: ${err.message}`);
-        await this.prisma.integrationLog.update({
-          where: { id: logId },
-          data: { status: 'ERROR', errorMessage: err.message },
-        });
-        client.destroy();
-        reject(err);
+      client.on('error', (err) => {
+        void (async () => {
+          this.logger.error(`Socket Error: ${err.message}`);
+          await this.prisma.integrationLog.update({
+            where: { id: logId },
+            data: { status: 'ERROR', errorMessage: err.message },
+          });
+          client.destroy();
+          reject(err);
+        })().catch(reject);
       });
     });
   }

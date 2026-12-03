@@ -26,6 +26,9 @@ type EraTransaction = {
   totalPaid: string | number;
   totalClaims: number;
   bankReference: string | null;
+  checkNumber?: string | null;
+  paymentDate?: string | null;
+  notes?: string | null;
   status: "RECEIVED" | "PROCESSING" | "RECONCILED" | "DISCREPANCY";
   lineItems: EraLineItem[];
 };
@@ -45,8 +48,15 @@ function EraCard({
   const { t } = useTranslation();
   const url = `/rcm/claims/era/${era.id}/post`;
   const postHook = useIdempotentPost(url);
-  const [bankReference, setBankReference] = useState(era.bankReference ?? "");
+  const [bankRefDraft, setBankRefDraft] = useState<string | null>(null);
+  const bankReference = bankRefDraft ?? era.bankReference ?? "";
   const [confirmed, setConfirmed] = useState(false);
+
+  const isNchicSettled = Boolean(
+    era.bankReference &&
+      (era.notes?.includes("[NCHIC-STL:") ||
+        era.checkNumber?.startsWith("STL-LY-")),
+  );
 
   const hasUnmatched = era.lineItems.some(
     (line) => !line.claimId || line.status === "UNMATCHED",
@@ -106,6 +116,30 @@ function EraCard({
         ))}
       </ul>
 
+      {isNchicSettled && (
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200"
+        >
+          <p className="font-semibold">
+            {t(
+              "insuranceClaims.era.nchicSettledBanner",
+              "تمت التسوية البنكية عبر المنصة الوطنية (NCHIC) وتعبئة مرجع التحويل آليًا.",
+            )}
+          </p>
+          <p className="mt-0.5 text-[11px] text-emerald-300">
+            {era.checkNumber && (
+              <>
+                {t("insuranceClaims.era.disbursementNumber", "رقم الصرف")}:{" "}
+                <bdi className="font-mono">{era.checkNumber}</bdi> ·{" "}
+              </>
+            )}
+            {t("insuranceClaims.era.bankReference", "مرجع التحويل البنكي")}:{" "}
+            <bdi className="font-mono">{era.bankReference}</bdi>
+          </p>
+        </div>
+      )}
+
       {era.bankReference && era.status === "RECONCILED" && (
         <p className="text-xs text-emerald-300">
           {t("insuranceClaims.era.bankReference")}:{" "}
@@ -148,7 +182,7 @@ function EraCard({
                 minLength={5}
                 maxLength={200}
                 value={bankReference}
-                onChange={(event) => setBankReference(event.target.value)}
+                onChange={(event) => setBankRefDraft(event.target.value)}
               />
             </label>
             <label className="flex items-center gap-2 text-xs">

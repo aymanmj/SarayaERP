@@ -12,6 +12,19 @@ import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 import { requestLogPath } from '../utils/request-log-path';
 
+const FHIR_ISSUE_CODE_MAP: Record<number, string> = {
+  [HttpStatus.BAD_REQUEST]: 'invalid',
+  [HttpStatus.UNAUTHORIZED]: 'login',
+  [HttpStatus.FORBIDDEN]: 'forbidden',
+  [HttpStatus.NOT_FOUND]: 'not-found',
+  [HttpStatus.CONFLICT]: 'conflict',
+};
+
+interface HttpExceptionResponseBody {
+  message?: string | string[];
+  error?: string;
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger('ExceptionsHandler');
@@ -22,20 +35,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
   }
 
   private mapFhirIssueCode(status: number): string {
-    switch (status) {
-      case HttpStatus.BAD_REQUEST:
-        return 'invalid';
-      case HttpStatus.UNAUTHORIZED:
-        return 'login';
-      case HttpStatus.FORBIDDEN:
-        return 'forbidden';
-      case HttpStatus.NOT_FOUND:
-        return 'not-found';
-      case HttpStatus.CONFLICT:
-        return 'conflict';
-      default:
-        return 'exception';
-    }
+    return FHIR_ISSUE_CODE_MAP[status] ?? 'exception';
   }
 
   catch(exception: unknown, host: ArgumentsHost) {
@@ -44,34 +44,40 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const request = ctx.getRequest<Request>();
     const logPath = requestLogPath(request.originalUrl || request.url);
 
-    let status = HttpStatus.INTERNAL_SERVER_ERROR;
+    let status: number = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'حدث خطأ غير متوقع في الخادم.';
 
-    // ✅ التعديل هنا: السماح للمتغير بقبول نص أو قيمة فارغة
-    let errorDetails: string | null = null;
-    let errorResponse: any = null;
+    let errorName: string | undefined;
 
     // 1. معالجة أخطاء NestJS القياسية
     if (exception instanceof HttpException) {
       status = exception.getStatus();
-      const res: any = exception.getResponse();
-      errorResponse = res;
+      const res = exception.getResponse();
       if (typeof res === 'string') {
         message = res;
-      } else if (typeof res === 'object' && res.message) {
-        message = Array.isArray(res.message)
-          ? res.message.join('، ')
-          : res.message;
+      } else if (res && typeof res === 'object') {
+        const body = res as HttpExceptionResponseBody;
+        errorName = typeof body.error === 'string' ? body.error : undefined;
+        if (Array.isArray(body.message)) {
+          message = body.message.join('، ');
+        } else if (typeof body.message === 'string') {
+          message = body.message;
+        }
       }
     }
     // 2. معالجة أخطاء Prisma (قاعدة البيانات)
     else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       switch (exception.code) {
-        case 'P2002': // Unique Constraint Violation
+        case 'P2002': {
+          // Unique Constraint Violation
           status = HttpStatus.CONFLICT;
-          const target = (exception.meta?.target as string[]) || [];
+          const rawTarget = exception.meta?.target;
+          const target = Array.isArray(rawTarget)
+            ? rawTarget.map((item) => String(item))
+            : [];
           message = `هذا السجل موجود مسبقاً (تكرار في الحقل: ${target.join(', ')})`;
           break;
+        }
         case 'P2025': // Record not found
           status = HttpStatus.NOT_FOUND;
           message = 'السجل المطلوب غير موجود أو تم حذفه.';
@@ -90,7 +96,6 @@ export class AllExceptionsFilter implements ExceptionFilter {
     else if (exception instanceof Prisma.PrismaClientValidationError) {
       status = HttpStatus.BAD_REQUEST;
       message = 'بيانات الإدخال غير صالحة لهيكلية قاعدة البيانات.';
-      errorDetails = exception.message; // للتطوير فقط
     }
 
     // تسجيل الخطأ
@@ -131,14 +136,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       success: false,
       statusCode: status,
       message,
-      error:
-        errorResponse && typeof errorResponse === 'object'
-          ? errorResponse['error']
-          : undefined,
+      error: errorName,
       timestamp: new Date().toISOString(),
       path: logPath,
-      // يمكن عرض التفاصيل فقط في بيئة التطوير
-      // errorDetails: process.env.NODE_ENV !== 'production' ? errorDetails : undefined,
     });
   }
 }

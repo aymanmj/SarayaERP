@@ -307,7 +307,17 @@ export class BedsService {
     });
   }
 
-  async updateWard(hospitalId: number, id: number, data: any) {
+  async updateWard(
+    hospitalId: number,
+    id: number,
+    data: {
+      name?: string;
+      type?: string;
+      gender?: string;
+      serviceItemId?: number | null;
+      departmentId?: number | null;
+    },
+  ) {
     const ward = await this.prisma.ward.findFirst({
       where: { id, hospitalId, isActive: true },
     });
@@ -357,7 +367,11 @@ export class BedsService {
     });
   }
 
-  async updateRoom(hospitalId: number, id: number, data: any) {
+  async updateRoom(
+    hospitalId: number,
+    id: number,
+    data: { roomNumber?: string },
+  ) {
     const room = await this.prisma.room.findFirst({
       where: { id, hospitalId, isActive: true },
     });

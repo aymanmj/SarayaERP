@@ -7,7 +7,6 @@ import {
   Injectable,
   BadRequestException,
   NotFoundException,
-  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -17,7 +16,10 @@ import {
   DischargeDisposition,
   Prisma,
 } from '@prisma/client';
-import { CreateAdmissionDto } from './dto/create-admission.dto';
+import {
+  AdmissionType as CreateAdmissionType,
+  CreateAdmissionDto,
+} from './dto/create-admission.dto';
 import { UpdateAdmissionDto } from './dto/update-admission.dto';
 import { CreateDischargePlanningDto } from './dto/create-discharge-planning.dto';
 import { CreateBedTransferDto } from './dto/create-bed-transfer.dto';
@@ -210,8 +212,10 @@ export class AdmissionService {
             isolationRequired: dto.isolationRequired,
             isolationType: dto.isolationType,
             isolationStartDate: dto.isolationRequired ? new Date() : null,
-            isEmergency: dto.admissionType === 'EMERGENCY',
-            emergencyContact: dto.emergencyContact,
+            isEmergency: dto.admissionType === CreateAdmissionType.EMERGENCY,
+            emergencyContact: dto.emergencyContact as
+              | Prisma.InputJsonValue
+              | undefined,
             emergencyNotes: dto.emergencyNotes,
             isReadmission,
             previousAdmissionId,
@@ -245,7 +249,7 @@ export class AdmissionService {
             hospitalId,
             type: 'ADMISSION',
             content: `Patient admitted for: ${dto.admissionReason}`,
-            isCritical: dto.admissionType === 'EMERGENCY',
+            isCritical: dto.admissionType === CreateAdmissionType.EMERGENCY,
             createdBy: userId,
           },
         });
@@ -345,7 +349,7 @@ export class AdmissionService {
       doctorId,
     } = options;
 
-    const where: any = {
+    const where: Prisma.AdmissionWhereInput = {
       hospitalId,
       ...(status && { admissionStatus: status }),
       ...(wardId && { wardId }),
@@ -631,9 +635,9 @@ export class AdmissionService {
     admissionId: number,
     dischargeData: {
       dischargeDisposition: DischargeDisposition;
-      dischargeInstructions?: any;
+      dischargeInstructions?: Prisma.InputJsonValue;
       followUpRequired?: boolean;
-      followUpInstructions?: any;
+      followUpInstructions?: Prisma.InputJsonValue;
       actualCost?: number;
       autoSettleDeposits?: boolean;
       notes?: string;
@@ -867,14 +871,16 @@ export class AdmissionService {
             'HOME',
           dischargeInstructions:
             dischargeData?.dischargeInstructions ||
-            admission.dischargePlanning?.followUpInstructions,
+            admission.dischargePlanning?.followUpInstructions ||
+            undefined,
           followUpRequired:
             dischargeData?.followUpRequired ??
             admission.followUpRequired ??
             false,
           followUpInstructions:
             dischargeData?.followUpInstructions ??
-            admission.dischargePlanning?.followUpInstructions,
+            admission.dischargePlanning?.followUpInstructions ??
+            undefined,
           actualCost: dischargeData.actualCost,
           lengthOfStay,
         },
@@ -1071,7 +1077,7 @@ export class AdmissionService {
     const limit = Number(query.limit) || 50;
     const skip = (page - 1) * limit;
 
-    const where: any = { hospitalId };
+    const where: Prisma.DischargePlanningWhereInput = { hospitalId };
 
     if (query.status) {
       where.status = query.status;
@@ -1282,7 +1288,7 @@ export class AdmissionService {
    * Get admission statistics
    */
   async getAdmissionStatistics(hospitalId: number, period?: string) {
-    let dateFilter: any = {};
+    let dateFilter: Prisma.DateTimeFilter | undefined;
     if (period) {
       const now = new Date();
       switch (period) {
@@ -1314,7 +1320,7 @@ export class AdmissionService {
       this.prisma.admission.count({
         where: {
           hospitalId,
-          ...(Object.keys(dateFilter).length > 0 && {
+          ...(dateFilter && {
             actualAdmissionDate: dateFilter,
           }),
         },
@@ -1331,7 +1337,7 @@ export class AdmissionService {
         where: {
           hospitalId,
           admissionType: 'EMERGENCY',
-          ...(Object.keys(dateFilter).length > 0 && {
+          ...(dateFilter && {
             actualAdmissionDate: dateFilter,
           }),
         },
@@ -1340,7 +1346,7 @@ export class AdmissionService {
         where: {
           hospitalId,
           isReadmission: true,
-          ...(Object.keys(dateFilter).length > 0 && {
+          ...(dateFilter && {
             actualAdmissionDate: dateFilter,
           }),
         },
@@ -1350,7 +1356,7 @@ export class AdmissionService {
           hospitalId,
           admissionStatus: AdmissionStatus.DISCHARGED,
           lengthOfStay: { not: null },
-          ...(Object.keys(dateFilter).length > 0 && {
+          ...(dateFilter && {
             actualAdmissionDate: dateFilter,
           }),
         },

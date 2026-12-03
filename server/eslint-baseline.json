@@ -4,12 +4,6 @@
     "src/admission/admission.controller.ts": {
       "@typescript-eslint/no-unsafe-assignment": 3
     },
-    "src/admission/admission.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 11,
-      "@typescript-eslint/no-unsafe-enum-comparison": 2,
-      "@typescript-eslint/no-unsafe-member-access": 2,
-      "@typescript-eslint/no-unused-vars": 2
-    },
     "src/admission/dto/create-discharge-planning.dto.ts": {
       "@typescript-eslint/no-unused-vars": 1
     },
@@ -47,21 +41,9 @@
     "src/beds/beds.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 4
     },
-    "src/beds/beds.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 6,
-      "@typescript-eslint/no-unsafe-member-access": 6
-    },
     "src/cdss/cds-hooks.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 1,
       "@typescript-eslint/no-unsafe-return": 1
-    },
-    "src/cdss/cdss.controller.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-member-access": 10
-    },
-    "src/cdss/cdss.listener.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 5,
-      "@typescript-eslint/no-unsafe-member-access": 14
     },
     "src/cdss/cdss.service.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 2,
@@ -131,14 +113,6 @@
     },
     "src/common/decorators/bypass-localization.decorator.ts": {
       "prettier/prettier": 1
-    },
-    "src/common/filters/http-exception.filter.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 3,
-      "@typescript-eslint/no-unsafe-call": 1,
-      "@typescript-eslint/no-unsafe-enum-comparison": 6,
-      "@typescript-eslint/no-unsafe-member-access": 5,
-      "@typescript-eslint/no-unused-vars": 1,
-      "no-case-declarations": 1
     },
     "src/common/in-memory-redis.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
@@ -221,12 +195,6 @@
       "@typescript-eslint/no-unsafe-return": 1,
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/health/health.service.ts": {
-      "@typescript-eslint/no-require-imports": 3,
-      "@typescript-eslint/no-unsafe-assignment": 6,
-      "@typescript-eslint/no-unsafe-call": 3,
-      "@typescript-eslint/require-await": 1
-    },
     "src/icu/dto/icu-drip.dto.ts": {
       "@typescript-eslint/no-unused-vars": 3
     },
@@ -248,18 +216,10 @@
       "@typescript-eslint/no-unsafe-member-access": 5
     },
     "src/integration/fhir/fhir.auth.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-member-access": 5,
+      "@typescript-eslint/no-unsafe-assignment": 1,
+      "@typescript-eslint/no-unsafe-member-access": 2,
       "@typescript-eslint/no-unused-vars": 1,
       "@typescript-eslint/require-await": 1
-    },
-    "src/integration/fhir/fhir.auth.service.ts": {
-      "@typescript-eslint/no-require-imports": 3,
-      "@typescript-eslint/no-unsafe-assignment": 8,
-      "@typescript-eslint/no-unsafe-call": 7,
-      "@typescript-eslint/no-unsafe-member-access": 10,
-      "@typescript-eslint/no-unsafe-return": 1,
-      "@typescript-eslint/no-unused-vars": 1
     },
     "src/integration/fhir/fhir.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 1,
@@ -282,22 +242,11 @@
       "@typescript-eslint/no-unsafe-assignment": 3,
       "@typescript-eslint/no-unsafe-member-access": 2
     },
-    "src/integration/integration.controller.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 12,
-      "@typescript-eslint/no-unsafe-member-access": 17,
-      "@typescript-eslint/no-unused-vars": 1
-    },
     "src/integration/integration.listener.ts": {
       "@typescript-eslint/require-await": 2
     },
     "src/integration/integration.module.ts": {
       "@typescript-eslint/require-await": 1
-    },
-    "src/integration/integration.service.ts": {
-      "@typescript-eslint/no-misused-promises": 5,
-      "@typescript-eslint/no-unsafe-member-access": 5,
-      "@typescript-eslint/no-unused-vars": 1,
-      "@typescript-eslint/require-await": 2
     },
     "src/integration/nphies/nphies-auth.service.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 4,
@@ -397,13 +346,6 @@
       "@typescript-eslint/no-unsafe-member-access": 4,
       "@typescript-eslint/require-await": 1
     },
-    "src/main.ts": {
-      "@typescript-eslint/no-misused-promises": 2,
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-call": 5,
-      "@typescript-eslint/no-unsafe-member-access": 4,
-      "@typescript-eslint/no-unsafe-return": 2
-    },
     "src/modules/clinical/consent-forms/consent-forms.controller.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
       "@typescript-eslint/no-unsafe-member-access": 2
@@ -425,12 +367,6 @@
     "src/modules/obgyn/services/fertility.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 7,
       "@typescript-eslint/no-unsafe-member-access": 3
-    },
-    "src/modules/obgyn/services/obstetric-history.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 8,
-      "@typescript-eslint/no-unsafe-call": 3,
-      "@typescript-eslint/no-unsafe-member-access": 7,
-      "@typescript-eslint/no-unused-vars": 1
     },
     "src/note-templates/note-templates.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 5
@@ -469,9 +405,6 @@
     },
     "src/patient-portal/controllers/portal-financial.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 6
-    },
-    "src/patient-portal/controllers/portal-medical.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 13
     },
     "src/patient-portal/controllers/portal-messaging.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 6
@@ -529,14 +462,6 @@
       "@typescript-eslint/no-unsafe-member-access": 8,
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/quality/quality.service.ts": {
-      "@typescript-eslint/no-require-imports": 3,
-      "@typescript-eslint/no-unsafe-assignment": 6,
-      "@typescript-eslint/no-unsafe-call": 3
-    },
-    "src/referral/referral.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 15
-    },
     "src/reports/reports.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 6
     },
@@ -584,11 +509,6 @@
     },
     "src/transfers/transfers.service.ts": {
       "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/triage/triage.controller.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 5,
-      "@typescript-eslint/no-unsafe-member-access": 9,
-      "@typescript-eslint/no-unused-vars": 2
     },
     "src/visits/visits.controller.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,

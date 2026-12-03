@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { InMemoryRedis } from '../common/in-memory-redis';
 import { PrismaService } from '../prisma/prisma.service';
 import { IncidentStatus, CapaStatus, IncidentSeverity } from '@prisma/client';
 import {
@@ -29,6 +30,10 @@ import {
 export class QualityService implements OnModuleDestroy {
   private readonly logger = new Logger(QualityService.name);
   private redisClient: Redis;
+
+  private createInMemoryFallback(): Redis {
+    return new InMemoryRedis() as unknown as Redis;
+  }
 
   onModuleDestroy() {
     this.redisClient?.disconnect();
@@ -50,8 +55,7 @@ export class QualityService implements OnModuleDestroy {
       if (process.env.NODE_ENV === 'production') {
         throw new Error('REDIS_MOCK is not allowed in production.');
       }
-      const { InMemoryRedis } = require('../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
       return;
     }
 
@@ -74,9 +78,8 @@ export class QualityService implements OnModuleDestroy {
         this.logger.warn(
           'Redis connection failed in QualityService. Switching to In-Memory Redis fallback.',
         );
-        const { InMemoryRedis } = require('../common/in-memory-redis');
         this.redisClient.disconnect();
-        this.redisClient = new InMemoryRedis();
+        this.redisClient = this.createInMemoryFallback();
       });
     } catch (err) {
       if (process.env.NODE_ENV === 'production') {
@@ -90,8 +93,7 @@ export class QualityService implements OnModuleDestroy {
         'Failed to initialize Redis in QualityService, using In-Memory fallback:',
         err,
       );
-      const { InMemoryRedis } = require('../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
     }
   }
 

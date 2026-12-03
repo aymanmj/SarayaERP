@@ -19,6 +19,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import {
   ApiTags,
   ApiOperation,
@@ -48,7 +49,7 @@ export class CDSSController {
   @Permissions('cdss:view')
   @Get('context/:patientId')
   async getPatientClinicalContext(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
   ) {
     return this.cdssService.getPatientClinicalContext(
@@ -62,7 +63,7 @@ export class CDSSController {
   @Permissions('cdss:view')
   @Get('patient/:patientId/medications')
   async getPatientMedications(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
   ) {
     return this.cdssService.getPatientCurrentMedications(
@@ -77,7 +78,7 @@ export class CDSSController {
   @Permissions('cdss:manage')
   @Post('check-prescription')
   async checkPrescription(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Body() input: PrescriptionCheckDto,
   ) {
     const checkInput: PrescriptionCheckInput = {
@@ -101,7 +102,7 @@ export class CDSSController {
   @Permissions('cdss:manage')
   @Post('check-lab-result')
   async checkLabResult(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Body() input: CheckLabResultDto,
   ) {
     return this.cdssService.checkLabResultAndAlert({
@@ -117,7 +118,10 @@ export class CDSSController {
   })
   @Permissions('cdss:manage')
   @Post('check-vitals')
-  async checkVitals(@CurrentUser() user: any, @Body() input: CheckVitalsDto) {
+  async checkVitals(
+    @CurrentUser() user: JwtPayload,
+    @Body() input: CheckVitalsDto,
+  ) {
     return this.cdssService.checkVitalsAndAlert({
       ...input,
       hospitalId: user.hospitalId,
@@ -131,7 +135,7 @@ export class CDSSController {
   @Permissions('cdss:view')
   @Get('alerts/patient/:patientId')
   async getPatientAlerts(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
   ) {
     return this.cdssService.getPatientActiveAlerts(user.hospitalId, patientId);
@@ -142,7 +146,7 @@ export class CDSSController {
   @Permissions('cdss:manage')
   @Post('alerts/:id/acknowledge')
   async acknowledgeAlert(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) alertId: number,
   ) {
     return this.cdssService.acknowledgeAlert(alertId, user.sub);
@@ -153,7 +157,7 @@ export class CDSSController {
   @Permissions('cdss:manage')
   @Post('alerts/:id/override')
   async overrideAlert(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) alertId: number,
     @Body() body: OverrideAlertDto,
   ) {
@@ -196,7 +200,7 @@ export class CDSSController {
   @Permissions('cdss:view')
   @Get('renal/egfr/:patientId')
   async computePatientEGFR(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
   ) {
     return this.cdssService.computePatientEGFR(user.hospitalId, patientId);

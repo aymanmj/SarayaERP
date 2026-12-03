@@ -11,6 +11,15 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import Redis from 'ioredis';
 import { timingSafeEqual } from 'node:crypto';
+import { InMemoryRedis } from '../../common/in-memory-redis';
+
+interface FhirDecodedToken {
+  type?: string;
+  patient?: string;
+  client_id?: string;
+  scope?: string;
+  [key: string]: unknown;
+}
 
 /**
  * Restricted FHIR authorization service.
@@ -44,6 +53,10 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
   // Redis client for auth codes with TTL
   private redisClient: Redis;
 
+  private createInMemoryFallback(): Redis {
+    return new InMemoryRedis() as unknown as Redis;
+  }
+
   constructor(
     private jwtService: JwtService,
     private prisma: PrismaService,
@@ -62,8 +75,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       if (process.env.NODE_ENV === 'production') {
         throw new Error('REDIS_MOCK is not allowed in production.');
       }
-      const { InMemoryRedis } = require('../../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
       return;
     }
 
@@ -86,8 +98,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(
           'Redis connection failed in FhirAuthService. Switching to In-Memory Redis fallback.',
         );
-        const { InMemoryRedis } = require('../../common/in-memory-redis');
-        this.redisClient = new InMemoryRedis();
+        this.redisClient = this.createInMemoryFallback();
       });
     } catch (err) {
       if (process.env.NODE_ENV === 'production') {
@@ -101,8 +112,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
         'Failed to initialize Redis in FhirAuthService, using In-Memory fallback:',
         err,
       );
-      const { InMemoryRedis } = require('../../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
     }
   }
 
@@ -110,7 +120,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
     if (this.redisClient) {
       try {
         this.redisClient.disconnect();
-      } catch (err) {
+      } catch {
         // Ignore disconnect errors for mock or already closed connections
       }
     }
@@ -272,7 +282,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
-    if (!app.grantTypes.includes(grantType as any)) {
+    if (!app.grantTypes.includes(grantType)) {
       throw new BadRequestException(
         `Grant type '${grantType}' not allowed for this application. Allowed: ${app.grantTypes.join(', ')}`,
       );
@@ -379,13 +389,15 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       'fhir-super-secret-key-enterprise';
 
     try {
-      const decoded = this.jwtService.verify(token, { secret: jwtSecret });
+      const decoded = this.jwtService.verify<FhirDecodedToken>(token, {
+        secret: jwtSecret,
+      });
 
       // Check if it is an MPI consent token and verify it against the blacklist
       if (decoded && decoded.type === 'mpi_consent' && decoded.patient) {
-        const patientId = parseInt(decoded.patient);
+        const patientId = parseInt(decoded.patient, 10);
         const orgId = decoded.client_id?.startsWith('org_')
-          ? parseInt(decoded.client_id.replace('org_', ''))
+          ? parseInt(decoded.client_id.replace('org_', ''), 10)
           : undefined;
 
         const isBlacklisted = await this.isPatientConsentBlacklisted(
@@ -398,21 +410,22 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (requiredScope) {
-        const grantedScopes: string[] = (decoded.scope || '')
-          .split(' ')
-          .filter(Boolean);
+        const rawScope = typeof decoded.scope === 'string' ? decoded.scope : '';
+        const grantedScopes: string[] = rawScope.split(' ').filter(Boolean);
 
         if (!this.scopeSatisfies(grantedScopes, requiredScope)) {
           throw new UnauthorizedException(
-            `Insufficient scope. Required: "${requiredScope}". Granted: "${decoded.scope}"`,
+            `Insufficient scope. Required: "${requiredScope}". Granted: "${rawScope}"`,
           );
         }
       }
 
       return decoded;
-    } catch (e: any) {
+    } catch (e: unknown) {
       if (e instanceof UnauthorizedException) throw e;
-      throw new UnauthorizedException(e.message || 'Invalid FHIR JWT Token');
+      const message =
+        e instanceof Error && e.message ? e.message : 'Invalid FHIR JWT Token';
+      throw new UnauthorizedException(message);
     }
   }
 

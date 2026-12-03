@@ -6,6 +6,13 @@ import { VitalsRecordedEvent } from '../vitals/events/vitals-recorded.event';
 import { CheckLabResultDto, CheckVitalsDto } from './cdss.dto';
 import { PrismaService } from '../prisma/prisma.service';
 
+interface PatientProblemAddedPayload {
+  hospitalId: number;
+  patientId: number;
+  icd10Code?: string;
+  description?: string;
+}
+
 @Injectable()
 export class CDSSListener {
   private readonly logger = new Logger(CDSSListener.name);
@@ -15,8 +22,12 @@ export class CDSSListener {
     private readonly prisma: PrismaService,
   ) {}
 
+  private errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
   @OnEvent('patient.problem_added', { async: true })
-  async handlePatientProblemAdded(payload: any) {
+  async handlePatientProblemAdded(payload: PatientProblemAddedPayload) {
     this.logger.log(
       `🔔 CDSS triggered for Patient Problem: ${payload.description} (ICD-10: ${payload.icd10Code})`,
     );
@@ -59,9 +70,9 @@ export class CDSSListener {
           );
         }
       }
-    } catch (error) {
+    } catch (error: unknown) {
       this.logger.error(
-        `Error processing problem added event for pathway suggestion: ${error.message}`,
+        `Error processing problem added event for pathway suggestion: ${this.errorMessage(error)}`,
       );
     }
   }
@@ -130,8 +141,10 @@ export class CDSSListener {
           );
         }
       }
-    } catch (error) {
-      this.logger.error(`Error processing lab result event: ${error.message}`);
+    } catch (error: unknown) {
+      this.logger.error(
+        `Error processing lab result event: ${this.errorMessage(error)}`,
+      );
     }
   }
 
@@ -150,8 +163,10 @@ export class CDSSListener {
       };
 
       await this.cdssService.checkVitalsAndAlert(input);
-    } catch (error) {
-      this.logger.error(`Error processing vitals event: ${error.message}`);
+    } catch (error: unknown) {
+      this.logger.error(
+        `Error processing vitals event: ${this.errorMessage(error)}`,
+      );
     }
   }
 }

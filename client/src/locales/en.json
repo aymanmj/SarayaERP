@@ -6748,7 +6748,21 @@
       "MATCHED": "Matched",
       "UNDERPAID": "Underpaid",
       "DENIED": "Denied",
-      "UNMATCHED": "Unmatched"
+      "UNMATCHED": "Unmatched",
+      "nchicSettledBanner": "Bank settlement disbursed via National Clearinghouse (NCHIC); transfer reference auto-filled.",
+      "disbursementNumber": "Disbursement Ref"
+    },
+    "nchicAppeal": {
+      "openBtn": "Submit NCHIC Appeal",
+      "title": "Submit Insurance Claim Appeal to National Clearinghouse (NCHIC)",
+      "claimLabel": "Claim Number",
+      "disputedAmount": "Disputed Amount (LYD)",
+      "justification": "Clinical Justification & Supporting Docs (Required)",
+      "justificationPlaceholder": "Enter clinical justification and supporting document references (min 5 chars)...",
+      "submitBtn": "Dispatch Appeal to NCHIC",
+      "submitted": "Claim appeal dispatched to the National Clearinghouse",
+      "failed": "Failed to dispatch claim appeal to NCHIC",
+      "statusNote": "National Appeal Note"
     },
     "clearinghouse": {
       "open": "National Clearinghouse & Payer Portal",

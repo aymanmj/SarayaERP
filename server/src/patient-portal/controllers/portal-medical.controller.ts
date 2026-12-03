@@ -22,6 +22,7 @@ import {
 import { PatientPortalService } from '../patient-portal.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
+import type { PatientJwtPayload } from '../interfaces/patient-context.interface';
 
 @ApiTags('Patient Portal — Medical Records')
 @ApiBearerAuth()
@@ -35,13 +36,13 @@ export class PortalMedicalController {
     summary: 'لوحة المعلومات',
     description: 'ملخص شامل — الموعد القادم، آخر النتائج، الرصيد، التأمين',
   })
-  async getDashboard(@CurrentPatient() patient: any) {
+  async getDashboard(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getDashboard(patient.sub, patient.hospitalId);
   }
 
   @Get('profile')
   @ApiOperation({ summary: 'الملف الشخصي الكامل' })
-  async getProfile(@CurrentPatient() patient: any) {
+  async getProfile(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getProfile(patient.sub, patient.hospitalId);
   }
 
@@ -50,7 +51,7 @@ export class PortalMedicalController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getVitals(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -64,7 +65,7 @@ export class PortalMedicalController {
   @Get('vitals/:id')
   @ApiOperation({ summary: 'تفصيل قراءة علامات حيوية' })
   async getVitalById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.getVitalById(patient.sub, id);
@@ -75,7 +76,7 @@ export class PortalMedicalController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getLabResults(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -89,7 +90,7 @@ export class PortalMedicalController {
   @Get('lab-results/:id')
   @ApiOperation({ summary: 'تفصيل نتيجة مختبر' })
   async getLabResultById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.getLabResultById(patient.sub, id);
@@ -97,19 +98,19 @@ export class PortalMedicalController {
 
   @Get('medications')
   @ApiOperation({ summary: 'الأدوية والوصفات' })
-  async getMedications(@CurrentPatient() patient: any) {
+  async getMedications(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getMedications(patient.sub);
   }
 
   @Get('allergies')
   @ApiOperation({ summary: 'الحساسيات' })
-  async getAllergies(@CurrentPatient() patient: any) {
+  async getAllergies(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getAllergies(patient.sub);
   }
 
   @Get('diagnoses')
   @ApiOperation({ summary: 'التشخيصات والمشاكل الطبية' })
-  async getDiagnoses(@CurrentPatient() patient: any) {
+  async getDiagnoses(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getDiagnoses(patient.sub);
   }
 
@@ -118,7 +119,7 @@ export class PortalMedicalController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getEncounters(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -132,7 +133,7 @@ export class PortalMedicalController {
   @Get('encounters/:id')
   @ApiOperation({ summary: 'تفاصيل زيارة' })
   async getEncounterById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.getEncounterById(patient.sub, id);

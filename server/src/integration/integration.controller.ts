@@ -17,8 +17,33 @@ import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
-import { IntegrationDirection, IntegrationProtocol } from '@prisma/client';
+import { IntegrationProtocol, Prisma } from '@prisma/client';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { OutboundQueueService } from './outbound-queue.service';
+
+interface AuthenticatedRequest {
+  user: JwtPayload;
+}
+
+interface CreateDeviceBody {
+  name: string;
+  type: string;
+  protocol?: IntegrationProtocol;
+  ipAddress: string;
+  port: number | string;
+}
+
+interface UpdateDeviceBody {
+  name?: string;
+  ipAddress?: string;
+  port?: number | string;
+  isActive?: boolean;
+}
+
+interface CreateMappingBody {
+  labTestId: number | string;
+  deviceCode: string;
+}
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Permissions('integration:manage') // صلاحية للأدمن أو مسؤول الـ IT
@@ -31,7 +56,7 @@ export class IntegrationController {
 
   // 1. إدارة الأجهزة (Devices)
   @Get('devices')
-  async listDevices(@Req() req: any) {
+  async listDevices(@Req() req: AuthenticatedRequest) {
     return this.prisma.medicalDevice.findMany({
       where: { hospitalId: req.user.hospitalId },
       include: {
@@ -41,13 +66,16 @@ export class IntegrationController {
   }
 
   @Post('devices')
-  async createDevice(@Req() req: any, @Body() body: any) {
+  async createDevice(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: CreateDeviceBody,
+  ) {
     return this.prisma.medicalDevice.create({
       data: {
         hospitalId: req.user.hospitalId,
         name: body.name,
         type: body.type, // LAB or RADIOLOGY
-        protocol: body.protocol || IntegrationProtocol.HL7_V2,
+        protocol: body.protocol ?? IntegrationProtocol.HL7_V2,
         ipAddress: body.ipAddress,
         port: Number(body.port),
         isActive: true,
@@ -56,13 +84,16 @@ export class IntegrationController {
   }
 
   @Patch('devices/:id')
-  async updateDevice(@Param('id', ParseIntPipe) id: number, @Body() body: any) {
+  async updateDevice(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: UpdateDeviceBody,
+  ) {
     return this.prisma.medicalDevice.update({
       where: { id },
       data: {
         name: body.name,
         ipAddress: body.ipAddress,
-        port: Number(body.port),
+        port: body.port !== undefined ? Number(body.port) : undefined,
         isActive: body.isActive,
       },
     });
@@ -88,7 +119,7 @@ export class IntegrationController {
   @Post('devices/:id/mappings')
   async createMapping(
     @Param('id', ParseIntPipe) deviceId: number,
-    @Body() body: any,
+    @Body() body: CreateMappingBody,
   ) {
     // body: { labTestId: 1, deviceCode: 'GLU' }
     return this.prisma.testMapping.create({
@@ -115,16 +146,15 @@ export class IntegrationController {
   // 3. سجلات التكامل (Logs) - للمراقبة
   @Get('logs')
   async getLogs(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Query('deviceId') deviceId?: string,
     @Query('status') status?: string,
   ) {
-    const where: any = {};
+    const where: Prisma.IntegrationLogWhereInput = {
+      device: { hospitalId: req.user.hospitalId },
+    };
     if (deviceId) where.deviceId = Number(deviceId);
     if (status) where.status = status;
-
-    // التأكد أن الجهاز يتبع المستشفى
-    where.device = { hospitalId: req.user.hospitalId };
 
     return this.prisma.integrationLog.findMany({
       where,

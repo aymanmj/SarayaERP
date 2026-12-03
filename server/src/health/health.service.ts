@@ -45,12 +45,17 @@ interface CpuStatus {
 
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { InMemoryRedis } from '../common/in-memory-redis';
 
 @Injectable()
 export class HealthService implements OnModuleDestroy {
   private readonly logger = new Logger(HealthService.name);
   private startTime = Date.now();
   private redisClient: Redis;
+
+  private createInMemoryFallback(): Redis {
+    return new InMemoryRedis() as unknown as Redis;
+  }
 
   onModuleDestroy() {
     this.redisClient?.disconnect();
@@ -72,8 +77,7 @@ export class HealthService implements OnModuleDestroy {
       if (process.env.NODE_ENV === 'production') {
         throw new Error('REDIS_MOCK is not allowed in production.');
       }
-      const { InMemoryRedis } = require('../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
       return;
     }
 
@@ -94,9 +98,8 @@ export class HealthService implements OnModuleDestroy {
           return;
         }
         // Prevent unhandled error crashes and fallback
-        const { InMemoryRedis } = require('../common/in-memory-redis');
         this.redisClient.disconnect();
-        this.redisClient = new InMemoryRedis();
+        this.redisClient = this.createInMemoryFallback();
       });
     } catch (err) {
       if (process.env.NODE_ENV === 'production') {
@@ -106,8 +109,7 @@ export class HealthService implements OnModuleDestroy {
         );
         throw err;
       }
-      const { InMemoryRedis } = require('../common/in-memory-redis');
-      this.redisClient = new InMemoryRedis();
+      this.redisClient = this.createInMemoryFallback();
     }
   }
 
@@ -181,8 +183,8 @@ export class HealthService implements OnModuleDestroy {
   /**
    * Liveness probe (for Kubernetes)
    */
-  async live(): Promise<{ alive: boolean }> {
-    return { alive: true };
+  live(): Promise<{ alive: boolean }> {
+    return Promise.resolve({ alive: true });
   }
 
   /**

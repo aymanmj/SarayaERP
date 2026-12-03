@@ -2,6 +2,7 @@ import { shutdownTracing } from './tracing'; // يجب أن يكون أول اس
 import 'reflect-metadata';
 import './common/bullmq-mock';
 import { NestFactory, Reflector } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { Logger } from '@nestjs/common';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
@@ -13,6 +14,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import compression from 'compression';
+import type { Request, Response } from 'express';
 import { ProxyAgent, setGlobalDispatcher } from 'undici';
 import { registerAppBodyParsers } from './common/http/body-parsers.config';
 import { createAppValidationPipe } from './common/http/validation-pipe.config';
@@ -42,26 +44,25 @@ async function bootstrap() {
       const proxyAgent = new ProxyAgent(proxyUrl);
       setGlobalDispatcher(proxyAgent);
       logger.log('Global HTTP/HTTPS proxy configured');
-    } catch (proxyError: any) {
-      logger.error(
-        `❌ Failed to configure global proxy: ${proxyError.message}`,
-      );
+    } catch (proxyError: unknown) {
+      const msg =
+        proxyError instanceof Error ? proxyError.message : String(proxyError);
+      logger.error(`❌ Failed to configure global proxy: ${msg}`);
     }
   }
 
-  const app = await NestFactory.create(AppModule, {
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     logger: ['error', 'warn', 'log'], // Production logging levels
     bodyParser: false,
   });
-  const expressApp = app.getHttpAdapter().getInstance();
-  expressApp.set('trust proxy', 1);
+  app.set('trust proxy', 1);
 
   // Increase the default max listeners to prevent MaxListenersExceededWarning.
   // Our middleware stack (OpenTelemetry, CLS, Helmet, CORS, Prometheus, ThrottlerGuard,
   // AuditInterceptor, etc.) legitimately adds 11+ 'finish' listeners per response.
   // This is expected behavior, not a memory leak.
   const httpServer = app.getHttpServer();
-  httpServer.on('request', (_req: any, res: any) => {
+  httpServer.on('request', (_req: Request, res: Response) => {
     res.setMaxListeners(20);
   });
 
@@ -140,18 +141,22 @@ async function bootstrap() {
   }
 
   app.enableCors({
-    origin: (origin, callback) => {
+    origin: (
+      origin: string | undefined,
+      callback: (err: Error | null, origin?: boolean | string) => void,
+    ) => {
       const check = isCorsOriginAllowed(origin, {
         isProduction,
         configuredOrigins,
       });
       if (check.allowed) {
-        return callback(null, check.reflectOrigin ?? true);
+        callback(null, check.reflectOrigin ?? true);
+        return;
       }
 
       // Origin not allowed
       logger.warn(`Blocked CORS request from: ${origin}`);
-      return callback(new Error('Not allowed by CORS'), false);
+      callback(new Error('Not allowed by CORS'), false);
     },
 
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
@@ -223,8 +228,12 @@ async function bootstrap() {
     }
   };
 
-  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
-  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => {
+    void gracefulShutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void gracefulShutdown('SIGINT');
+  });
 
   // ============================================
   // 🚀 START SERVER

@@ -786,3 +786,99 @@ it("creates an RCM claim from a pending insurance invoice and scrubs it", async 
     expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/claims/701/scrub"),
   );
 });
+
+it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCHIC bank settlement in ERA dialog", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === "/insurance/claims" && (config?.params as { status?: string } | undefined)?.status === "REJECTED") {
+      return {
+        data: [{
+          id: 88,
+          claimStatus: "REJECTED",
+          createdAt: "2026-12-03T01:00:00Z",
+          insuranceShare: "200.000",
+          patientShare: "20.000",
+          insuranceProviderId: 7,
+          insuranceProvider: { name: "Libya Ins" },
+          patient: { fullName: "Khaled Omar", mrn: "MRN-88", insuranceMemberId: "MEM-88" },
+          claims: [{
+            id: 901,
+            claimNumber: "CLM-2026-0901",
+            status: "REJECTED",
+            batchId: 12,
+            claimedAmount: "200.000",
+            paidAmount: "0.000",
+          }],
+        }],
+      };
+    }
+    if (path === "/rcm/claims/era") {
+      return {
+        data: [{
+          id: 41,
+          eraNumber: "ERA-CLH-41",
+          insuranceProvider: { id: 7, name: "Libya Ins", code: "LY-LIBYA-INS" },
+          totalPaid: "200.000",
+          totalClaims: 1,
+          bankReference: "RTGS-LY-991",
+          checkNumber: "STL-LY-77",
+          notes: "[NCHIC-STL:STL-LY-77] RTGS Ref=RTGS-LY-991 Net=197.000",
+          status: "RECEIVED",
+          lineItems: [{
+            id: 501,
+            claimId: 901,
+            receiptId: null,
+            claimNumber: "CLM-2026-0901",
+            billedAmount: "200.000",
+            paidAmount: "200.000",
+            status: "MATCHED",
+          }],
+        }],
+      };
+    }
+    return { data: [] };
+  });
+  vi.mocked(apiClient.post).mockClear().mockResolvedValue({
+    data: { success: true, appealNumber: "APL-LY-901" },
+  });
+
+  const restoreDialog = mockDialog();
+  try {
+    render(<InsuranceClaimsPage />);
+
+    // 1) Switch to REJECTED tab & dispatch NCHIC appeal
+    fireEvent.change(screen.getByRole("option", { name: /مرفوضة/ }).parentElement!, {
+      target: { value: "REJECTED" },
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "تقديم طعن للمنصة الوطنية (NCHIC)" }));
+    const amountInput = await screen.findByLabelText("المبلغ المتنازع عليه (د.ل)") as HTMLInputElement;
+    expect(amountInput.value).toBe("200.000");
+
+    fireEvent.change(screen.getByLabelText("المبررات الطبية والمستندات المساندة (إلزامي)"), {
+      target: { value: "Attached signed specialist consultation & imaging report" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "إرسال الطعن إلى المنصة الوطنية" }));
+
+    await waitFor(() =>
+      expect(apiClient.post).toHaveBeenCalledWith(
+        "/rcm/claims/901/clearinghouse/appeal",
+        expect.objectContaining({
+          requestId: expect.any(String),
+          disputedAmount: "200.000",
+          justification: "Attached signed specialist consultation & imaging report",
+        }),
+      ),
+    );
+
+    // 2) Open ERA dialog & confirm NCHIC settlement banner + auto-filled bankReference
+    fireEvent.click(screen.getByRole("button", { name: "insuranceClaims.era.open" }));
+    expect(
+      await screen.findByText(/تمت التسوية البنكية عبر المنصة الوطنية \(NCHIC\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/STL-LY-77/)).toBeInTheDocument();
+    const eraBankInput = screen.getByLabelText("insuranceClaims.era.bankReference") as HTMLInputElement;
+    expect(eraBankInput.value).toBe("RTGS-LY-991");
+  } finally {
+    restoreDialog();
+  }
+});
