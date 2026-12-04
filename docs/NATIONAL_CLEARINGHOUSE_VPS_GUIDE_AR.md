@@ -1,6 +1,6 @@
 # دليل نشر المنصة الوطنية للتأمين الصحي (NCHIC) على VPS والربط الفعلي عبر الخوادم مع السرايا أو أي نظام HIS
 
-يشرح هذا الدليل خطوات تشغيل **المنصة الوطنية للتأمين الصحي والمقاصة (`clearinghouse-server` + `clearinghouse-client`)** كخادم مستقل تمامًا عن خادم المستشفى (`demo.alsarayatech.ly` أو أي خادم HIS خاص بمستشفى آخر)، وربطهما بالاتجاهين عبر HTTPS (`Cloudflare Tunnel`) وفق معايير **OAuth2 + mTLS + HMAC-SHA256 + HL7 FHIR R4**.
+يشرح هذا الدليل خطوات تشغيل **المنصة الوطنية للتأمين الصحي والمقاصة (`clearinghouse-server` + `clearinghouse-client`)** كخادم مستقل تمامًا عن خادم المستشفى (`demo.alsarayatech.ly` أو أي خادم HIS خاص بمستشفى آخر)، وربطهما عبر HTTPS باستخدام OAuth2 وHMAC-SHA256 وموارد FHIR R4. يخدم النفق واجهة الديمو، ويستخدم الشركاء المرتبطون بشهادة مستمع TLS المبيّن في قسم الترقية.
 
 ---
 
@@ -152,3 +152,11 @@ curl -fsS https://clearinghouse.alsarayatech.ly/api/v1/health
      - `X-Saraya-Signature` (`sha256=` + `HMAC-SHA256(secret, "${timestamp}.${deliveryId.toLowerCase()}.${payloadSha256}")`)
      - `X-Saraya-Event-Type`: `PING_HEALTHCHECK` | `PREAUTH_DECISION` | `CLAIM_BATCH_ADJUDICATED`
    - ويعيد `HTTP 200` فور حفظ الحدث بشكل متماثل (`Idempotent`) على `deliveryId`.
+
+
+### متطلبات ترقية سلامة الفوترة والمرفقات (الترحيل 0004)
+
+- قبل التشغيل، ولّد `CLEARINGHOUSE_ATTACHMENT_KEY` مرة واحدة بواسطة `openssl rand -hex 32` وضعه في مخزن الأسرار. احفظه مع مفاتيح التعافي خارج قاعدة البيانات. تعتمد قراءة المرفقات الموجودة على استعادة المفتاح نفسه. تتطلب عملية تدويره إعادة تشفير مخططة.
+- يحتاج PostgreSQL إلى امتداد `btree_gist`. يرفض الترحيل الفترات النشطة المتداخلة للجهة نفسها، ومراجع الدفعات المكررة، واختلاف المحصّل عن سجل التدقيق. طابق القيد المالي قبل إعادة المحاولة عند ظهور أي من هذه الحالات.
+- لتفعيل اتصال الشركاء المرتبطين بشهادة، يركّب مسؤول الموقع ملف إعداد للقراءة فقط تحت `/etc/nginx/saraya-mtls/site.conf` في حاوية الحافة، وشهادات الموقع تحت مسار منفصل. يضم ملف الموقع `listen 8443 ssl;` وتوجيهات `ssl_certificate` و`ssl_certificate_key` و`ssl_client_certificate` و`ssl_verify_client optional;`. انشر منفذ TLS المخصص مع وصول TLS مباشر أو تمرير TCP إلى المستمع. يتحقق التطبيق من نجاح المصافحة ومن DN لكل عميل مرتبط بشهادة. تبقى واجهة الديمو العادية على النفق المتاح.
+- في حاوية السرايا الطبية ركّب ملفات PEM الخاصة بالشريك للقراءة فقط واضبط `CLEARINGHOUSE_BASE_URL` على عنوان المستمع. عيّن `CLEARINGHOUSE_MTLS_CERT_FILE` و`CLEARINGHOUSE_MTLS_KEY_FILE` إلى مساري الشهادة والمفتاح داخل الحاوية. استخدم `CLEARINGHOUSE_MTLS_CA_FILE` لمرجع ثقة خاص بشهادة الخادم. أعد تشغيل الموصل بعد تبديل الشهادات.

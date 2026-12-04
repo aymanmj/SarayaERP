@@ -657,12 +657,17 @@ export const OperatorConsolePage: React.FC = () => {
 
   const integrationEnvSnippet = provisionedSecret
     ? [
-        `CLEARINGHOUSE_BASE_URL=${window.location.origin}/api/v1`,
+        `CLEARINGHOUSE_BASE_URL=${provisionedSecret.mtlsSubjectDn ? "https://<partner-mtls-host>" : window.location.origin}/api/v1`,
         `CLEARINGHOUSE_CLIENT_ID=${provisionedSecret.clientId}`,
         `CLEARINGHOUSE_CLIENT_SECRET=${provisionedSecret.clientSecret}`,
         `CLEARINGHOUSE_HMAC_SECRET=${provisionedSecret.hmacSigningSecret}`,
         ...(provisionedSecret.mtlsSubjectDn
-          ? [`CLEARINGHOUSE_MTLS_SUBJECT_DN=${provisionedSecret.mtlsSubjectDn}`]
+          ? [
+              `CLEARINGHOUSE_MTLS_SUBJECT_DN=${provisionedSecret.mtlsSubjectDn}`,
+              "CLEARINGHOUSE_MTLS_CERT_FILE=/run/secrets/partner-cert.pem",
+              "CLEARINGHOUSE_MTLS_KEY_FILE=/run/secrets/partner-key.pem",
+              "# CLEARINGHOUSE_MTLS_CA_FILE=/run/secrets/partner-ca.pem",
+            ]
           : []),
         `# SarayaERP Inbound Webhook URL (لصقه في بطاقة مقدم الخدمة): https://<hospital-domain>/api/webhooks/clearinghouse/inbound`,
       ].join("\n")

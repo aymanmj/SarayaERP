@@ -1,3 +1,4 @@
+import { configureCommunicationBody } from '../src/common/communication-body';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import {
@@ -90,7 +91,9 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       imports: [AppModule],
     }).compile();
 
+    process.env.CLEARINGHOUSE_ATTACHMENT_KEY = '12'.repeat(32);
     app = moduleRef.createNestApplication();
+    configureCommunicationBody(app);
     app.setGlobalPrefix('api/v1');
     app.useGlobalPipes(
       new ValidationPipe({
@@ -1151,19 +1154,7 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     );
     expect(capRes.body.resourceType).toBe('CapabilityStatement');
     expect(capRes.body.fhirVersion).toBe('4.0.1');
-    const supportedResources = capRes.body.rest[0].resource.map(
-      (r: any) => r.type,
-    );
-    expect(supportedResources).toEqual(
-      expect.arrayContaining([
-        'Coverage',
-        'Claim',
-        'ClaimResponse',
-        'CommunicationRequest',
-        'Communication',
-        'PaymentReconciliation',
-      ]),
-    );
+    expect(capRes.body.rest[0]).not.toHaveProperty('resource');
 
     // B. Onboard a Poll-only EXTERNAL_HIS (webhookUrl: null) + Contract + Beneficiary + User
     const pollProvRes = await request(app.getHttpServer())
@@ -1322,7 +1313,8 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     ).toBe(false);
 
     // Spoofed SHA-256 attachment hash is rejected with 400
-    const attachmentBytes = Buffer.from('%PDF-1.4 synthetic medical attachment');
+    const attachmentBytes = Buffer.alloc(2_097_152, 0x20);
+    attachmentBytes.write('%PDF-1.4 synthetic medical attachment');
     const validSha = createHash('sha256').update(attachmentBytes).digest('hex');
 
     await request(app.getHttpServer())
@@ -1374,12 +1366,30 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     );
     expect(commResp.body.attachments[0].sha256).toBe(validSha);
 
-    // Payer closes communication
-    const closedComm = await request(app.getHttpServer())
-      .post(`/api/v1/payer/communications/${commReq.body.id}/close`)
-      .set('Authorization', `Bearer ${libyaToken}`)
-      .expect(201);
+    const fileUrl = commResp.body.attachments[0].referenceUrl;
+    const downloaded = await request(app.getHttpServer()).get(fileUrl)
+      .set('Authorization', `Bearer ${libyaToken}`).expect(200);
+    expect(Buffer.compare(downloaded.body, attachmentBytes)).toBe(0);
+    expect(await prisma.chainedAuditLog.count({ where: {
+      action: 'DOWNLOAD_COMMUNICATION_ATTACHMENT', entityId: commReq.body.id, payerOrgId: libyaOrgId,
+    } })).toBe(1);
+    await request(app.getHttpServer()).get(fileUrl)
+      .set('Authorization', `Bearer ${phifToken}`).expect(404);
+    await request(app.getHttpServer()).get(fileUrl)
+      .set('Authorization', `Bearer ${pollToken}`).expect(403);
+
+    // Once the close commits a concurrent reply must never reopen the communication.
+    const [closedComm, racingReply] = await Promise.all([
+      request(app.getHttpServer()).post(`/api/v1/payer/communications/${commReq.body.id}/close`)
+        .set('Authorization', `Bearer ${libyaToken}`).expect(201),
+      request(app.getHttpServer()).post(`/api/v1/provider/communications/${commReq.body.id}/respond`)
+        .set('Authorization', `Bearer ${pollToken}`).send({ responseText: 'تحديث متزامن' }),
+    ]);
+    expect([201, 409]).toContain(racingReply.status);
     expect(closedComm.body.status).toBe('CLOSED');
+    expect((await prisma.clinicalCommunication.findUniqueOrThrow({
+      where: { id: commReq.body.id },
+    })).status).toBe('CLOSED');
 
     // Replying after CLOSED -> 409
     await request(app.getHttpServer())
@@ -1444,6 +1454,13 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       })
       .expect(409);
 
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/billing/invoices/generate')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ billToActorType: 'PROVIDER', providerOrgId: pollProvId,
+        periodStart: '2026-02-01T00:00:00Z', periodEnd: invPeriodEnd, subscriptionFee: '5.000' })
+      .expect(409);
+
     // Overpayment rejected -> 400
     await request(app.getHttpServer())
       .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
@@ -1469,12 +1486,23 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(Money.toDbString(payPart.body.balanceAmount)).toBe('504.000');
     expect(payPart.body.status).toBe('PARTIALLY_PAID');
 
+    const submitPayment = (amount: string, paymentReference: string) => request(app.getHttpServer())
+      .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ amount, paymentReference, paymentChannel: 'BANK_TRANSFER' });
+    await submitPayment('501.000', 'TRF-POLL-01').expect(409);
+    await Promise.all([
+      submitPayment('50.000', 'TRF-CONCURRENT-A').expect(201),
+      submitPayment('50.000', 'TRF-CONCURRENT-A').expect(201),
+      submitPayment('50.000', 'TRF-CONCURRENT-B').expect(201),
+    ]);
+    expect(await prisma.platformInvoicePayment.count({ where: { invoiceId: genInv.body.id } })).toBe(3);
     // Remaining payment -> PAID
     const payFinal = await request(app.getHttpServer())
       .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
       .set('Authorization', `Bearer ${operatorToken}`)
       .send({
-        amount: '504.000',
+        amount: '404.000',
         paymentChannel: 'LOCAL_CLEARING',
         paymentReference: 'TRF-POLL-02',
       })
@@ -1507,5 +1535,23 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       finalOverview.body.platformBillingMetrics.totalCollectedAmount,
     ).toBe('1004.000');
     expect(finalOverview.body.auditIntegrity.valid).toBe(true);
+  });
+
+  it('reports all active invoice balances while bounding the display page', async () => {
+    const rows = Array.from({ length: 102 }, (_, i) => {
+      const start = new Date(Date.UTC(2040, 0, i + 1));
+      return {
+        invoiceNumber: `SUMMARY-${i}`, billToActorType: ActorType.PAYER, payerOrgId: phifOrgId,
+        periodStart: start, periodEnd: new Date(start.getTime() + 1000),
+        totalDue: '1.001', paidAmount: 0, balanceAmount: '1.001', lineBreakdown: {},
+        status: i === 101 ? 'VOID' as const : 'ISSUED' as const,
+      };
+    });
+    await prisma.platformBillingInvoice.createMany({ data: rows });
+    const page = await request(app.getHttpServer()).get('/api/v1/operator/billing/invoices?status=ISSUED')
+      .set('Authorization', `Bearer ${operatorToken}`).expect(200);
+    expect(page.body.items).toHaveLength(100);
+    expect(page.body.summary.invoiceCount).toBe(101);
+    expect(page.body.summary.totalOutstanding).toBe('101.101');
   });
 });

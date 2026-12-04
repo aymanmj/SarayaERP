@@ -595,12 +595,12 @@ export class FhirR4Service {
     return errors;
   }
 
-  buildCapabilityStatement(baseUrl: string) {
-    const normalizedBase = baseUrl.replace(/\/+$/, '');
+  buildCapabilityStatement(baseUrl?: string) {
+    const normalizedBase = baseUrl?.replace(/\/+$/, '');
     return {
       resourceType: 'CapabilityStatement',
       id: 'saraya-nchic-r4',
-      url: `${normalizedBase}/api/v1/fhir/metadata`,
+      ...(normalizedBase ? { url: `${normalizedBase}/api/v1/fhir/metadata` } : {}),
       version: '3.0.0',
       name: 'SarayaNationalClearinghouseCapabilityStatement',
       title: 'Saraya National Health Insurance Clearinghouse (NCHIC) FHIR R4',
@@ -616,7 +616,7 @@ export class FhirR4Service {
       implementation: {
         description:
           'Neutral Libya National Health Insurance Clearinghouse — Providers (SARAYA_ERP & EXTERNAL_HIS), Payers, PHIF & LISA Supervision',
-        url: `${normalizedBase}/api/v1`,
+        ...(normalizedBase ? { url: `${normalizedBase}/api/v1/fhir` } : {}),
       },
       fhirVersion: '4.0.1',
       format: ['application/fhir+json', 'json'],
@@ -638,24 +638,9 @@ export class FhirR4Service {
               },
             ],
             description:
-              'Authenticate via POST /api/v1/oauth/token with client_credentials and mutual TLS headers; verify inbound/polled payloads via X-Saraya-Signature (HMAC-SHA256).',
+              'Authenticate via POST /api/v1/oauth/token with client_credentials with client TLS certificates for certificate-bound credentials; verify webhook payloads via X-Saraya-Signature (HMAC-SHA256).',
           },
-          resource: [
-            { type: 'Coverage', interaction: [{ code: 'read' }] },
-            { type: 'Claim', interaction: [{ code: 'create' }, { code: 'read' }] },
-            { type: 'ClaimResponse', interaction: [{ code: 'read' }] },
-            {
-              type: 'CommunicationRequest',
-              interaction: [{ code: 'create' }, { code: 'read' }],
-            },
-            {
-              type: 'Communication',
-              interaction: [{ code: 'create' }, { code: 'read' }],
-            },
-            { type: 'PaymentReconciliation', interaction: [{ code: 'read' }] },
-            { type: 'Bundle', interaction: [{ code: 'create' }] },
-            { type: 'OperationOutcome' },
-          ],
+          documentation: 'FHIR R4 payloads are exchanged through the provider and payer workflow APIs. The FHIR endpoint provides capability discovery only.',
         },
       ],
     };
@@ -772,7 +757,10 @@ export class FhirR4Service {
             contentType: att.contentType,
             title: att.filename,
             size: att.sizeBytes,
-            hash: Buffer.from(att.sha256, 'hex').toString('base64'),
+            extension: [{
+              url: 'https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256',
+              valueBase64Binary: Buffer.from(att.sha256, 'hex').toString('base64'),
+            }],
             ...(att.referenceUrl ? { url: att.referenceUrl } : {}),
           },
         })),

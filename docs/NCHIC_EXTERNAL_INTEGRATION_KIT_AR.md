@@ -12,8 +12,8 @@
   GET /api/v1/fhir/metadata
   Accept: application/fhir+json
   ```
-  يُرجع مورد `CapabilityStatement` (`fhirVersion: "4.0.1"`, صيغ `application/fhir+json` و`json`) يتضمن الموارد المعتمدة:
-  `Coverage`, `Claim`, `ClaimResponse`, `CommunicationRequest`, `Communication`, `PaymentReconciliation`, `Bundle`, `OperationOutcome`.
+  يصف المورد نقطة اكتشاف القدرات. تُتبادل موارد R4 عبر مسارات المقدم والضامن المسردة في القسم 4. يمكن تعيين `CLEARINGHOUSE_PUBLIC_ORIGIN` إلى أصل HTTPS العام لنشر عنوان قانوني ثابت داخل المورد.
+
 
 ---
 
@@ -24,7 +24,7 @@
 POST /api/v1/oauth/token
 Content-Type: application/json
 ```
-*(في بيئة الإنتاج خلف بوابة mTLS تُمرّر البوابة الترويستين `x-ssl-client-verify` و`x-ssl-client-s-dn` لمطابقة البصمة المسجّلة للعميل في [`auth.controller.ts`](../clearinghouse-server/src/auth/auth.controller.ts).)*
+يقدم الشريك شهادة العميل أثناء مصافحة TLS مع مستمع Nginx المجهز بشهادة الخادم ومرجع الثقة. يستخرج المستمع نتيجة التحقق واسم الشهادة من المصافحة نفسها. مسار نفق HTTP العادي يدعم حسابات البوابة وعملاء OAuth المهيئين للعمل من دون شهادة. العملاء المرتبطون بشهادة يحتاجون إلى عنوان المستمع المخصص وإلى مطابقة DN المسجّل.
 
 ```json
 {
@@ -154,6 +154,8 @@ public static bool VerifyNchicWebhook(string rawBody, string deliveryId, string 
 | 11. التسوية البنكية (`PaymentReconciliation`) | `POST /api/v1/payer/claim-batches/{id}/settle` | يحسب الصافي بعد عمولة المقاصة، يصدر `FHIR PaymentReconciliation` ويبث `CLAIM_BATCH_SETTLED`. |
 
 ---
+
+عند إرفاق ملف يرسل الشريك أحد الحقلين `contentBase64` أو `referenceUrl`. يتحقق الخادم من الحجم وبصمة المحتوى المرسل ويخزنه مشفّرًا. يحصل الضامن على `fileId` ورابط تنزيل نسبي إلى أصل المنصة، ويستخدم رمز الضامن عند طلبه. الرابط الخارجي يتطلب HTTPS، ويتحقق المستلم من البصمة عند تنزيله دون إرسال رمز المنصة إلى المضيف الخارجي. المرفقات القديمة المسجلة ببيانات وصفية فقط تحتاج إلى إعادة تقديم الملف. يحتفظ المورد ببصمة SHA-256 في `Attachment.extension` بالعنوان `https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256` والنوع `valueBase64Binary` المحسوب من بايتات البصمة.
 
 ## 5. قائمة قبول الشريك الخارجي (`Sandbox Onboarding Checklist`)
 1. نجاح `POST /api/v1/oauth/token` مع `mTLS DN` المطابق وإعادة استخدام التوكن دون تجاوز `Rate Limit`.

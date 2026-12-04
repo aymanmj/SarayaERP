@@ -7,6 +7,7 @@ export function validateSettingsAndGetOrigins(settings: NodeJS.ProcessEnv) {
       'CLEARINGHOUSE_JWT_SECRET',
       'CLEARINGHOUSE_FALLBACK_HMAC_SECRET',
       'CLEARINGHOUSE_REDIS_PASSWORD',
+      'CLEARINGHOUSE_ATTACHMENT_KEY',
     ];
     const secrets = keys.map((key) => {
       const value = settings[key]?.trim();
@@ -21,6 +22,9 @@ export function validateSettingsAndGetOrigins(settings: NodeJS.ProcessEnv) {
       }
       return value;
     });
+    if (!/^[a-f0-9]{64}$/i.test(settings.CLEARINGHOUSE_ATTACHMENT_KEY ?? '')) {
+      throw new Error('CLEARINGHOUSE_ATTACHMENT_KEY must contain 32 hex-encoded bytes');
+    }
     if (new Set(secrets).size !== keys.length)
       throw new Error('Production secrets must be independent');
     if (

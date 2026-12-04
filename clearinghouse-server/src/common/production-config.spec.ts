@@ -3,6 +3,7 @@ import { validateSettingsAndGetOrigins } from './production-config';
 describe('national production startup', () => {
   const config = {
     NODE_ENV: 'production',
+    CLEARINGHOUSE_ATTACHMENT_KEY: 'd'.repeat(64),
     CLEARINGHOUSE_JWT_SECRET: 'a'.repeat(64),
     CLEARINGHOUSE_FALLBACK_HMAC_SECRET: 'b'.repeat(64),
     CLEARINGHOUSE_REDIS_PASSWORD: 'c'.repeat(64),
@@ -17,6 +18,8 @@ describe('national production startup', () => {
 
   it.each([
     { CLEARINGHOUSE_CORS_ORIGIN: '*' },
+    { CLEARINGHOUSE_ATTACHMENT_KEY: 'g'.repeat(64) },
+    { CLEARINGHOUSE_ATTACHMENT_KEY: undefined },
     { CLEARINGHOUSE_JWT_SECRET: undefined },
     {
       CLEARINGHOUSE_REDIS_PASSWORD:

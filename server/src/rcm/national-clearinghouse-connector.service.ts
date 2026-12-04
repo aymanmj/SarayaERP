@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  OnModuleDestroy,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -13,6 +14,8 @@ import {
   computePayerWebhookHmac,
   sha256Hex,
 } from './payer-fhir-gateway.service';
+import { Agent } from 'undici';
+import { readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 
 const MAX_CALLBACK_SKEW_MS = 5 * 60 * 1000;
@@ -75,7 +78,43 @@ function safeEqualAscii(expected: string, actual: string): boolean {
 }
 
 @Injectable()
-export class NationalClearinghouseConnectorService {
+export class NationalClearinghouseConnectorService implements OnModuleDestroy {
+  private tlsAgent?: Agent;
+
+  async onModuleDestroy() {
+    await this.tlsAgent?.close();
+  }
+
+  private request(url: string, init: RequestInit) {
+    const cert = process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
+    const key = process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
+    const ca = process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    const options: RequestInit & { dispatcher?: Agent } = {
+      ...init,
+      redirect: 'error',
+    };
+    if (
+      cert ||
+      key ||
+      ca ||
+      process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN?.trim()
+    ) {
+      if (!cert || !key || new URL(url).protocol !== 'https:') {
+        throw new Error('ربط mTLS يتطلب عنوان HTTPS وشهادة عميل ومفتاحًا');
+      }
+      this.tlsAgent ??= new Agent({
+        connect: {
+          cert: readFileSync(cert),
+          key: readFileSync(key),
+          ...(ca ? { ca: readFileSync(ca) } : {}),
+          rejectUnauthorized: true,
+        },
+      });
+      options.dispatcher = this.tlsAgent;
+    }
+    return fetch(url, options);
+  }
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly batchSubmissionService: BatchSubmissionService,
@@ -400,16 +439,10 @@ export class NationalClearinghouseConnectorService {
 
     let tokenRes: Response;
     try {
-      tokenRes = await fetch(`${cfg.baseUrl}/oauth/token`, {
+      tokenRes = await this.request(`${cfg.baseUrl}/oauth/token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(cfg.mtlsSubjectDn
-            ? {
-                'X-SSL-Client-Verify': 'SUCCESS',
-                'X-SSL-Client-S-DN': cfg.mtlsSubjectDn,
-              }
-            : {}),
         },
         body: JSON.stringify({
           grant_type: 'client_credentials',
@@ -464,7 +497,7 @@ export class NationalClearinghouseConnectorService {
 
     let res: Response;
     try {
-      res = await fetch(`${cfg.baseUrl}${path}`, {
+      res = await this.request(`${cfg.baseUrl}${path}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -785,18 +818,21 @@ export class NationalClearinghouseConnectorService {
 
     let dispatchRes: Response;
     try {
-      dispatchRes = await fetch(`${cfg.baseUrl}/provider/claim-batches`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-          'X-Saraya-Delivery-Id': input.requestId,
-          'X-Saraya-Timestamp': timestampIso,
-          ...(signature ? { 'X-Saraya-Signature': signature } : {}),
+      dispatchRes = await this.request(
+        `${cfg.baseUrl}/provider/claim-batches`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+            'X-Saraya-Delivery-Id': input.requestId,
+            'X-Saraya-Timestamp': timestampIso,
+            ...(signature ? { 'X-Saraya-Signature': signature } : {}),
+          },
+          body: rawBody,
+          signal: AbortSignal.timeout(15000),
         },
-        body: rawBody,
-        signal: AbortSignal.timeout(15000),
-      });
+      );
     } catch (err) {
       throw new BadRequestException(
         `تعذر إرسال الدفعة إلى المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,

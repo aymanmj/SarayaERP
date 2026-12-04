@@ -506,6 +506,7 @@ model ClinicalCommunication {
   appeal        ClaimAppeal?         @relation(fields: [appealId], references: [id])
   provider      ProviderOrganization @relation(fields: [providerOrgId], references: [id])
   payer         PayerOrganization    @relation(fields: [payerOrgId], references: [id])
+  files         CommunicationFile[]
   requestedBy   ClearinghouseUser?   @relation("CommunicationRequester", fields: [requestedByUserId], references: [id])
   respondedBy   ClearinghouseUser?   @relation("CommunicationResponder", fields: [respondedByUserId], references: [id])
 
@@ -513,6 +514,27 @@ model ClinicalCommunication {
   @@index([providerOrgId, status])
   @@index([claimEnvelopeId])
   @@index([preAuthCaseId])
+}
+
+model CommunicationFile {
+  id              String                @id @db.Uuid
+  communicationId Int
+  sealedContent   Bytes
+  communication   ClinicalCommunication @relation(fields: [communicationId], references: [id], onDelete: Cascade)
+
+  @@index([communicationId])
+}
+
+model PlatformInvoicePayment {
+  id               Int                    @id @default(autoincrement())
+  invoiceId        Int
+  paymentReference String
+  paymentChannel   SettlementChannel
+  amount           Decimal                @db.Decimal(19, 3)
+  paidAt           DateTime               @default(now())
+  invoice          PlatformBillingInvoice @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+
+  @@unique([invoiceId, paymentReference])
 }
 
 model PlatformBillingInvoice {
@@ -543,6 +565,7 @@ model PlatformBillingInvoice {
 
   payer    PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
   provider ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
+  payments PlatformInvoicePayment[]
   issuedBy ClearinghouseUser?    @relation("PlatformInvoiceIssuer", fields: [issuedByUserId], references: [id])
 
   @@index([billToActorType, status])

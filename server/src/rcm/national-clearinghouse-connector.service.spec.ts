@@ -115,12 +115,12 @@ describe('NationalClearinghouseConnectorService', () => {
     expect(claim.total.value).toBe(80);
   });
 
-  it('acquires OAuth2 token with mTLS headers and dispatches signed FHIR Bundle via fetch', async () => {
+  it('acquires OAuth2 token without forwarding certificate assertions and dispatches signed FHIR Bundle via fetch', async () => {
     process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
     process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
     process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
     process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-123';
-    process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN = 'CN=saraya-hosp-01';
+    delete process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN;
 
     const txMock = {
       payerIntegrationProfile: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -194,6 +194,9 @@ describe('NationalClearinghouseConnectorService', () => {
     });
 
     expect(res.success).toBe(true);
+    expect(fetchSpy.mock.calls[0][1]?.headers).not.toHaveProperty(
+      'X-SSL-Client-Verify',
+    );
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy.mock.calls[0][0]).toBe(
       'https://clh.example.ly/api/v1/oauth/token',

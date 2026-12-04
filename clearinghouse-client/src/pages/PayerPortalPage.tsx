@@ -95,6 +95,8 @@ interface PayerCommunication {
     contentType: string;
     sha256: string;
     sizeBytes: number;
+    fileId?: string;
+    referenceUrl?: string;
   }> | null;
   provider: { code: string; nameAr: string; hisVendor: string };
   preAuthCase?: { caseNumber: string } | null;
@@ -203,6 +205,20 @@ export const PayerPortalPage: React.FC = () => {
       await loadInbox();
     } catch {
       setError("تعذر إرسال طلب الاستيضاح");
+    }
+  };
+
+  const downloadAttachment = async (id: number, fileId: string, filename: string) => {
+    try {
+      const res = await clhApi.get<Blob>(`/payer/communications/${id}/attachments/${fileId}`, { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setError("تعذر تنزيل المرفق الطبي");
     }
   };
 
@@ -1129,7 +1145,15 @@ export const PayerPortalPage: React.FC = () => {
                     رد المستشفى: {cm.responseText}
                     {cm.attachments?.length ? (
                       <span className="mr-2 font-mono text-[11px] text-sky-300">
-                        [{cm.attachments.map((a) => `${a.filename}`).join("، ")}]
+                        {cm.attachments.map((a, index) => a.fileId ? (
+                          <button key={index} type="button" className="mx-1 underline"
+                            onClick={() => void downloadAttachment(cm.id, a.fileId!, a.filename)}>
+                            {a.filename}
+                          </button>
+                        ) : a.referenceUrl?.startsWith("https://") ? (
+                          <a key={index} className="mx-1 underline" href={a.referenceUrl}
+                            target="_blank" rel="noopener noreferrer">{a.filename}</a>
+                        ) : <span key={index}>{a.filename} (المحتوى غير متاح) </span>)}
                       </span>
                     ) : null}
                   </div>

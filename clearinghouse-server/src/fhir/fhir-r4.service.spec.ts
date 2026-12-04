@@ -91,16 +91,8 @@ describe('FhirR4Service', () => {
     );
     expect(cap.resourceType).toBe('CapabilityStatement');
     expect(cap.fhirVersion).toBe('4.0.1');
-    expect(cap.rest[0].resource.map((r) => r.type)).toEqual(
-      expect.arrayContaining([
-        'Coverage',
-        'Claim',
-        'ClaimResponse',
-        'CommunicationRequest',
-        'Communication',
-        'PaymentReconciliation',
-      ]),
-    );
+    expect(cap.rest[0]).not.toHaveProperty('resource');
+    expect(cap.rest[0].documentation).toContain('workflow APIs');
 
     const commReq = service.buildCommunicationRequestResource({
       id: 'COM-1',
@@ -140,6 +132,9 @@ describe('FhirR4Service', () => {
     expect(comm.resourceType).toBe('Communication');
     expect(comm.status).toBe('completed');
     expect(comm.payload).toHaveLength(2);
+    const attachment = comm.payload[1].contentAttachment!;
+    expect(attachment).not.toHaveProperty('hash');
+    expect(attachment.extension[0].valueBase64Binary).toBe(Buffer.alloc(32, 0xaa).toString('base64'));
     expect((comm.payload[1] as any).contentAttachment.title).toBe(
       'xray-report.pdf',
     );

@@ -5,6 +5,9 @@ import {
   Get,
   Param,
   ParseIntPipe,
+  ParseUUIDPipe,
+  Header,
+  StreamableFile,
   Post,
   Query,
   UseGuards,
@@ -181,6 +184,18 @@ export class PayerPortalController {
     @Query('status') status?: CommunicationStatus,
   ) {
     return this.clearingService.listPayerCommunications(actor, status);
+  }
+
+  @Get('communications/:id/attachments/:fileId')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async downloadAttachment(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('fileId', ParseUUIDPipe) fileId: string,
+  ) {
+    const bytes = await this.clearingService.getPayerCommunicationFile(actor, id, fileId);
+    return new StreamableFile(bytes, { type: 'application/octet-stream', disposition: 'attachment' });
   }
 
   @Post('communications')

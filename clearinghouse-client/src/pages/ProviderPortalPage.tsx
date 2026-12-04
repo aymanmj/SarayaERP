@@ -223,6 +223,10 @@ export const ProviderPortalPage: React.FC = () => {
 
   const handleAttachFile = async (commId: number, file: File | null) => {
     if (!file) return;
+    if (file.size === 0 || file.size > 2_097_152) {
+      setError("يجب أن يكون حجم المرفق بين بايت واحد و2 ميبيبايت");
+      return;
+    }
     const buffer = await file.arrayBuffer();
     const hashBuf = await crypto.subtle.digest("SHA-256", buffer);
     const sha256 = Array.from(new Uint8Array(hashBuf))
@@ -240,7 +244,11 @@ export const ProviderPortalPage: React.FC = () => {
       "text/plain",
     ].includes(file.type)
       ? file.type
-      : "application/pdf";
+      : file.name.toLowerCase().endsWith(".dcm") ? "application/dicom" : "";
+    if (!contentType) {
+      setError("نوع الملف غير مدعوم");
+      return;
+    }
     setCommFiles((prev) => ({
       ...prev,
       [commId]: {

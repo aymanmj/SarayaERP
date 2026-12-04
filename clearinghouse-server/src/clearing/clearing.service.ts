@@ -1,3 +1,4 @@
+import { openCommunicationFile, sealCommunicationFile } from '../common/communication-files';
 import { ClearinghouseRateLimits } from '../common/rate-limit';
 import {
   BadRequestException,
@@ -3751,6 +3752,29 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async getPayerCommunicationFile(actor: ClearinghouseJwtPayload, communicationId: number, id: string) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    return this.prisma.$transaction(async (tx) => {
+      const file = await tx.communicationFile.findFirst({
+        where: { id, communicationId, communication: { payerOrgId } },
+        select: { sealedContent: true },
+      });
+      if (!file) throw new NotFoundException('المرفق غير متاح');
+      const bytes = openCommunicationFile(id, Buffer.from(file.sealedContent));
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        payerOrgId,
+        action: 'DOWNLOAD_COMMUNICATION_ATTACHMENT',
+        entityType: 'ClinicalCommunication',
+        entityId: communicationId,
+        details: { fileId: id },
+      });
+      return bytes;
+    });
+  }
+
   async respondToCommunication(
     actor: ClearinghouseJwtPayload,
     id: number,
@@ -3759,6 +3783,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     const providerOrgId = this.assertProviderOrg(actor);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "ClinicalCommunication" WHERE id = ${id} AND "providerOrgId" = ${providerOrgId} FOR UPDATE`;
       const comm = await tx.clinicalCommunication.findUnique({
         where: { id },
         include: {
@@ -3782,7 +3807,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      const files: Prisma.CommunicationFileCreateWithoutCommunicationInput[] = [];
       const validatedAttachments = (dto.attachments ?? []).map((att) => {
+        if (Boolean(att.contentBase64) === Boolean(att.referenceUrl)) {
+          throw new BadRequestException('حدد محتوى المرفق أو رابط HTTPS واحدًا');
+        }
+        let fileId: string | undefined;
         if (att.referenceUrl) {
           let parsedUrl: URL;
           try {
@@ -3792,7 +3822,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
               `رابط المرفق غير صالح (${att.filename})`,
             );
           }
-          if (parsedUrl.protocol !== 'https:') {
+          if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
             throw new BadRequestException(
               `يجب أن يستخدم رابط المرفق HTTPS (${att.filename})`,
             );
@@ -3805,7 +3835,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
               `حجم المرفق يتجاوز الحد المسموح 2MB (${att.filename})`,
             );
           }
-          if (decoded.length !== att.sizeBytes) {
+          if (decoded.toString('base64') !== att.contentBase64 || decoded.length !== att.sizeBytes) {
             throw new BadRequestException(
               `حجم المرفق الفعلي لا يطابق sizeBytes (${att.filename})`,
             );
@@ -3819,8 +3849,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
               `بصمة SHA-256 للمرفق غير متطابقة (${att.filename})`,
             );
           }
+          fileId = randomUUID();
+          files.push({ id: fileId, sealedContent: new Uint8Array(sealCommunicationFile(fileId, decoded)) });
         }
         return {
+          ...(fileId ? { fileId, referenceUrl: `/api/v1/payer/communications/${comm.id}/attachments/${fileId}` } : {}),
           filename: att.filename.trim(),
           contentType: att.contentType,
           sha256: att.sha256.toLowerCase(),
@@ -3855,6 +3888,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         where: { id: comm.id },
         data: {
           responseText: dto.responseText.trim(),
+          files: { create: files },
           attachments: validatedAttachments as Prisma.InputJsonValue,
           status: CommunicationStatus.RESPONDED,
           respondedByUserId: typeof actor.sub === 'number' ? actor.sub : null,
@@ -3912,6 +3946,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     const payerOrgId = this.assertPayerOrg(actor);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "ClinicalCommunication" WHERE id = ${id} AND "payerOrgId" = ${payerOrgId} FOR UPDATE`;
       const comm = await tx.clinicalCommunication.findUnique({ where: { id } });
       if (!comm) {
         throw new NotFoundException('طلب الاستيضاح غير موجود');
@@ -3951,31 +3986,30 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
   // =====================================================
 
   async listPlatformBillingInvoices(status?: PlatformInvoiceStatus) {
-    const items = await this.prisma.platformBillingInvoice.findMany({
-      where: status ? { status } : undefined,
-      include: {
-        payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
-        provider: {
-          select: { id: true, code: true, nameAr: true, hisVendor: true },
+    const [items, totals] = await this.prisma.$transaction([
+      this.prisma.platformBillingInvoice.findMany({
+        where: status ? { status } : undefined,
+        include: {
+          payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
+          provider: {
+            select: { id: true, code: true, nameAr: true, hisVendor: true },
+          },
         },
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 100,
-    });
-
-    const nonVoid = items.filter((i) => i.status !== PlatformInvoiceStatus.VOID);
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 100,
+      }),
+      this.prisma.platformBillingInvoice.aggregate({
+        where: { AND: [{ status: { not: PlatformInvoiceStatus.VOID } }, status ? { status } : {}] },
+        _count: true,
+        _sum: { totalDue: true, paidAmount: true, balanceAmount: true },
+      }),
+    ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     return {
       summary: {
-        invoiceCount: nonVoid.length,
-        totalBilled: Money.toDbString(
-          Money.sumDecimal(...nonVoid.map((i) => i.totalDue)),
-        ),
-        totalCollected: Money.toDbString(
-          Money.sumDecimal(...nonVoid.map((i) => i.paidAmount)),
-        ),
-        totalOutstanding: Money.toDbString(
-          Money.sumDecimal(...nonVoid.map((i) => i.balanceAmount)),
-        ),
+        invoiceCount: totals._count,
+        totalBilled: Money.toDbString(totals._sum.totalDue ?? 0),
+        totalCollected: Money.toDbString(totals._sum.paidAmount ?? 0),
+        totalOutstanding: Money.toDbString(totals._sum.balanceAmount ?? 0),
       },
       items,
     };
@@ -4012,6 +4046,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       dto.billToActorType === 'PAYER' ? ActorType.PAYER : ActorType.PROVIDER;
 
     return this.prisma.$transaction(async (tx) => {
+      const orgKey = 'clh-invoice:' + billToActorType + ':' + (dto.payerOrgId ?? dto.providerOrgId);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${orgKey}, 0))`;
       let targetLabel = '';
       if (billToActorType === ActorType.PAYER) {
         const payer = await tx.payerOrganization.findUnique({
@@ -4033,13 +4069,13 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           payerOrgId: dto.payerOrgId ?? null,
           providerOrgId: dto.providerOrgId ?? null,
           status: { not: PlatformInvoiceStatus.VOID },
-          periodStart,
-          periodEnd,
+          periodStart: { lte: periodEnd },
+          periodEnd: { gte: periodStart },
         },
       });
       if (duplicate) {
         throw new ConflictException(
-          `توجد فاتورة مشغّل مصدرة مسبقًا لنفس الجهة والفترة (${duplicate.invoiceNumber})`,
+          `توجد فاتورة مشغّل مصدرة مسبقًا لنفس الجهة ضمن فترة متداخلة (${duplicate.invoiceNumber})`,
         );
       }
 
@@ -4147,11 +4183,30 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     dto: RecordPlatformInvoicePaymentDto,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT id FROM "PlatformBillingInvoice" WHERE id = ${invoiceId} FOR UPDATE`;
       const invoice = await tx.platformBillingInvoice.findUnique({
         where: { id: invoiceId },
       });
       if (!invoice) {
         throw new NotFoundException('فاتورة المشغّل غير موجودة');
+      }
+      const reference = dto.paymentReference.trim();
+      if (reference.length < 3) throw new BadRequestException('مرجع الدفع غير صالح');
+      const payDec = Money.roundDecimal(dto.amount);
+      const previous = await tx.platformInvoicePayment.findUnique({
+        where: { invoiceId_paymentReference: { invoiceId, paymentReference: reference } },
+      });
+      if (previous) {
+        if (!Money.eq(previous.amount, payDec) || previous.paymentChannel !== dto.paymentChannel) {
+          throw new ConflictException('استُخدم مرجع الدفع بمبلغ أو قناة مختلفة');
+        }
+        return tx.platformBillingInvoice.findUniqueOrThrow({
+          where: { id: invoiceId },
+          include: {
+            payer: { select: { id: true, code: true, nameAr: true } },
+            provider: { select: { id: true, code: true, nameAr: true } },
+          },
+        });
       }
       if (invoice.status === PlatformInvoiceStatus.VOID) {
         throw new ConflictException('لا يمكن التحصيل على فاتورة ملغاة');
@@ -4163,7 +4218,6 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         throw new ConflictException('الفاتورة مسددة بالكامل مسبقًا');
       }
 
-      const payDec = Money.roundDecimal(dto.amount);
       if (!Money.isPositive(payDec)) {
         throw new BadRequestException('مبلغ التحصيل يجب أن يكون أكبر من الصفر');
       }
@@ -4181,6 +4235,9 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         : PlatformInvoiceStatus.PARTIALLY_PAID;
       const paidAt = new Date();
 
+      await tx.platformInvoicePayment.create({
+        data: { invoiceId, paymentReference: reference, paymentChannel: dto.paymentChannel, amount: payDec, paidAt },
+      });
       const updated = await tx.platformBillingInvoice.update({
         where: { id: invoice.id },
         data: {

@@ -1,3 +1,4 @@
+import { configureCommunicationBody } from './common/communication-body';
 import { validateSettingsAndGetOrigins } from './common/production-config';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -8,6 +9,7 @@ import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  configureCommunicationBody(app);
   // Both Compose profiles publish only the edge, which replaces X-Forwarded-For.
   app.set('trust proxy', 1);
   const production = process.env.NODE_ENV === 'production';
