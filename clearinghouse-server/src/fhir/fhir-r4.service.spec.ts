@@ -132,11 +132,15 @@ describe('FhirR4Service', () => {
     expect(comm.resourceType).toBe('Communication');
     expect(comm.status).toBe('completed');
     expect(comm.payload).toHaveLength(2);
-    const attachment = comm.payload[1].contentAttachment!;
-    expect(attachment).not.toHaveProperty('hash');
-    expect(attachment.extension[0].valueBase64Binary).toBe(Buffer.alloc(32, 0xaa).toString('base64'));
-    expect((comm.payload[1] as any).contentAttachment.title).toBe(
-      'xray-report.pdf',
-    );
+    expect(comm.payload[1]).toMatchObject({
+      contentAttachment: {
+        title: 'xray-report.pdf',
+        extension: [{
+          url: 'https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256',
+          valueBase64Binary: Buffer.alloc(32, 0xaa).toString('base64'),
+        }],
+      },
+    });
+    expect(comm.payload[1]).not.toHaveProperty('contentAttachment.hash');
   });
 });
