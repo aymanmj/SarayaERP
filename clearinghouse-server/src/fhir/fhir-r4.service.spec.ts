@@ -84,4 +84,64 @@ describe('FhirR4Service', () => {
     expect(reconciliation.detail[0].amount.value).toBe(1000);
     expect(reconciliation.detail[1].amount.value).toBe(15);
   });
+
+  it('builds valid FHIR R4 CapabilityStatement, CommunicationRequest, and Communication resources', () => {
+    const cap = service.buildCapabilityStatement(
+      'https://clearinghouse.alsarayatech.ly',
+    );
+    expect(cap.resourceType).toBe('CapabilityStatement');
+    expect(cap.fhirVersion).toBe('4.0.1');
+    expect(cap.rest[0].resource.map((r) => r.type)).toEqual(
+      expect.arrayContaining([
+        'Coverage',
+        'Claim',
+        'ClaimResponse',
+        'CommunicationRequest',
+        'Communication',
+        'PaymentReconciliation',
+      ]),
+    );
+
+    const commReq = service.buildCommunicationRequestResource({
+      id: 'COM-1',
+      communicationNumber: 'COM-LY-1',
+      targetType: 'CLAIM',
+      targetRef: 'Claim/CLM-1',
+      payerCode: 'LY-PHIF',
+      payerName: 'PHIF',
+      providerCode: 'HOSP-01',
+      providerName: 'Hospital 1',
+      category: 'CLINICAL_CLARIFICATION',
+      questionText: 'يرجى إرفاق تقرير الأشعة',
+    });
+    expect(commReq.resourceType).toBe('CommunicationRequest');
+    expect(commReq.status).toBe('active');
+    expect(commReq.payload[0].contentString).toBe('يرجى إرفاق تقرير الأشعة');
+
+    const comm = service.buildCommunicationResource({
+      id: 'COM-1-RESP',
+      communicationNumber: 'COM-LY-1',
+      basedOnRequestRef: 'CommunicationRequest/COM-1',
+      aboutRef: 'Claim/CLM-1',
+      providerCode: 'HOSP-01',
+      providerName: 'Hospital 1',
+      payerCode: 'LY-PHIF',
+      payerName: 'PHIF',
+      responseText: 'مرفق التقرير المطلوب',
+      attachments: [
+        {
+          filename: 'xray-report.pdf',
+          contentType: 'application/pdf',
+          sha256: 'a'.repeat(64),
+          sizeBytes: 1024,
+        },
+      ],
+    });
+    expect(comm.resourceType).toBe('Communication');
+    expect(comm.status).toBe('completed');
+    expect(comm.payload).toHaveLength(2);
+    expect((comm.payload[1] as any).contentAttachment.title).toBe(
+      'xray-report.pdf',
+    );
+  });
 });

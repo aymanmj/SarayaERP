@@ -82,6 +82,25 @@ interface PayerAppeal {
   batch: { batchNumber: string };
 }
 
+interface PayerCommunication {
+  id: number;
+  communicationNumber: string;
+  targetType: "PRE_AUTH" | "CLAIM" | "APPEAL";
+  category: string;
+  questionText: string;
+  responseText: string | null;
+  status: "OPEN" | "RESPONDED" | "CLOSED";
+  attachments?: Array<{
+    filename: string;
+    contentType: string;
+    sha256: string;
+    sizeBytes: number;
+  }> | null;
+  provider: { code: string; nameAr: string; hisVendor: string };
+  preAuthCase?: { caseNumber: string } | null;
+  claimEnvelope?: { claimNumber: string; externalClaimId: string } | null;
+}
+
 type ClaimReviewDraft = {
   status: "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED";
   amount: string;
@@ -108,6 +127,15 @@ export const PayerPortalPage: React.FC = () => {
   const [preAuths, setPreAuths] = useState<PayerPreAuth[]>([]);
   const [batches, setBatches] = useState<PayerBatch[]>([]);
   const [appeals, setAppeals] = useState<PayerAppeal[]>([]);
+  const [communications, setCommunications] = useState<PayerCommunication[]>([]);
+  const [commTarget, setCommTarget] = useState<{
+    targetType: "PRE_AUTH" | "CLAIM";
+    preAuthCaseId?: number;
+    claimEnvelopeId?: number;
+    label: string;
+  } | null>(null);
+  const [commCategory, setCommCategory] = useState("CLINICAL_CLARIFICATION");
+  const [commQuestion, setCommQuestion] = useState("");
   const [decisionReason, setDecisionReason] = useState(
     "مطابق للشروط السريرية والسقف الوطني المتاح",
   );
@@ -141,18 +169,54 @@ export const PayerPortalPage: React.FC = () => {
 
   const loadInbox = useCallback(async () => {
     try {
-      const [paRes, batchRes, aplRes] = await Promise.all([
+      const [paRes, batchRes, aplRes, commRes] = await Promise.all([
         clhApi.get<PayerPreAuth[]>("/payer/pre-auths"),
         clhApi.get<PayerBatch[]>("/payer/claim-batches"),
         clhApi.get<PayerAppeal[]>("/payer/appeals"),
+        clhApi.get<PayerCommunication[]>("/payer/communications"),
       ]);
       setPreAuths(Array.isArray(paRes.data) ? paRes.data : []);
       setBatches(Array.isArray(batchRes.data) ? batchRes.data : []);
       setAppeals(Array.isArray(aplRes.data) ? aplRes.data : []);
+      setCommunications(Array.isArray(commRes.data) ? commRes.data : []);
     } catch {
       setError("تعذر تحميل صندوق وارد الجهة الضامنة");
     }
   }, []);
+
+  const handleSubmitCommunicationRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!commTarget) return;
+    setError(null);
+    setMessage(null);
+    try {
+      await clhApi.post("/payer/communications", {
+        targetType: commTarget.targetType,
+        ...(commTarget.preAuthCaseId ? { preAuthCaseId: commTarget.preAuthCaseId } : {}),
+        ...(commTarget.claimEnvelopeId ? { claimEnvelopeId: commTarget.claimEnvelopeId } : {}),
+        category: commCategory,
+        questionText: commQuestion,
+      });
+      setMessage(`تم إرسال طلب الاستيضاح الطبي لـ ${commTarget.label} وإشعار المستشفى`);
+      setCommTarget(null);
+      setCommQuestion("");
+      await loadInbox();
+    } catch {
+      setError("تعذر إرسال طلب الاستيضاح");
+    }
+  };
+
+  const handleCloseCommunication = async (id: number) => {
+    setError(null);
+    setMessage(null);
+    try {
+      await clhApi.post(`/payer/communications/${id}/close`, {});
+      setMessage(`تم إغلاق الاستيضاح #${id}`);
+      await loadInbox();
+    } catch {
+      setError("تعذر إغلاق الاستيضاح");
+    }
+  };
 
   useEffect(() => {
     void loadInbox();
@@ -490,9 +554,34 @@ export const PayerPortalPage: React.FC = () => {
                           >
                             <X className="h-3.5 w-3.5" /> رفض
                           </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCommTarget({
+                                targetType: "PRE_AUTH",
+                                preAuthCaseId: pa.id,
+                                label: pa.caseNumber,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-950/50 px-2 py-1 text-amber-200"
+                          >
+                            طلب استيضاح
+                          </button>
                         </div>
                       ) : (
-                        <span className="text-slate-400">محسوم</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCommTarget({
+                              targetType: "PRE_AUTH",
+                              preAuthCaseId: pa.id,
+                              label: pa.caseNumber,
+                            })
+                          }
+                          className="text-[11px] text-amber-300 hover:underline"
+                        >
+                          طلب استيضاح
+                        </button>
                       )}
                     </td>
                   </tr>
@@ -870,6 +959,19 @@ export const PayerPortalPage: React.FC = () => {
                         >
                           حفظ القرار
                         </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCommTarget({
+                              targetType: "CLAIM",
+                              claimEnvelopeId: c.id,
+                              label: c.externalClaimId,
+                            })
+                          }
+                          className="rounded border border-amber-500/40 bg-amber-950/40 px-2 py-1 text-[11px] text-amber-200 hover:bg-amber-900/40"
+                        >
+                          طلب استيضاح
+                        </button>
                       </div>
                     );
                   })}
@@ -937,6 +1039,99 @@ export const PayerPortalPage: React.FC = () => {
                     >
                       رفض الطعن
                     </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {commTarget && (
+        <form
+          onSubmit={handleSubmitCommunicationRequest}
+          className="rounded-2xl border border-amber-500/40 bg-slate-900/90 p-5 space-y-3 text-xs"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold text-amber-200">
+              إرسال طلب استيضاح طبي (FHIR CommunicationRequest) — {commTarget.label}
+            </h3>
+            <button
+              type="button"
+              onClick={() => setCommTarget(null)}
+              className="rounded border border-slate-700 px-2 py-0.5 text-slate-300"
+            >
+              إلغاء
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            <select
+              value={commCategory}
+              onChange={(e) => setCommCategory(e.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            >
+              <option value="CLINICAL_CLARIFICATION">توضيح سريري (CLINICAL_CLARIFICATION)</option>
+              <option value="MISSING_ATTACHMENT">مرفق طبي ناقص (MISSING_ATTACHMENT)</option>
+              <option value="CODING_VERIFY">تحقق من الترميز ICD-10 (CODING_VERIFY)</option>
+            </select>
+            <input
+              required
+              value={commQuestion}
+              onChange={(e) => setCommQuestion(e.target.value)}
+              placeholder="نص السؤال أو المستند المطلوب من المستشفى..."
+              className="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            />
+          </div>
+          <button
+            type="submit"
+            className="rounded-lg bg-amber-600 hover:bg-amber-500 px-4 py-1.5 font-semibold text-white"
+          >
+            إرسال الاستيضاح للمستشفى
+          </button>
+        </form>
+      )}
+
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <h3 className="text-sm font-semibold text-slate-200">
+          صندوق الاستيضاحات والمرفقات الطبية ({communications.length})
+        </h3>
+        {communications.length === 0 ? (
+          <div className="text-xs text-slate-400">لا توجد استيضاحات مسجلة حاليًا.</div>
+        ) : (
+          <div className="space-y-2 text-xs">
+            {communications.map((cm) => (
+              <div
+                key={cm.id}
+                className="rounded-xl border border-slate-800 bg-slate-950 p-3 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-100">
+                    {cm.communicationNumber} · {cm.provider.nameAr} · {cm.category}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-amber-200">
+                      {cm.status}
+                    </span>
+                    {cm.status !== "CLOSED" && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCloseCommunication(cm.id)}
+                        className="rounded bg-slate-800 hover:bg-slate-700 px-2.5 py-0.5 text-slate-200"
+                      >
+                        إغلاق الاستيضاح
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="text-slate-300">السؤال: {cm.questionText}</div>
+                {cm.responseText && (
+                  <div className="text-emerald-300">
+                    رد المستشفى: {cm.responseText}
+                    {cm.attachments?.length ? (
+                      <span className="mr-2 font-mono text-[11px] text-sky-300">
+                        [{cm.attachments.map((a) => `${a.filename}`).join("، ")}]
+                      </span>
+                    ) : null}
                   </div>
                 )}
               </div>

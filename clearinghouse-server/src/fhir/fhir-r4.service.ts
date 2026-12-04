@@ -594,4 +594,189 @@ export class FhirR4Service {
     }
     return errors;
   }
+
+  buildCapabilityStatement(baseUrl: string) {
+    const normalizedBase = baseUrl.replace(/\/+$/, '');
+    return {
+      resourceType: 'CapabilityStatement',
+      id: 'saraya-nchic-r4',
+      url: `${normalizedBase}/api/v1/fhir/metadata`,
+      version: '3.0.0',
+      name: 'SarayaNationalClearinghouseCapabilityStatement',
+      title: 'Saraya National Health Insurance Clearinghouse (NCHIC) FHIR R4',
+      status: 'active',
+      experimental: false,
+      date: '2026-12-04',
+      publisher: 'Saraya Health Clearinghouse Operator',
+      kind: 'instance',
+      software: {
+        name: 'Saraya NCHIC',
+        version: '3.0.0',
+      },
+      implementation: {
+        description:
+          'Neutral Libya National Health Insurance Clearinghouse — Providers (SARAYA_ERP & EXTERNAL_HIS), Payers, PHIF & LISA Supervision',
+        url: `${normalizedBase}/api/v1`,
+      },
+      fhirVersion: '4.0.1',
+      format: ['application/fhir+json', 'json'],
+      rest: [
+        {
+          mode: 'server',
+          security: {
+            cors: true,
+            service: [
+              {
+                coding: [
+                  {
+                    system:
+                      'http://terminology.hl7.org/CodeSystem/restful-security-service',
+                    code: 'OAuth',
+                    display: 'OAuth2 client_credentials + mTLS + HMAC-SHA256',
+                  },
+                ],
+              },
+            ],
+            description:
+              'Authenticate via POST /api/v1/oauth/token with client_credentials and mutual TLS headers; verify inbound/polled payloads via X-Saraya-Signature (HMAC-SHA256).',
+          },
+          resource: [
+            { type: 'Coverage', interaction: [{ code: 'read' }] },
+            { type: 'Claim', interaction: [{ code: 'create' }, { code: 'read' }] },
+            { type: 'ClaimResponse', interaction: [{ code: 'read' }] },
+            {
+              type: 'CommunicationRequest',
+              interaction: [{ code: 'create' }, { code: 'read' }],
+            },
+            {
+              type: 'Communication',
+              interaction: [{ code: 'create' }, { code: 'read' }],
+            },
+            { type: 'PaymentReconciliation', interaction: [{ code: 'read' }] },
+            { type: 'Bundle', interaction: [{ code: 'create' }] },
+            { type: 'OperationOutcome' },
+          ],
+        },
+      ],
+    };
+  }
+
+  buildCommunicationRequestResource(input: {
+    id: string;
+    communicationNumber: string;
+    targetType: 'PRE_AUTH' | 'CLAIM' | 'APPEAL';
+    targetRef: string;
+    payerCode: string;
+    payerName: string;
+    providerCode: string;
+    providerName: string;
+    category: string;
+    questionText: string;
+    dueAtIso?: string | null;
+    createdIso?: string;
+  }) {
+    return {
+      resourceType: 'CommunicationRequest',
+      id: input.id,
+      identifier: [
+        {
+          system: 'https://nchic.gov.ly/fhir/communication-number',
+          value: input.communicationNumber,
+        },
+      ],
+      status: 'active',
+      category: [
+        {
+          coding: [
+            {
+              system: 'https://nchic.gov.ly/fhir/communication-category',
+              code: input.category,
+            },
+          ],
+        },
+      ],
+      about: [
+        {
+          reference: input.targetRef,
+          display: input.targetType,
+        },
+      ],
+      sender: {
+        reference: `Organization/${input.payerCode}`,
+        display: input.payerName,
+      },
+      recipient: [
+        {
+          reference: `Organization/${input.providerCode}`,
+          display: input.providerName,
+        },
+      ],
+      authoredOn: input.createdIso || new Date().toISOString(),
+      ...(input.dueAtIso ? { occurrenceDateTime: input.dueAtIso } : {}),
+      payload: [
+        {
+          contentString: input.questionText,
+        },
+      ],
+    };
+  }
+
+  buildCommunicationResource(input: {
+    id: string;
+    communicationNumber: string;
+    basedOnRequestRef: string;
+    aboutRef: string;
+    providerCode: string;
+    providerName: string;
+    payerCode: string;
+    payerName: string;
+    responseText: string;
+    respondedIso?: string;
+    attachments?: Array<{
+      filename: string;
+      contentType: string;
+      sha256: string;
+      sizeBytes: number;
+      referenceUrl?: string;
+    }>;
+  }) {
+    return {
+      resourceType: 'Communication',
+      id: input.id,
+      identifier: [
+        {
+          system: 'https://nchic.gov.ly/fhir/communication-number',
+          value: input.communicationNumber,
+        },
+      ],
+      basedOn: [{ reference: input.basedOnRequestRef }],
+      about: [{ reference: input.aboutRef }],
+      status: 'completed',
+      sent: input.respondedIso || new Date().toISOString(),
+      sender: {
+        reference: `Organization/${input.providerCode}`,
+        display: input.providerName,
+      },
+      recipient: [
+        {
+          reference: `Organization/${input.payerCode}`,
+          display: input.payerName,
+        },
+      ],
+      payload: [
+        {
+          contentString: input.responseText,
+        },
+        ...(input.attachments ?? []).map((att) => ({
+          contentAttachment: {
+            contentType: att.contentType,
+            title: att.filename,
+            size: att.sizeBytes,
+            hash: Buffer.from(att.sha256, 'hex').toString('base64'),
+            ...(att.referenceUrl ? { url: att.referenceUrl } : {}),
+          },
+        })),
+      ],
+    };
+  }
 }

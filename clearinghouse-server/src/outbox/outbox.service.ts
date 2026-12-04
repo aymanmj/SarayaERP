@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { ActorType, OutboxStatus, Prisma } from '@prisma/client';
+import { ActorType, DeliveryMode, OutboxStatus, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AuditChainService } from '../audit/audit-chain.service';
 import { computeHmacSignature, sha256Hex } from '../common/utils/crypto.util';
@@ -17,7 +17,7 @@ export type EnqueueOutboxInput = {
   eventType: string;
   entityType: string;
   entityId: number;
-  targetUrl: string;
+  targetUrl?: string | null;
   payload: Record<string, unknown>;
   maxAttempts?: number;
 };
@@ -103,19 +103,28 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       },
     };
 
+    const resolvedTargetUrl = input.targetUrl?.trim() || null;
+    const deliveryMode = resolvedTargetUrl
+      ? DeliveryMode.WEBHOOK
+      : DeliveryMode.POLL_ONLY;
+    const initialStatus = resolvedTargetUrl
+      ? OutboxStatus.PENDING
+      : OutboxStatus.AWAITING_POLL;
+
     return tx.outboxDelivery.create({
       data: {
         deliveryId,
         targetActorType: input.targetActorType,
         targetOrgId: input.targetOrgId,
+        deliveryMode,
         eventType: input.eventType,
         entityType: input.entityType,
         entityId: input.entityId,
-        targetUrl: input.targetUrl,
+        targetUrl: resolvedTargetUrl,
         hmacSignature,
         payloadSha256,
         payload: payloadWithMeta as Prisma.InputJsonValue,
-        status: OutboxStatus.PENDING,
+        status: initialStatus,
         maxAttempts: input.maxAttempts ?? 5,
         nextAttemptAt: new Date(),
       },
@@ -135,7 +144,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       const due = await tx.$queryRaw<Array<{ id: number }>>`
         SELECT id
         FROM "OutboxDelivery"
-        WHERE status IN ('PENDING'::"OutboxStatus", 'RETRY_SCHEDULED'::"OutboxStatus")
+        WHERE "targetUrl" IS NOT NULL
+          AND status IN ('PENDING'::"OutboxStatus", 'RETRY_SCHEDULED'::"OutboxStatus")
           AND "nextAttemptAt" <= NOW()
         ORDER BY "nextAttemptAt" ASC, id ASC
         LIMIT ${limit}
@@ -169,6 +179,9 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     let deadLettered = 0;
 
     for (const item of deliveries) {
+      if (!item.targetUrl) {
+        continue;
+      }
       const payloadObj = item.payload as Record<string, unknown>;
       const meta = (payloadObj._deliveryMeta ?? {}) as Record<string, unknown>;
       const rawBodyObj = { ...payloadObj };
@@ -330,5 +343,111 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 100,
     });
+  }
+
+  async pollDeliveriesForActor(
+    targetActorType: ActorType,
+    targetOrgId: number,
+    options?: { limit?: number; includeAll?: boolean },
+  ) {
+    const take = Math.min(Math.max(Number(options?.limit || 25), 1), 100);
+    const statuses: OutboxStatus[] = options?.includeAll
+      ? [
+          OutboxStatus.AWAITING_POLL,
+          OutboxStatus.PENDING,
+          OutboxStatus.RETRY_SCHEDULED,
+          OutboxStatus.DEAD_LETTER,
+        ]
+      : [OutboxStatus.AWAITING_POLL];
+
+    const rows = await this.prisma.outboxDelivery.findMany({
+      where: {
+        targetActorType,
+        targetOrgId,
+        status: { in: statuses },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take,
+    });
+
+    return {
+      count: rows.length,
+      events: rows.map((row) => {
+        const rawObj = { ...(row.payload as Record<string, unknown>) };
+        delete rawObj._deliveryMeta;
+        return {
+          deliveryId: row.deliveryId,
+          eventType: row.eventType,
+          entityType: row.entityType,
+          entityId: row.entityId,
+          deliveryMode: row.deliveryMode,
+          status: row.status,
+          payloadSha256: row.payloadSha256,
+          hmacSignature: row.hmacSignature,
+          createdAt: row.createdAt,
+          payload: rawObj,
+        };
+      }),
+    };
+  }
+
+  async acknowledgeDeliveryForActor(
+    targetActorType: ActorType,
+    targetOrgId: number,
+    deliveryId: string,
+    actorLabel: string,
+  ) {
+    const existing = await this.prisma.outboxDelivery.findFirst({
+      where: {
+        deliveryId: deliveryId.trim(),
+        targetActorType,
+        targetOrgId,
+      },
+    });
+    if (!existing) {
+      throw new NotFoundException(
+        'الحدث المطلوب غير موجود أو لا يتبع لهذه المنشأة',
+      );
+    }
+
+    if (existing.status === OutboxStatus.ACKNOWLEDGED) {
+      return {
+        alreadyAcknowledged: true,
+        delivery: existing,
+      };
+    }
+
+    const now = new Date();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.outboxDelivery.update({
+        where: { id: existing.id },
+        data: {
+          status: OutboxStatus.ACKNOWLEDGED,
+          acknowledgedAt: now,
+          acknowledgedBy: actorLabel,
+          deliveredAt: existing.deliveredAt ?? now,
+        },
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: targetActorType,
+        ...(targetActorType === ActorType.PAYER
+          ? { payerOrgId: targetOrgId }
+          : { providerOrgId: targetOrgId }),
+        action: 'ACKNOWLEDGE_POLL_DELIVERY',
+        entityType: 'OutboxDelivery',
+        entityId: next.id,
+        details: {
+          deliveryId: next.deliveryId,
+          eventType: next.eventType,
+          acknowledgedBy: actorLabel,
+        },
+      });
+      return next;
+    });
+
+    return {
+      alreadyAcknowledged: false,
+      delivery: updated,
+    };
   }
 }

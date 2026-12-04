@@ -20,7 +20,14 @@ import {
 import { clhApi } from "../api/client";
 import { Money } from "../utils/money";
 
-type TabId = "overview" | "providers" | "payers" | "contracts" | "access" | "outbox";
+type TabId =
+  | "overview"
+  | "providers"
+  | "payers"
+  | "contracts"
+  | "access"
+  | "billing"
+  | "outbox";
 
 interface ProviderOrg {
   id: number;
@@ -134,6 +141,32 @@ interface OperatorDashboard {
   auditIntegrity: { valid: boolean; checkedEntries: number };
 }
 
+interface PlatformBillingSummary {
+  invoiceCount: number;
+  totalBilled: string;
+  totalCollected: string;
+  totalOutstanding: string;
+}
+
+interface PlatformBillingInvoiceRow {
+  id: number;
+  invoiceNumber: string;
+  billToActorType: "PAYER" | "PROVIDER";
+  periodStart: string;
+  periodEnd: string;
+  subscriptionFee: string;
+  clearingFeeTotal: string;
+  batchCount: number;
+  claimCount: number;
+  totalDue: string;
+  paidAmount: string;
+  balanceAmount: string;
+  status: string;
+  paymentReference?: string | null;
+  payer?: { id: number; code: string; nameAr: string } | null;
+  provider?: { id: number; code: string; nameAr: string } | null;
+}
+
 function getErrMsg(err: unknown, fallback: string): string {
   const raw = (err as { response?: { data?: { message?: string | string[] } } })
     ?.response?.data?.message;
@@ -220,6 +253,31 @@ export const OperatorConsolePage: React.FC = () => {
   // Inline webhook edit
   const [editingWebhook, setEditingWebhook] = useState<Record<string, string>>({});
 
+  // Operator Billing state
+  const [billingSummary, setBillingSummary] = useState<PlatformBillingSummary>({
+    invoiceCount: 0,
+    totalBilled: "0.000",
+    totalCollected: "0.000",
+    totalOutstanding: "0.000",
+  });
+  const [billingInvoices, setBillingInvoices] = useState<PlatformBillingInvoiceRow[]>([]);
+  const [billActorType, setBillActorType] = useState<"PAYER" | "PROVIDER">("PAYER");
+  const [billOrgId, setBillOrgId] = useState<number | "">("");
+  const [billStart, setBillStart] = useState("2026-12-01");
+  const [billEnd, setBillEnd] = useState("2026-12-31");
+  const [billSubFee, setBillSubFee] = useState("6000.000");
+  const [billNotes, setBillNotes] = useState("");
+  const [payDrafts, setPayDrafts] = useState<
+    Record<
+      number,
+      {
+        amount: string;
+        paymentChannel: "BANK_TRANSFER" | "RTGS" | "SWIFT" | "LOCAL_CLEARING";
+        paymentReference: string;
+      }
+    >
+  >({});
+
   const loadAll = useCallback(async () => {
     try {
       const [
@@ -231,6 +289,7 @@ export const OperatorConsolePage: React.FC = () => {
         cliRes,
         usrRes,
         outRes,
+        billRes,
       ] = await Promise.all([
         clhApi.get<OperatorDashboard>("/operator/dashboard"),
         clhApi.get<ProviderOrg[]>("/operator/providers"),
@@ -244,6 +303,9 @@ export const OperatorConsolePage: React.FC = () => {
             ? "/operator/outbox"
             : `/operator/outbox?status=${outboxFilter}`,
         ),
+        clhApi.get<{ summary?: PlatformBillingSummary; items?: PlatformBillingInvoiceRow[] }>(
+          "/operator/billing/invoices",
+        ),
       ]);
       setDashboard(dashRes.data);
       setProviders(provRes.data);
@@ -253,6 +315,10 @@ export const OperatorConsolePage: React.FC = () => {
       setClients(cliRes.data);
       setUsers(usrRes.data);
       setOutbox(outRes.data);
+      if (billRes.data && !Array.isArray(billRes.data)) {
+        if (billRes.data.summary) setBillingSummary(billRes.data.summary);
+        setBillingInvoices(Array.isArray(billRes.data.items) ? billRes.data.items : []);
+      }
 
       if (!ctrProviderCode && provRes.data.length) {
         setCtrProviderCode(provRes.data[0].code);
@@ -520,6 +586,58 @@ export const OperatorConsolePage: React.FC = () => {
     await loadAll();
   };
 
+  const handleGeneratePlatformInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const targetId =
+      billOrgId !== ""
+        ? Number(billOrgId)
+        : billActorType === "PAYER"
+          ? payers[0]?.id
+          : providers[0]?.id;
+    if (!targetId) {
+      setError("يرجى اختيار الجهة المستهدفة للفوترة");
+      return;
+    }
+    try {
+      await clhApi.post("/operator/billing/invoices/generate", {
+        billToActorType: billActorType,
+        ...(billActorType === "PAYER" ? { payerOrgId: targetId } : { providerOrgId: targetId }),
+        periodStart: `${billStart}T00:00:00.000Z`,
+        periodEnd: `${billEnd}T23:59:59.999Z`,
+        subscriptionFee: billSubFee || "0",
+        ...(billNotes.trim() ? { notes: billNotes.trim() } : {}),
+      });
+      setNotice("تم إصدار فاتورة المشغّل الدورية بنجاح");
+      setBillNotes("");
+      await loadAll();
+    } catch (err) {
+      setError(getErrMsg(err, "تعذر إصدار فاتورة المشغّل"));
+    }
+  };
+
+  const handleRecordPlatformPayment = async (inv: PlatformBillingInvoiceRow) => {
+    setError(null);
+    setNotice(null);
+    const draft = payDrafts[inv.id] ?? {
+      amount: Money.toDbString(inv.balanceAmount),
+      paymentChannel: "BANK_TRANSFER" as const,
+      paymentReference: "",
+    };
+    try {
+      await clhApi.post(`/operator/billing/invoices/${inv.id}/payments`, {
+        amount: draft.amount,
+        paymentChannel: draft.paymentChannel,
+        paymentReference: draft.paymentReference,
+      });
+      setNotice(`تم تسجيل تحصيل الفاتورة ${inv.invoiceNumber} بنجاح`);
+      await loadAll();
+    } catch (err) {
+      setError(getErrMsg(err, "تعذر تسجيل تحصيل الفاتورة"));
+    }
+  };
+
   const handleExpireStaleReservations = async () => {
     setError(null);
     setNotice(null);
@@ -556,6 +674,7 @@ export const OperatorConsolePage: React.FC = () => {
     { id: "payers", label: `الضامنون وPHIF (${payers.length})`, icon: <Landmark className="h-4 w-4" /> },
     { id: "contracts", label: `العقود والوثائق (${contracts.length})`, icon: <FileCheck2 className="h-4 w-4" /> },
     { id: "access", label: `مفاتيح الربط والحسابات (${clients.length})`, icon: <KeyRound className="h-4 w-4" /> },
+    { id: "billing", label: `فوترة المشغّل (${billingInvoices.length})`, icon: <Landmark className="h-4 w-4" /> },
     { id: "outbox", label: `صندوق الصادر (${outbox.length})`, icon: <ShieldAlert className="h-4 w-4" /> },
   ];
 
@@ -1462,6 +1581,190 @@ export const OperatorConsolePage: React.FC = () => {
                 ))}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: OPERATOR BILLING */}
+      {activeTab === "billing" && (
+        <div className="space-y-6 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">عدد الفواتير النشطة</div>
+              <div className="mt-1 text-lg font-bold text-slate-100">{billingSummary.invoiceCount}</div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">إجمالي إيرادات المنصة المفوترة</div>
+              <div className="mt-1 text-lg font-bold text-sky-300">
+                {Money.formatLyd(billingSummary.totalBilled)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">المحصّل فعليًا</div>
+              <div className="mt-1 text-lg font-bold text-emerald-300">
+                {Money.formatLyd(billingSummary.totalCollected)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+              <div className="text-slate-400">الرصيد المتبقي للتحصيل</div>
+              <div className="mt-1 text-lg font-bold text-amber-300">
+                {Money.formatLyd(billingSummary.totalOutstanding)}
+              </div>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleGeneratePlatformInvoice}
+            className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3"
+          >
+            <h3 className="text-sm font-bold text-slate-100">
+              إصدار فاتورة مشغّل دورية (اشتراك + عمولات مقاصة عقود الشبكة)
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-2">
+              <select
+                aria-label="نوع الجهة المفوترة"
+                value={billActorType}
+                onChange={(e) => {
+                  setBillActorType(e.target.value as "PAYER" | "PROVIDER");
+                  setBillOrgId("");
+                }}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                <option value="PAYER">ضامن / شركة تأمين (PAYER)</option>
+                <option value="PROVIDER">مستشفى / مصحة (PROVIDER)</option>
+              </select>
+              <select
+                aria-label="الجهة المفوترة"
+                value={billOrgId}
+                onChange={(e) => setBillOrgId(e.target.value ? Number(e.target.value) : "")}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                {(billActorType === "PAYER" ? payers : providers).map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.nameAr} ({org.code})
+                  </option>
+                ))}
+              </select>
+              <input
+                type="date"
+                aria-label="بداية فترة الفوترة"
+                value={billStart}
+                onChange={(e) => setBillStart(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+              <input
+                type="date"
+                aria-label="نهاية فترة الفوترة"
+                value={billEnd}
+                onChange={(e) => setBillEnd(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+              <input
+                aria-label="رسوم الاشتراك الشهري"
+                value={billSubFee}
+                onChange={(e) => setBillSubFee(e.target.value)}
+                placeholder="رسوم الاشتراك (LYD)"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={billNotes}
+                onChange={(e) => setBillNotes(e.target.value)}
+                placeholder="ملاحظات اختيارية للفاتورة..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 font-semibold text-white"
+              >
+                إصدار فاتورة المشغّل
+              </button>
+            </div>
+          </form>
+
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 overflow-x-auto">
+            <h3 className="text-sm font-bold text-slate-100 mb-3">
+              سجل فواتير المشغّل والتحصيل البنكي ({billingInvoices.length})
+            </h3>
+            <table className="w-full text-right">
+              <thead className="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="py-2">رقم الفاتورة</th>
+                  <th className="py-2">الجهة</th>
+                  <th className="py-2">الاشتراك + المقاصة</th>
+                  <th className="py-2">الإجمالي / المدفوع / المتبقي</th>
+                  <th className="py-2">الحالة</th>
+                  <th className="py-2">تحصيل دفعة</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {billingInvoices.map((inv) => {
+                  const draft = payDrafts[inv.id] ?? {
+                    amount: Money.toDbString(inv.balanceAmount),
+                    paymentChannel: "BANK_TRANSFER" as const,
+                    paymentReference: "",
+                  };
+                  return (
+                    <tr key={inv.id}>
+                      <td className="py-2 font-mono text-sky-300">{inv.invoiceNumber}</td>
+                      <td className="py-2">
+                        {inv.payer?.nameAr || inv.provider?.nameAr} (
+                        {inv.payer?.code || inv.provider?.code})
+                      </td>
+                      <td className="py-2">
+                        {Money.formatLyd(inv.subscriptionFee)} +{" "}
+                        {Money.formatLyd(inv.clearingFeeTotal)} ({inv.batchCount} دفعات)
+                      </td>
+                      <td className="py-2">
+                        <div>{Money.formatLyd(inv.totalDue)}</div>
+                        <div className="text-[11px] text-slate-400">
+                          مدفوع: {Money.formatLyd(inv.paidAmount)} · متبقي:{" "}
+                          {Money.formatLyd(inv.balanceAmount)}
+                        </div>
+                      </td>
+                      <td className="py-2 font-semibold">{inv.status}</td>
+                      <td className="py-2">
+                        {(inv.status === "ISSUED" || inv.status === "PARTIALLY_PAID") && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              aria-label={`مبلغ التحصيل ${inv.invoiceNumber}`}
+                              value={draft.amount}
+                              onChange={(e) =>
+                                setPayDrafts((prev) => ({
+                                  ...prev,
+                                  [inv.id]: { ...draft, amount: e.target.value },
+                                }))
+                              }
+                              className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                            />
+                            <input
+                              aria-label={`مرجع السداد ${inv.invoiceNumber}`}
+                              value={draft.paymentReference}
+                              onChange={(e) =>
+                                setPayDrafts((prev) => ({
+                                  ...prev,
+                                  [inv.id]: { ...draft, paymentReference: e.target.value },
+                                }))
+                              }
+                              placeholder="مرجع الحوالة"
+                              className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleRecordPlatformPayment(inv)}
+                              className="rounded bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-white"
+                            >
+                              تسجيل التحصيل
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -8,15 +9,22 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ActorType, AppealStatus, PreAuthStatus } from '@prisma/client';
+import {
+  ActorType,
+  AppealStatus,
+  CommunicationStatus,
+  PreAuthStatus,
+} from '@prisma/client';
 import {
   ActorScopes,
   ClearinghouseAuthGuard,
   CurrentActor,
 } from '../auth/auth.guard';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
+import { OutboxService } from '../outbox/outbox.service';
 import {
   AdjudicateBatchDto,
+  CreateCommunicationRequestDto,
   DecideClaimAppealDto,
   DecidePreAuthDto,
   ReviewSingleClaimDto,
@@ -28,7 +36,10 @@ import { ClearingService } from './clearing.service';
 @UseGuards(ClearinghouseAuthGuard)
 @ActorScopes(ActorType.PAYER)
 export class PayerPortalController {
-  constructor(private readonly clearingService: ClearingService) {}
+  constructor(
+    private readonly clearingService: ClearingService,
+    private readonly outboxService: OutboxService,
+  ) {}
 
   @Get('pre-auths')
   listPreAuths(
@@ -125,5 +136,66 @@ export class PayerPortalController {
     @Body() dto: DecideClaimAppealDto,
   ) {
     return this.clearingService.decideClaimAppeal(actor, id, dto);
+  }
+
+  @Get('events/poll')
+  pollEvents(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('limit') limit?: string,
+    @Query('includeAll') includeAll?: string,
+  ) {
+    if (!actor.payerOrgId) {
+      throw new BadRequestException('هوية الجهة الضامنة غير مكتملة');
+    }
+    return this.outboxService.pollDeliveriesForActor(
+      ActorType.PAYER,
+      actor.payerOrgId,
+      {
+        limit: limit ? Number(limit) : 25,
+        includeAll: includeAll === 'true',
+      },
+    );
+  }
+
+  @Post('events/:deliveryId/ack')
+  acknowledgeEvent(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('deliveryId') deliveryId: string,
+  ) {
+    if (!actor.payerOrgId) {
+      throw new BadRequestException('هوية الجهة الضامنة غير مكتملة');
+    }
+    const actorLabel =
+      actor.username || actor.clientId || `payer:${actor.payerOrgId}`;
+    return this.outboxService.acknowledgeDeliveryForActor(
+      ActorType.PAYER,
+      actor.payerOrgId,
+      deliveryId,
+      actorLabel,
+    );
+  }
+
+  @Get('communications')
+  listCommunications(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('status') status?: CommunicationStatus,
+  ) {
+    return this.clearingService.listPayerCommunications(actor, status);
+  }
+
+  @Post('communications')
+  createCommunicationRequest(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: CreateCommunicationRequestDto,
+  ) {
+    return this.clearingService.createPayerCommunicationRequest(actor, dto);
+  }
+
+  @Post('communications/:id/close')
+  closeCommunication(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.clearingService.closePayerCommunication(actor, id);
   }
 }

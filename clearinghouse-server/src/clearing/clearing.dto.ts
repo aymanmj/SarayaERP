@@ -1,5 +1,6 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
@@ -12,12 +13,14 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   Min,
   MinLength,
   ValidateNested,
 } from 'class-validator';
 import {
   ActorType,
+  CommunicationTargetType,
   ContractStatus,
   HisVendor,
   PayerType,
@@ -520,3 +523,131 @@ export class SettleClaimBatchDto {
 }
 
 export class ValidateClaimBatchDto extends SubmitClaimBatchDto {}
+
+export const ALLOWED_ATTACHMENT_MIME_TYPES = [
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'application/dicom',
+  'text/plain',
+] as const;
+
+export class CommunicationAttachmentDto {
+  @IsString()
+  @MinLength(1)
+  filename!: string;
+
+  @IsIn([...ALLOWED_ATTACHMENT_MIME_TYPES])
+  contentType!: (typeof ALLOWED_ATTACHMENT_MIME_TYPES)[number];
+
+  @IsString()
+  @Matches(/^[0-9a-f]{64}$/i)
+  sha256!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(2_097_152)
+  sizeBytes!: number;
+
+  @IsOptional()
+  @IsString()
+  referenceUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  contentBase64?: string;
+}
+
+export class CreateCommunicationRequestDto {
+  @IsEnum(CommunicationTargetType)
+  targetType!: CommunicationTargetType;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  preAuthCaseId?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  claimEnvelopeId?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  appealId?: number;
+
+  @IsString()
+  @MinLength(2)
+  category!: string;
+
+  @IsString()
+  @MinLength(5)
+  questionText!: string;
+
+  @IsOptional()
+  @IsDateString()
+  dueAt?: string;
+}
+
+export class RespondCommunicationDto {
+  @IsString()
+  @MinLength(3)
+  responseText!: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @ValidateNested({ each: true })
+  @Type(() => CommunicationAttachmentDto)
+  attachments?: CommunicationAttachmentDto[];
+}
+
+export class GeneratePlatformInvoiceDto {
+  @IsIn(['PAYER', 'PROVIDER'])
+  billToActorType!: 'PAYER' | 'PROVIDER';
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  payerOrgId?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  providerOrgId?: number;
+
+  @IsDateString()
+  periodStart!: string;
+
+  @IsDateString()
+  periodEnd!: string;
+
+  @IsOptional()
+  @Transform(coerceDecimalString)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  subscriptionFee?: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}
+
+export class RecordPlatformInvoicePaymentDto {
+  @Transform(coerceDecimalString)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  amount!: string;
+
+  @IsEnum(SettlementChannel)
+  paymentChannel!: SettlementChannel;
+
+  @IsString()
+  @MinLength(3)
+  paymentReference!: string;
+
+  @IsOptional()
+  @IsString()
+  notes?: string;
+}

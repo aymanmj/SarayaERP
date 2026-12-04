@@ -84,6 +84,33 @@ enum OutboxStatus {
   DELIVERED
   RETRY_SCHEDULED
   DEAD_LETTER
+  AWAITING_POLL
+  ACKNOWLEDGED
+}
+
+enum DeliveryMode {
+  WEBHOOK
+  POLL_ONLY
+}
+
+enum CommunicationStatus {
+  OPEN
+  RESPONDED
+  CLOSED
+}
+
+enum CommunicationTargetType {
+  PRE_AUTH
+  CLAIM
+  APPEAL
+}
+
+enum PlatformInvoiceStatus {
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
 }
 
 enum AppealStatus {
@@ -123,6 +150,8 @@ model ProviderOrganization {
   claimEnvelopes     ClaimEnvelope[]
   appeals            ClaimAppeal[]
   settlements        SettlementDisbursement[]
+  communications     ClinicalCommunication[]
+  platformInvoices   PlatformBillingInvoice[]
 }
 
 model PayerOrganization {
@@ -148,6 +177,8 @@ model PayerOrganization {
   claimEnvelopes      ClaimEnvelope[]
   appeals             ClaimAppeal[]
   settlements         SettlementDisbursement[]
+  communications      ClinicalCommunication[]
+  platformInvoices    PlatformBillingInvoice[]
 }
 
 model NetworkContract {
@@ -187,9 +218,12 @@ model ClearinghouseUser {
 
   provider        ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
   payer           PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
-  decidedPreAuths PreAuthCase[]         @relation("PreAuthDecider")
-  decidedAppeals  ClaimAppeal[]         @relation("AppealDecider")
-  settledBatches  SettlementDisbursement[] @relation("BatchSettler")
+  decidedPreAuths         PreAuthCase[]            @relation("PreAuthDecider")
+  decidedAppeals          ClaimAppeal[]            @relation("AppealDecider")
+  settledBatches          SettlementDisbursement[] @relation("BatchSettler")
+  requestedCommunications ClinicalCommunication[]  @relation("CommunicationRequester")
+  respondedCommunications ClinicalCommunication[]  @relation("CommunicationResponder")
+  issuedPlatformInvoices  PlatformBillingInvoice[] @relation("PlatformInvoiceIssuer")
 
   @@index([actorType, providerOrgId, payerOrgId])
 }
@@ -311,6 +345,7 @@ model PreAuthCase {
   decidedBy      ClearinghouseUser?        @relation("PreAuthDecider", fields: [decidedByUserId], references: [id])
   reservation    CoverageReservation?
   claimEnvelopes ClaimEnvelope[]
+  communications ClinicalCommunication[]
 
   @@index([payerOrgId, status])
   @@index([providerOrgId, status])
@@ -373,8 +408,9 @@ model ClaimEnvelope {
   provider    ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
   payer       PayerOrganization         @relation(fields: [payerOrgId], references: [id])
   policy      NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
-  preAuthCase PreAuthCase?              @relation(fields: [preAuthCaseId], references: [id])
-  appeals     ClaimAppeal[]
+  preAuthCase    PreAuthCase?              @relation(fields: [preAuthCaseId], references: [id])
+  appeals        ClaimAppeal[]
+  communications ClinicalCommunication[]
 
   @@unique([providerOrgId, externalClaimId])
   @@index([batchId, status])
@@ -406,7 +442,8 @@ model ClaimAppeal {
   provider      ProviderOrganization      @relation(fields: [providerOrgId], references: [id])
   payer         PayerOrganization         @relation(fields: [payerOrgId], references: [id])
   policy        NationalBeneficiaryPolicy @relation(fields: [policyId], references: [id])
-  decidedBy     ClearinghouseUser?        @relation("AppealDecider", fields: [decidedByUserId], references: [id])
+  decidedBy      ClearinghouseUser?        @relation("AppealDecider", fields: [decidedByUserId], references: [id])
+  communications ClinicalCommunication[]
 
   @@unique([providerOrgId, externalAppealId])
   @@index([payerOrgId, status])
@@ -441,15 +478,88 @@ model SettlementDisbursement {
   @@index([providerOrgId, valueDate])
 }
 
+model ClinicalCommunication {
+  id                   Int                     @id @default(autoincrement())
+  communicationNumber  String                  @unique
+  targetType           CommunicationTargetType
+  preAuthCaseId        Int?
+  claimEnvelopeId      Int?
+  appealId             Int?
+  providerOrgId        Int
+  payerOrgId           Int
+  category             String
+  questionText         String
+  responseText         String?
+  attachments          Json?
+  status               CommunicationStatus     @default(OPEN)
+  requestedByUserId    Int?
+  respondedByUserId    Int?
+  dueAt                DateTime?
+  respondedAt          DateTime?
+  fhirRequestResource  Json
+  fhirResponseResource Json?
+  createdAt            DateTime                @default(now())
+  updatedAt            DateTime                @updatedAt
+
+  preAuthCase   PreAuthCase?         @relation(fields: [preAuthCaseId], references: [id])
+  claimEnvelope ClaimEnvelope?       @relation(fields: [claimEnvelopeId], references: [id])
+  appeal        ClaimAppeal?         @relation(fields: [appealId], references: [id])
+  provider      ProviderOrganization @relation(fields: [providerOrgId], references: [id])
+  payer         PayerOrganization    @relation(fields: [payerOrgId], references: [id])
+  requestedBy   ClearinghouseUser?   @relation("CommunicationRequester", fields: [requestedByUserId], references: [id])
+  respondedBy   ClearinghouseUser?   @relation("CommunicationResponder", fields: [respondedByUserId], references: [id])
+
+  @@index([payerOrgId, status])
+  @@index([providerOrgId, status])
+  @@index([claimEnvelopeId])
+  @@index([preAuthCaseId])
+}
+
+model PlatformBillingInvoice {
+  id               Int                   @id @default(autoincrement())
+  invoiceNumber    String                @unique
+  billToActorType  ActorType
+  payerOrgId       Int?
+  providerOrgId    Int?
+  periodStart      DateTime
+  periodEnd        DateTime
+  subscriptionFee  Decimal               @default(0) @db.Decimal(19, 3)
+  clearingFeeTotal Decimal               @default(0) @db.Decimal(19, 3)
+  batchCount       Int                   @default(0)
+  claimCount       Int                   @default(0)
+  totalDue         Decimal               @db.Decimal(19, 3)
+  paidAmount       Decimal               @default(0) @db.Decimal(19, 3)
+  balanceAmount    Decimal               @db.Decimal(19, 3)
+  currency         String                @default("LYD")
+  status           PlatformInvoiceStatus @default(ISSUED)
+  paymentChannel   SettlementChannel?
+  paymentReference String?
+  paidAt           DateTime?
+  notes            String?
+  lineBreakdown    Json
+  issuedByUserId   Int?
+  createdAt        DateTime              @default(now())
+  updatedAt        DateTime              @updatedAt
+
+  payer    PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
+  provider ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
+  issuedBy ClearinghouseUser?    @relation("PlatformInvoiceIssuer", fields: [issuedByUserId], references: [id])
+
+  @@index([billToActorType, status])
+  @@index([payerOrgId, periodStart])
+  @@index([providerOrgId, periodStart])
+}
+
 model OutboxDelivery {
   id              Int          @id @default(autoincrement())
   deliveryId      String       @unique
   targetActorType ActorType
   targetOrgId     Int
+  deliveryMode    DeliveryMode @default(WEBHOOK)
   eventType       String
   entityType      String
   entityId        Int
-  targetUrl       String
+  targetUrl       String?
   hmacSignature   String
   payloadSha256   String
   payload         Json
@@ -460,10 +570,13 @@ model OutboxDelivery {
   lastHttpStatus  Int?
   lastError       String?
   deliveredAt     DateTime?
+  acknowledgedAt  DateTime?
+  acknowledgedBy  String?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
   @@index([status, nextAttemptAt])
+  @@index([targetActorType, targetOrgId, status])
 }
 
 model ChainedAuditLog {

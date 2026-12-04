@@ -441,4 +441,312 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     expect(screen.getByText("3 / 1")).toBeInTheDocument();
     expect(screen.getByText("2 / 1")).toBeInTheDocument();
   });
+
+  it("supports Provider communications reply and event polling acknowledgment in NCHIC Phase 3", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/provider/communications") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 41,
+              communicationNumber: "COM-LY-41",
+              targetType: "CLAIM",
+              category: "CLINICAL_CLARIFICATION",
+              questionText: "يرجى تزويدنا بتفصيل الجرعة وتقرير المختبر",
+              responseText: null,
+              status: "OPEN",
+              payer: { code: "LY-PHIF", nameAr: "صندوق التأمين الصحي العام" },
+              claimEnvelope: { claimNumber: "CLM-41", externalClaimId: "EXT-CLM-41" },
+            },
+          ],
+        } as any);
+      }
+      if (url.startsWith("/provider/events/poll")) {
+        return Promise.resolve({
+          data: {
+            count: 1,
+            events: [
+              {
+                deliveryId: "deliv-poll-001-uuid",
+                eventType: "COMMUNICATION_REQUESTED",
+                entityType: "ClinicalCommunication",
+                entityId: 41,
+                deliveryMode: "POLL_ONLY",
+                status: "AWAITING_POLL",
+                payloadSha256: "a".repeat(64),
+                createdAt: new Date().toISOString(),
+                payload: {},
+              },
+            ],
+          },
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 1,
+            username: "ext_biller",
+            fullName: "موظف مطالبات مستشفى خارجي",
+            actorType: "PROVIDER",
+            role: "PROVIDER_BILLER",
+            providerOrgId: 2,
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /الاستيضاحات والمرفقات/i }));
+    expect(await screen.findByText(/COM-LY-41/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/رد الاستيضاح COM-LY-41/), {
+      target: { value: "تم إرفاق تقرير المختبر الكامل" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "إرسال الرد الطبي" }));
+
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/provider/communications/41/respond",
+        expect.objectContaining({
+          responseText: "تم إرفاق تقرير المختبر الكامل",
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /صندوق الأحداث/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /تأكيد الاستلام/i }));
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/provider/events/deliv-poll-001-uuid/ack",
+        {},
+      ),
+    );
+  });
+
+  it("supports Operator Billing invoice generation and payment collection", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/operator/dashboard") {
+        return Promise.resolve({
+          data: {
+            counts: {
+              providers: 1,
+              payers: 1,
+              activeContracts: 1,
+              activePolicies: 1,
+              integrationClients: 1,
+              users: 2,
+              preAuthCases: 1,
+              claimBatches: 1,
+            },
+            auditIntegrity: { valid: true, checkedEntries: 5 },
+          },
+        } as any);
+      }
+      if (url === "/operator/payers") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 10,
+              code: "LY-PHIF",
+              nameAr: "صندوق التأمين الصحي العام",
+              nameEn: "PHIF",
+              payerType: "PUBLIC_FUND",
+              licenseNumber: "LISA-01",
+              webhookUrl: null,
+              mtlsSubjectDn: null,
+              isActive: true,
+            },
+          ],
+        } as any);
+      }
+      if (url === "/operator/billing/invoices") {
+        return Promise.resolve({
+          data: {
+            summary: {
+              invoiceCount: 1,
+              totalBilled: "6150.000",
+              totalCollected: "0.000",
+              totalOutstanding: "6150.000",
+            },
+            items: [
+              {
+                id: 501,
+                invoiceNumber: "NCHIC-INV-202612-001",
+                billToActorType: "PAYER",
+                periodStart: "2026-12-01T00:00:00.000Z",
+                periodEnd: "2026-12-31T23:59:59.000Z",
+                subscriptionFee: "6000.000",
+                clearingFeeTotal: "150.000",
+                batchCount: 2,
+                claimCount: 10,
+                totalDue: "6150.000",
+                paidAmount: "0.000",
+                balanceAmount: "6150.000",
+                status: "ISSUED",
+                payer: { id: 10, code: "LY-PHIF", nameAr: "صندوق التأمين الصحي العام" },
+              },
+            ],
+          },
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 4,
+            username: "clh_operator",
+            fullName: "مدير تشغيل المقاصة",
+            actorType: "CLEARINGHOUSE_OPERATOR",
+            role: "OPERATOR_ADMIN",
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /فوترة المشغّل/i }));
+    expect(await screen.findByText(/NCHIC-INV-202612-001/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "إصدار فاتورة المشغّل" }));
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/operator/billing/invoices/generate",
+        expect.objectContaining({
+          billToActorType: "PAYER",
+          payerOrgId: 10,
+          subscriptionFee: "6000.000",
+        }),
+      ),
+    );
+
+    fireEvent.change(screen.getByLabelText(/مرجع السداد NCHIC-INV-202612-001/), {
+      target: { value: "BANK-SUB-2026-99" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل التحصيل" }));
+
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/operator/billing/invoices/501/payments",
+        expect.objectContaining({
+          amount: "6150.000",
+          paymentChannel: "BANK_TRANSFER",
+          paymentReference: "BANK-SUB-2026-99",
+        }),
+      ),
+    );
+  });
+
+  it("supports Payer requesting clinical clarification and closing communication", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => {
+      if (url === "/payer/pre-auths") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 71,
+              caseNumber: "PA-LY-71",
+              serviceCode: "CT-CHEST",
+              serviceDescription: "أشعة مقطعية للصدر",
+              icd10Code: "J18.9",
+              clinicalJustification: "اشتباه التهاب رئوي",
+              requestedAmount: "200.000",
+              approvedAmount: null,
+              status: "PENDING",
+              provider: {
+                code: "EXT-HOSP-02",
+                nameAr: "مصحة الشفاء",
+                hisVendor: "EXTERNAL_HIS",
+              },
+              policy: {
+                beneficiaryName: "علي سالم",
+                policyNumber: "POL-71",
+                annualLimit: "5000.000",
+              },
+            },
+          ],
+        } as any);
+      }
+      if (url === "/payer/communications") {
+        return Promise.resolve({
+          data: [
+            {
+              id: 72,
+              communicationNumber: "COM-LY-72",
+              targetType: "PRE_AUTH",
+              category: "MISSING_ATTACHMENT",
+              questionText: "يرجى إرفاق صورة الأشعة السابقة",
+              responseText: "تم الإرفاق",
+              status: "RESPONDED",
+              provider: {
+                code: "EXT-HOSP-02",
+                nameAr: "مصحة الشفاء",
+                hisVendor: "EXTERNAL_HIS",
+              },
+            },
+          ],
+        } as any);
+      }
+      return Promise.resolve({ data: [] } as any);
+    });
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+
+    render(
+      <AuthContext.Provider
+        value={{
+          loading: false,
+          login: vi.fn(),
+          logout: vi.fn(),
+          user: {
+            id: 2,
+            username: "phif_reviewer",
+            fullName: "مراجع PHIF",
+            actorType: "PAYER",
+            role: "PAYER_REVIEWER",
+            payerOrgId: 1,
+          },
+        }}
+      >
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "طلب استيضاح" }));
+    fireEvent.change(
+      await screen.findByPlaceholderText(/نص السؤال أو المستند المطلوب/),
+      { target: { value: "يرجى تزويدنا بتقرير الأشعة المعتمد" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "إرسال الاستيضاح للمستشفى" }));
+
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith(
+        "/payer/communications",
+        expect.objectContaining({
+          targetType: "PRE_AUTH",
+          preAuthCaseId: 71,
+          questionText: "يرجى تزويدنا بتقرير الأشعة المعتمد",
+        }),
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "إغلاق الاستيضاح" }));
+    await waitFor(() =>
+      expect(clhApi.post).toHaveBeenCalledWith("/payer/communications/72/close", {}),
+    );
+  });
 });

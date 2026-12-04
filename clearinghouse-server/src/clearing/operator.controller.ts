@@ -9,7 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ActorType, OutboxStatus } from '@prisma/client';
+import { ActorType, OutboxStatus, PlatformInvoiceStatus } from '@prisma/client';
 import { AuditChainService } from '../audit/audit-chain.service';
 import {
   ActorScopes,
@@ -25,6 +25,8 @@ import {
   CreatePayerOrgDto,
   CreatePortalUserDto,
   CreateProviderOrgDto,
+  GeneratePlatformInvoiceDto,
+  RecordPlatformInvoicePaymentDto,
   TestWebhookDto,
   UpdateContractStatusDto,
   UpdateOrgSettingsDto,
@@ -196,5 +198,27 @@ export class OperatorConsoleController {
   @Get('audit/verify')
   verifyAuditChain() {
     return this.auditChainService.verifyChainIntegrity();
+  }
+
+  @Get('billing/invoices')
+  listPlatformBillingInvoices(@Query('status') status?: PlatformInvoiceStatus) {
+    return this.clearingService.listPlatformBillingInvoices(status);
+  }
+
+  @Post('billing/invoices/generate')
+  generatePlatformBillingInvoice(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: GeneratePlatformInvoiceDto,
+  ) {
+    return this.clearingService.generatePlatformBillingInvoice(actor, dto);
+  }
+
+  @Post('billing/invoices/:id/payments')
+  recordPlatformBillingPayment(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RecordPlatformInvoicePaymentDto,
+  ) {
+    return this.clearingService.recordPlatformBillingPayment(actor, id, dto);
   }
 }

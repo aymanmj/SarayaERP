@@ -15,7 +15,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { sha256Hex, verifyHmacSignature } from '../src/common/utils/crypto.util';
 import { ClearinghouseRateLimits } from '../src/common/rate-limit';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { Money } from '../src/common/utils/money.util';
 import { OutboxService } from '../src/outbox/outbox.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -1139,5 +1139,373 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     const res = await request(app.getHttpServer()).post('/api/v1/auth/login')
       .send({username: identifier, password: 'fixture-only'}).expect(429);
     expect(Number(res.headers['retry-after'])).toBeGreaterThan(0);
+  });
+
+  it('7) Phase 3 Acceptance: enforces FHIR CapabilityStatement, Poll-only EXTERNAL_HIS delivery & ack isolation, CommunicationRequest/Respond with SHA-256 attachment verification, and Operator Billing Money ledger', async () => {
+    // A. Public HL7 FHIR R4 CapabilityStatement
+    const capRes = await request(app.getHttpServer())
+      .get('/api/v1/fhir/metadata')
+      .expect(200);
+    expect(String(capRes.headers['content-type'])).toContain(
+      'application/fhir+json',
+    );
+    expect(capRes.body.resourceType).toBe('CapabilityStatement');
+    expect(capRes.body.fhirVersion).toBe('4.0.1');
+    const supportedResources = capRes.body.rest[0].resource.map(
+      (r: any) => r.type,
+    );
+    expect(supportedResources).toEqual(
+      expect.arrayContaining([
+        'Coverage',
+        'Claim',
+        'ClaimResponse',
+        'CommunicationRequest',
+        'Communication',
+        'PaymentReconciliation',
+      ]),
+    );
+
+    // B. Onboard a Poll-only EXTERNAL_HIS (webhookUrl: null) + Contract + Beneficiary + User
+    const pollProvRes = await request(app.getHttpServer())
+      .post('/api/v1/operator/providers')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        code: 'HOSP-POLL-03',
+        nameAr: 'مصحة بدون ويب هوك',
+        nameEn: 'Poll-Only Clinic',
+        hisVendor: HisVendor.EXTERNAL_HIS,
+        licenseNumber: 'MOH-003',
+      })
+      .expect(201);
+    const pollProvId = pollProvRes.body.id;
+
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/contracts')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        providerCode: 'HOSP-POLL-03',
+        payerCode: 'LY-LIBYA-INS',
+        contractCode: 'CTR-POLL-LIB',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        effectiveTo: '2027-12-31T23:59:59.000Z',
+        clearingFeeRate: '0.020000',
+        defaultCopayRate: '10.000000',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/policies')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        payerCode: 'LY-LIBYA-INS',
+        nationalId: '229988776655',
+        globalPatientId: 'GPI-POLL-03',
+        memberNumber: 'MEM-POLL-03',
+        policyNumber: 'POL-POLL-03',
+        planCode: 'PRV-SILVER',
+        beneficiaryName: 'فاطمة المنصوري',
+        annualLimit: '2000.000',
+        copayPercent: '10.000000',
+        effectiveFrom: '2026-01-01T00:00:00.000Z',
+        effectiveTo: '2027-12-31T23:59:59.000Z',
+      })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/users')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        username: 'poll_hosp_biller',
+        email: 'poll3@clinic.ly',
+        fullName: 'محصل مصحة السحب',
+        password: 'PollUser@2026!',
+        actorType: ActorType.PROVIDER,
+        role: UserRole.PROVIDER_BILLER,
+        orgCode: 'HOSP-POLL-03',
+      })
+      .expect(201);
+
+    const pollLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ username: 'poll_hosp_biller', password: 'PollUser@2026!' })
+      .expect(201);
+    const pollToken = pollLogin.body.accessToken as string;
+
+    // C. PreAuth + Interactive Clarification Request (CommunicationRequest -> Respond + Attachment -> Close)
+    const paReq = await request(app.getHttpServer())
+      .post('/api/v1/provider/pre-auths')
+      .set('Authorization', `Bearer ${pollToken}`)
+      .send({
+        externalRequestId: 'POLL-PA-REQ-01',
+        payerCode: 'LY-LIBYA-INS',
+        policyNumber: 'POL-POLL-03',
+        memberNumber: 'MEM-POLL-03',
+        serviceCode: 'CT-BRAIN',
+        serviceDescription: 'أشعة مقطعية للرأس',
+        icd10Code: 'R51',
+        clinicalJustification: 'صداع حاد متكرر يتطلب تقييم مقطعي',
+        requestedAmount: '250.000',
+      })
+      .expect(201);
+
+    // Cross-payer PHIF cannot create communication request for Libya Ins case
+    await request(app.getHttpServer())
+      .post('/api/v1/payer/communications')
+      .set('Authorization', `Bearer ${phifToken}`)
+      .send({
+        targetType: 'PRE_AUTH',
+        preAuthCaseId: paReq.body.id,
+        category: 'CLINICAL_CLARIFICATION',
+        questionText: 'محاولة وصول غير مصرح به',
+      })
+      .expect(403);
+
+    const commReq = await request(app.getHttpServer())
+      .post('/api/v1/payer/communications')
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .send({
+        targetType: 'PRE_AUTH',
+        preAuthCaseId: paReq.body.id,
+        category: 'MISSING_ATTACHMENT',
+        questionText: 'يرجى إرفاق تقرير الطبيب المحيل وصورة التحليل',
+      })
+      .expect(201);
+    expect(commReq.body.status).toBe('OPEN');
+    expect(commReq.body.fhirRequestResource.resourceType).toBe(
+      'CommunicationRequest',
+    );
+
+    // Provider polls events: receives COMMUNICATION_REQUESTED in AWAITING_POLL
+    const pollRes1 = await request(app.getHttpServer())
+      .get('/api/v1/provider/events/poll')
+      .set('Authorization', `Bearer ${pollToken}`)
+      .expect(200);
+    const commEvt = pollRes1.body.events.find(
+      (e: any) => e.eventType === 'COMMUNICATION_REQUESTED',
+    );
+    expect(commEvt).toBeDefined();
+    expect(commEvt.deliveryMode).toBe('POLL_ONLY');
+    expect(commEvt.status).toBe('AWAITING_POLL');
+
+    // Outbox HTTP dispatch must NOT fail or consume POLL_ONLY deliveries
+    await outboxService.dispatchDueDeliveries({ limit: 20, baseRetryDelayMs: 5 });
+
+    // Cross-provider Ack isolation -> 404
+    await request(app.getHttpServer())
+      .post(`/api/v1/provider/events/${commEvt.deliveryId}/ack`)
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .expect(404);
+
+    // Owning provider Acks idempotently
+    const ack1 = await request(app.getHttpServer())
+      .post(`/api/v1/provider/events/${commEvt.deliveryId}/ack`)
+      .set('Authorization', `Bearer ${pollToken}`)
+      .expect(201);
+    expect(ack1.body.alreadyAcknowledged).toBe(false);
+    expect(ack1.body.delivery.status).toBe(OutboxStatus.ACKNOWLEDGED);
+
+    const ack2 = await request(app.getHttpServer())
+      .post(`/api/v1/provider/events/${commEvt.deliveryId}/ack`)
+      .set('Authorization', `Bearer ${pollToken}`)
+      .expect(201);
+    expect(ack2.body.alreadyAcknowledged).toBe(true);
+
+    // Poll no longer returns acknowledged event
+    const pollResAfterAck = await request(app.getHttpServer())
+      .get('/api/v1/provider/events/poll')
+      .set('Authorization', `Bearer ${pollToken}`)
+      .expect(200);
+    expect(
+      pollResAfterAck.body.events.some(
+        (e: any) => e.deliveryId === commEvt.deliveryId,
+      ),
+    ).toBe(false);
+
+    // Spoofed SHA-256 attachment hash is rejected with 400
+    const attachmentBytes = Buffer.from('%PDF-1.4 synthetic medical attachment');
+    const validSha = createHash('sha256').update(attachmentBytes).digest('hex');
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/provider/communications/${commReq.body.id}/respond`)
+      .set('Authorization', `Bearer ${pollToken}`)
+      .send({
+        responseText: 'مرفق التقرير',
+        attachments: [
+          {
+            filename: 'referral.pdf',
+            contentType: 'application/pdf',
+            sha256: '0'.repeat(64),
+            sizeBytes: attachmentBytes.length,
+            contentBase64: attachmentBytes.toString('base64'),
+          },
+        ],
+      })
+      .expect(400);
+
+    // Cross-provider respond -> 403
+    await request(app.getHttpServer())
+      .post(`/api/v1/provider/communications/${commReq.body.id}/respond`)
+      .set('Authorization', `Bearer ${sarayaProvToken}`)
+      .send({
+        responseText: 'محاولة رد من مستشفى آخر',
+      })
+      .expect(403);
+
+    // Valid response with verified SHA-256 attachment
+    const commResp = await request(app.getHttpServer())
+      .post(`/api/v1/provider/communications/${commReq.body.id}/respond`)
+      .set('Authorization', `Bearer ${pollToken}`)
+      .send({
+        responseText: 'تم إرفاق التقرير السريري الكامل للطبيب المحيل',
+        attachments: [
+          {
+            filename: 'referral.pdf',
+            contentType: 'application/pdf',
+            sha256: validSha,
+            sizeBytes: attachmentBytes.length,
+            contentBase64: attachmentBytes.toString('base64'),
+          },
+        ],
+      })
+      .expect(201);
+    expect(commResp.body.status).toBe('RESPONDED');
+    expect(commResp.body.fhirResponseResource.resourceType).toBe(
+      'Communication',
+    );
+    expect(commResp.body.attachments[0].sha256).toBe(validSha);
+
+    // Payer closes communication
+    const closedComm = await request(app.getHttpServer())
+      .post(`/api/v1/payer/communications/${commReq.body.id}/close`)
+      .set('Authorization', `Bearer ${libyaToken}`)
+      .expect(201);
+    expect(closedComm.body.status).toBe('CLOSED');
+
+    // Replying after CLOSED -> 409
+    await request(app.getHttpServer())
+      .post(`/api/v1/provider/communications/${commReq.body.id}/respond`)
+      .set('Authorization', `Bearer ${pollToken}`)
+      .send({ responseText: 'رد متأخر بعد الإغلاق' })
+      .expect(409);
+
+    // D. Submit Claim Batch from HOSP-POLL-03 (clearingFee = 200.000 * 0.02 = 4.000 LYD)
+    const pollBatch = await request(app.getHttpServer())
+      .post('/api/v1/provider/claim-batches')
+      .set('Authorization', `Bearer ${pollToken}`)
+      .send({
+        externalBatchId: 'POLL-BTH-01',
+        payerCode: 'LY-LIBYA-INS',
+        claims: [
+          {
+            externalClaimId: 'POLL-CLM-01',
+            policyNumber: 'POL-POLL-03',
+            memberNumber: 'MEM-POLL-03',
+            icd10Code: 'R51',
+            serviceCodes: ['CT-BRAIN'],
+            claimedAmount: '200.000',
+          },
+        ],
+      })
+      .expect(201);
+    expect(Money.toDbString(pollBatch.body.clearingFeeAmount)).toBe('4.000');
+
+    // E. Operator Billing Invoice Generation & Collection (Money Precision)
+    const invPeriodStart = '2026-01-01T00:00:00.000Z';
+    const invPeriodEnd = '2028-01-01T00:00:00.000Z';
+    const genInv = await request(app.getHttpServer())
+      .post('/api/v1/operator/billing/invoices/generate')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        billToActorType: 'PROVIDER',
+        providerOrgId: pollProvId,
+        periodStart: invPeriodStart,
+        periodEnd: invPeriodEnd,
+        subscriptionFee: '1000.000',
+        notes: 'فاتورة تشغيل ومقاصة تجريبية',
+      })
+      .expect(201);
+
+    expect(Money.toDbString(genInv.body.subscriptionFee)).toBe('1000.000');
+    expect(Money.toDbString(genInv.body.clearingFeeTotal)).toBe('4.000');
+    expect(Money.toDbString(genInv.body.totalDue)).toBe('1004.000');
+    expect(Money.toDbString(genInv.body.balanceAmount)).toBe('1004.000');
+    expect(genInv.body.status).toBe('ISSUED');
+
+    // Duplicate non-VOID invoice for same period -> 409
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/billing/invoices/generate')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        billToActorType: 'PROVIDER',
+        providerOrgId: pollProvId,
+        periodStart: invPeriodStart,
+        periodEnd: invPeriodEnd,
+        subscriptionFee: '1000.000',
+      })
+      .expect(409);
+
+    // Overpayment rejected -> 400
+    await request(app.getHttpServer())
+      .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        amount: '2000.000',
+        paymentChannel: 'BANK_TRANSFER',
+        paymentReference: 'OVERPAY-ERR',
+      })
+      .expect(400);
+
+    // Partial payment -> PARTIALLY_PAID
+    const payPart = await request(app.getHttpServer())
+      .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        amount: '500.000',
+        paymentChannel: 'BANK_TRANSFER',
+        paymentReference: 'TRF-POLL-01',
+      })
+      .expect(201);
+    expect(Money.toDbString(payPart.body.paidAmount)).toBe('500.000');
+    expect(Money.toDbString(payPart.body.balanceAmount)).toBe('504.000');
+    expect(payPart.body.status).toBe('PARTIALLY_PAID');
+
+    // Remaining payment -> PAID
+    const payFinal = await request(app.getHttpServer())
+      .post(`/api/v1/operator/billing/invoices/${genInv.body.id}/payments`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        amount: '504.000',
+        paymentChannel: 'LOCAL_CLEARING',
+        paymentReference: 'TRF-POLL-02',
+      })
+      .expect(201);
+    expect(Money.toDbString(payFinal.body.paidAmount)).toBe('1004.000');
+    expect(Money.toDbString(payFinal.body.balanceAmount)).toBe('0.000');
+    expect(payFinal.body.status).toBe('PAID');
+
+    // F. Regulator overview reflects communications & platform billing while blocking Regulator writes (403)
+    await request(app.getHttpServer())
+      .post('/api/v1/operator/billing/invoices/generate')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .send({
+        billToActorType: 'PROVIDER',
+        providerOrgId: pollProvId,
+        periodStart: invPeriodStart,
+        periodEnd: invPeriodEnd,
+        subscriptionFee: '100.000',
+      })
+      .expect(403);
+
+    const finalOverview = await request(app.getHttpServer())
+      .get('/api/v1/regulator/overview')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(200);
+    expect(finalOverview.body.communicationsMetrics.closed).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(
+      finalOverview.body.platformBillingMetrics.totalCollectedAmount,
+    ).toBe('1004.000');
+    expect(finalOverview.body.auditIntegrity.valid).toBe(true);
   });
 });

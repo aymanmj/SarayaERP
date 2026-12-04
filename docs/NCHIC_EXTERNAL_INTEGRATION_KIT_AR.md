@@ -1,0 +1,163 @@
+# دليل التكامل الرسمي للمنصات والأنظمة الخارجية مع المنصة الوطنية للتأمين الصحي (NCHIC External Integration Kit)
+
+> **الإصدار الموثّق:** المرحلة الثالثة (`NCHIC Phase 3`) — متوافق مع [`clearinghouse-server`](../clearinghouse-server/package.json) و[`fhir-r4.service.ts`](../clearinghouse-server/src/fhir/fhir-r4.service.ts) و[`clearinghouse-nginx.conf`](../docker/clearinghouse-nginx.conf).
+
+---
+
+## 1. عنوان الأساس واكتشاف القدرات (`Base URL & FHIR Metadata`)
+
+- **بيئة الديمو/الاعتماد الميداني:** `https://clearinghouse.alsarayatech.ly/api/v1`
+- **ملف قدرات FHIR R4 العام (`CapabilityStatement`):**
+  ```http
+  GET /api/v1/fhir/metadata
+  Accept: application/fhir+json
+  ```
+  يُرجع مورد `CapabilityStatement` (`fhirVersion: "4.0.1"`, صيغ `application/fhir+json` و`json`) يتضمن الموارد المعتمدة:
+  `Coverage`, `Claim`, `ClaimResponse`, `CommunicationRequest`, `Communication`, `PaymentReconciliation`, `Bundle`, `OperationOutcome`.
+
+---
+
+## 2. المصادقة وطبقة النقل (`OAuth2 client_credentials + mTLS`)
+
+### أ. استخراج رمز الوصول (`Bearer JWT`)
+```http
+POST /api/v1/oauth/token
+Content-Type: application/json
+```
+*(في بيئة الإنتاج خلف بوابة mTLS تُمرّر البوابة الترويستين `x-ssl-client-verify` و`x-ssl-client-s-dn` لمطابقة البصمة المسجّلة للعميل في [`auth.controller.ts`](../clearinghouse-server/src/auth/auth.controller.ts).)*
+
+```json
+{
+  "client_id": "cli_ext_hosp_01",
+  "client_secret": "<client_secret>",
+  "grant_type": "client_credentials",
+  "scope": "fhir/*.read fhir/*.write"
+}
+```
+> **تنبيه حصص الطلبات (`Rate Limiting`):** مسار `POST /api/v1/oauth/token` محمي بحد **`120` طلبًا/دقيقة لكل IP** و**`10` طلبات/دقيقة لكل `client_id`**؛ لذلك **خزّن الـ Token وأعد استخدامه حتى قرب انتهاء صلاحيته (`3600s`)** ولا تطلبه مع كل استعلام! عند التجاوز يرجع الخادم `HTTP 429` مع ترويسة `Retry-After` بالثواني.
+
+---
+
+## 3. أوضاع استلام الأحداث (`Webhook Push` أو `Polling Pull`)
+
+تدعم المنصة وضعين رسميين لكل من مقدمي الخدمة (`PROVIDER`) والضامنين (`PAYER`):
+
+| الوضع | متى يُستخدم؟ | كيف يعمل؟ |
+| :--- | :--- | :--- |
+| **`WEBHOOK`** | الأنظمة التي تملك نقطة `HTTPS` عامة ثابتة | يرسل `OutboxService` طلب `POST` بـ `Content-Type: application/fhir+json` مع إعادة المحاولة تلقائيًا بتراجع أسي حتى `DEAD_LETTER`. |
+| **`POLL_ONLY`** | المستشفيات خلف جدران حماية/NAT أو بدون IP ثابت (`webhookUrl = null`) | تُحفظ الأحداث بحالة `AWAITING_POLL` دون إرسال HTTP خارجي، ويسحبها النظام دوريًا ثم يؤكد استلامها (`Ack`). |
+
+### أ. ترويسات الـ `Webhook` والتحقق من `HMAC-SHA256`
+تحمل كل رسالة واردة عبر Webhook الترويسات الدقيقة التالية (المعرّفة في [`outbox.service.ts`](../clearinghouse-server/src/outbox/outbox.service.ts)):
+- `Content-Type: application/fhir+json`
+- `X-Saraya-Delivery-Id`: معرف فريد للرسالة (UUID — استخدمه أيضًا لمنع التكرار `Idempotency`)
+- `X-Saraya-Timestamp`: الطابع الزمني ISO-8601 (حد الانحراف المسموح: `±5` دقائق في [`crypto.util.ts`](../clearinghouse-server/src/common/utils/crypto.util.ts))
+- `X-Saraya-Payload-Sha256`: بصمة `SHA-256` السداسية عشريّة للنص الخام `rawBody`
+- `X-Saraya-Signature`: بالصيغة `sha256=<hex>` المحسوبة على السلسلة:
+  ```text
+  {X-Saraya-Timestamp}.{X-Saraya-Delivery-Id (lowercase)}.{sha256Hex(rawBody)}
+  ```
+- `X-Saraya-Event-Type`: نوع الحدث (`PING_HEALTHCHECK`, `PREAUTH_REQUESTED`, `PREAUTH_DECISION`, `PREAUTH_EXPIRED`, `CLAIM_BATCH_ROUTED`, `CLAIM_BATCH_ADJUDICATED`, `CLAIM_APPEAL_SUBMITTED`, `CLAIM_APPEAL_DECIDED`, `CLAIM_BATCH_SETTLED`, `COMMUNICATION_REQUESTED`, `COMMUNICATION_RESPONDED`).
+
+#### أمثلة تحقق التوقيع (الجاهزة للنسخ):
+
+**Node.js:**
+```js
+import crypto from 'node:crypto';
+
+export function verifyNchicWebhook(rawBody, headers, hmacSecret) {
+  const deliveryId = String(headers['x-saraya-delivery-id'] || '').toLowerCase();
+  const timestamp = String(headers['x-saraya-timestamp'] || '');
+  const signature = String(headers['x-saraya-signature'] || '').trim().toLowerCase();
+
+  const ageMs = Math.abs(Date.now() - new Date(timestamp).getTime());
+  if (!Number.isFinite(ageMs) || ageMs > 5 * 60 * 1000) return false;
+
+  const bodySha = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
+  const expected = 'sha256=' + crypto
+    .createHmac('sha256', hmacSecret)
+    .update(`${timestamp}.${deliveryId}.${bodySha}`, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signature, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+```
+
+**Python:**
+```python
+import hashlib, hmac
+from datetime import datetime, timezone
+
+def verify_nchic_webhook(raw_body: bytes, headers: dict, hmac_secret: str) -> bool:
+    delivery_id = headers.get("X-Saraya-Delivery-Id", "").lower()
+    timestamp = headers.get("X-Saraya-Timestamp", "")
+    signature = headers.get("X-Saraya-Signature", "").strip().lower()
+
+    ts = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+    if abs((datetime.now(timezone.utc) - ts).total_seconds()) > 300:
+        return False
+
+    body_sha = hashlib.sha256(raw_body).hexdigest()
+    signing_input = f"{timestamp}.{delivery_id}.{body_sha}".encode("utf-8")
+    expected = "sha256=" + hmac.new(hmac_secret.encode("utf-8"), signing_input, hashlib.sha256).hexdigest().lower()
+    return hmac.compare_digest(expected, signature)
+```
+
+**C# (.NET):**
+```csharp
+using System.Security.Cryptography;
+using System.Text;
+
+public static bool VerifyNchicWebhook(string rawBody, string deliveryId, string timestamp, string signature, string secret)
+{
+    if (!DateTimeOffset.TryParse(timestamp, out var ts) ||
+        Math.Abs((DateTimeOffset.UtcNow - ts).TotalSeconds) > 300) return false;
+
+    var bodySha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawBody))).ToLowerInvariant();
+    var signingInput = $"{timestamp}.{deliveryId.ToLowerInvariant()}.{bodySha}";
+    var mac = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(signingInput));
+    var expected = "sha256=" + Convert.ToHexString(mac).ToLowerInvariant();
+
+    return CryptographicOperations.FixedTimeEquals(
+        Encoding.UTF8.GetBytes(expected),
+        Encoding.UTF8.GetBytes(signature.Trim().ToLowerInvariant()));
+}
+```
+
+### ب. نقاط السحب والتأكيد (`Polling API`)
+- **لمقدمي الخدمة (`PROVIDER`):**
+  - سحب الأحداث: `GET /api/v1/provider/events/poll?limit=25` (اختياري `includeAll=true` لإظهار المؤجلة/المنتهية في الطابور).
+  - تأكيد الاستلام (`Idempotent Ack`): `POST /api/v1/provider/events/{deliveryId}/ack`
+- **للجهات الضامنة (`PAYER`):**
+  - سحب الأحداث: `GET /api/v1/payer/events/poll?limit=25`
+  - تأكيد الاستلام: `POST /api/v1/payer/events/{deliveryId}/ack`
+
+---
+
+## 4. دورة المعاملات الكاملة (`APIs & HL7 FHIR R4`)
+
+| الخطوة | المسار والطريقة | الملاحظات وضوابط القبول |
+| :--- | :--- | :--- |
+| 1. فحص الأهلية | `POST /api/v1/provider/eligibility/check` | يتحقق من سريان العقد والوثيقة والرصيد العابر للمستشفيات. |
+| 2. الموافقة المسبقة | `POST /api/v1/provider/pre-auths` | حجز ذري في السقف الوطني عبر `pg_advisory_xact_lock`. |
+| 3. بتّ الموافقة (ضامن) | `POST /api/v1/payer/pre-auths/{id}/decision` | يبني `FHIR ClaimResponse` ويرسل حدث `PREAUTH_DECISION`. |
+| 4. الفحص المسبق (`Scrub`) | `POST /api/v1/provider/claim-batches/validate` | فحص دون حفظ DB: `ICD-10`، الموافقة، وتكرار 24 ساعة (`DUPLICATE_SERVICE_24H`). |
+| 5. تقديم دفعة المطالبات | `POST /api/v1/provider/claim-batches` | يدعم `claims[]` أو `fhirBundle` (`Bundle` + `Claim` + `Money` الرقمي). حد الدفعة الافتراضي `100` مطالبة؛ رصيد `Token Bucket` الافتراضي `200` بمعدل `10/sec`. |
+| 6. مراجعة فردية + بت نهائي | `POST /api/v1/payer/claim-batches/{id}/claims/{claimId}/review`<br>`POST /api/v1/payer/claim-batches/{id}/adjudicate` | يستهلك الحجز، يحدّث الدفتر، ويرسل `CLAIM_BATCH_ADJUDICATED`. |
+| 7. **طلب استيضاح طبي (`FHIR CommunicationRequest`)** | `POST /api/v1/payer/communications` | `targetType`: `PRE_AUTH` أو `CLAIM` أو `APPEAL` + `category` + `questionText`. يبث `COMMUNICATION_REQUESTED`. |
+| 8. **الرد مع مرفق (`FHIR Communication`)** | `POST /api/v1/provider/communications/{id}/respond` | يقبل حتى `5` مرفقات بصيغ: `application/pdf`, `image/png`, `image/jpeg`, `application/dicom`, `text/plain` وبحجم أقصى `2MB` مع التحقق الإلزامي من تطابق `sha256` والروابط عبر `https://`. يبث `COMMUNICATION_RESPONDED`. |
+| 9. إغلاق الاستيضاح (ضامن) | `POST /api/v1/payer/communications/{id}/close` | يقفل المحادثة (`CLOSED`). |
+| 10. الطعون التأمينية | `POST /api/v1/provider/appeals`<br>`POST /api/v1/payer/appeals/{id}/decision` | للمطالبات `REJECTED` أو `PARTIALLY_APPROVED` مع قفل السقف للفرق المعتمد. |
+| 11. التسوية البنكية (`PaymentReconciliation`) | `POST /api/v1/payer/claim-batches/{id}/settle` | يحسب الصافي بعد عمولة المقاصة، يصدر `FHIR PaymentReconciliation` ويبث `CLAIM_BATCH_SETTLED`. |
+
+---
+
+## 5. قائمة قبول الشريك الخارجي (`Sandbox Onboarding Checklist`)
+1. نجاح `POST /api/v1/oauth/token` مع `mTLS DN` المطابق وإعادة استخدام التوكن دون تجاوز `Rate Limit`.
+2. نجاح `GET /api/v1/fhir/metadata` والتحقق من `CapabilityStatement` (`4.0.1`).
+3. إثبات استقبال الأحداث — إما عبر **`PING_HEALTHCHECK` + `HMAC-SHA256` Webhook** أو عبر **سحب `GET .../events/poll` وتأكيد `POST .../events/{deliveryId}/ack`**.
+4. رفض مطالبة غير صالحة (`ICD-10` مفقود أو `total.value` كنص بدل رقم) واستلام `HTTP 422 OperationOutcome`.
+5. إتمام دورة كاملة ببيانات اصطناعية: أهلية ← موافقة مسبقة ← طلب استيضاح ورد بمرفق `SHA-256` صحيح ← تقديم دفعة ← بت ← طعن ← تسوية بنكية `PaymentReconciliation`.

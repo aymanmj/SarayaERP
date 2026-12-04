@@ -110,12 +110,61 @@ interface ProviderContract {
   payer: { id: number; code: string; nameAr: string; payerType: string };
 }
 
+interface ProviderCommunication {
+  id: number;
+  communicationNumber: string;
+  targetType: "PRE_AUTH" | "CLAIM" | "APPEAL";
+  category: string;
+  questionText: string;
+  responseText: string | null;
+  status: "OPEN" | "RESPONDED" | "CLOSED";
+  attachments?: Array<{
+    filename: string;
+    contentType: string;
+    sha256: string;
+    sizeBytes: number;
+  }> | null;
+  payer: { code: string; nameAr: string };
+  preAuthCase?: { caseNumber: string } | null;
+  claimEnvelope?: { claimNumber: string; externalClaimId: string } | null;
+  appeal?: { appealNumber: string } | null;
+}
+
+interface PolledEvent {
+  deliveryId: string;
+  eventType: string;
+  entityType: string;
+  entityId: number;
+  deliveryMode: "WEBHOOK" | "POLL_ONLY";
+  status: string;
+  payloadSha256: string;
+  createdAt: string;
+  payload: unknown;
+}
+
 export const ProviderPortalPage: React.FC = () => {
-  const [tab, setTab] = useState<"preauth" | "batches" | "appeals" | "contracts">("preauth");
+  const [tab, setTab] = useState<
+    "preauth" | "batches" | "appeals" | "communications" | "events" | "contracts"
+  >("preauth");
   const [preAuths, setPreAuths] = useState<ProviderPreAuth[]>([]);
   const [batches, setBatches] = useState<ProviderBatch[]>([]);
   const [appeals, setAppeals] = useState<ProviderAppeal[]>([]);
+  const [communications, setCommunications] = useState<ProviderCommunication[]>([]);
+  const [polledEvents, setPolledEvents] = useState<PolledEvent[]>([]);
   const [contracts, setContracts] = useState<ProviderContract[]>([]);
+  const [commReplyDrafts, setCommReplyDrafts] = useState<Record<number, string>>({});
+  const [commFiles, setCommFiles] = useState<
+    Record<
+      number,
+      {
+        filename: string;
+        contentType: string;
+        sha256: string;
+        sizeBytes: number;
+        contentBase64?: string;
+      }
+    >
+  >({});
 
   const [payerCode, setPayerCode] = useState("LY-PHIF");
   const [policyNumber, setPolicyNumber] = useState("PHIF-2026-9001");
@@ -148,15 +197,19 @@ export const ProviderPortalPage: React.FC = () => {
 
   const loadData = useCallback(async () => {
     try {
-      const [paRes, batchRes, aplRes, ctrRes] = await Promise.all([
+      const [paRes, batchRes, aplRes, commRes, evtRes, ctrRes] = await Promise.all([
         clhApi.get<ProviderPreAuth[]>("/provider/pre-auths"),
         clhApi.get<ProviderBatch[]>("/provider/claim-batches"),
         clhApi.get<ProviderAppeal[]>("/provider/appeals"),
+        clhApi.get<ProviderCommunication[]>("/provider/communications"),
+        clhApi.get<{ events?: PolledEvent[] }>("/provider/events/poll?includeAll=true"),
         clhApi.get<ProviderContract[]>("/provider/contracts"),
       ]);
       setPreAuths(Array.isArray(paRes.data) ? paRes.data : []);
       setBatches(Array.isArray(batchRes.data) ? batchRes.data : []);
       setAppeals(Array.isArray(aplRes.data) ? aplRes.data : []);
+      setCommunications(Array.isArray(commRes.data) ? commRes.data : []);
+      setPolledEvents(Array.isArray(evtRes.data?.events) ? evtRes.data.events : []);
       setContracts(Array.isArray(ctrRes.data) ? ctrRes.data : []);
       if (ctrRes.data.length) {
         const firstPayer = ctrRes.data[0].payer.code;
@@ -167,6 +220,67 @@ export const ProviderPortalPage: React.FC = () => {
       setError("تعذر تحميل بيانات بوابة مقدم الخدمة");
     }
   }, []);
+
+  const handleAttachFile = async (commId: number, file: File | null) => {
+    if (!file) return;
+    const buffer = await file.arrayBuffer();
+    const hashBuf = await crypto.subtle.digest("SHA-256", buffer);
+    const sha256 = Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    const contentBase64 = btoa(binary);
+    const contentType = [
+      "application/pdf",
+      "image/png",
+      "image/jpeg",
+      "application/dicom",
+      "text/plain",
+    ].includes(file.type)
+      ? file.type
+      : "application/pdf";
+    setCommFiles((prev) => ({
+      ...prev,
+      [commId]: {
+        filename: file.name,
+        contentType,
+        sha256,
+        sizeBytes: file.size,
+        contentBase64,
+      },
+    }));
+  };
+
+  const handleRespondCommunication = async (commId: number) => {
+    setError(null);
+    setMessage(null);
+    try {
+      const responseText = (commReplyDrafts[commId] || "").trim();
+      const att = commFiles[commId];
+      await clhApi.post(`/provider/communications/${commId}/respond`, {
+        responseText,
+        ...(att ? { attachments: [att] } : {}),
+      });
+      setMessage(`تم إرسال الرد على الاستيضاح #${commId} وتحديث مورد FHIR Communication`);
+      await loadData();
+    } catch {
+      setError("تعذر إرسال الرد على الاستيضاح");
+    }
+  };
+
+  const handleAckPolledEvent = async (deliveryId: string) => {
+    setError(null);
+    setMessage(null);
+    try {
+      await clhApi.post(`/provider/events/${deliveryId}/ack`, {});
+      setMessage(`تم تأكيد استلام الحدث (${deliveryId.slice(0, 8)}...) بنجاح`);
+      await loadData();
+    } catch {
+      setError("تعذر تأكيد استلام الحدث");
+    }
+  };
 
   useEffect(() => {
     void loadData();
@@ -348,6 +462,22 @@ export const ProviderPortalPage: React.FC = () => {
             }`}
           >
             الطعون ({appeals.length})
+          </button>
+          <button
+            onClick={() => setTab("communications")}
+            className={`rounded-xl px-3 py-1.5 font-semibold ${
+              tab === "communications" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
+            }`}
+          >
+            الاستيضاحات والمرفقات ({communications.length})
+          </button>
+          <button
+            onClick={() => setTab("events")}
+            className={`rounded-xl px-3 py-1.5 font-semibold ${
+              tab === "events" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
+            }`}
+          >
+            صندوق الأحداث (Polling: {polledEvents.length})
           </button>
           <button
             onClick={() => setTab("contracts")}
@@ -803,6 +933,128 @@ export const ProviderPortalPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {tab === "communications" && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4 text-xs">
+          <h3 className="text-sm font-bold text-slate-100">
+            طلبات الاستيضاح السريري والمرفقات الطبية (FHIR CommunicationRequest / Communication)
+          </h3>
+          {communications.length === 0 ? (
+            <div className="text-slate-400">لا توجد طلبات استيضاح واردة حاليًا.</div>
+          ) : (
+            <div className="space-y-3">
+              {communications.map((cm) => (
+                <div
+                  key={cm.id}
+                  className="rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-100">
+                      <span className="font-mono text-sky-300">{cm.communicationNumber}</span> ·{" "}
+                      {cm.payer.nameAr} · {cm.targetType} (
+                      {cm.claimEnvelope?.externalClaimId ||
+                        cm.preAuthCase?.caseNumber ||
+                        cm.appeal?.appealNumber}
+                      )
+                    </div>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 font-semibold text-amber-200">
+                      {cm.status}
+                    </span>
+                  </div>
+                  <div className="text-slate-300">
+                    <span className="text-slate-400">الفئة:</span> {cm.category} — {cm.questionText}
+                  </div>
+                  {cm.responseText && (
+                    <div className="rounded bg-emerald-950/40 border border-emerald-500/30 p-2 text-emerald-200">
+                      الرد المرسل: {cm.responseText}
+                      {cm.attachments?.length ? (
+                        <div className="mt-1 text-[11px] font-mono">
+                          المرفقات:{" "}
+                          {cm.attachments
+                            .map((a) => `${a.filename} (${a.sizeBytes}B · ${a.sha256.slice(0, 12)}...)`)
+                            .join("، ")}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                  {cm.status !== "CLOSED" && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <input
+                        aria-label={`رد الاستيضاح ${cm.communicationNumber}`}
+                        value={commReplyDrafts[cm.id] ?? ""}
+                        onChange={(e) =>
+                          setCommReplyDrafts((prev) => ({ ...prev, [cm.id]: e.target.value }))
+                        }
+                        placeholder="أدخل التوضيح السريري للرد..."
+                        className="min-w-60 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-100"
+                      />
+                      <input
+                        type="file"
+                        aria-label={`مرفق الاستيضاح ${cm.communicationNumber}`}
+                        accept=".pdf,.png,.jpg,.jpeg,.dcm,.txt"
+                        onChange={(e) => void handleAttachFile(cm.id, e.target.files?.[0] ?? null)}
+                        className="text-[11px] text-slate-300"
+                      />
+                      {commFiles[cm.id] && (
+                        <span className="font-mono text-[10px] text-emerald-300">
+                          ✓ {commFiles[cm.id].filename} ({commFiles[cm.id].sha256.slice(0, 10)}...)
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleRespondCommunication(cm.id)}
+                        className="rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 font-semibold text-white"
+                      >
+                        إرسال الرد الطبي
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === "events" && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3 text-xs">
+          <h3 className="text-sm font-bold text-slate-100">
+            صندوق سحب الأحداث (Event Polling Queue — بديل/مكمّل Webhook)
+          </h3>
+          {polledEvents.length === 0 ? (
+            <div className="text-slate-400">لا توجد أحداث معلقة للسحب حاليًا.</div>
+          ) : (
+            <div className="space-y-2">
+              {polledEvents.map((ev) => (
+                <div
+                  key={ev.deliveryId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950 p-3"
+                >
+                  <div>
+                    <div className="font-bold text-slate-100">
+                      {ev.eventType}{" "}
+                      <span className="font-mono text-[11px] text-sky-300">
+                        ({ev.deliveryId.slice(0, 12)}...)
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      الوضع: {ev.deliveryMode} · الحالة: {ev.status} · الكيان: {ev.entityType} #
+                      {ev.entityId}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleAckPolledEvent(ev.deliveryId)}
+                    className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-semibold text-white"
+                  >
+                    تأكيد الاستلام (Ack)
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

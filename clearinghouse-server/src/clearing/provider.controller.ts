@@ -1,13 +1,25 @@
-import { Body, Controller, Get, Post, UseGuards } from '@nestjs/common';
-import { ActorType } from '@prisma/client';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Param,
+  ParseIntPipe,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ActorType, CommunicationStatus } from '@prisma/client';
 import {
   ActorScopes,
   ClearinghouseAuthGuard,
   CurrentActor,
 } from '../auth/auth.guard';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
+import { OutboxService } from '../outbox/outbox.service';
 import {
   CheckEligibilityDto,
+  RespondCommunicationDto,
   SubmitClaimAppealDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
@@ -19,7 +31,10 @@ import { ClearingService } from './clearing.service';
 @UseGuards(ClearinghouseAuthGuard)
 @ActorScopes(ActorType.PROVIDER)
 export class ProviderPortalController {
-  constructor(private readonly clearingService: ClearingService) {}
+  constructor(
+    private readonly clearingService: ClearingService,
+    private readonly outboxService: OutboxService,
+  ) {}
 
   @Post('eligibility/check')
   checkEligibility(
@@ -84,5 +99,59 @@ export class ProviderPortalController {
   @Get('contracts')
   listContracts(@CurrentActor() actor: ClearinghouseJwtPayload) {
     return this.clearingService.listProviderContracts(actor);
+  }
+
+  @Get('events/poll')
+  pollEvents(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('limit') limit?: string,
+    @Query('includeAll') includeAll?: string,
+  ) {
+    if (!actor.providerOrgId) {
+      throw new BadRequestException('هوية مقدم الخدمة غير مكتملة');
+    }
+    return this.outboxService.pollDeliveriesForActor(
+      ActorType.PROVIDER,
+      actor.providerOrgId,
+      {
+        limit: limit ? Number(limit) : 25,
+        includeAll: includeAll === 'true',
+      },
+    );
+  }
+
+  @Post('events/:deliveryId/ack')
+  acknowledgeEvent(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('deliveryId') deliveryId: string,
+  ) {
+    if (!actor.providerOrgId) {
+      throw new BadRequestException('هوية مقدم الخدمة غير مكتملة');
+    }
+    const actorLabel =
+      actor.username || actor.clientId || `provider:${actor.providerOrgId}`;
+    return this.outboxService.acknowledgeDeliveryForActor(
+      ActorType.PROVIDER,
+      actor.providerOrgId,
+      deliveryId,
+      actorLabel,
+    );
+  }
+
+  @Get('communications')
+  listCommunications(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Query('status') status?: CommunicationStatus,
+  ) {
+    return this.clearingService.listProviderCommunications(actor, status);
+  }
+
+  @Post('communications/:id/respond')
+  respondToCommunication(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RespondCommunicationDto,
+  ) {
+    return this.clearingService.respondToCommunication(actor, id, dto);
   }
 }
