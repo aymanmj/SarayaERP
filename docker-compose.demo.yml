@@ -209,6 +209,7 @@ services:
         condition: service_started
     networks:
       demo_tunnel_net:
+        ipv4_address: 172.31.253.11
         aliases: [saraya_nginx]
       saraya_demo_net:
         aliases:
