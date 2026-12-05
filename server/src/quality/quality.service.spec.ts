@@ -26,7 +26,6 @@ jest.mock('ioredis', () => {
 
 describe('QualityService', () => {
   let service: QualityService;
-  let prisma: PrismaService;
 
   const mockPrisma = {
     clinicalIncident: {
@@ -70,7 +69,6 @@ describe('QualityService', () => {
     }).compile();
 
     service = module.get<QualityService>(QualityService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 
@@ -87,14 +85,14 @@ describe('QualityService', () => {
       });
 
       const mockEval = jest.fn().mockResolvedValue(6);
-      (service as any).redisClient = {
+      (service as unknown as QualityServiceInternals).redisClient = {
         on: jest.fn(),
         eval: mockEval,
       };
 
       const dto = {
         incidentDate: '2026-05-17',
-        incidentType: 'MEDICATION_ERROR' as any,
+        incidentType: IncidentType.MEDICATION_ERROR,
         severity: IncidentSeverity.MAJOR,
         description: 'Test',
         location: 'ER',
@@ -106,7 +104,11 @@ describe('QualityService', () => {
       expect(mockPrisma.clinicalIncident.count).toHaveBeenCalledWith({
         where: { hospitalId: 1 },
       });
-      const createCall = mockPrisma.clinicalIncident.create.mock.calls[0][0];
+      const createCall = (
+        mockPrisma.clinicalIncident.create.mock.calls as Array<
+          [{ data: { incidentNumber: string; reviewDueDate: Date } }]
+        >
+      )[0][0];
 
       expect(createCall.data.incidentNumber).toMatch(/INC-\d{4}-0006/);
 
@@ -127,14 +129,14 @@ describe('QualityService', () => {
       });
 
       const mockEval = jest.fn().mockRejectedValue(new Error('Redis Down'));
-      (service as any).redisClient = {
+      (service as unknown as QualityServiceInternals).redisClient = {
         on: jest.fn(),
         eval: mockEval,
       };
 
       const dto = {
         incidentDate: '2026-05-17',
-        incidentType: 'MEDICATION_ERROR' as any,
+        incidentType: IncidentType.MEDICATION_ERROR,
         severity: IncidentSeverity.MAJOR,
         description: 'Test fallback',
         location: 'ER',
@@ -145,7 +147,11 @@ describe('QualityService', () => {
       expect(mockEval).toHaveBeenCalled();
       // Should query DB count in try block and catch block
       expect(mockPrisma.clinicalIncident.count).toHaveBeenCalledTimes(2);
-      const createCall = mockPrisma.clinicalIncident.create.mock.calls[0][0];
+      const createCall = (
+        mockPrisma.clinicalIncident.create.mock.calls as Array<
+          [{ data: { incidentNumber: string } }]
+        >
+      )[0][0];
       expect(createCall.data.incidentNumber).toMatch(/INC-\d{4}-0011/);
     });
   });
@@ -176,11 +182,12 @@ describe('QualityService', () => {
 
       const result = await service.closeIncident(1, 1, 2);
       expect(result.status).toBe(IncidentStatus.CLOSED);
-      expect(mockPrisma.clinicalIncident.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({ status: IncidentStatus.CLOSED }),
-        }),
-      );
+      const updateCall = mockPrisma.clinicalIncident.update.mock.calls[0] as [
+        { data: { status: IncidentStatus } },
+      ];
+      expect(updateCall[0].data).toMatchObject({
+        status: IncidentStatus.CLOSED,
+      });
     });
   });
 
@@ -205,20 +212,21 @@ describe('QualityService', () => {
         2,
       );
 
-      expect(mockPrisma.capaAction.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            status: CapaStatus.VERIFIED,
-            isEffective: true,
-          }),
-        }),
-      );
-      expect(mockPrisma.clinicalIncident.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 5 },
-          data: { status: IncidentStatus.CAPA_VERIFIED },
-        }),
-      );
+      const capaUpdateCall = mockPrisma.capaAction.update.mock.calls[0] as [
+        { data: { status: CapaStatus; isEffective: boolean } },
+      ];
+      expect(capaUpdateCall[0].data).toMatchObject({
+        status: CapaStatus.VERIFIED,
+        isEffective: true,
+      });
+      const incidentUpdateCall = mockPrisma.clinicalIncident.update.mock
+        .calls[0] as [
+        { where: { id: number }; data: { status: IncidentStatus } },
+      ];
+      expect(incidentUpdateCall[0]).toMatchObject({
+        where: { id: 5 },
+        data: { status: IncidentStatus.CAPA_VERIFIED },
+      });
     });
 
     it('should fail to verify CAPA if not completed', async () => {

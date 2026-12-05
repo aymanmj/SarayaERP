@@ -16,6 +16,10 @@ import type { Request, Response } from 'express';
 import { FhirAuthService } from './fhir.auth.service';
 import { FhirAuthGuard, FhirScope } from './fhir.auth.guard';
 import type { SmartContext } from './fhir.auth.guard';
+import { PatientAuthGuard } from '../../patient-portal/auth/patient-auth.guard';
+import { CurrentPatient } from '../../patient-portal/auth/current-patient.decorator';
+import type { PatientJwtPayload } from '../../patient-portal/interfaces/patient-context.interface';
+import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
 
 /**
  * Enterprise FHIR R4 Controller
@@ -48,7 +52,7 @@ export class FhirController {
    * Returns the patient ID as a number, or undefined for system-level access.
    */
   private getPatientContext(req: Request): number | undefined {
-    const ctx = (req as any).smartContext as SmartContext | undefined;
+    const ctx = (req as Request & { smartContext?: SmartContext }).smartContext;
     if (!ctx || !ctx.patient) return undefined;
     const id = parseInt(ctx.patient);
     return isNaN(id) ? undefined : id;
@@ -84,18 +88,30 @@ export class FhirController {
   getSmartConfiguration(@Req() req: Request) {
     const base = this.getBaseUrl(req);
     return {
+      authorization_endpoint: `${base}/oauth/consent`,
       token_endpoint: `${base}/oauth/token`,
-      token_endpoint_auth_methods_supported: ['client_secret_post'],
-      grant_types_supported: ['client_credentials'],
+      token_endpoint_auth_methods_supported: ['client_secret_post', 'none'],
+      grant_types_supported: [
+        'client_credentials',
+        'authorization_code',
+        'refresh_token',
+      ],
+      code_challenge_methods_supported: ['S256'],
       scopes_supported: [
         'patient/*.read',
+        'patient/Observation.write',
+        'offline_access',
         'user/*.read',
         'system/*.read',
         'launch/patient',
       ],
       capabilities: [
+        'launch-standalone',
+        'client-public',
         'client-confidential-symmetric',
+        'context-standalone-patient',
         'permission-patient',
+        'permission-offline',
         'permission-user',
       ],
     };
@@ -124,7 +140,32 @@ export class FhirController {
     return res.redirect(`${redirectUri}?code=${auth.code}&state=${state}`);
   }
 
+  @Post('oauth/consent')
+  @UseGuards(PatientAuthGuard)
+  @SensitiveThrottle(10)
+  async consentAuthorize(
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Body('client_id') clientId: string,
+    @Body('redirect_uri') redirectUri: string,
+    @Body('scope') scope: string,
+    @Body('code_challenge') codeChallenge: string,
+    @Body('code_challenge_method') codeChallengeMethod: string,
+    @Body('state') state?: string,
+  ) {
+    return this.fhirAuthService.createPatientConsentAuthorization({
+      clientId,
+      redirectUri,
+      scope,
+      state,
+      codeChallenge,
+      codeChallengeMethod,
+      patientId: patient.sub,
+      hospitalId: patient.hospitalId,
+    });
+  }
+
   @Post('oauth/token')
+  @SensitiveThrottle(20)
   async token(
     @Body('grant_type') grantType: string,
     @Body('client_id') clientId: string,
@@ -132,6 +173,9 @@ export class FhirController {
     @Body('scope') scope: string,
     @Body('code') code: string,
     @Body('patient') patient: string,
+    @Body('redirect_uri') redirectUri?: string,
+    @Body('code_verifier') codeVerifier?: string,
+    @Body('refresh_token') refreshToken?: string,
   ) {
     return this.fhirAuthService.generateToken(
       grantType,
@@ -140,6 +184,11 @@ export class FhirController {
       scope,
       code,
       patient,
+      {
+        redirectUri,
+        codeVerifier,
+        refreshToken,
+      },
     );
   }
 

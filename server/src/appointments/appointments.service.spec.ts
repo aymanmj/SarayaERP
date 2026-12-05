@@ -5,7 +5,59 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PriceListsService } from '../price-lists/price-lists.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { createPrismaMock, mockAccountingService } from '../test-utils';
-import { AppointmentStatus, EncounterStatus } from '@prisma/client';
+import {
+  AppointmentStatus,
+  AppointmentType,
+  EncounterStatus,
+} from '@prisma/client';
+
+type CancelPrismaMock = ReturnType<typeof createPrismaMock> & {
+  invoice: ReturnType<typeof createPrismaMock>['invoice'] & {
+    count: jest.Mock;
+    updateMany: jest.Mock;
+  };
+};
+
+type BookingPrismaMock = {
+  patient: {
+    findFirst: jest.Mock;
+    findUnique: jest.Mock;
+  };
+  user: {
+    findFirst: jest.Mock;
+    findUnique: jest.Mock;
+  };
+  doctorSchedule: {
+    findUnique: jest.Mock;
+  };
+  appointment: {
+    findMany: jest.Mock;
+    count: jest.Mock;
+    findFirst: jest.Mock;
+    create: jest.Mock;
+    update: jest.Mock;
+    findUnique: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  serviceItem: {
+    findFirst: jest.Mock;
+  };
+  encounter: {
+    create: jest.Mock;
+    findUnique: jest.Mock;
+    update: jest.Mock;
+  };
+  encounterCharge: {
+    create: jest.Mock;
+    update: jest.Mock;
+  };
+  invoice: {
+    create: jest.Mock;
+    updateMany: jest.Mock;
+    count: jest.Mock;
+  };
+  $transaction: jest.Mock;
+};
 
 describe('AppointmentsService', () => {
   let service: AppointmentsService;
@@ -36,15 +88,22 @@ describe('AppointmentsService', () => {
 
   describe('cancelPatientAppointmentWithBillingCleanup', () => {
     let cancelService: AppointmentsService;
-    let prisma: any;
+    let prisma: CancelPrismaMock;
 
     beforeEach(async () => {
-      prisma = createPrismaMock();
+      const basePrisma = createPrismaMock();
+      prisma = Object.assign(basePrisma, {
+        invoice: {
+          ...basePrisma.invoice,
+          count: jest.fn(),
+          updateMany: jest.fn(),
+        },
+      });
       prisma.appointment.findUnique = jest.fn();
       prisma.encounter.findUnique = jest.fn();
-      prisma.invoice.count = jest.fn();
-      prisma.invoice.updateMany = jest.fn();
-      prisma.$transaction = jest.fn(async (cb: any) => cb(prisma));
+      prisma.$transaction = jest.fn((cb: (tx: CancelPrismaMock) => unknown) =>
+        Promise.resolve(cb(prisma)),
+      );
 
       const module: TestingModule = await Test.createTestingModule({
         providers: [
@@ -160,7 +219,7 @@ describe('AppointmentsService', () => {
 
   describe('queue and booking hardening', () => {
     let bookingService: AppointmentsService;
-    let prisma: any;
+    let prisma: BookingPrismaMock;
     let priceService: { getServicePrice: jest.Mock };
     let accountingService: { validateDateInOpenPeriod: jest.Mock };
 
@@ -203,7 +262,9 @@ describe('AppointmentsService', () => {
           updateMany: jest.fn(),
           count: jest.fn(),
         },
-        $transaction: jest.fn(async (fn: any) => fn(prisma)),
+        $transaction: jest.fn((fn: (tx: BookingPrismaMock) => unknown) =>
+          Promise.resolve(fn(prisma)),
+        ),
       };
 
       priceService = {
@@ -343,30 +404,36 @@ describe('AppointmentsService', () => {
         scheduledStart,
         scheduledEnd,
         createdByUserId: 9,
-        type: 'ONLINE' as any,
+        type: AppointmentType.ONLINE,
         reason: 'Follow up',
       });
 
-      expect(prisma.appointment.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            queueNumber: 2,
-            type: 'ONLINE',
-            meetingLink: expect.stringContaining('https://meet.jit.si/Saraya-'),
-          }),
-        }),
+      const apptCreateCall = prisma.appointment.create.mock.calls[0] as [
+        {
+          data: {
+            queueNumber: number;
+            type: AppointmentType;
+            meetingLink: string;
+          };
+        },
+      ];
+      expect(apptCreateCall[0].data).toMatchObject({
+        queueNumber: 2,
+        type: AppointmentType.ONLINE,
+      });
+      expect(apptCreateCall[0].data.meetingLink).toContain(
+        'https://meet.jit.si/Saraya-',
       );
       expect(priceService.getServicePrice).toHaveBeenCalledWith(1, 81, 12);
-      expect(prisma.invoice.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            totalAmount: '120.000',
-            patientShare: '24.000',
-            insuranceShare: '96.000',
-            insuranceProviderId: 7,
-          }),
-        }),
-      );
+      const invoiceCreateCall = prisma.invoice.create.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(invoiceCreateCall[0].data).toMatchObject({
+        totalAmount: '120.000',
+        patientShare: '24.000',
+        insuranceShare: '96.000',
+        insuranceProviderId: 7,
+      });
       expect(prisma.encounterCharge.update).toHaveBeenCalledWith({
         where: { id: 100 },
         data: { invoiceId: 200 },

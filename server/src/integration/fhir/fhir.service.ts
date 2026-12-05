@@ -5,8 +5,29 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma, PrescriptionStatus } from '@prisma/client';
+
+export type PatientDeviceHealthSource =
+  | 'APPLE_HEALTHKIT'
+  | 'GOOGLE_HEALTH_CONNECT';
+
+export interface PatientDeviceReadingInput {
+  externalId: string;
+  source: PatientDeviceHealthSource;
+  recordedAt: string;
+  heartRate?: number;
+  respRate?: number;
+  temperature?: number;
+  o2Sat?: number;
+  bpSystolic?: number;
+  bpDiastolic?: number;
+  weightKg?: number;
+  heightCm?: number;
+  deviceName?: string;
+  note?: string;
+}
 
 const medicationRequestInclude = {
   items: { include: { product: true } },
@@ -801,11 +822,23 @@ export class FhirService {
     }
 
     // Direct mapping for simple single-value Observations
-    if (!pulse && payload.valueQuantity) {
+    if (payload.valueQuantity) {
       const code = payload.code?.coding?.[0]?.code;
-      if (code === '8867-4') pulse = Number(payload.valueQuantity.value);
-      if (code === '9279-1') respRate = Number(payload.valueQuantity.value);
-      if (code === '8310-5') temperature = Number(payload.valueQuantity.value);
+      const singleVal = Number(payload.valueQuantity.value);
+      if (Number.isFinite(singleVal)) {
+        if (code === '8867-4' && pulse === undefined) pulse = singleVal;
+        if (code === '9279-1' && respRate === undefined) respRate = singleVal;
+        if (code === '8310-5' && temperature === undefined) {
+          temperature = singleVal;
+        }
+        if (code === '2708-6' && o2Sat === undefined) o2Sat = singleVal;
+        if (code === '8480-6' && bpSystolic === undefined) {
+          bpSystolic = singleVal;
+        }
+        if (code === '8462-4' && bpDiastolic === undefined) {
+          bpDiastolic = singleVal;
+        }
+      }
     }
 
     const vital = await this.prisma.vitalSign.create({
@@ -829,6 +862,217 @@ export class FhirService {
     await this.emitFhirEvent('Observation', vital.id, patientId);
 
     return this.mapToFhirObservation({ ...vital, encounter });
+  }
+
+  async syncPatientDeviceVitals(
+    patientId: number,
+    hospitalId: number,
+    readings: PatientDeviceReadingInput[],
+  ) {
+    if (
+      !Array.isArray(readings) ||
+      readings.length < 1 ||
+      readings.length > 50
+    ) {
+      throw new BadRequestException(
+        'يجب إرسال ما بين 1 و50 قراءة حيوية في كل دفعة مزامنة',
+      );
+    }
+
+    const futureCutoffMs = Date.now() + 24 * 60 * 60 * 1000;
+    const assertBound = (
+      val: number | undefined,
+      min: number,
+      max: number,
+      label: string,
+    ): number | undefined => {
+      if (val === undefined || val === null) return undefined;
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < min || num > max) {
+        throw new BadRequestException(
+          `قيمة ${label} خارج النطاق الفسيولوجي المسموح (${min}..${max})`,
+        );
+      }
+      return num;
+    };
+
+    const encounter =
+      (await this.prisma.encounter.findFirst({
+        where: { patientId, hospitalId, isDeleted: false, status: 'OPEN' },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      })) ??
+      (await this.prisma.encounter.findFirst({
+        where: { patientId, hospitalId, isDeleted: false },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      }));
+
+    if (!encounter) {
+      throw new BadRequestException(
+        'لا توجد زيارة مسجلة للمريض لربط قراءات الجهاز بها',
+      );
+    }
+
+    let syncedCount = 0;
+    let deduplicatedCount = 0;
+    const items: Array<{
+      id: number;
+      externalId: string;
+      source: PatientDeviceHealthSource;
+      status: 'created' | 'deduplicated';
+    }> = [];
+
+    for (const raw of readings) {
+      if (
+        raw.source !== 'APPLE_HEALTHKIT' &&
+        raw.source !== 'GOOGLE_HEALTH_CONNECT'
+      ) {
+        throw new BadRequestException('مصدر القراءة الصحية غير مدعوم');
+      }
+      const externalId =
+        typeof raw.externalId === 'string' ? raw.externalId.trim() : '';
+      if (!externalId || externalId.length > 128) {
+        throw new BadRequestException(
+          'معرّف القراءة الخارجي (externalId) غير صالح',
+        );
+      }
+      const recordedDate = new Date(raw.recordedAt);
+      if (
+        Number.isNaN(recordedDate.getTime()) ||
+        recordedDate.getTime() > futureCutoffMs
+      ) {
+        throw new BadRequestException('تاريخ تسجيل القراءة غير صالح');
+      }
+
+      const pulse = assertBound(raw.heartRate, 20, 260, 'النبض');
+      const respRate = assertBound(raw.respRate, 4, 80, 'معدل التنفس');
+      const temperature = assertBound(raw.temperature, 30, 45, 'الحرارة');
+      const o2Sat = assertBound(raw.o2Sat, 50, 100, 'تشبع الأكسجين');
+      const bpSystolic = assertBound(
+        raw.bpSystolic,
+        40,
+        300,
+        'الضغط الانقباضي',
+      );
+      const bpDiastolic = assertBound(
+        raw.bpDiastolic,
+        20,
+        200,
+        'الضغط الانبساطي',
+      );
+      const weight = assertBound(raw.weightKg, 0.3, 500, 'الوزن');
+      const height = assertBound(raw.heightCm, 20, 260, 'الطول');
+
+      if (
+        bpSystolic !== undefined &&
+        bpDiastolic !== undefined &&
+        bpSystolic <= bpDiastolic
+      ) {
+        throw new BadRequestException(
+          'الضغط الانقباضي يجب أن يكون أكبر من الانبساطي',
+        );
+      }
+
+      if (
+        pulse === undefined &&
+        respRate === undefined &&
+        temperature === undefined &&
+        o2Sat === undefined &&
+        bpSystolic === undefined &&
+        bpDiastolic === undefined &&
+        weight === undefined &&
+        height === undefined
+      ) {
+        throw new BadRequestException(
+          'يجب أن تحتوي القراءة على مؤشر حيوي واحد على الأقل',
+        );
+      }
+
+      const requestKey = `health-sync:${patientId}:${raw.source}:${externalId}`;
+      const existing = await this.prisma.vitalSign.findUnique({
+        where: { requestKey },
+        select: { id: true },
+      });
+      if (existing) {
+        deduplicatedCount++;
+        items.push({
+          id: existing.id,
+          externalId,
+          source: raw.source,
+          status: 'deduplicated',
+        });
+        continue;
+      }
+
+      const requestFingerprint = createHash('sha256')
+        .update(
+          JSON.stringify({
+            patientId,
+            source: raw.source,
+            externalId,
+            recordedAt: recordedDate.toISOString(),
+            pulse,
+            respRate,
+            temperature,
+            o2Sat,
+            bpSystolic,
+            bpDiastolic,
+            weight,
+            height,
+          }),
+        )
+        .digest('hex');
+
+      const bmi =
+        weight !== undefined && height !== undefined
+          ? Number((weight / Math.pow(height / 100, 2)).toFixed(2))
+          : undefined;
+
+      const deviceSuffix = raw.deviceName?.trim()
+        ? ` / ${raw.deviceName.trim().slice(0, 60)}`
+        : '';
+      const safetyTag = `[PATIENT_DEVICE:${raw.source}${deviceSuffix}]`;
+      const noteText = raw.note?.trim() || 'مزامنة تلقائية من جهاز المريض';
+
+      const created = await this.prisma.vitalSign.create({
+        data: {
+          requestKey,
+          requestFingerprint,
+          encounterId: encounter.id,
+          pulse: pulse !== undefined ? Math.round(pulse) : undefined,
+          respRate: respRate !== undefined ? Math.round(respRate) : undefined,
+          temperature,
+          o2Sat: o2Sat !== undefined ? Math.round(o2Sat) : undefined,
+          bpSystolic:
+            bpSystolic !== undefined ? Math.round(bpSystolic) : undefined,
+          bpDiastolic:
+            bpDiastolic !== undefined ? Math.round(bpDiastolic) : undefined,
+          weight,
+          height,
+          bmi,
+          note: `${safetyTag} ${noteText}`,
+          createdAt: recordedDate,
+          createdById: null,
+        },
+        select: { id: true },
+      });
+
+      syncedCount++;
+      items.push({
+        id: created.id,
+        externalId,
+        source: raw.source,
+        status: 'created',
+      });
+    }
+
+    return {
+      syncedCount,
+      deduplicatedCount,
+      encounterId: encounter.id,
+      items,
+    };
   }
 
   // ==========================================

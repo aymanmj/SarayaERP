@@ -8,16 +8,17 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { createHash } from 'node:crypto';
 import { FhirAuthService } from './fhir.auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
 describe('FhirAuthService', () => {
   let service: FhirAuthService;
-  let jwtService: JwtService;
 
   const mockPrisma = {
     patient: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
     },
     patientOtp: {
       count: jest.fn(),
@@ -53,8 +54,9 @@ describe('FhirAuthService', () => {
     service = module.get<FhirAuthService>(FhirAuthService);
     // Inject mock Redis directly — FhirAuthService creates its own Redis in onModuleInit(),
     // which would fail in test env. Override with our mock.
-    (service as any).redisClient = mockRedisClient;
-    jwtService = module.get<JwtService>(JwtService);
+    (
+      service as unknown as { redisClient: typeof mockRedisClient }
+    ).redisClient = mockRedisClient;
     jest.clearAllMocks();
   });
 
@@ -177,9 +179,12 @@ describe('FhirAuthService', () => {
       expect(result.patient).toBe('42');
 
       // Verify the token contains patient claim
-      const decoded = realJwtService.verify(result.access_token, {
-        secret: 'test-secret-key',
-      });
+      const decoded = realJwtService.verify<{ patient?: string }>(
+        result.access_token,
+        {
+          secret: 'test-secret-key',
+        },
+      );
       expect(decoded.patient).toBe('42');
     });
 
@@ -206,9 +211,9 @@ describe('FhirAuthService', () => {
   });
 
   // ===========================================
-  // AUTHORIZATION CODE FLOW
+  // AUTHORIZATION CODE + PKCE S256 FLOW
   // ===========================================
-  describe('Interactive launch containment', () => {
+  describe('Interactive launch containment & SMART PKCE S256 consent', () => {
     it('does not issue codes without a consent and PKCE workflow', async () => {
       await expect(
         service.authorize(
@@ -218,6 +223,202 @@ describe('FhirAuthService', () => {
         ),
       ).rejects.toThrow(UnauthorizedException);
       expect(mockRedisClient.set).not.toHaveBeenCalled();
+    });
+
+    it('issues a single-use authorization code after patient consent and exchanges it with PKCE S256 + rotating refresh_token', async () => {
+      const prevApps = process.env.FHIR_REGISTERED_APPS;
+      process.env.FHIR_REGISTERED_APPS = JSON.stringify([
+        {
+          clientId: 'saraya_mobile_health',
+          clientSecret: '',
+          name: 'Saraya Mobile Health Sync',
+          redirectUris: ['saraya://health/callback'],
+          grantTypes: ['authorization_code', 'refresh_token'],
+          defaultScopes:
+            'patient/*.read patient/Observation.write offline_access',
+          allowedScopes:
+            'patient/*.read patient/Observation.write offline_access',
+          hospitalId: 1,
+          isPublic: true,
+        },
+      ]);
+
+      try {
+        const kv = new Map<string, string>();
+        mockRedisClient.set.mockImplementation((k: string, v: string) => {
+          kv.set(k, v);
+          return Promise.resolve('OK');
+        });
+        mockRedisClient.get.mockImplementation((k: string) =>
+          Promise.resolve(kv.get(k) ?? null),
+        );
+        mockRedisClient.del.mockImplementation((k: string) => {
+          kv.delete(k);
+          return Promise.resolve(1);
+        });
+        mockPrisma.patient.findFirst.mockResolvedValue({ id: 42 });
+
+        const verifier =
+          'saraya-smart-pkce-code-verifier-minimum-length-43chars';
+        const challenge = createHash('sha256')
+          .update(verifier)
+          .digest('base64url');
+
+        const consent = await service.createPatientConsentAuthorization({
+          clientId: 'saraya_mobile_health',
+          redirectUri: 'saraya://health/callback',
+          scope: 'patient/*.read patient/Observation.write offline_access',
+          state: 'st-123',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          patientId: 42,
+          hospitalId: 1,
+        });
+
+        expect(consent.code).toBeTruthy();
+        expect(consent.state).toBe('st-123');
+
+        // Wrong PKCE verifier fails and consumes single-use auth code
+        await expect(
+          service.generateToken(
+            'authorization_code',
+            'saraya_mobile_health',
+            undefined,
+            undefined,
+            consent.code,
+            undefined,
+            {
+              redirectUri: 'saraya://health/callback',
+              codeVerifier:
+                'wrong-verifier-value-with-minimum-43-characters-long',
+            },
+          ),
+        ).rejects.toThrow(UnauthorizedException);
+
+        // Replaying the consumed code fails
+        await expect(
+          service.generateToken(
+            'authorization_code',
+            'saraya_mobile_health',
+            undefined,
+            undefined,
+            consent.code,
+            undefined,
+            {
+              redirectUri: 'saraya://health/callback',
+              codeVerifier: verifier,
+            },
+          ),
+        ).rejects.toThrow(UnauthorizedException);
+
+        // Re-issue consent and complete valid exchange + refresh rotation
+        const consent2 = await service.createPatientConsentAuthorization({
+          clientId: 'saraya_mobile_health',
+          redirectUri: 'saraya://health/callback',
+          scope: 'patient/*.read patient/Observation.write offline_access',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          patientId: 42,
+          hospitalId: 1,
+        });
+
+        const tokenRes = (await service.generateToken(
+          'authorization_code',
+          'saraya_mobile_health',
+          undefined,
+          undefined,
+          consent2.code,
+          undefined,
+          {
+            redirectUri: 'saraya://health/callback',
+            codeVerifier: verifier,
+          },
+        )) as {
+          access_token: string;
+          patient?: string;
+          refresh_token?: string;
+        };
+
+        expect(tokenRes.access_token).toBeTruthy();
+        expect(tokenRes.patient).toBe('42');
+        expect(tokenRes.refresh_token).toBeTruthy();
+
+        const rotated = (await service.generateToken(
+          'refresh_token',
+          'saraya_mobile_health',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { refreshToken: tokenRes.refresh_token },
+        )) as { access_token: string; refresh_token?: string };
+
+        expect(rotated.access_token).toBeTruthy();
+        expect(rotated.refresh_token).toBeTruthy();
+        expect(rotated.refresh_token).not.toBe(tokenRes.refresh_token);
+
+        // Old refresh token cannot be replayed
+        await expect(
+          service.generateToken(
+            'refresh_token',
+            'saraya_mobile_health',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { refreshToken: tokenRes.refresh_token },
+          ),
+        ).rejects.toThrow(UnauthorizedException);
+      } finally {
+        if (prevApps === undefined) {
+          delete process.env.FHIR_REGISTERED_APPS;
+        } else {
+          process.env.FHIR_REGISTERED_APPS = prevApps;
+        }
+      }
+    });
+
+    it('rejects unregistered redirect_uri, non-S256 PKCE, and staff/system scope requests from patient consent', async () => {
+      mockPrisma.patient.findFirst.mockResolvedValue({ id: 42 });
+      const challenge = createHash('sha256')
+        .update('valid-verifier-for-smart-consent-validation-43chars')
+        .digest('base64url');
+
+      await expect(
+        service.createPatientConsentAuthorization({
+          clientId: 'enterprise_fhir_client',
+          redirectUri: 'https://evil.example.com/cb',
+          scope: 'patient/*.read',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          patientId: 42,
+          hospitalId: 1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createPatientConsentAuthorization({
+          clientId: 'enterprise_fhir_client',
+          redirectUri: 'http://localhost:3000/callback',
+          scope: 'patient/*.read',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'plain',
+          patientId: 42,
+          hospitalId: 1,
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      await expect(
+        service.createPatientConsentAuthorization({
+          clientId: 'enterprise_fhir_client',
+          redirectUri: 'http://localhost:3000/callback',
+          scope: 'system/*.*',
+          codeChallenge: challenge,
+          codeChallengeMethod: 'S256',
+          patientId: 42,
+          hospitalId: 1,
+        }),
+      ).rejects.toThrow(UnauthorizedException);
     });
     it('rejects scope escalation', async () => {
       await expect(
@@ -328,9 +529,11 @@ describe('FhirAuthService', () => {
         { secret: 'test-secret-key', expiresIn: '1h' },
       );
 
-      mockRedisClient.get.mockImplementation(async (key: string) => {
-        if (key.includes('blacklist:patient:consent:123')) return 'true';
-        return null;
+      mockRedisClient.get.mockImplementation((key: string) => {
+        if (key.includes('blacklist:patient:consent:123')) {
+          return Promise.resolve('true');
+        }
+        return Promise.resolve(null);
       });
 
       await expect(service.validateToken(token)).rejects.toThrow(

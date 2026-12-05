@@ -3,9 +3,19 @@ import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { VisitsService } from './visits.service';
 import { PrismaService } from '../prisma/prisma.service';
 
+type MockPrisma = {
+  encounter: {
+    findUnique: jest.Mock;
+  };
+  visit: {
+    create: jest.Mock;
+    findMany: jest.Mock;
+  };
+};
+
 describe('VisitsService', () => {
   let service: VisitsService;
-  let prisma: any;
+  let prisma: MockPrisma;
 
   beforeEach(async () => {
     prisma = {

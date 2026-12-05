@@ -1,21 +1,21 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import {
-  CDSSService,
-  DrugCheckInput,
-  PrescriptionCheckInput,
-} from './cdss.service';
+import { CDSSService, DrugCheckInput } from './cdss.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TerminologyService } from '../terminology/terminology.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import {
-  CDSSAlertType,
-  CDSSAlertSeverity,
-  TerminologySystem,
-} from '@prisma/client';
+import { CDSSAlertType, CDSSAlertSeverity } from '@prisma/client';
+
+type CDSSServiceInternals = {
+  calculateEGFR: (
+    creatinine: number,
+    age: number,
+    gender: string,
+    weightKg?: number,
+  ) => number;
+};
 
 describe('CDSSService', () => {
   let cdssService: CDSSService;
-  let prismaService: PrismaService;
 
   // Mock Prisma Service
   const mockPrismaService = {
@@ -66,6 +66,9 @@ describe('CDSSService', () => {
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
     },
+    drugInteraction: {
+      findMany: jest.fn(),
+    },
   };
 
   beforeEach(async () => {
@@ -91,7 +94,6 @@ describe('CDSSService', () => {
     }).compile();
 
     cdssService = module.get<CDSSService>(CDSSService);
-    prismaService = module.get<PrismaService>(PrismaService);
   });
 
   afterEach(() => {
@@ -174,13 +176,17 @@ describe('CDSSService', () => {
     it('should correctly calculate eGFR using Cockcroft-Gault formula for a male', () => {
       // (140 - 50) * 70 / (72 * 1.5) = 90 * 70 / 108 = 58.33 => 58.3
       // Public access to private method for testing purpose
-      const egfr = (cdssService as any).calculateEGFR(1.5, 50, 'MALE', 70);
+      const egfr = (
+        cdssService as unknown as CDSSServiceInternals
+      ).calculateEGFR(1.5, 50, 'MALE', 70);
       expect(egfr).toBe(58.3);
     });
 
     it('should correctly calculate eGFR for a female (multiplied by 0.85)', () => {
       // 58.33 * 0.85 = 49.58 => 49.6
-      const egfr = (cdssService as any).calculateEGFR(1.5, 50, 'FEMALE', 70);
+      const egfr = (
+        cdssService as unknown as CDSSServiceInternals
+      ).calculateEGFR(1.5, 50, 'FEMALE', 70);
       expect(egfr).toBe(49.6);
     });
 
@@ -382,11 +388,11 @@ describe('CDSSService', () => {
   // ============================================
   describe('searchDrugInteractions', () => {
     beforeEach(() => {
-      (mockPrismaService as any).drugInteraction = { findMany: jest.fn() };
+      mockPrismaService.drugInteraction.findMany = jest.fn();
     });
 
     it('should search drug interactions by generic name', async () => {
-      (mockPrismaService as any).drugInteraction.findMany.mockResolvedValue([
+      mockPrismaService.drugInteraction.findMany.mockResolvedValue([
         {
           id: 1,
           drugAGeneric: 'warfarin',
@@ -405,7 +411,7 @@ describe('CDSSService', () => {
     });
 
     it('should return empty array when no interactions found', async () => {
-      (mockPrismaService as any).drugInteraction.findMany.mockResolvedValue([]);
+      mockPrismaService.drugInteraction.findMany.mockResolvedValue([]);
 
       const results = await cdssService.searchDrugInteractions('vitamin_c');
       expect(results).toHaveLength(0);

@@ -1,15 +1,41 @@
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
+import { EncounterStatus, EncounterType } from '@prisma/client';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { EncountersController } from './encounters.controller';
 import { EncountersService } from './encounters.service';
 
+type MockEncountersService = {
+  createEncounter: jest.Mock;
+  getEncounterById: jest.Mock;
+  closeEncounter: jest.Mock;
+  softDelete: jest.Mock;
+  listActiveInpatients: jest.Mock;
+  dischargePatient: jest.Mock;
+  assignDoctor: jest.Mock;
+  admitPatientFromER: jest.Mock;
+  findAll: jest.Mock;
+};
+
 describe('EncountersController', () => {
   let controller: EncountersController;
-  let encountersService: any;
+  let encountersService: MockEncountersService;
 
-  const adminUser = { sub: 1, hospitalId: 9, roles: ['ADMIN'] };
-  const doctorUser = { sub: 22, hospitalId: 9, roles: ['DOCTOR'] };
+  const adminUser: JwtPayload = {
+    sub: 1,
+    username: 'admin',
+    hospitalId: 9,
+    roles: ['ADMIN'],
+    permissions: [],
+  };
+  const doctorUser: JwtPayload = {
+    sub: 22,
+    username: 'doctor',
+    hospitalId: 9,
+    roles: ['DOCTOR'],
+    permissions: [],
+  };
 
   beforeEach(async () => {
     encountersService = {
@@ -45,12 +71,12 @@ describe('EncountersController', () => {
     const result = await controller.create(
       {
         patientId: 5,
-        type: 'ER' as any,
+        type: EncounterType.ER,
         departmentId: 3,
         doctorId: 22,
         chiefComplaint: 'Chest pain',
-      } as any,
-      adminUser as any,
+      },
+      adminUser,
     );
 
     expect(result).toEqual({ id: 50 });
@@ -64,7 +90,7 @@ describe('EncountersController', () => {
   });
 
   it('rejects invalid encounter ids before loading details', async () => {
-    await expect(controller.getOne('bad-id', adminUser as any)).rejects.toThrow(
+    await expect(controller.getOne('bad-id', adminUser)).rejects.toThrow(
       BadRequestException,
     );
   });
@@ -75,7 +101,7 @@ describe('EncountersController', () => {
       doctorId: 99,
     });
 
-    await expect(controller.getOne('8', doctorUser as any)).rejects.toThrow(
+    await expect(controller.getOne('8', doctorUser)).rejects.toThrow(
       BadRequestException,
     );
   });
@@ -84,10 +110,10 @@ describe('EncountersController', () => {
     encountersService.findAll.mockResolvedValue({ items: [], total: 0 });
 
     await controller.list(
-      adminUser as any,
+      adminUser,
       '44',
-      'ER' as any,
-      'OPEN' as any,
+      EncounterType.ER,
+      EncounterStatus.OPEN,
       'Ahmed',
       undefined,
     );
@@ -108,11 +134,7 @@ describe('EncountersController', () => {
       type: 'IPD',
     });
 
-    const result = controller.admitFromER(
-      8,
-      { departmentId: 12 },
-      adminUser as any,
-    );
+    const result = controller.admitFromER(8, { departmentId: 12 }, adminUser);
 
     expect(result).toEqual({ id: 8, type: 'IPD' });
     expect(encountersService.admitPatientFromER).toHaveBeenCalledWith(9, 8, 12);

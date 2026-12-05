@@ -10,8 +10,48 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import Redis from 'ioredis';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { InMemoryRedis } from '../../common/in-memory-redis';
+
+const AUTH_CODE_TTL_SECONDS = 300;
+const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 3600;
+const PKCE_VERIFIER_REGEX = /^[A-Za-z0-9._~-]{43,128}$/;
+const PKCE_CHALLENGE_REGEX = /^[A-Za-z0-9_-]{43,128}$/;
+
+interface StoredAuthorizationCode {
+  clientId: string;
+  redirectUri: string;
+  scope: string;
+  patientId: number;
+  hospitalId: number;
+  codeChallenge: string;
+  createdAt: string;
+}
+
+interface StoredRefreshToken {
+  clientId: string;
+  patientId: number;
+  hospitalId: number;
+  scope: string;
+  createdAt: string;
+}
+
+export interface PatientConsentAuthorizeParams {
+  clientId: string;
+  redirectUri: string;
+  scope: string;
+  state?: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+  patientId: number;
+  hospitalId: number;
+}
+
+export interface GenerateTokenExtraParams {
+  redirectUri?: string;
+  codeVerifier?: string;
+  refreshToken?: string;
+}
 
 interface FhirDecodedToken {
   type?: string;
@@ -34,16 +74,16 @@ interface FhirDecodedToken {
  * @see https://hl7.org/fhir/smart-app-launch/
  */
 
-// Registered FHIR Applications (in production, this would be a DB table)
 interface RegisteredApp {
   clientId: string;
   clientSecret: string; // bcrypt hash or plain for env comparison
   name: string;
   redirectUris: string[];
-  grantTypes: ('client_credentials' | 'authorization_code')[];
+  grantTypes: ('client_credentials' | 'authorization_code' | 'refresh_token')[];
   defaultScopes: string;
   allowedScopes?: string;
   hospitalId?: number;
+  isPublic?: boolean;
 }
 
 @Injectable()
@@ -147,7 +187,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
         'http://localhost:3000/callback',
         'https://saraya-erp.com/callback',
       ],
-      grantTypes: ['client_credentials', 'authorization_code'],
+      grantTypes: ['client_credentials', 'authorization_code', 'refresh_token'],
       defaultScopes: 'user/*.read launch/patient',
       allowedScopes:
         this.config.get<string>('FHIR_ALLOWED_SCOPES') ||
@@ -177,6 +217,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
   private validateClient(
     clientId: string,
     clientSecret?: string,
+    allowPublic = false,
   ): RegisteredApp {
     const apps = this.getRegisteredApps();
     const app = apps.find((a) => a.clientId === clientId);
@@ -185,6 +226,10 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       throw new UnauthorizedException(
         `Unknown client_id: ${clientId}. Application must be registered.`,
       );
+    }
+
+    if (allowPublic && app.isPublic) {
+      return app;
     }
 
     // In development mode (no FHIR_CLIENT_SECRET set), skip secret validation
@@ -217,16 +262,8 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * SMART on FHIR Authorize Endpoint
-   *
-   * In a full EHR launch:
-   * 1. Validates the client_id against registered apps
-   * 2. Authenticates the user (doctor/nurse) via session
-   * 3. Shows consent screen for requested scopes
-   * 4. Issues an authorization code bound to the user + patient context
-   *
-   * Current implementation: validates app registration and issues
-   * an auth code with the requested scope and patient context.
+   * Unauthenticated legacy authorize route remains disabled (fail-closed).
+   * Interactive SMART App Launch must go through authenticated patient consent + PKCE S256.
    */
   authorize(
     ...request: [
@@ -237,22 +274,123 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
     ]
   ): Promise<{ code: string; state: string }> {
     void request;
-    // A separate authenticated consent + PKCE workflow must precede interactive launch.
     return Promise.reject(
-      new UnauthorizedException('Interactive SMART launch is not configured'),
+      new UnauthorizedException(
+        'Interactive SMART launch requires authenticated patient consent and PKCE S256',
+      ),
     );
+  }
+
+  async createPatientConsentAuthorization(
+    params: PatientConsentAuthorizeParams,
+  ): Promise<{
+    code: string;
+    state?: string;
+    redirect_uri: string;
+    expires_in: number;
+    scope: string;
+  }> {
+    const app = this.getRegisteredApps().find(
+      (candidate) => candidate.clientId === params.clientId,
+    );
+    if (!app) {
+      throw new UnauthorizedException(
+        `Unknown client_id: ${params.clientId}. Application must be registered.`,
+      );
+    }
+    if (!app.grantTypes.includes('authorization_code')) {
+      throw new BadRequestException(
+        'authorization_code grant is not enabled for this client',
+      );
+    }
+    if (!params.redirectUri || !app.redirectUris.includes(params.redirectUri)) {
+      throw new BadRequestException('Unregistered redirect_uri');
+    }
+    if (params.codeChallengeMethod !== 'S256') {
+      throw new BadRequestException('PKCE code_challenge_method must be S256');
+    }
+    if (!PKCE_CHALLENGE_REGEX.test(params.codeChallenge ?? '')) {
+      throw new BadRequestException('Invalid PKCE code_challenge format');
+    }
+
+    if (
+      app.hospitalId &&
+      Number.isSafeInteger(app.hospitalId) &&
+      app.hospitalId !== params.hospitalId
+    ) {
+      throw new UnauthorizedException(
+        'FHIR client is bound to a different facility',
+      );
+    }
+
+    const patientRecord = await this.prisma.patient.findFirst({
+      where: {
+        id: params.patientId,
+        hospitalId: params.hospitalId,
+        isDeleted: false,
+      },
+      select: { id: true },
+    });
+    if (!patientRecord) {
+      throw new UnauthorizedException('Patient record is not accessible');
+    }
+
+    const finalScope = (params.scope || 'patient/*.read launch/patient').trim();
+    const requestedScopes = finalScope.split(/\s+/).filter(Boolean);
+    if (!requestedScopes.length) {
+      throw new BadRequestException('At least one scope must be requested');
+    }
+
+    const allowed = (app.allowedScopes || app.defaultScopes)
+      .split(/\s+/)
+      .filter(Boolean);
+    for (const requested of requestedScopes) {
+      if (requested.startsWith('system/') || requested.startsWith('user/')) {
+        throw new UnauthorizedException(
+          'Patient consent cannot grant system or staff scopes',
+        );
+      }
+      if (!this.scopeSatisfies(allowed, requested)) {
+        throw new UnauthorizedException(
+          'Requested scope exceeds registered application permissions',
+        );
+      }
+    }
+
+    const code = randomBytes(32).toString('base64url');
+    const record: StoredAuthorizationCode = {
+      clientId: app.clientId,
+      redirectUri: params.redirectUri,
+      scope: requestedScopes.join(' '),
+      patientId: params.patientId,
+      hospitalId: params.hospitalId,
+      codeChallenge: params.codeChallenge,
+      createdAt: new Date().toISOString(),
+    };
+
+    await this.redisClient.set(
+      `fhir:smart:code:${code}`,
+      JSON.stringify(record),
+      'EX',
+      AUTH_CODE_TTL_SECONDS,
+    );
+
+    return {
+      code,
+      ...(params.state ? { state: params.state } : {}),
+      redirect_uri: params.redirectUri,
+      expires_in: AUTH_CODE_TTL_SECONDS,
+      scope: record.scope,
+    };
   }
 
   /**
    * SMART Token Endpoint
    *
-   * Supports two grant types:
-   * - client_credentials: Backend service applications (no user context)
-   * - authorization_code: SMART App Launch with user + patient context
-   *
-   * Dynamic patient context: The patient ID is NOT hardcoded.
-   * It must be provided explicitly via the `patient` parameter or
-   * inherited from the authorization code's launch context.
+   * Supports:
+   * - client_credentials: Confidential backend service applications
+   * - authorization_code: SMART App Launch with PKCE S256 + patient consent
+   * - refresh_token: Rotating single-use offline refresh tokens
    */
   async generateToken(
     grantType: string,
@@ -261,9 +399,28 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
     scope?: string,
     code?: string,
     patient?: string,
+    extra?: GenerateTokenExtraParams,
   ) {
-    // Validate the client
-    const app = this.validateClient(clientId, clientSecret);
+    if (grantType === 'authorization_code') {
+      return this.exchangeAuthorizationCode(
+        clientId,
+        clientSecret,
+        code,
+        extra?.redirectUri,
+        extra?.codeVerifier,
+      );
+    }
+
+    if (grantType === 'refresh_token') {
+      return this.exchangeRefreshToken(
+        clientId,
+        clientSecret,
+        extra?.refreshToken,
+      );
+    }
+
+    // Validate confidential client for client_credentials
+    const app = this.validateClient(clientId, clientSecret, false);
 
     if (
       this.config.get<string>('NODE_ENV') === 'production' &&
@@ -278,7 +435,7 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
 
     if (code || grantType !== 'client_credentials') {
       throw new BadRequestException(
-        'Only confidential backend client credentials are currently supported',
+        'Unsupported grant_type or unexpected authorization code',
       );
     }
 
@@ -366,6 +523,173 @@ export class FhirAuthService implements OnModuleInit, OnModuleDestroy {
       scope: finalScope,
       ...(patientContext ? { patient: patientContext } : {}),
     };
+  }
+
+  private async issuePatientSmartTokens(params: {
+    clientId: string;
+    patientId: number;
+    hospitalId: number;
+    scope: string;
+  }) {
+    const jwtSecret =
+      this.config.get<string>('JWT_SECRET') ||
+      'fhir-super-secret-key-enterprise';
+
+    const payload = {
+      iss: 'https://saraya-erp.com/api/fhir',
+      sub: String(params.patientId),
+      aud: 'https://saraya-erp.com/api/fhir',
+      client_id: params.clientId,
+      scope: params.scope,
+      hospitalId: params.hospitalId,
+      patient: String(params.patientId),
+      type: 'smart_patient',
+    };
+
+    const accessToken = this.jwtService.sign(payload, {
+      expiresIn: '1h',
+      secret: jwtSecret,
+    });
+
+    let refreshToken: string | undefined;
+    if (params.scope.split(/\s+/).includes('offline_access')) {
+      refreshToken = randomBytes(32).toString('base64url');
+      const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
+      const refreshRecord: StoredRefreshToken = {
+        clientId: params.clientId,
+        patientId: params.patientId,
+        hospitalId: params.hospitalId,
+        scope: params.scope,
+        createdAt: new Date().toISOString(),
+      };
+      await this.redisClient.set(
+        `fhir:smart:refresh:${tokenHash}`,
+        JSON.stringify(refreshRecord),
+        'EX',
+        REFRESH_TOKEN_TTL_SECONDS,
+      );
+    }
+
+    return {
+      access_token: accessToken,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: params.scope,
+      patient: String(params.patientId),
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
+    };
+  }
+
+  private async exchangeAuthorizationCode(
+    clientId: string,
+    clientSecret: string | undefined,
+    code: string | undefined,
+    redirectUri: string | undefined,
+    codeVerifier: string | undefined,
+  ) {
+    const app = this.validateClient(clientId, clientSecret, true);
+    if (!app.grantTypes.includes('authorization_code')) {
+      throw new BadRequestException(
+        'authorization_code grant not allowed for this application',
+      );
+    }
+    if (!code || !redirectUri || !codeVerifier) {
+      throw new BadRequestException(
+        'code, redirect_uri, and code_verifier are required',
+      );
+    }
+    if (!PKCE_VERIFIER_REGEX.test(codeVerifier)) {
+      throw new BadRequestException('Invalid PKCE code_verifier format');
+    }
+
+    const key = `fhir:smart:code:${code}`;
+    const raw = await this.redisClient.get(key);
+    await this.redisClient.del(key);
+    if (!raw) {
+      throw new UnauthorizedException(
+        'Authorization code is invalid, expired, or already used',
+      );
+    }
+
+    let stored: StoredAuthorizationCode;
+    try {
+      stored = JSON.parse(raw) as StoredAuthorizationCode;
+    } catch {
+      throw new UnauthorizedException('Corrupted authorization code state');
+    }
+
+    if (stored.clientId !== clientId || stored.redirectUri !== redirectUri) {
+      throw new UnauthorizedException(
+        'client_id or redirect_uri mismatch on authorization code exchange',
+      );
+    }
+
+    const expectedChallenge = createHash('sha256')
+      .update(codeVerifier)
+      .digest('base64url');
+    const a = Buffer.from(expectedChallenge, 'utf8');
+    const b = Buffer.from(stored.codeChallenge, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new UnauthorizedException('Invalid PKCE code_verifier');
+    }
+
+    return this.issuePatientSmartTokens({
+      clientId: stored.clientId,
+      patientId: stored.patientId,
+      hospitalId: stored.hospitalId,
+      scope: stored.scope,
+    });
+  }
+
+  private async exchangeRefreshToken(
+    clientId: string,
+    clientSecret: string | undefined,
+    refreshToken: string | undefined,
+  ) {
+    const app = this.validateClient(clientId, clientSecret, true);
+    if (!app.grantTypes.includes('refresh_token')) {
+      throw new BadRequestException(
+        'refresh_token grant not allowed for this application',
+      );
+    }
+    if (!refreshToken) {
+      throw new BadRequestException('refresh_token is required');
+    }
+
+    const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
+    const key = `fhir:smart:refresh:${tokenHash}`;
+    const raw = await this.redisClient.get(key);
+    await this.redisClient.del(key);
+    if (!raw) {
+      throw new UnauthorizedException(
+        'Refresh token is invalid, expired, or already rotated',
+      );
+    }
+
+    let stored: StoredRefreshToken;
+    try {
+      stored = JSON.parse(raw) as StoredRefreshToken;
+    } catch {
+      throw new UnauthorizedException('Corrupted refresh token state');
+    }
+
+    if (stored.clientId !== clientId) {
+      throw new UnauthorizedException('Refresh token client_id mismatch');
+    }
+
+    const blacklisted = await this.isPatientConsentBlacklisted(
+      stored.patientId,
+    );
+    if (blacklisted) {
+      throw new UnauthorizedException('Patient consent has been revoked');
+    }
+
+    return this.issuePatientSmartTokens({
+      clientId: stored.clientId,
+      patientId: stored.patientId,
+      hospitalId: stored.hospitalId,
+      scope: stored.scope,
+    });
   }
 
   /**

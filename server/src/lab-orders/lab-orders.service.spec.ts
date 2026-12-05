@@ -5,10 +5,44 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { ServicesService } from '../services/services.service';
 
+type MockLabOrderPrisma = {
+  encounter: {
+    findUnique: jest.Mock;
+  };
+  user: {
+    findUnique: jest.Mock;
+  };
+  labTest: {
+    findMany: jest.Mock;
+  };
+  patient: {
+    findUnique: jest.Mock;
+  };
+  order: {
+    create: jest.Mock;
+  };
+  labOrder: {
+    findMany: jest.Mock;
+    create: jest.Mock;
+  };
+  encounterCharge: {
+    create: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  invoice: {
+    create: jest.Mock;
+  };
+  $transaction: jest.Mock;
+};
+
+type MockAccountingService = {
+  validateDateInOpenPeriod: jest.Mock;
+};
+
 describe('LabOrdersService', () => {
   let service: LabOrdersService;
-  let prisma: any;
-  let accounting: any;
+  let prisma: MockLabOrderPrisma;
+  let accounting: MockAccountingService;
 
   beforeEach(async () => {
     prisma = {
@@ -38,7 +72,9 @@ describe('LabOrdersService', () => {
       invoice: {
         create: jest.fn(),
       },
-      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $transaction: jest.fn((fn: (tx: MockLabOrderPrisma) => unknown) =>
+        Promise.resolve(fn(prisma)),
+      ),
     };
 
     accounting = {
@@ -64,16 +100,16 @@ describe('LabOrdersService', () => {
           useValue: {
             explodeServiceCharges: jest
               .fn()
-              .mockImplementation(async (hospitalId, itemId) => {
-                return [
+              .mockImplementation((_hospitalId: number, itemId: number) =>
+                Promise.resolve([
                   {
                     serviceItemId: itemId,
                     quantity: 1,
                     name: 'Test',
                     cptCode: null,
                   },
-                ];
-              }),
+                ]),
+              ),
           },
         },
       ],
@@ -93,18 +129,19 @@ describe('LabOrdersService', () => {
       const result = await service.listForEncounter(10, 1);
 
       expect(result).toEqual([{ id: 1 }, { id: 2 }]);
-      expect(prisma.labOrder.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            order: {
-              hospitalId: 1,
-              encounterId: 10,
-              type: 'LAB',
-              isDeleted: false,
-            },
+      const findManyCall = prisma.labOrder.findMany.mock.calls[0] as [
+        { where: { order: Record<string, unknown> } },
+      ];
+      expect(findManyCall[0]).toMatchObject({
+        where: {
+          order: {
+            hospitalId: 1,
+            encounterId: 10,
+            type: 'LAB',
+            isDeleted: false,
           },
-        }),
-      );
+        },
+      });
     });
   });
 
@@ -208,16 +245,17 @@ describe('LabOrdersService', () => {
       });
 
       expect(result).toHaveLength(2);
-      expect(prisma.invoice.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          hospitalId: 1,
-          patientId: 2,
-          encounterId: 10,
-          totalAmount: 50,
-          patientShare: 5,
-          insuranceShare: 45,
-          insuranceProviderId: 7,
-        }),
+      const invoiceCall = prisma.invoice.create.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(invoiceCall[0].data).toMatchObject({
+        hospitalId: 1,
+        patientId: 2,
+        encounterId: 10,
+        totalAmount: 50,
+        patientShare: 5,
+        insuranceShare: 45,
+        insuranceProviderId: 7,
       });
       expect(prisma.encounterCharge.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [31, 32] } },
@@ -249,24 +287,19 @@ describe('LabOrdersService', () => {
 
       const result = await service.getWorklist(1);
 
-      expect(result[0]).toEqual(
-        expect.objectContaining({
-          id: 1,
-          testName: 'CBC',
-          orderedBy: 'Dr. Ali',
-          patient: { id: 2, fullName: 'Ahmed', mrn: 'MRN-0001' },
-        }),
-      );
-      expect(prisma.labOrder.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            order: expect.objectContaining({
-              hospitalId: 1,
-              paymentStatus: { in: ['PAID', 'WAIVED'] },
-            }),
-          }),
-        }),
-      );
+      expect(result[0]).toMatchObject({
+        id: 1,
+        testName: 'CBC',
+        orderedBy: 'Dr. Ali',
+        patient: { id: 2, fullName: 'Ahmed', mrn: 'MRN-0001' },
+      });
+      const worklistCall = prisma.labOrder.findMany.mock.calls[0] as [
+        { where: { order: Record<string, unknown> } },
+      ];
+      expect(worklistCall[0].where.order).toMatchObject({
+        hospitalId: 1,
+        paymentStatus: { in: ['PAID', 'WAIVED'] },
+      });
     });
   });
 });

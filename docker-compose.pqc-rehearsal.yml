@@ -1,0 +1,36 @@
+# ==============================================================================
+# Isolated Cloudflare QUIC + Post-Quantum Tunnel Rehearsal Override
+# Keeps production/demo http2 tunnels untouched while rehearsing QUIC + PQC
+# on a dedicated disposable tunnel token against the local edge peer.
+# ==============================================================================
+
+services:
+  pqc_rehearsal_tunnel:
+    image: cloudflare/cloudflared:${CLOUDFLARED_IMAGE_TAG:-2026.11.2}
+    container_name: saraya_pqc_rehearsal_tunnel
+    restart: "no"
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --protocol
+      - quic
+      - --post-quantum
+      - run
+    environment:
+      TUNNEL_TOKEN: ${PQC_REHEARSAL_TUNNEL_TOKEN:?PQC_REHEARSAL_TUNNEL_TOKEN is required}
+      TUNNEL_TRANSPORT_PROTOCOL: quic
+      TUNNEL_RETRIES: "5"
+      TUNNEL_EDGE_BIND_ADDRESS: "0.0.0.0"
+      TUNNEL_GRACE_PERIOD: "15s"
+    networks:
+      - demo_tunnel_net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+networks:
+  demo_tunnel_net:
+    external: true
+    name: ${PQC_REHEARSAL_NETWORK:-saraya-demo_demo_tunnel_net}

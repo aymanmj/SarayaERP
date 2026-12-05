@@ -6,11 +6,40 @@ import { VaultService } from '../../common/vault/vault.service';
 import { NotFoundException, BadRequestException } from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 
+type MockTelehealthPrisma = {
+  appointment: {
+    findFirst: jest.Mock;
+  };
+  telehealthSession: {
+    create: jest.Mock;
+    findFirst: jest.Mock;
+    update: jest.Mock;
+  };
+};
+
+type MockVaultService = {
+  getOptionalSecret: jest.Mock;
+};
+
+type MockConfigService = {
+  get: jest.Mock;
+};
+
+type DecodedTelehealthJwt = {
+  room?: string;
+  context: {
+    user: {
+      affiliation: string;
+      name?: string;
+    };
+  };
+};
+
 describe('TelehealthService', () => {
   let service: TelehealthService;
-  let prismaService: any;
-  let vaultService: any;
-  let configService: any;
+  let prismaService: MockTelehealthPrisma;
+  let vaultService: MockVaultService;
+  let configService: MockConfigService;
 
   beforeEach(async () => {
     prismaService = {
@@ -133,7 +162,7 @@ describe('TelehealthService', () => {
 
       // Verify JWT payload
       const token = result.roomUrl.split('?jwt=')[1];
-      const decoded = jwt.verify(token, 'test-secret') as any;
+      const decoded = jwt.verify(token, 'test-secret') as DecodedTelehealthJwt;
       expect(decoded.room).toBe('room-123');
       expect(decoded.context.user.affiliation).toBe('owner');
     });
@@ -167,7 +196,7 @@ describe('TelehealthService', () => {
 
       // Verify JWT payload
       const token = result.roomUrl!.split('?jwt=')[1];
-      const decoded = jwt.verify(token, 'test-secret') as any;
+      const decoded = jwt.verify(token, 'test-secret') as DecodedTelehealthJwt;
       expect(decoded.context.user.affiliation).toBe('member'); // Guest
       expect(decoded.context.user.name).toBe('Ali');
     });

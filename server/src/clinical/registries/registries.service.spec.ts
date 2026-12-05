@@ -2,9 +2,46 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { RegistriesService } from './registries.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
+type MockRegistriesPrisma = {
+  patientRegistry: {
+    findMany: jest.Mock;
+    findFirst: jest.Mock;
+    findUnique: jest.Mock;
+    create: jest.Mock;
+    update: jest.Mock;
+  };
+  registryCriteria: {
+    deleteMany: jest.Mock;
+    createMany: jest.Mock;
+  };
+  patientRegistryMembership: {
+    findMany: jest.Mock;
+    findUnique: jest.Mock;
+    upsert: jest.Mock;
+    count: jest.Mock;
+  };
+  careGapRule: {
+    findMany: jest.Mock;
+    create: jest.Mock;
+    update: jest.Mock;
+    updateMany: jest.Mock;
+  };
+  careGap: {
+    findFirst: jest.Mock;
+    findMany: jest.Mock;
+    create: jest.Mock;
+    updateMany: jest.Mock;
+    update: jest.Mock;
+    count: jest.Mock;
+  };
+  encounterDiagnosis: { findMany: jest.Mock };
+  labOrder: { findFirst: jest.Mock };
+  $transaction: jest.Mock;
+};
+
 describe('RegistriesService', () => {
   let service: RegistriesService;
-  let prismaService: any;
+  let prismaService: MockRegistriesPrisma;
 
   beforeEach(async () => {
     prismaService = {
@@ -41,7 +78,9 @@ describe('RegistriesService', () => {
       },
       encounterDiagnosis: { findMany: jest.fn() },
       labOrder: { findFirst: jest.fn() },
-      $transaction: jest.fn((callback: any) => callback(prismaService)),
+      $transaction: jest.fn((callback: (tx: MockRegistriesPrisma) => unknown) =>
+        callback(prismaService),
+      ),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -107,15 +146,14 @@ describe('RegistriesService', () => {
 
       const result = await service.evaluateCareGaps();
 
-      expect(prismaService.careGap.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            ruleId: 10,
-            patientId: 100,
-            status: 'OPEN',
-          }),
-        }),
-      );
+      const careGapCreateCall = prismaService.careGap.create.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(careGapCreateCall[0].data).toMatchObject({
+        ruleId: 10,
+        patientId: 100,
+        status: 'OPEN',
+      });
       expect(result).toEqual({ evaluated: 1, opened: 1, closed: 0 });
     });
 
@@ -142,12 +180,18 @@ describe('RegistriesService', () => {
 
       const result = await service.evaluateCareGaps();
 
-      expect(prismaService.careGap.updateMany).toHaveBeenCalledWith({
-        where: { ruleId: 10, patientId: 100, status: 'OPEN' },
-        data: expect.objectContaining({
-          status: 'CLOSED',
-          closureReason: 'System auto-closure: Requirement met',
-        }),
+      const careGapUpdateCall = prismaService.careGap.updateMany.mock
+        .calls[0] as [
+        { where: Record<string, unknown>; data: Record<string, unknown> },
+      ];
+      expect(careGapUpdateCall[0].where).toEqual({
+        ruleId: 10,
+        patientId: 100,
+        status: 'OPEN',
+      });
+      expect(careGapUpdateCall[0].data).toMatchObject({
+        status: 'CLOSED',
+        closureReason: 'System auto-closure: Requirement met',
       });
       expect(prismaService.careGap.create).not.toHaveBeenCalled();
       expect(result).toEqual({ evaluated: 1, opened: 0, closed: 1 });
@@ -182,14 +226,12 @@ describe('RegistriesService', () => {
         ],
       });
 
-      expect(prismaService.patientRegistry.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            hospitalId: 7,
-            name: 'Diabetes Registry',
-          }),
-        }),
-      );
+      const registryCreateCall = prismaService.patientRegistry.create.mock
+        .calls[0] as [{ data: Record<string, unknown> }];
+      expect(registryCreateCall[0].data).toMatchObject({
+        hospitalId: 7,
+        name: 'Diabetes Registry',
+      });
       expect(result.name).toBe('Diabetes Registry');
     });
 

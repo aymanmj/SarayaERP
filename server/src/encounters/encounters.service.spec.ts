@@ -10,6 +10,7 @@
  */
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { EncounterType } from '@prisma/client';
 import { EncountersService } from './encounters.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SoftDeleteService } from '../common/soft-delete.service';
@@ -18,9 +19,49 @@ import { PriceListsService } from '../price-lists/price-lists.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { ServicesService } from '../services/services.service';
 
+type MockEncounterPrisma = {
+  patient: {
+    findUnique: jest.Mock;
+    findFirst: jest.Mock;
+  };
+  encounter: {
+    findUnique: jest.Mock;
+    findFirst: jest.Mock;
+    findMany: jest.Mock;
+    create: jest.Mock;
+    update: jest.Mock;
+    count: jest.Mock;
+  };
+  encounterCharge: {
+    create: jest.Mock;
+    update: jest.Mock;
+    updateMany: jest.Mock;
+    count: jest.Mock;
+    findFirst: jest.Mock;
+    delete: jest.Mock;
+  };
+  invoice: {
+    create: jest.Mock;
+  };
+  serviceItem: {
+    findFirst: jest.Mock;
+  };
+  bedAssignment: {
+    update: jest.Mock;
+  };
+  bed: {
+    update: jest.Mock;
+  };
+  admission: {
+    findFirst: jest.Mock;
+    update: jest.Mock;
+  };
+  $transaction: jest.Mock;
+};
+
 describe('EncountersService', () => {
   let service: EncountersService;
-  let prisma: any;
+  let prisma: MockEncounterPrisma;
 
   const mockSoftDeleteService = {
     softDelete: jest.fn().mockResolvedValue({ id: 1, isDeleted: true }),
@@ -43,8 +84,8 @@ describe('EncountersService', () => {
     reverseEntry: jest.fn(),
   };
 
-  const mockPrismaFactory = () => {
-    const mock: any = {
+  const mockPrismaFactory = (): MockEncounterPrisma => {
+    const mock: MockEncounterPrisma = {
       patient: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
@@ -62,6 +103,8 @@ describe('EncountersService', () => {
         update: jest.fn(),
         updateMany: jest.fn(),
         count: jest.fn(),
+        findFirst: jest.fn(),
+        delete: jest.fn(),
       },
       invoice: {
         create: jest.fn(),
@@ -79,21 +122,21 @@ describe('EncountersService', () => {
         findFirst: jest.fn(),
         update: jest.fn(),
       },
-      $transaction: jest.fn((fn: any) => {
+      $transaction: jest.fn((fn: unknown) => {
         if (Array.isArray(fn)) return Promise.all(fn);
-        return fn(mock);
+        return (fn as (tx: MockEncounterPrisma) => unknown)(mock);
       }),
     };
     return mock;
   };
 
   beforeEach(async () => {
-    const prismaMock = mockPrismaFactory();
+    prisma = mockPrismaFactory();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         EncountersService,
-        { provide: PrismaService, useValue: prismaMock },
+        { provide: PrismaService, useValue: prisma },
         { provide: SoftDeleteService, useValue: mockSoftDeleteService },
         { provide: SystemSettingsService, useValue: mockSystemSettings },
         { provide: PriceListsService, useValue: mockPriceService },
@@ -103,23 +146,22 @@ describe('EncountersService', () => {
           useValue: {
             explodeServiceCharges: jest
               .fn()
-              .mockImplementation(async (hospitalId, itemId) => {
-                return [
+              .mockImplementation((_hospitalId: number, itemId: number) =>
+                Promise.resolve([
                   {
                     serviceItemId: itemId,
                     quantity: 1,
                     name: 'Test',
                     cptCode: null,
                   },
-                ];
-              }),
+                ]),
+              ),
           },
         },
       ],
     }).compile();
 
     service = module.get<EncountersService>(EncountersService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 
@@ -160,7 +202,7 @@ describe('EncountersService', () => {
     it('should create OPD encounter for valid patient', async () => {
       const result = await service.createEncounter(1, {
         patientId: 1,
-        type: 'OPD' as any,
+        type: EncounterType.OPD,
       });
 
       expect(result).toBeDefined();
@@ -171,7 +213,10 @@ describe('EncountersService', () => {
       prisma.patient.findUnique.mockResolvedValue(null);
 
       await expect(
-        service.createEncounter(1, { patientId: 999, type: 'OPD' as any }),
+        service.createEncounter(1, {
+          patientId: 999,
+          type: EncounterType.OPD,
+        }),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -182,7 +227,7 @@ describe('EncountersService', () => {
       });
 
       await expect(
-        service.createEncounter(1, { patientId: 1, type: 'OPD' as any }),
+        service.createEncounter(1, { patientId: 1, type: EncounterType.OPD }),
       ).rejects.toThrow(NotFoundException);
     });
 
@@ -194,7 +239,7 @@ describe('EncountersService', () => {
       });
 
       await expect(
-        service.createEncounter(1, { patientId: 1, type: 'IPD' as any }),
+        service.createEncounter(1, { patientId: 1, type: EncounterType.IPD }),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -204,7 +249,7 @@ describe('EncountersService', () => {
 
       const result = await service.createEncounter(1, {
         patientId: 1,
-        type: 'OPD' as any,
+        type: EncounterType.OPD,
       });
 
       expect(result).toBeDefined();
@@ -245,21 +290,22 @@ describe('EncountersService', () => {
 
       const result = await service.createEncounter(1, {
         patientId: 1,
-        type: 'ER' as any,
+        type: EncounterType.ER,
         doctorId: 5,
       });
 
       expect(mockPriceService.getServicePrice).toHaveBeenCalledWith(1, 88, 12);
-      expect(prisma.invoice.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({
-          hospitalId: 1,
-          patientId: 1,
-          encounterId: 44,
-          totalAmount: '50.000',
-          patientShare: '10.000',
-          insuranceShare: '40.000',
-          insuranceProviderId: 7,
-        }),
+      const invoiceCall = prisma.invoice.create.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(invoiceCall[0].data).toMatchObject({
+        hospitalId: 1,
+        patientId: 1,
+        encounterId: 44,
+        totalAmount: '50.000',
+        patientShare: '10.000',
+        insuranceShare: '40.000',
+        insuranceProviderId: 7,
       });
       expect(prisma.encounterCharge.updateMany).toHaveBeenCalledWith({
         where: { id: { in: [90] } },
@@ -301,7 +347,7 @@ describe('EncountersService', () => {
 
       const result = await service.createEncounter(1, {
         patientId: 1,
-        type: 'ER' as any,
+        type: EncounterType.ER,
       });
 
       expect(prisma.encounterCharge.create).toHaveBeenCalled();
@@ -501,25 +547,23 @@ describe('EncountersService', () => {
   // ===========================================
   describe('deleteEncounterCharge', () => {
     it('should delete charge without invoice', async () => {
-      prisma.encounterCharge = {
-        ...(prisma.encounterCharge || {}),
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ id: 1, invoiceId: null, hospitalId: 1 }),
-        delete: jest.fn().mockResolvedValue({ id: 1 }),
-      };
+      prisma.encounterCharge.findFirst.mockResolvedValue({
+        id: 1,
+        invoiceId: null,
+        hospitalId: 1,
+      });
+      prisma.encounterCharge.delete.mockResolvedValue({ id: 1 });
 
       const result = await service.deleteEncounterCharge(1, 1);
       expect(result.success).toBe(true);
     });
 
     it('should BLOCK deletion of charge linked to invoice', async () => {
-      prisma.encounterCharge = {
-        ...(prisma.encounterCharge || {}),
-        findFirst: jest
-          .fn()
-          .mockResolvedValue({ id: 1, invoiceId: 5, hospitalId: 1 }),
-      };
+      prisma.encounterCharge.findFirst.mockResolvedValue({
+        id: 1,
+        invoiceId: 5,
+        hospitalId: 1,
+      });
 
       await expect(service.deleteEncounterCharge(1, 1)).rejects.toThrow(
         BadRequestException,
@@ -557,24 +601,25 @@ describe('EncountersService', () => {
         limit: 10,
       });
 
-      expect(prisma.encounter.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            hospitalId: 1,
-            OR: expect.arrayContaining([
-              expect.objectContaining({
-                patient: {
-                  fullName: { contains: 'Ahmed', mode: 'insensitive' },
-                },
-              }),
-              expect.objectContaining({
-                patient: {
-                  mrn: { contains: 'Ahmed', mode: 'insensitive' },
-                },
-              }),
-            ]),
-          }),
-        }),
+      const findManyCall = prisma.encounter.findMany.mock.calls[0] as [
+        { where: { hospitalId: number; OR: unknown[] } },
+      ];
+      expect(findManyCall[0].where).toMatchObject({
+        hospitalId: 1,
+      });
+      expect(findManyCall[0].where.OR).toEqual(
+        expect.arrayContaining([
+          {
+            patient: {
+              fullName: { contains: 'Ahmed', mode: 'insensitive' },
+            },
+          },
+          {
+            patient: {
+              mrn: { contains: 'Ahmed', mode: 'insensitive' },
+            },
+          },
+        ]),
       );
     });
   });
@@ -586,32 +631,34 @@ describe('EncountersService', () => {
       const result = await service.listActiveInpatients(1);
 
       expect(result).toEqual([{ id: 77 }]);
-      expect(prisma.encounter.findMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: {
-            hospitalId: 1,
-            type: 'IPD',
-            status: 'OPEN',
-          },
-        }),
-      );
+      const activeInpatientsCall = prisma.encounter.findMany.mock.calls[0] as [
+        { where: Record<string, unknown> },
+      ];
+      expect(activeInpatientsCall[0].where).toEqual({
+        hospitalId: 1,
+        type: 'IPD',
+        status: 'OPEN',
+      });
     });
 
     it('should delegate soft delete to soft delete service with encounter scope', async () => {
       const result = await service.softDelete(1, 55, 9);
 
       expect(result).toEqual({ id: 1, isDeleted: true });
-      expect(mockSoftDeleteService.softDelete).toHaveBeenCalledWith(
-        prisma.encounter,
-        expect.objectContaining({
-          where: {
-            id: 55,
-            hospitalId: 1,
-            isDeleted: false,
-          },
-        }),
-        9,
-      );
+      const softDeleteCall = mockSoftDeleteService.softDelete.mock.calls[0] as [
+        unknown,
+        { where: Record<string, unknown> },
+        number,
+      ];
+      expect(softDeleteCall[0]).toBe(prisma.encounter);
+      expect(softDeleteCall[1]).toMatchObject({
+        where: {
+          id: 55,
+          hospitalId: 1,
+          isDeleted: false,
+        },
+      });
+      expect(softDeleteCall[2]).toBe(9);
     });
   });
 });

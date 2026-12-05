@@ -1,19 +1,56 @@
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
+import { AppointmentStatus, AppointmentType } from '@prisma/client';
+import type { Response } from 'express';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { AppointmentsController } from './appointments.controller';
 import { AppointmentsService } from './appointments.service';
 import { PdfService } from '../pdf/pdf.service';
 import { PrismaService } from '../prisma/prisma.service';
 
+type MockAppointmentsService = {
+  createAppointment: jest.Mock;
+  listAppointmentsForDay: jest.Mock;
+  getQueueStatus: jest.Mock;
+  getOne: jest.Mock;
+  updateStatus: jest.Mock;
+  listDoctorSchedules: jest.Mock;
+  getDoctorSchedule: jest.Mock;
+  upsertDoctorSchedule: jest.Mock;
+  getBookingReceiptData: jest.Mock;
+};
+
+type MockPdfService = {
+  generatePdf: jest.Mock;
+};
+
+type MockPrismaService = {
+  hospital: {
+    findUnique: jest.Mock;
+  };
+};
+
 describe('AppointmentsController', () => {
   let controller: AppointmentsController;
-  let appointmentsService: any;
-  let pdfService: any;
-  let prisma: any;
+  let appointmentsService: MockAppointmentsService;
+  let pdfService: MockPdfService;
+  let prisma: MockPrismaService;
 
-  const adminUser = { sub: 10, hospitalId: 1, roles: ['ADMIN'] };
-  const doctorUser = { sub: 22, hospitalId: 1, roles: ['DOCTOR'] };
+  const adminUser: JwtPayload = {
+    sub: 10,
+    username: 'admin',
+    hospitalId: 1,
+    roles: ['ADMIN'],
+    permissions: [],
+  };
+  const doctorUser: JwtPayload = {
+    sub: 22,
+    username: 'doctor',
+    hospitalId: 1,
+    roles: ['DOCTOR'],
+    permissions: [],
+  };
 
   beforeEach(async () => {
     appointmentsService = {
@@ -69,12 +106,12 @@ describe('AppointmentsController', () => {
         scheduledEnd: '2026-04-21T09:30:00.000Z',
         reason: 'Follow up',
         notes: 'Portal booking',
-        type: 'ONLINE' as any,
+        type: AppointmentType.ONLINE,
         isEmergency: true,
         isSpecial: false,
         queueNumber: 9,
-      } as any,
-      adminUser as any,
+      },
+      adminUser,
     );
 
     expect(result).toEqual({ id: 1 });
@@ -102,8 +139,8 @@ describe('AppointmentsController', () => {
           patientId: 5,
           scheduledStart: 'invalid-date',
           scheduledEnd: '2026-04-21T09:30:00.000Z',
-        } as any,
-        adminUser as any,
+        },
+        adminUser,
       ),
     ).rejects.toThrow(BadRequestException);
   });
@@ -115,8 +152,8 @@ describe('AppointmentsController', () => {
       {
         date: '2026-04-21T00:00:00.000Z',
         doctorId: 99,
-      } as any,
-      doctorUser as any,
+      },
+      doctorUser,
     );
 
     expect(appointmentsService.listAppointmentsForDay).toHaveBeenCalledWith(
@@ -132,8 +169,8 @@ describe('AppointmentsController', () => {
     await expect(
       controller.updateStatus(
         '5',
-        { status: 'CHECKED_IN' } as any,
-        doctorUser as any,
+        { status: AppointmentStatus.CHECKED_IN },
+        doctorUser,
       ),
     ).rejects.toThrow(BadRequestException);
   });
@@ -157,7 +194,11 @@ describe('AppointmentsController', () => {
       end: jest.fn(),
     };
 
-    await controller.downloadReceipt('7', adminUser as any, res as any);
+    await controller.downloadReceipt(
+      '7',
+      adminUser,
+      res as unknown as Response,
+    );
 
     expect(pdfService.generatePdf).toHaveBeenCalledWith(
       'booking-receipt',

@@ -15,6 +15,7 @@ import { FhirController } from './fhir/fhir.controller';
 import { JwtModule } from '@nestjs/jwt';
 import { FhirAuthService } from './fhir/fhir.auth.service';
 import { FhirAuthGuard } from './fhir/fhir.auth.guard';
+import { PatientAuthGuard } from '../patient-portal/auth/patient-auth.guard';
 
 // ✅ [NEW] Offline-First Outbound Queue
 import { OutboundQueueService } from './outbound-queue.service';
@@ -27,7 +28,7 @@ import { OutboxRelayService } from './outbox-relay.service';
     JwtModule.register({}),
     BullModule.forRootAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
+      useFactory: (configService: ConfigService) => ({
         connection: {
           host: configService.get('REDIS_HOST') || 'localhost',
           port: configService.get('REDIS_PORT')
@@ -51,6 +52,7 @@ import { OutboxRelayService } from './outbox-relay.service';
     FhirService,
     FhirAuthService,
     FhirAuthGuard,
+    PatientAuthGuard,
     OutboundQueueService, // ✅ [NEW] Outbound queue management
     OutboundConsumer, // ✅ [NEW] Outbound queue processor
     OutboxRelayService, // ✅ [NEW] Transactional Outbox Relay

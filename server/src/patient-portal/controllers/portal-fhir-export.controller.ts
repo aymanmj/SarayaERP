@@ -26,10 +26,14 @@ import {
 } from '@nestjs/common';
 import type { Request } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
-import { FhirService } from '../../integration/fhir/fhir.service';
+import {
+  FhirService,
+  type PatientDeviceReadingInput,
+} from '../../integration/fhir/fhir.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
 import type { PatientJwtPayload } from '../interfaces/patient-context.interface';
+import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
 
 interface FhirBundleEntryLike {
   resource?: unknown;
@@ -319,5 +323,29 @@ export class PortalFhirExportController {
       timestamp: new Date().toISOString(),
       entry: allEntries,
     };
+  }
+
+  /**
+   * Apple HealthKit / Google Health Connect batched vitals sync
+   */
+  @UseGuards(PatientAuthGuard)
+  @SensitiveThrottle(20)
+  @Post('health-sync')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Sync patient wearable vitals (Apple HealthKit / Google Health Connect)',
+    description:
+      'مزامنة قراءات الساعة والهاتف من Apple HealthKit وGoogle Health Connect مع منع التكرار وتوسيم المصدر سريريًا',
+  })
+  async syncHealthReadings(
+    @CurrentPatient() patient: PatientJwtPayload,
+    @Body() body: { readings: PatientDeviceReadingInput[] },
+  ) {
+    return this.fhirService.syncPatientDeviceVitals(
+      patient.sub,
+      patient.hospitalId,
+      body?.readings ?? [],
+    );
   }
 }
