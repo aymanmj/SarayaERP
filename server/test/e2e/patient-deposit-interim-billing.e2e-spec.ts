@@ -346,7 +346,7 @@ describe('Patient Deposit / Trust Account, Interim Staged Billing & Discharge Se
         amount: '2500',
         requestId: randomUUID(),
         method: PaymentMethod.CASH,
-        notes: 'دفعة أمانات تحت حساب الإقامة والعملية الجراحية',
+        notes: 'دفعة تحت حساب الإقامة والعملية الجراحية',
       })
       .expect(201);
 
@@ -670,7 +670,7 @@ describe('Patient Deposit / Trust Account, Interim Staged Billing & Discharge Se
       .set('Authorization', `Bearer ${staffToken}`)
       .send({
         dischargeDisposition: 'HOME',
-        notes: 'مريض متعافٍ مع رصيد أمانات فائض قيد الاسترداد',
+        notes: 'مريض متعافٍ مع رصيد دفعات تحت الحساب فائض قيد الاسترداد',
       })
       .expect(201);
 
@@ -688,7 +688,7 @@ describe('Patient Deposit / Trust Account, Interim Staged Billing & Discharge Se
         amount: '650',
         requestId: randomUUID(),
         method: PaymentMethod.CASH,
-        reason: 'تسوية خروج نهائي وصرف فائض الأمانات نقداً',
+        reason: 'تسوية خروج نهائي وصرف فائض الإيداعات تحت الحساب نقداً',
       })
       .expect(201);
 

@@ -272,7 +272,7 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-800/50 p-3 rounded-xl border border-slate-700">
         <div className="text-[11px] text-slate-400">
           {canIssueInvoice
-            ? "يمكنك إصدار فاتورة للخدمات غير المفوترة أو أيام الإقامة المتراكمة، ثم التحصيل من الخزينة أو التسوية من الأمانات."
+            ? "يمكنك إصدار فاتورة للخدمات غير المفوترة أو أيام الإقامة المتراكمة، ثم التحصيل من الخزينة أو التسوية من الإيداعات تحت الحساب."
             : "لتحصيل الدفعات النقدية أو طباعة الإيصالات النهائية، توجّه إلى الخزينة."}
         </div>
         <div className="flex items-center gap-2">
@@ -297,7 +297,7 @@ export function BillingTab({ encounterId, hospitalId }: BillingTabProps) {
         </div>
       </div>
 
-      {/* لوحة الأمانات والفوترة المرحلية */}
+      {/* لوحة الإيداعات تحت الحساب والفوترة المرحلية */}
       {summary?.patient?.id && (
         <PatientDepositPanel
           patientId={summary.patient.id}

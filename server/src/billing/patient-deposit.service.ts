@@ -152,7 +152,7 @@ export class PatientDepositService {
     );
     if (availableBalance.lt(0))
       throw new ConflictException(
-        'محفظة الأمانات سالبة؛تلزم المطابقة قبل أي حركة',
+        'رصيد الإيداعات تحت الحساب سالب؛ تلزم المطابقة قبل أي حركة',
       );
     return {
       patientId,
@@ -241,7 +241,9 @@ export class PatientDepositService {
           dto.patientId,
         );
         if (refund && wallet.availableBalance.lt(amount))
-          throw new BadRequestException('مبلغ الاسترداد يتجاوز رصيد الأمانات');
+          throw new BadRequestException(
+            'مبلغ الاسترداد يتجاوز رصيد الإيداعات تحت الحساب',
+          );
         const now = new Date();
         const { financialYear, period } = await financialPeriod(
           tx,
@@ -302,7 +304,9 @@ export class PatientDepositService {
             entryDate: now,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
-            description: refund ? 'استرداد أمانات المريض' : 'قبض أمانات المريض',
+            description: refund
+              ? 'استرداد دفعة تحت الحساب للمريض'
+              : 'قبض دفعة تحت الحساب من المريض',
             lines: {
               create: [
                 {

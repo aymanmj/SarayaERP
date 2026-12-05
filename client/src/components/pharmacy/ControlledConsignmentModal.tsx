@@ -102,7 +102,7 @@ export function ControlledConsignmentModal({ onClose }: Props) {
       setConsignments(Array.isArray(conRes.data) ? conRes.data : []);
       setWardReturns(Array.isArray(wrRes.data) ? wrRes.data : []);
     } catch {
-      toast.error("فشل تحميل سجلات المخدّرات والأمانة ومرتجع العنابر.");
+      toast.error("فشل تحميل سجلات المخدّرات ومستلزمات برسم البيع ومرتجع العنابر.");
     } finally {
       setLoading(false);
     }
@@ -156,12 +156,12 @@ export function ControlledConsignmentModal({ onClose }: Props) {
         `/inventory/governance/consignments/${receiptId}/consume`,
         { encounterId: encId, quantity: qty },
       );
-      toast.success("تم تسجيل استهلاك مستلزم الأمانة واحتساب استحقاق المورد بدقة Money.");
+      toast.success("تم تسجيل استهلاك المستلزم برسم البيع واحتساب استحقاق المورد بدقة Money.");
       await loadAll();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
-          ?.message || "فشل استهلاك الأمانة.";
+          ?.message || "فشل تسجيل استهلاك المستلزم برسم البيع.";
       toast.error(msg);
     } finally {
       setBusy(false);
@@ -179,7 +179,7 @@ export function ControlledConsignmentModal({ onClose }: Props) {
         { supplierId, consumptionIds },
       );
       toast.success(
-        "تم إصدار فاتورة المورد (AP) وترحيل القيد المحاسبي للأمانة المستهلكة.",
+        "تم إصدار فاتورة المورد (AP) وترحيل القيد المحاسبي للمستلزمات المستهلكة برسم البيع.",
       );
       await loadAll();
     } catch (err: unknown) {
@@ -229,16 +229,16 @@ export function ControlledConsignmentModal({ onClose }: Props) {
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="سجل المخدرات والأمانة ومرتجع العنابر"
+      aria-label="سجل المخدرات ومستلزمات برسم البيع ومرتجع العنابر"
     >
       <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-6 text-slate-100 space-y-5">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div>
             <h2 className="text-xl font-bold text-amber-300">
-              🔐 حوكمة المخدّرات والمقيّدات والأمانة ومرتجع العنابر (CAP10)
+              🔐 حوكمة المخدّرات والمقيّدات ومستلزمات برسم البيع ومرتجع العنابر (CAP10)
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              سجل المخدّرات برقابة 4 عيون وسلسلة SHA-256، دورة مستلزمات الأمانة، واعتماد مرتجع العنابر من الصيدلي.
+              سجل المخدّرات برقابة 4 عيون وسلسلة SHA-256، دورة مستلزمات برسم البيع، واعتماد مرتجع العنابر من الصيدلي.
             </p>
           </div>
           <button
@@ -271,7 +271,7 @@ export function ControlledConsignmentModal({ onClose }: Props) {
                 : "bg-slate-800 text-slate-300"
             }`}
           >
-            2. مستلزمات الأمانة ({consignments.length})
+            2. مستلزمات برسم البيع ({consignments.length})
           </button>
           <button
             type="button"
@@ -420,7 +420,7 @@ export function ControlledConsignmentModal({ onClose }: Props) {
                   >
                     <div className="flex flex-wrap justify-between gap-2 font-bold">
                       <span className="text-sky-300">
-                        {c.product?.name ?? "مستلزم أمانة"} — المورد: {c.supplier?.name ?? "—"} (تشغيلة {c.batchNumber})
+                        {c.product?.name ?? "مستلزم برسم البيع"} — المورد: {c.supplier?.name ?? "—"} (تشغيلة {c.batchNumber})
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-800 text-emerald-300">
                         المتبقي: {c.quantityRemaining} / {c.quantityReceived} • السعر:{" "}
@@ -494,7 +494,7 @@ export function ControlledConsignmentModal({ onClose }: Props) {
                 ))}
                 {consignments.length === 0 && (
                   <div className="text-center py-8 text-slate-500 text-xs">
-                    لا توجد إيصالات أمانة مسجّلة حاليًا.
+                    لا توجد إيصالات بضاعة برسم البيع مسجّلة حاليًا.
                   </div>
                 )}
               </div>

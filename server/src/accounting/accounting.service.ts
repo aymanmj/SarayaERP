@@ -63,7 +63,7 @@ export const ACCOUNT_CODES = {
   VAT_INPUT: '140100', // ضريبة مدخلات قابلة للاسترداد (Asset)
   AP_SUPPLIERS: '200100', // دائنون موردون (حالياً نستخدم 200100)
   SALES_RETURNS: '400900', // مردودات مبيعات
-  PATIENT_DEPOSITS: '200500', // أمانات ودفعات المرضى المقدمة (Custodial Liability)
+  PATIENT_DEPOSITS: '200500', // إيداعات ودفعات المرضى تحت الحساب (Custodial Liability)
   INSURANCE_UNALLOCATED: '200600', // حوالات تأمين غير موزعة / فوائض شركات التأمين
   GATEWAY_CLEARING_FEE_PAYABLE: '200700', // ذمم ومستحقات رسوم المشغّل الوطني — السرايا للتقنية
   INSURANCE_CONTRACTUAL_WRITEOFF: '400800', // شطب تعاقدي وفروق تأمين (Contra Revenue)
@@ -239,7 +239,7 @@ const SAMPLE_COA: SampleAccountDef[] = [
   },
   {
     code: ACCOUNT_CODES.PATIENT_DEPOSITS,
-    name: 'أمانات ودفعات المرضى المقدمة',
+    name: 'إيداعات ودفعات المرضى تحت الحساب',
     type: 'LIABILITY',
     parentCode: '200000',
   },
@@ -947,8 +947,8 @@ export class AccountingService {
   }
 
   /**
-   * قيد تسوية/تطبيق أمانات المريض على فاتورة:
-   * Debit  أمانات ودفعات المرضى المقدمة (PATIENT_DEPOSITS: 200500)
+   * قيد تسوية/تطبيق دفعات المريض تحت الحساب على فاتورة:
+   * Debit  إيداعات ودفعات المرضى تحت الحساب (PATIENT_DEPOSITS: 200500)
    * Credit ذمم المرضى (AR_PATIENTS: 120100)
    */
   async recordDepositApplicationEntry(params: {
@@ -966,7 +966,7 @@ export class AccountingService {
 
     if (decimalAmount.lte(0)) {
       throw new BadRequestException(
-        'مبلغ تطبيق الأمانات يجب أن يكون أكبر من صفر',
+        'مبلغ تطبيق الدفعة تحت الحساب يجب أن يكون أكبر من صفر',
       );
     }
 
@@ -1003,20 +1003,20 @@ export class AccountingService {
         financialYearId: financialYear.id,
         financialPeriodId: period.id,
         createdById: userId,
-        description: `تطبيق أمانات على فاتورة #${invoiceId} عبر دفعة #${paymentId}`,
+        description: `تطبيق دفعة تحت الحساب على فاتورة #${invoiceId} عبر دفعة #${paymentId}`,
         lines: {
           create: [
             {
               accountId: depositAccount.id,
               debit: decimalAmount,
               credit: 0,
-              description: `تسوية أمانات مريض - خصم من حساب الأمانات لفاتورة #${invoiceId}`,
+              description: `تسوية دفعة تحت الحساب - خصم من حساب إيداعات المرضى لفاتورة #${invoiceId}`,
             },
             {
               accountId: arPatientsAccount.id,
               debit: 0,
               credit: decimalAmount,
-              description: `سداد ذمم مريض من الأمانات لفاتورة #${invoiceId}`,
+              description: `سداد ذمم مريض من الإيداعات تحت الحساب لفاتورة #${invoiceId}`,
             },
           ],
         },

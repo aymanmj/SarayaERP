@@ -518,14 +518,16 @@ export class ControlledConsignmentService {
           where: { id: consignmentReceiptId, hospitalId },
         });
         if (!existing) {
-          throw new NotFoundException('إيصال الأمانة غير موجود ضمن المنشأة.');
+          throw new NotFoundException(
+            'إيصال البضاعة برسم البيع غير موجود ضمن المنشأة.',
+          );
         }
         if (
           existing.expiryDate &&
           existing.expiryDate.getTime() <= Date.now()
         ) {
           throw new ConflictException(
-            'تاريخ صلاحية مستلزم الأمانة منتهٍ ولا يجوز استهلاكه سريريًا.',
+            'تاريخ صلاحية المستلزم برسم البيع منتهٍ ولا يجوز استهلاكه سريريًا.',
           );
         }
 
@@ -559,7 +561,7 @@ export class ControlledConsignmentService {
         );
         if (consumeQtyDec.gt(remainingDec)) {
           throw new ConflictException(
-            `الكمية المتاحة في الأمانة (${Money.toDbString(remainingDec)}) أقل من المطلوب استهلاكه (${Money.toDbString(consumeQtyDec)}).`,
+            `الكمية المتاحة برسم البيع (${Money.toDbString(remainingDec)}) أقل من المطلوب استهلاكه (${Money.toDbString(consumeQtyDec)}).`,
           );
         }
 
@@ -645,7 +647,9 @@ export class ControlledConsignmentService {
         where: { id: consignmentReceiptId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('إيصال الأمانة غير موجود ضمن المنشأة.');
+        throw new NotFoundException(
+          'إيصال البضاعة برسم البيع غير موجود ضمن المنشأة.',
+        );
       }
 
       const returnQtyDec = Money.roundDecimal(dto.quantity, 3);
@@ -1032,14 +1036,14 @@ export class ControlledConsignmentService {
           );
           if (missingOrInvalid.length > 0) {
             throw new ConflictException(
-              `بعض استهلاكات الأمانة غير مؤهلة للفوترة (مفوترة مسبقًا أو تتبع موردًا/منشأة أخرى): ${missingOrInvalid.join(', ')}`,
+              `بعض استهلاكات البضاعة برسم البيع غير مؤهلة للفوترة (مفوترة مسبقًا أو تتبع موردًا/منشأة أخرى): ${missingOrInvalid.join(', ')}`,
             );
           }
         }
 
         if (!consumptions.length) {
           throw new BadRequestException(
-            'لا توجد استهلاكات أمانة معلّقة للفوترة لهذا المورد.',
+            'لا توجد استهلاكات بضاعة برسم البيع معلّقة للفوترة لهذا المورد.',
           );
         }
 
@@ -1050,7 +1054,7 @@ export class ControlledConsignmentService {
           >`SELECT "id", "supplierBillStatus" FROM "ConsignmentConsumption" WHERE "id" = ${c.id} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
           if (!row.length || row[0].supplierBillStatus !== 'PENDING_BILLING') {
             throw new ConflictException(
-              `استهلاك الأمانة #${c.id} لم يعد بحالة انتظار الفوترة (PENDING_BILLING).`,
+              `استهلاك البضاعة برسم البيع #${c.id} لم يعد بحالة انتظار الفوترة (PENDING_BILLING).`,
             );
           }
         }
@@ -1083,7 +1087,7 @@ export class ControlledConsignmentService {
           null;
         if (!fallbackExpense) {
           throw new BadRequestException(
-            'لا يوجد حساب مصروفات/تكلفة مبيعات فعّال لترحيل فاتورة استهلاك الأمانة.',
+            'لا يوجد حساب مصروفات/تكلفة مبيعات فعّال لترحيل فاتورة استهلاك البضاعة برسم البيع.',
           );
         }
 
@@ -1114,10 +1118,10 @@ export class ControlledConsignmentService {
             warehouseId: consumptions[0].consignmentReceipt.warehouseId,
             notes:
               dto.notes?.trim() ||
-              `فاتورة مورد تلقائية عن استهلاك مستلزمات أمانة (${consumptions.length} بند)`,
+              `فاتورة مورد تلقائية عن استهلاك مستلزمات برسم البيع (${consumptions.length} بند)`,
             lines: {
               create: consumptions.map((c) => ({
-                description: `أمانة مستهلكة: ${c.consignmentReceipt.product.name} (تشغيلة ${c.consignmentReceipt.batchNumber} | زيارة #${c.encounterId} | ملف ${c.patient.mrn})`,
+                description: `مستلزم مستهلك برسم البيع: ${c.consignmentReceipt.product.name} (تشغيلة ${c.consignmentReceipt.batchNumber} | زيارة #${c.encounterId} | ملف ${c.patient.mrn})`,
                 quantity: Money.toDbString(c.quantity),
                 unitPrice: Money.toUnitDbString(c.unitPrice),
                 totalAmount: Money.toDbString(c.totalAmount),

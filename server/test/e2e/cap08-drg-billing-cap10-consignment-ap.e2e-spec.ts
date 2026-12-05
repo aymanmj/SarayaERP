@@ -417,7 +417,7 @@ describe('Phase 6 Batch 26 — CAP08 DRG Automated Discharge Invoicing & CAP10 C
       data: {
         hospitalId,
         code: 'STENT-B26',
-        name: 'دعامة شريانية أمانة',
+        name: 'دعامة شريانية برسم البيع',
         type: 'SUPPLY',
         isActive: true,
       },

@@ -110,7 +110,7 @@ describe("ControlledConsignmentModal (CAP10 — Narcotics, Consignment & Ward Re
     render(<ControlledConsignmentModal onClose={vi.fn()} />);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: /مستلزمات الأمانة/i }),
+      await screen.findByRole("button", { name: /مستلزمات برسم البيع/i }),
     );
     fireEvent.change(screen.getByPlaceholderText("رقم الزيارة (Encounter ID)"), {
       target: { value: "301" },

@@ -287,7 +287,7 @@ export default function PharmacyWorklistPage() {
               className="px-3.5 py-2 rounded-xl bg-amber-600/15 hover:bg-amber-600/25 border border-amber-500/35 text-xs text-amber-400 font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <ShieldAlert className="w-4 h-4" />
-              {t("pharmacy.cap10Governance", "المخدّرات والأمانة ومرتجع العنابر")}
+              {t("pharmacy.cap10Governance", "المخدّرات ومستلزمات برسم البيع ومرتجع العنابر")}
             </button>
             <button
               type="button"
