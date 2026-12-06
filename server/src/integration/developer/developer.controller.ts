@@ -14,8 +14,11 @@ import { DeveloperService } from './developer.service';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../../auth/permissions.guard';
 import { Permissions } from '../../auth/permissions.decorator';
+import { RequireFeature } from '../../licensing/license.decorator';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.API_GATEWAY)
 @Permissions('integration:manage') // Enforce integration manage permission for developer portal tasks
 @Controller('integration/developer')
 export class DeveloperController {

@@ -11,6 +11,8 @@ import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 
 type AnalyticsUserContext = Pick<JwtPayload, 'hospitalId'>;
 
@@ -24,6 +26,7 @@ interface AnalyticsDateRangeRequest {
 @ApiTags('analytics')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ADVANCED_ANALYTICS)
 @Controller('analytics')
 export class AnalyticsController {
   constructor(private analyticsService: AnalyticsService) {}

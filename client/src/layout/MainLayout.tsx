@@ -380,6 +380,7 @@ export function MainLayout() {
       translationKey: "insuranceSection",
       icon: <ShieldCheck size={18} strokeWidth={1.75} />,
       allowedRoles: ["ADMIN", "ACCOUNTANT", "RCM_MANAGER", "CASHIER"],
+      requiredModule: "INSURANCE_INTEGRATION",
       items: [
         { label: "شركات التأمين", path: "/insurance/providers", access: "billing:insurance:manage", translationKey: "insurance" },
         { label: "الموافقات المسبقة", path: "/insurance/pre-auth", access: "billing:insurance:manage", translationKey: "preAuth" },
@@ -393,8 +394,8 @@ export function MainLayout() {
       icon: <BarChart3 size={18} strokeWidth={1.75} />,
       allowedRoles: ["ADMIN", "CEO", "QUALITY_MANAGER"],
       items: [
-        { label: "اللوحة التنفيذية (KPIs)", path: "/analytics/executive", translationKey: "executive" },
-        { label: "مؤشرات الجودة (HIMSS)", path: "/analytics/clinical-kpis", translationKey: "himss" },
+        { label: "اللوحة التنفيذية (KPIs)", path: "/analytics/executive", requiredModule: "ADVANCED_ANALYTICS", translationKey: "executive" },
+        { label: "مؤشرات الجودة (HIMSS)", path: "/analytics/clinical-kpis", requiredModule: "ADVANCED_ANALYTICS", translationKey: "himss" },
         { label: "لوحة التقارير والتحليلات", path: "/reports", access: "acc:reports:view", translationKey: "reports" },
         { label: "تقارير أداء الأطباء", path: "/reports/doctor-performance", translationKey: "doctorPerf" },
         { label: "إيرادات الأقسام", path: "/reports/revenue-department", translationKey: "revDept" },
@@ -708,10 +709,11 @@ export function MainLayout() {
         {isReadOnly && (
           <div
             data-testid="license-read-only-banner"
-            className="saraya-solid-bg bg-[#78350f] text-white text-center text-sm py-2.5 px-4 shadow-lg z-50 border-b border-[#f59e0b]/60 flex items-center justify-center gap-3 flex-wrap"
+            style={{ color: "#ffffff" }}
+            className="saraya-solid-bg bg-[#78350f] text-center text-sm py-2.5 px-4 shadow-lg z-50 border-b border-[#f59e0b]/60 flex items-center justify-center gap-3 flex-wrap"
           >
             <Lock size={16} className="text-[#fde68a] shrink-0" />
-            <span className="text-white">
+            <span style={{ color: "#ffffff" }}>
               <strong>وضع القراءة فقط (اشتراك معلّق):</strong> يُمنع الإضافة
               والتعديل والحذف والاستيراد والتصدير والطباعة مؤقتاً.
               {licenseDetails?.reason ? ` (${licenseDetails.reason})` : ""}
@@ -719,6 +721,7 @@ export function MainLayout() {
             <button
               type="button"
               disabled={syncingLicense}
+              style={{ color: "#ffffff" }}
               onClick={async () => {
                 setSyncingLicense(true);
                 const result = await syncLicense();
@@ -729,7 +732,7 @@ export function MainLayout() {
                   toast.error(result.message);
                 }
               }}
-              className="inline-flex items-center gap-1.5 bg-[#451a03] hover:bg-[#5c2507] text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors border border-[#fcd34d]/40 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 bg-[#451a03] hover:bg-[#5c2507] text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors border border-[#fcd34d]/40 disabled:opacity-50"
             >
               <RefreshCw
                 size={12}
@@ -739,7 +742,8 @@ export function MainLayout() {
             </button>
             <a
               href="/activation"
-              className="inline-flex items-center gap-1.5 bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
+              style={{ color: "#ffffff" }}
+              className="inline-flex items-center gap-1.5 bg-[#059669] hover:bg-[#047857] text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
             >
               تفعيل / إدخال مفتاح
             </a>
@@ -747,9 +751,12 @@ export function MainLayout() {
         )}
 
         {licenseDetails?.isGracePeriod && (
-          <div className="saraya-solid-bg bg-[#881337] text-white text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fb7185]/50 flex items-center justify-center gap-3 flex-wrap">
+          <div
+            style={{ color: "#ffffff" }}
+            className="saraya-solid-bg bg-[#881337] text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fb7185]/50 flex items-center justify-center gap-3 flex-wrap"
+          >
             <AlertTriangle size={16} className="text-[#fde68a] shrink-0" />
-            <span className="text-white">
+            <span style={{ color: "#ffffff" }}>
               <strong>تنبيه:</strong> انتهت فترة الاشتراك. متبقي{" "}
               <strong className="text-[#fde68a]">
                 {licenseDetails.graceDaysRemaining ?? "?"} يوم
@@ -758,7 +765,8 @@ export function MainLayout() {
             </span>
             <a
               href="/activation"
-              className="inline-flex items-center gap-1.5 bg-[#4c0519] hover:bg-[#6b0a26] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
+              style={{ color: "#ffffff" }}
+              className="inline-flex items-center gap-1.5 bg-[#4c0519] hover:bg-[#6b0a26] text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
             >
               <RefreshCw size={12} />
               <span>تجديد الاشتراك الآن</span>
@@ -770,16 +778,20 @@ export function MainLayout() {
           licenseDetails?.daysRemaining !== undefined &&
           licenseDetails.daysRemaining <= 7 &&
           licenseDetails.daysRemaining > 0 && (
-            <div className="saraya-solid-bg bg-[#92400e] text-white text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fbbf24]/50 flex items-center justify-center gap-3 flex-wrap">
+            <div
+              style={{ color: "#ffffff" }}
+              className="saraya-solid-bg bg-[#92400e] text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fbbf24]/50 flex items-center justify-center gap-3 flex-wrap"
+            >
               <Clock size={16} className="text-[#fde68a] shrink-0" />
-              <span className="text-white">
+              <span style={{ color: "#ffffff" }}>
                 ينتهي اشتراكك خلال{" "}
                 <strong className="text-[#fde68a]">{licenseDetails.daysRemaining} يوم</strong>.
                 جدّد مبكراً للاحتفاظ بالأيام المتبقية!
               </span>
               <a
                 href="/activation"
-                className="inline-block bg-[#451a03] hover:bg-[#5c2507] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
+                style={{ color: "#ffffff" }}
+                className="inline-block bg-[#451a03] hover:bg-[#5c2507] text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
               >
                 تجديد مبكر
               </a>

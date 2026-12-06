@@ -112,6 +112,8 @@ if [[ -n "$avail_kb" && "$avail_kb" -lt "$MIN_FREE_KB" ]]; then
   exit 1
 fi
 
+unset IMAGE_TAG GITHUB_REPOSITORY_OWNER
+
 compose_cmd=(docker compose)
 if [[ -n "$PROJECT_NAME" ]]; then
   compose_cmd+=(-p "$PROJECT_NAME")

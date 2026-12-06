@@ -17,8 +17,11 @@ import { Permissions } from '../../auth/permissions.decorator';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { JwtPayload } from '../../auth/jwt-payload.type';
 import { AuditInTransaction } from '../../audit/audit.decorator';
+import { RequireFeature } from '../../licensing/license.decorator';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ACCOUNTS)
 @Controller('accounting/vouchers')
 export class VouchersController {
   constructor(private readonly vouchersService: VouchersService) {}

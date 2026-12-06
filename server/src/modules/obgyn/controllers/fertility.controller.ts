@@ -31,8 +31,11 @@ import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
 import type { JwtPayload } from '../../../auth/jwt-payload.type';
+import { RequireFeature } from '../../../licensing/license.decorator';
+import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.OBGYN)
 @Controller('obgyn/fertility')
 export class FertilityController {
   constructor(private readonly fertilityService: FertilityService) {}

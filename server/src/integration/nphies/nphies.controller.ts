@@ -15,6 +15,8 @@ import { Permissions } from '../../auth/permissions.decorator';
 import { PermissionsGuard } from '../../auth/permissions.guard';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { JwtPayload } from '../../auth/jwt-payload.type';
+import { RequireFeature } from '../../licensing/license.decorator';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
 
 /**
  * واجهة تحكم تكامل NPHIES
@@ -25,6 +27,7 @@ import type { JwtPayload } from '../../auth/jwt-payload.type';
  * - إرسال المطالبات الإلكترونية (eClaims)
  * - الاستعلام عن حالة المطالبات
  */
+@RequireFeature(SystemFeature.INSURANCE_INTEGRATION)
 @Controller('integration/nphies')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class NphiesController {

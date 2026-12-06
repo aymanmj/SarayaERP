@@ -27,6 +27,7 @@ import {
   ApiParam,
 } from '@nestjs/swagger';
 import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   CheckLabResultDto,
   CheckVitalsDto,
@@ -38,7 +39,7 @@ import {
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('cdss')
-@RequireFeature('CDSS')
+@RequireFeature(SystemFeature.CDSS_ENGINE)
 export class CDSSController {
   constructor(private readonly cdssService: CDSSService) {}
 

@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { Route } from "react-router-dom";
+import { FeatureRoute } from "../components/FeatureRoute";
 
 // --- Admin & Settings ---
 const OrganizationSettingsPage = lazy(
@@ -92,8 +93,22 @@ export const AdminRoutes = (
 
     <Route path="/audit/logs" element={<AuditLogsPage />} />
     <Route path="/integration" element={<IntegrationPage />} />
-    <Route path="/analytics/executive" element={<ExecutiveDashboardPage />} />
-    <Route path="/analytics/clinical-kpis" element={<ClinicalKpisPage />} />
+    <Route
+      path="/analytics/executive"
+      element={
+        <FeatureRoute feature="ADVANCED_ANALYTICS" moduleLabel="اللوحة التنفيذية (KPIs)">
+          <ExecutiveDashboardPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/analytics/clinical-kpis"
+      element={
+        <FeatureRoute feature="ADVANCED_ANALYTICS" moduleLabel="مؤشرات الجودة (HIMSS)">
+          <ClinicalKpisPage />
+        </FeatureRoute>
+      }
+    />
     <Route path="/reports/doctor-performance" element={<DoctorPerformancePage />} />
     <Route path="/reports/revenue-department" element={<RevenueDepartmentPage />} />
     <Route path="/referrals" element={<ReferralsPage />} />
@@ -106,16 +121,86 @@ export const AdminRoutes = (
     <Route path="/archive" element={<ArchivePage />} />
 
     {/* HR */}
-    <Route path="/hr/employees" element={<EmployeesPage />} />
-    <Route path="/hr/employees/new" element={<EmployeeFormPage />} />
-    <Route path="/hr/employees/:id" element={<EmployeeDetailsPage />} />
-    <Route path="/hr/employees/:id/edit" element={<EmployeeFormPage />} />
-    <Route path="/hr/org" element={<OrgStructurePage />} />
-    <Route path="/hr/shifts" element={<ShiftsPage />} />
-    <Route path="/hr/roster" element={<RosterPage />} />
-    <Route path="/hr/leaves" element={<LeavesPage />} />
-    <Route path="/attendance" element={<AttendancePage />} />
-    <Route path="/payroll" element={<PayrollPage />} />
+    <Route
+      path="/hr/employees"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="شؤون الموظفين">
+          <EmployeesPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/employees/new"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="شؤون الموظفين">
+          <EmployeeFormPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/employees/:id"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="شؤون الموظفين">
+          <EmployeeDetailsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/employees/:id/edit"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="شؤون الموظفين">
+          <EmployeeFormPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/org"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="الهيكل الوظيفي والشُعب">
+          <OrgStructurePage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/shifts"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="الورديات والمناوبات">
+          <ShiftsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/roster"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="جدول المناوبات والتراخيص">
+          <RosterPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/leaves"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="إدارة الإجازات">
+          <LeavesPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/attendance"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="الحضور وساعات البصمة">
+          <AttendancePage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/payroll"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="الرواتب والأجور">
+          <PayrollPage />
+        </FeatureRoute>
+      }
+    />
   </>
 );
 

@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as jwt from 'jsonwebtoken';
 import { LicenseService, type LicensePayload } from './license.service';
+import { SystemFeature } from './enums/system-features.enum';
 
 describe('Signed license expiry integrity', () => {
   const keys = generateKeyPairSync('rsa', {
@@ -200,5 +201,68 @@ describe('Signed license expiry integrity', () => {
       enforcementMode: 'HARD_LOCK',
       subscriptionState: 'REVOKED',
     });
+  });
+
+  it('enforces minimal technical core for modular CLINIC plan without unpurchased modules', () => {
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'CLINIC',
+        modules: ['RECEPTION', 'BILLING', 'OBGYN', 'CDSS'],
+      }),
+    );
+
+    const { edition, features } = service.getActiveEditionAndFeatures();
+    expect(edition).toBe('CLINIC');
+    expect(features).toContain(SystemFeature.RECEPTION);
+    expect(features).toContain(SystemFeature.BILLING);
+    expect(features).toContain(SystemFeature.OBGYN);
+    expect(features).toContain(SystemFeature.CDSS_ENGINE);
+
+    // Non-core modules omitted from modules[] MUST NOT be granted automatically
+    expect(service.isModuleEnabled(SystemFeature.LAB)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.RADIOLOGY)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.PHARMACY)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.HR)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.ACCOUNTS)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.INSURANCE_INTEGRATION)).toBe(
+      false,
+    );
+
+    // Legacy 'CDSS' alias resolves to CDSS_ENGINE
+    expect(service.isModuleEnabled('CDSS')).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.CDSS_ENGINE)).toBe(true);
+  });
+
+  it('retains backward-compatible STANDARD fallback when legacy license modules[] is empty', () => {
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'STANDARD',
+        modules: [],
+      }),
+    );
+
+    expect(service.isModuleEnabled(SystemFeature.RECEPTION)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.BILLING)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.LAB)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.RADIOLOGY)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.PHARMACY)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.HR)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.OBGYN)).toBe(false);
+  });
+
+  it('grants every SystemFeature on ENTERPRISE plan regardless of explicit list', () => {
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'ENTERPRISE',
+        modules: ['RECEPTION'],
+      }),
+    );
+
+    for (const feature of Object.values(SystemFeature)) {
+      expect(service.isModuleEnabled(feature)).toBe(true);
+    }
   });
 });

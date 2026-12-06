@@ -16,6 +16,8 @@ import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { CreateFinancialYearDto } from './dto/create-financial-year.dto';
 import { UpdateFinancialYearStatusDto } from './dto/update-financial-year-status.dto';
 
@@ -24,6 +26,7 @@ type ApiErr = { success: false; error: { code: string; message: string } };
 type ApiResponse<T> = ApiOk<T> | ApiErr;
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ACCOUNTS)
 @Permissions('financial-years:manage') // ممكن تضيف ACCOUNTANT لاحقًا
 @Controller('financial-years')
 export class FinancialYearsController {

@@ -57,6 +57,24 @@ let periodicCheckInterval: ReturnType<typeof setInterval> | null = null;
 const PERIODIC_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 // ============================================================
+// Feature / Module Normalization Helpers
+// ============================================================
+
+export function normalizeFeatureName(name: string): string {
+  const normalized = String(name || "")
+    .trim()
+    .toUpperCase();
+  return normalized === "CDSS" ? "CDSS_ENGINE" : normalized;
+}
+
+function normalizedListKey(values?: string[] | null): string {
+  if (!Array.isArray(values) || values.length === 0) return "";
+  return Array.from(new Set(values.map(normalizeFeatureName).filter(Boolean)))
+    .sort()
+    .join(",");
+}
+
+// ============================================================
 // Internal fetch logic
 // ============================================================
 
@@ -224,13 +242,24 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
         const readOnly = Boolean(
           data.isReadOnly || data.enforcementMode === "READ_ONLY",
         );
+        const nextEdition = featuresData.edition || "STANDARD";
+        const nextFeatures = featuresData.features || [];
         const currentState = get();
-        if (
+        const hasStateChanges =
           currentState.licenseState !== "active" ||
-          currentState.edition !== (featuresData.edition || "STANDARD") ||
+          currentState.edition !== nextEdition ||
           currentState.isReadOnly !== readOnly ||
-          currentState.details?.subscriptionState !== data.subscriptionState
-        ) {
+          currentState.details?.subscriptionState !== data.subscriptionState ||
+          currentState.details?.enforcementMode !== data.enforcementMode ||
+          currentState.details?.reason !== data.reason ||
+          currentState.details?.expiryDate !== data.expiryDate ||
+          currentState.details?.daysRemaining !== data.daysRemaining ||
+          currentState.details?.isGracePeriod !== data.isGracePeriod ||
+          currentState.details?.lastSyncedAt !== data.lastSyncedAt ||
+          normalizedListKey(currentState.features) !== normalizedListKey(nextFeatures) ||
+          normalizedListKey(currentState.details?.modules) !== normalizedListKey(data.modules);
+
+        if (hasStateChanges) {
           console.log("[LicenseStore] 🔄 Silent re-check: license state updated");
           set({
             licenseState: "active",
@@ -253,8 +282,8 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
               reason: data.reason,
               lastSyncedAt: data.lastSyncedAt,
             },
-            edition: featuresData.edition || "STANDARD",
-            features: featuresData.features || [],
+            edition: nextEdition,
+            features: nextFeatures,
             errorMessage: null,
           });
         }
@@ -330,11 +359,12 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
   isModuleEnabled: (moduleName: string): boolean => {
     const { licenseState, details, features } = get();
     if (licenseState !== "active") return false;
-    const normalized = moduleName.toUpperCase();
+    const normalized = normalizeFeatureName(moduleName);
+    if (!normalized) return false;
     return (
       Boolean(
-        details?.modules?.some((m) => m.toUpperCase() === normalized),
-      ) || features.some((f) => f.toUpperCase() === normalized)
+        details?.modules?.some((m) => normalizeFeatureName(m) === normalized),
+      ) || features.some((f) => normalizeFeatureName(f) === normalized)
     );
   },
 
@@ -344,7 +374,9 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
   hasFeature: (featureName: string): boolean => {
     const { licenseState, features } = get();
     if (licenseState !== "active") return false;
-    return features.includes(featureName.toUpperCase());
+    const normalized = normalizeFeatureName(featureName);
+    if (!normalized) return false;
+    return features.some((f) => normalizeFeatureName(f) === normalized);
   },
 
   /**

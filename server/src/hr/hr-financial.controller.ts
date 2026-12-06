@@ -16,6 +16,8 @@ import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { AuditInTransaction } from '../audit/audit.decorator';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { HrFinancialService } from './hr-financial.service';
 import {
   ApproveEmployeeAdvanceDto,
@@ -33,6 +35,7 @@ import {
 } from './dto/hr-financial.dto';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.HR)
 @Controller('hr/financial')
 export class HrFinancialController {
   constructor(private readonly service: HrFinancialService) {}

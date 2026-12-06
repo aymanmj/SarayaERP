@@ -30,6 +30,8 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { ClaimStatus, type Prisma } from '@prisma/client';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -284,6 +286,7 @@ class DispatchClaimAppealToClearinghouseDto {
  */
 @ApiTags('rcm-claims')
 @ApiBearerAuth()
+@RequireFeature(SystemFeature.INSURANCE_INTEGRATION)
 @Controller('rcm/claims')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class ClaimController {

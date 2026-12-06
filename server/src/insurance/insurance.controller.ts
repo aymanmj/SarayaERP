@@ -31,6 +31,8 @@ import {
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { Transform, Type } from 'class-transformer';
 import {
   ArrayMaxSize,
@@ -181,6 +183,7 @@ class PreAuthAttachmentRetireDto {
   @IsString() @MinLength(5) @MaxLength(1000) reason!: string;
 }
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INSURANCE_INTEGRATION)
 @Controller('insurance')
 export class InsuranceController {
   constructor(private readonly insuranceService: InsuranceService) {}

@@ -20,6 +20,8 @@ import { PatientAuthGuard } from '../../patient-portal/auth/patient-auth.guard';
 import { CurrentPatient } from '../../patient-portal/auth/current-patient.decorator';
 import type { PatientJwtPayload } from '../../patient-portal/interfaces/patient-context.interface';
 import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
+import { RequireFeature } from '../../licensing/license.decorator';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
 
 /**
  * Enterprise FHIR R4 Controller
@@ -32,6 +34,7 @@ import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
  * Scope enforcement is handled by @FhirScope() + FhirAuthGuard.
  * Patient isolation is handled by extracting smartContext and passing to service layer.
  */
+@RequireFeature(SystemFeature.FHIR_INTEGRATION)
 @Controller('fhir')
 export class FhirController {
   constructor(

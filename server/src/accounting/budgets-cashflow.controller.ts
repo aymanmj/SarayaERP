@@ -14,10 +14,13 @@ import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { AuditInTransaction } from '../audit/audit.decorator';
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { BudgetsCashFlowService } from './budgets-cashflow.service';
 import { UpsertBudgetLineDto } from './dto/budgets-cashflow.dto';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ACCOUNTS)
 @Controller('accounting/corporate')
 export class BudgetsCashFlowController {
   constructor(private readonly service: BudgetsCashFlowService) {}

@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { Route } from "react-router-dom";
+import { FeatureRoute } from "../components/FeatureRoute";
 
 // --- Revenue Cycle (Cashier & Insurance) ---
 const CashierPage = lazy(() => import("../pages/CashierPage"));
@@ -120,17 +121,43 @@ export const FinanceRoutes = (
     {/* Insurance */}
     <Route
       path="/insurance/providers"
-      element={<InsuranceProvidersPage />}
+      element={
+        <FeatureRoute feature="INSURANCE_INTEGRATION" moduleLabel="التأمين الصحي والمطالبات">
+          <InsuranceProvidersPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/insurance/providers/:id"
-      element={<InsuranceProviderDetailsPage />}
+      element={
+        <FeatureRoute feature="INSURANCE_INTEGRATION" moduleLabel="التأمين الصحي والمطالبات">
+          <InsuranceProviderDetailsPage />
+        </FeatureRoute>
+      }
     />
-    <Route path="/insurance/plans/:id" element={<PlanRulesPage />} />
-    <Route path="/insurance/pre-auth" element={<PreAuthPage />} />
+    <Route
+      path="/insurance/plans/:id"
+      element={
+        <FeatureRoute feature="INSURANCE_INTEGRATION" moduleLabel="التأمين الصحي والمطالبات">
+          <PlanRulesPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/insurance/pre-auth"
+      element={
+        <FeatureRoute feature="INSURANCE_INTEGRATION" moduleLabel="الموافقات المسبقة للتأمين">
+          <PreAuthPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/insurance/claims"
-      element={<InsuranceClaimsPage />}
+      element={
+        <FeatureRoute feature="INSURANCE_INTEGRATION" moduleLabel="مطالبات التأمين">
+          <InsuranceClaimsPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Procurement */}
@@ -155,62 +182,135 @@ export const FinanceRoutes = (
     />
 
     {/* Assets */}
-    <Route path="/assets" element={<AssetsPage />} />
-    <Route path="/assets/maintenance" element={<MaintenancePage />} />
+    <Route
+      path="/assets"
+      element={
+        <FeatureRoute feature="ASSETS" moduleLabel="سجل الأصول الثابتة">
+          <AssetsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/assets/maintenance"
+      element={
+        <FeatureRoute feature="ASSETS" moduleLabel="صيانة الأصول والمعدات">
+          <MaintenancePage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/assets/depreciation"
-      element={<DepreciationPage />}
+      element={
+        <FeatureRoute feature="ASSETS" moduleLabel="احتساب الإهلاك">
+          <DepreciationPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Accounting */}
-    <Route path="/financial-years" element={<FinancialYearsPage />} />
+    <Route
+      path="/financial-years"
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="السنوات المالية">
+          <FinancialYearsPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/accounting/chart-of-accounts"
-      element={<ChartOfAccountsPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="دليل الحسابات">
+          <ChartOfAccountsPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/cost-centers"
-      element={<CostCentersPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="مراكز التكلفة">
+          <CostCentersPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/vouchers"
-      element={<VouchersListPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="أذونات الصرف والقبض">
+          <VouchersListPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/vouchers/:id/print"
-      element={<PrintVoucherPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="أذونات الصرف والقبض">
+          <PrintVoucherPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/opening-balances"
-      element={<OpeningBalancesPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="الأرصدة الافتتاحية">
+          <OpeningBalancesPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/manual-entry"
-      element={<ManualEntryPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="القيود اليدوية">
+          <ManualEntryPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/journal"
-      element={<AccountingJournalPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="دفتر اليومية العامة">
+          <AccountingJournalPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/entries"
-      element={<AccountingEntriesPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="سجل القيود المحاسبية">
+          <AccountingEntriesPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/ledger"
-      element={<GeneralLedgerPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="دفتر الأستاذ العام">
+          <GeneralLedgerPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/trial-balance"
-      element={<TrialBalancePage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="ميزان المراجعة">
+          <TrialBalancePage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/income-statement"
-      element={<IncomeStatementPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="قائمة الدخل">
+          <IncomeStatementPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/balance-sheet"
-      element={<BalanceSheetPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="الميزانية العمومية">
+          <BalanceSheetPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/patients-aging"
@@ -218,7 +318,11 @@ export const FinanceRoutes = (
     />
     <Route
       path="/accounting/year-closing"
-      element={<YearClosingPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS" moduleLabel="إقفال السنة المالية">
+          <YearClosingPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Reporting */}

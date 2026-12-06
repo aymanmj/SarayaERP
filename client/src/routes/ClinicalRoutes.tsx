@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { Route } from "react-router-dom";
+import { FeatureRoute } from "../components/FeatureRoute";
 
 // --- Clinical ---
 const PatientsPage = lazy(() =>
@@ -97,10 +98,38 @@ export const ClinicalRoutes = (
     <Route path="/discharge-planning" element={<DischargePlanningPage />} /> {/* 🆕 */}
     <Route path="/discharge-summary/:admissionId" element={<DischargeSummaryBuilderPage />} /> {/* 🆕 */}
     <Route path="/bed-management" element={<BedManagementDashboardPage />} /> {/* 🆕 */}
-    <Route path="/obgyn/deliveries/new" element={<DeliveryRegistrationPage />} /> {/* 🆕 OBGYN */}
-    <Route path="/obgyn/anc" element={<AntenatalCarePage />} /> {/* 🆕 ANC */}
-    <Route path="/obgyn/fertility" element={<FertilityDashboardPage />} /> {/* 🆕 IVF */}
-    <Route path="/andrology" element={<AndrologyPage />} /> {/* 🆕 Andrology */}
+    <Route
+      path="/obgyn/deliveries/new"
+      element={
+        <FeatureRoute feature="OBGYN" moduleLabel="النساء والولادة">
+          <DeliveryRegistrationPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/obgyn/anc"
+      element={
+        <FeatureRoute feature="OBGYN" moduleLabel="متابعة الحمل (ANC)">
+          <AntenatalCarePage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/obgyn/fertility"
+      element={
+        <FeatureRoute feature="OBGYN" moduleLabel="الحقن المجهري والخصوبة">
+          <FertilityDashboardPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/andrology"
+      element={
+        <FeatureRoute feature="OBGYN" moduleLabel="أمراض الذكورة والعقم">
+          <AndrologyPage />
+        </FeatureRoute>
+      }
+    />
     <Route path="/triage" element={<TriageDashboardPage />} />
     <Route path="/clinical/icu" element={<IcuDashboardPage />} /> {/* 🆕 ICU */}
     <Route path="/clinical/icu/flowsheet/:encounterId" element={<IcuFlowsheetPage />} /> {/* 🆕 ICU */}
@@ -120,25 +149,65 @@ export const ClinicalRoutes = (
     <Route path="/housekeeping" element={<HousekeepingPage />} />
 
     {/* Lab */}
-    <Route path="/lab" element={<LabWorklistPage />} />
+    <Route
+      path="/lab"
+      element={
+        <FeatureRoute feature="LAB" moduleLabel="مختبر التحاليل">
+          <LabWorklistPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/lab/encounters/:id/print"
-      element={<LabReportPrintPage />}
+      element={
+        <FeatureRoute feature="LAB" moduleLabel="مختبر التحاليل">
+          <LabReportPrintPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Radiology */}
-    <Route path="/radiology" element={<RadiologyWorklistPage />} />
+    <Route
+      path="/radiology"
+      element={
+        <FeatureRoute feature="RADIOLOGY" moduleLabel="الأشعة والتصوير الطبي">
+          <RadiologyWorklistPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/radiology/orders/:id/print"
-      element={<RadiologyReportPrintPage />}
+      element={
+        <FeatureRoute feature="RADIOLOGY" moduleLabel="الأشعة والتصوير الطبي">
+          <RadiologyReportPrintPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Pharmacy */}
-    <Route path="/pharmacy" element={<PharmacyWorklistPage />} />
-    <Route path="/pharmacy/stock" element={<PharmacyStockPage />} />
+    <Route
+      path="/pharmacy"
+      element={
+        <FeatureRoute feature="PHARMACY" moduleLabel="الصيدلية">
+          <PharmacyWorklistPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/pharmacy/stock"
+      element={
+        <FeatureRoute feature="PHARMACY" moduleLabel="مخزون الصيدلية">
+          <PharmacyStockPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/pharmacy/stock-report"
-      element={<PharmacyStockReportPage />}
+      element={
+        <FeatureRoute feature="PHARMACY" moduleLabel="تقارير مخزون الصيدلية">
+          <PharmacyStockReportPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Surgery */}

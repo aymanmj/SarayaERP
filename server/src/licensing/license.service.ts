@@ -22,6 +22,13 @@ import {
   SCHEMA_MIGRATION_HEAD,
 } from '../common/version';
 
+const normalizeFeatureName = (feature: string): string => {
+  const normalized = String(feature || '')
+    .trim()
+    .toUpperCase();
+  return normalized === 'CDSS' ? SystemFeature.CDSS_ENGINE : normalized;
+};
+
 export type SubscriptionState = 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
 export type LicenseEnforcementMode = 'FULL' | 'READ_ONLY' | 'HARD_LOCK';
 
@@ -257,16 +264,25 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       edition = SystemEdition.CLINIC;
     }
 
-    const features: Set<string> = new Set(status.modules || []);
-
-    features.add(SystemFeature.LAB);
-    features.add(SystemFeature.RADIOLOGY);
-    features.add(SystemFeature.PHARMACY);
-    features.add(SystemFeature.RECEPTION);
-    features.add(SystemFeature.BILLING);
+    const features: Set<string> = new Set([
+      SystemFeature.RECEPTION,
+      SystemFeature.BILLING,
+    ]);
 
     if (edition === SystemEdition.ENTERPRISE) {
       Object.values(SystemFeature).forEach((f) => features.add(f));
+    } else if (Array.isArray(status.modules) && status.modules.length > 0) {
+      for (const rawModule of status.modules) {
+        const normalized = normalizeFeatureName(rawModule);
+        if (normalized) {
+          features.add(normalized);
+        }
+      }
+    } else {
+      // Backward compatibility for legacy STANDARD licenses with empty modules[]
+      features.add(SystemFeature.LAB);
+      features.add(SystemFeature.RADIOLOGY);
+      features.add(SystemFeature.PHARMACY);
     }
 
     return {
@@ -276,8 +292,10 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
   }
 
   isModuleEnabled(module: string): boolean {
+    const normalized = normalizeFeatureName(module);
+    if (!normalized) return false;
     const { features } = this.getActiveEditionAndFeatures();
-    return features.includes(module);
+    return features.includes(normalized);
   }
 
   checkUserLimit(activeUsers: number): boolean {

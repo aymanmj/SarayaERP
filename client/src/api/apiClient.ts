@@ -166,13 +166,30 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    // 🔒 في وضع القراءة فقط: حدّث حالة الترخيص فوراً ليظهر الشريط دون انتظار المزامنة الدورية
+    // 🔒 في وضع القراءة فقط أو ميزة غير مفعّلة: حدّث حالة الترخيص وطبّع الرسالة للعربية
     if (
       error.response &&
       error.response.status === 403 &&
       (error.response.data?.message === "LICENSE_READ_ONLY" ||
-        error.response.data?.message === "LICENSE_READ_ONLY_EXPORT_BLOCKED")
+        error.response.data?.message === "LICENSE_READ_ONLY_EXPORT_BLOCKED" ||
+        error.response.data?.message === "FEATURE_NOT_LICENSED")
     ) {
+      const rawCode = error.response.data.message as string;
+      const fallbackMap: Record<string, string> = {
+        LICENSE_READ_ONLY:
+          "النظام في وضع القراءة فقط بسبب تعليق الاشتراك. يُمنع الإضافة أو التعديل أو الحذف.",
+        LICENSE_READ_ONLY_EXPORT_BLOCKED:
+          "النظام في وضع القراءة فقط. يُمنع التصدير والاستيراد والطباعة حتى إعادة تفعيل الاشتراك.",
+        FEATURE_NOT_LICENSED:
+          "هذه الوحدة غير متاحة في باقة الاشتراك الحالية.",
+      };
+      error.response.data.code = error.response.data.code || rawCode;
+      error.response.data.message =
+        typeof error.response.data.error === "string" &&
+        error.response.data.error.trim().length > 0
+          ? error.response.data.error
+          : fallbackMap[rawCode];
+
       void import("../stores/licenseStore").then(({ useLicenseStore }) =>
         useLicenseStore.getState().refetchLicenseStatus(),
       );

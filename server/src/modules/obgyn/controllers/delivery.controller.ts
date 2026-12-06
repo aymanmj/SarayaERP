@@ -14,8 +14,11 @@ import type { JwtPayload } from '../../../auth/jwt-payload.type';
 import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
+import { RequireFeature } from '../../../licensing/license.decorator';
+import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.OBGYN)
 @Controller('obgyn/deliveries')
 export class DeliveryController {
   constructor(private readonly deliveryService: DeliveryService) {}
