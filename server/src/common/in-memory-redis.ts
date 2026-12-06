@@ -4,15 +4,17 @@ import { Logger } from '@nestjs/common';
  * Enterprise In-Memory Redis Mock Client for Development & Environments without running Redis.
  * Supports basic operations (get, set, setex, del, eval, ping) with TTL enforcement.
  */
+type RedisEventCallback = (...args: unknown[]) => void;
+
 export class InMemoryRedis {
   private readonly logger = new Logger('InMemoryRedis');
   private static readonly store = new Map<
     string,
     { value: string; expiresAt?: number }
   >();
-  private readonly eventCallbacks: Record<string, Function[]> = {};
+  private readonly eventCallbacks: Record<string, RedisEventCallback[]> = {};
 
-  constructor(options?: any) {
+  constructor() {
     if (process.env.NODE_ENV === 'production') {
       throw new Error(
         'CRITICAL SECURITY ERROR: In-Memory Redis fallback cannot be initialized in production. Redis server connection is required for data integrity across nodes.',
@@ -26,7 +28,7 @@ export class InMemoryRedis {
     }, 50);
   }
 
-  on(event: string, callback: Function) {
+  on(event: string, callback: RedisEventCallback) {
     if (!this.eventCallbacks[event]) {
       this.eventCallbacks[event] = [];
     }
@@ -34,7 +36,7 @@ export class InMemoryRedis {
     return this;
   }
 
-  private emit(event: string, ...args: any[]) {
+  private emit(event: string, ...args: unknown[]) {
     const callbacks = this.eventCallbacks[event] || [];
     for (const cb of callbacks) {
       try {
@@ -45,7 +47,7 @@ export class InMemoryRedis {
     }
   }
 
-  async set(
+  set(
     key: string,
     value: string,
     mode?: string,
@@ -56,26 +58,26 @@ export class InMemoryRedis {
       expiresAt = Date.now() + duration * 1000;
     }
     InMemoryRedis.store.set(key, { value: String(value), expiresAt });
-    return 'OK';
+    return Promise.resolve('OK');
   }
 
-  async setex(key: string, seconds: number, value: string): Promise<'OK'> {
+  setex(key: string, seconds: number, value: string): Promise<'OK'> {
     const expiresAt = Date.now() + seconds * 1000;
     InMemoryRedis.store.set(key, { value: String(value), expiresAt });
-    return 'OK';
+    return Promise.resolve('OK');
   }
 
-  async get(key: string): Promise<string | null> {
+  get(key: string): Promise<string | null> {
     const entry = InMemoryRedis.store.get(key);
-    if (!entry) return null;
+    if (!entry) return Promise.resolve(null);
     if (entry.expiresAt && Date.now() > entry.expiresAt) {
       InMemoryRedis.store.delete(key);
-      return null;
+      return Promise.resolve(null);
     }
-    return entry.value;
+    return Promise.resolve(entry.value);
   }
 
-  async del(key: string | string[]): Promise<number> {
+  del(key: string | string[]): Promise<number> {
     const keys = Array.isArray(key) ? key : [key];
     let deletedCount = 0;
     for (const k of keys) {
@@ -83,11 +85,15 @@ export class InMemoryRedis {
         deletedCount++;
       }
     }
-    return deletedCount;
+    return Promise.resolve(deletedCount);
   }
 
-  async eval(script: string, numkeys: number, ...args: any[]): Promise<any> {
-    const key = args[0];
+  eval(
+    _script: string,
+    _numkeys: number,
+    ...args: Array<string | number>
+  ): Promise<number> {
+    const key = String(args[0] ?? '');
     const dbCount = Number(args[1] || 0);
 
     // Specifically handle the QualityService sequence generation lua script:
@@ -105,11 +111,11 @@ export class InMemoryRedis {
 
     const newVal = currentVal + 1;
     InMemoryRedis.store.set(key, { value: String(newVal) });
-    return newVal;
+    return Promise.resolve(newVal);
   }
 
-  async ping(): Promise<'PONG'> {
-    return 'PONG';
+  ping(): Promise<'PONG'> {
+    return Promise.resolve('PONG');
   }
 
   disconnect() {

@@ -1,6 +1,19 @@
 import { Module as NestModule, Inject } from '@nestjs/common';
+import Module from 'node:module';
 
-const Module = require('module');
+type ModuleWithInternalLoad = typeof Module & {
+  _load: (
+    request: string,
+    parent: NodeModule | null,
+    isMain: boolean,
+  ) => unknown;
+};
+
+interface MockRootAsyncOptions {
+  imports?: unknown[];
+}
+
+type QueueRegistrationInput = string | { name: string };
 
 if (process.env.REDIS_MOCK === 'true') {
   if (process.env.NODE_ENV === 'production') {
@@ -12,52 +25,55 @@ if (process.env.REDIS_MOCK === 'true') {
     '⚠️ REDIS_MOCK is true: Intercepting and mocking @nestjs/bullmq and bullmq modules.',
   );
 
-  const originalLoad = Module._load;
+  const nodeModule = Module as ModuleWithInternalLoad;
+  const originalLoad = nodeModule._load;
 
   // Define Mock Classes
   class MockQueue {
     constructor(public name: string) {}
-    async add(name: string, data: any, opts?: any) {
+    add(name: string, data: unknown) {
       console.log(`[MockQueue ${this.name}] Job added: ${name}`, data);
-      return { id: `mock-job-${Date.now()}` };
+      return Promise.resolve({ id: `mock-job-${Date.now()}` });
     }
-    async getWaitingCount() {
-      return 0;
+    getWaitingCount() {
+      return Promise.resolve(0);
     }
-    async getDelayedCount() {
-      return 0;
+    getDelayedCount() {
+      return Promise.resolve(0);
     }
-    async getFailedCount() {
-      return 0;
+    getFailedCount() {
+      return Promise.resolve(0);
     }
-    async getActiveCount() {
-      return 0;
+    getActiveCount() {
+      return Promise.resolve(0);
     }
-    async getCompletedCount() {
-      return 0;
+    getCompletedCount() {
+      return Promise.resolve(0);
     }
   }
 
-  class MockJob {
+  class MockJob<TData = unknown> {
     public attemptsMade = 0;
-    public opts: any = {};
+    public opts: Record<string, unknown> = {};
     constructor(
       public id: string,
       public name: string,
-      public data: any,
+      public data: TData,
     ) {}
   }
 
   // Decorators and helpers
-  const Processor = (name: string) => (target: any) => {};
+  const Processor = (): ClassDecorator => () => undefined;
 
   class MockWorkerHost {
     worker = {
-      pause: async () => {
+      pause: () => {
         console.log('Mock Worker Paused');
+        return Promise.resolve();
       },
-      resume: async () => {
+      resume: () => {
         console.log('Mock Worker Resumed');
+        return Promise.resolve();
       },
     };
   }
@@ -71,7 +87,7 @@ if (process.env.REDIS_MOCK === 'true') {
   // Mock NestJS BullModule
   @NestModule({})
   class MockBullModule {
-    static forRoot(options: any) {
+    static forRoot() {
       return {
         module: MockBullModule,
         providers: [],
@@ -79,7 +95,7 @@ if (process.env.REDIS_MOCK === 'true') {
       };
     }
 
-    static forRootAsync(options: any) {
+    static forRootAsync(options: MockRootAsyncOptions) {
       return {
         module: MockBullModule,
         imports: options.imports || [],
@@ -88,7 +104,7 @@ if (process.env.REDIS_MOCK === 'true') {
       };
     }
 
-    static registerQueue(...queues: any[]) {
+    static registerQueue(...queues: QueueRegistrationInput[]) {
       const providers = queues.map((q) => {
         const name = typeof q === 'string' ? q : q.name;
         return {
@@ -106,7 +122,11 @@ if (process.env.REDIS_MOCK === 'true') {
   }
 
   // Intercept module loading
-  Module._load = function (request: string, parent: any, isMain: boolean) {
+  nodeModule._load = function (
+    request: string,
+    parent: NodeModule | null,
+    isMain: boolean,
+  ) {
     if (request === '@nestjs/bullmq') {
       return {
         BullModule: MockBullModule,
@@ -123,6 +143,6 @@ if (process.env.REDIS_MOCK === 'true') {
         WorkerHost: MockWorkerHost,
       };
     }
-    return originalLoad.apply(this, arguments);
+    return originalLoad.call(this, request, parent, isMain);
   };
 }

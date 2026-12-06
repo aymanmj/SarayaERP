@@ -8,9 +8,80 @@ import { NphiesAuthService } from './nphies-auth.service';
 import { NphiesService } from './nphies.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ClaimStatus } from '@prisma/client';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'node:crypto';
 import { ConnectivityService } from '../../common/services/connectivity.service';
 import { OutboundQueueService } from '../outbound-queue.service';
+
+interface ClaimDiagnosisLike {
+  type?: string | null;
+  icdCode?: string | null;
+  code?: string | null;
+  name?: string | null;
+  description?: string | null;
+  diagnosisCode?: {
+    code?: string | null;
+    icd10Code?: string | null;
+    nameEn?: string | null;
+    nameAr?: string | null;
+  } | null;
+}
+
+interface ClaimChargeLike {
+  serviceItemId?: number | null;
+  quantity?: unknown;
+  unitPrice?: unknown;
+  totalAmount?: unknown;
+  serviceItem?: {
+    code?: string | null;
+    name?: string | null;
+  } | null;
+}
+
+interface FhirAdjudicationItem {
+  category?: { coding?: Array<{ code?: string }> };
+  amount?: { value?: number; currency?: string };
+  reason?: { coding?: Array<{ display?: string }> };
+}
+
+interface FhirClaimResponseResource {
+  resourceType: 'ClaimResponse';
+  id?: string;
+  outcome?: string;
+  disposition?: string;
+  item?: Array<{ adjudication?: FhirAdjudicationItem[] }>;
+}
+
+interface FhirOperationOutcomeIssue {
+  severity?: string;
+  code?: string;
+  diagnostics?: string;
+  details?: { text?: string };
+}
+
+interface FhirOperationOutcomeResource {
+  resourceType: 'OperationOutcome';
+  issue?: FhirOperationOutcomeIssue[];
+}
+
+type FhirBundleResource =
+  | FhirClaimResponseResource
+  | FhirOperationOutcomeResource
+  | { resourceType?: string; [key: string]: unknown };
+
+interface FhirBundleResponse {
+  entry?: Array<{ resource?: FhirBundleResource }>;
+}
+
+interface FhirClaimStatusResponse {
+  status?: string;
+  outcome?: string;
+  disposition?: string;
+  [key: string]: unknown;
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
  * خدمة إرسال المطالبات الإلكترونية عبر NPHIES
@@ -129,10 +200,10 @@ export class NphiesClaimService {
     const encounter = invoice.encounter;
 
     // بناء FHIR Resources
-    const patientId = uuidv4();
-    const coverageId = uuidv4();
-    const fhirClaimId = uuidv4();
-    const organizationId = uuidv4();
+    const patientId = randomUUID();
+    const coverageId = randomUUID();
+    const fhirClaimId = randomUUID();
+    const organizationId = randomUUID();
 
     // بناء Patient
     const patientResource = this.nphiesService.buildPatient({
@@ -162,62 +233,74 @@ export class NphiesClaimService {
       identifier: [
         {
           system: 'http://nphies.sa/license/provider-license',
-          value: (claim as any).hospital?.code || 'SRY-001',
+          value: claim.hospital?.code || 'SRY-001',
         },
       ],
-      name: (claim as any).hospital?.name || 'مستشفى السرايا',
+      name: claim.hospital?.name || 'مستشفى السرايا',
     };
 
     // بناء FHIR Claim Resource
-    const diagnosisEntries = (encounter?.encounterDiagnoses || []).map(
-      (diag: any, idx: number) => ({
-        sequence: idx + 1,
-        diagnosisCodeableConcept: {
-          coding: [
-            {
-              system: 'http://hl7.org/fhir/sid/icd-10',
-              code: diag.icdCode || diag.code || 'Z00.0',
-              display: diag.name || diag.description || '',
-            },
-          ],
-        },
-        type: [
+    const rawDiagnoses = (encounter?.encounterDiagnoses ||
+      []) as ClaimDiagnosisLike[];
+    const diagnosisEntries = rawDiagnoses.map((diag, idx) => ({
+      sequence: idx + 1,
+      diagnosisCodeableConcept: {
+        coding: [
           {
-            coding: [
-              {
-                system:
-                  'http://terminology.hl7.org/CodeSystem/ex-diagnosistype',
-                code: diag.type === 'PRIMARY' ? 'principal' : 'secondary',
-              },
-            ],
+            system: 'http://hl7.org/fhir/sid/icd-10',
+            code:
+              diag.icdCode ||
+              diag.code ||
+              diag.diagnosisCode?.icd10Code ||
+              diag.diagnosisCode?.code ||
+              'Z00.0',
+            display:
+              diag.name ||
+              diag.description ||
+              diag.diagnosisCode?.nameEn ||
+              diag.diagnosisCode?.nameAr ||
+              '',
           },
         ],
-      }),
-    );
-
-    const chargeItems = (invoice.charges || encounter?.charges || []).map(
-      (charge: any, idx: number) => ({
-        sequence: idx + 1,
-        productOrService: {
+      },
+      type: [
+        {
           coding: [
             {
-              system: 'http://nphies.sa/terminology/CodeSystem/procedures',
-              code: charge.serviceItem?.code || `SVC-${charge.serviceItemId}`,
-              display: charge.serviceItem?.name || '',
+              system: 'http://terminology.hl7.org/CodeSystem/ex-diagnosistype',
+              code: diag.type === 'PRIMARY' ? 'principal' : 'secondary',
             },
           ],
         },
-        quantity: { value: charge.quantity || 1 },
-        unitPrice: {
-          value: Number(charge.unitPrice || charge.totalAmount),
-          currency: 'SAR',
-        },
-        net: {
-          value: Number(charge.totalAmount),
-          currency: 'SAR',
-        },
-      }),
-    );
+      ],
+    }));
+
+    const rawCharges = (invoice.charges ||
+      encounter?.charges ||
+      []) as ClaimChargeLike[];
+    const chargeItems = rawCharges.map((charge, idx) => ({
+      sequence: idx + 1,
+      productOrService: {
+        coding: [
+          {
+            system: 'http://nphies.sa/terminology/CodeSystem/procedures',
+            code:
+              charge.serviceItem?.code ||
+              `SVC-${String(charge.serviceItemId ?? idx + 1)}`,
+            display: charge.serviceItem?.name || '',
+          },
+        ],
+      },
+      quantity: { value: Number(charge.quantity ?? 1) },
+      unitPrice: {
+        value: Number(charge.unitPrice ?? charge.totalAmount ?? 0),
+        currency: 'SAR',
+      },
+      net: {
+        value: Number(charge.totalAmount ?? 0),
+        currency: 'SAR',
+      },
+    }));
 
     const fhirClaim = {
       resourceType: 'Claim',
@@ -362,10 +445,11 @@ export class NphiesClaimService {
 
     try {
       // إرسال المطالبة
-      const response = await this.authService.sendFhirRequest<any>(
-        '/nphies-fs/Claim/$submit',
-        bundle,
-      );
+      const response =
+        await this.authService.sendFhirRequest<FhirBundleResponse>(
+          '/nphies-fs/Claim/$submit',
+          bundle,
+        );
 
       // تحديث المطالبة في قاعدة البيانات
       const result = this.parseClaimResponse(response);
@@ -398,9 +482,10 @@ export class NphiesClaimService {
       );
 
       return result;
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const errorMessage = getErrorMessage(error);
       this.logger.error(
-        `❌ فشل إرسال المطالبة ${claim.claimNumber} إلى NPHIES: ${error.message}`,
+        `❌ فشل إرسال المطالبة ${claim.claimNumber} إلى NPHIES: ${errorMessage}`,
       );
 
       await this.prisma.claimHistory.create({
@@ -408,14 +493,14 @@ export class NphiesClaimService {
           claimId,
           fromStatus: claim.status,
           toStatus: claim.status,
-          notes: `NPHIES Error: ${error.message}`,
+          notes: `NPHIES Error: ${errorMessage}`,
         },
       });
 
       return {
         accepted: false,
         status: 'error',
-        errorMessage: error.message,
+        errorMessage,
       };
     }
   }
@@ -466,9 +551,9 @@ export class NphiesClaimService {
       }
     }
 
-    const patientId = uuidv4();
-    const coverageId = uuidv4();
-    const claimId = uuidv4();
+    const patientId = randomUUID();
+    const coverageId = randomUUID();
+    const claimId = randomUUID();
 
     const patientResource = this.nphiesService.buildPatient({
       ...patientData,
@@ -595,14 +680,16 @@ export class NphiesClaimService {
     ]);
 
     try {
-      const response = await this.authService.sendFhirRequest<any>(
-        '/nphies-fs/Claim/$submit',
-        bundle,
-      );
+      const response =
+        await this.authService.sendFhirRequest<FhirBundleResponse>(
+          '/nphies-fs/Claim/$submit',
+          bundle,
+        );
       return this.parseClaimResponse(response);
-    } catch (error: any) {
-      this.logger.error(`❌ فشل إرسال Pre-Auth: ${error.message}`);
-      return { accepted: false, status: 'error', errorMessage: error.message };
+    } catch (error: unknown) {
+      const errorMessage = getErrorMessage(error);
+      this.logger.error(`❌ فشل إرسال Pre-Auth: ${errorMessage}`);
+      return { accepted: false, status: 'error', errorMessage };
     }
   }
 
@@ -627,11 +714,12 @@ export class NphiesClaimService {
     }
 
     try {
-      const response = await this.authService.sendFhirRequest<any>(
-        `/nphies-fs/Claim/${externalClaimId}`,
-        null,
-        'GET',
-      );
+      const response =
+        await this.authService.sendFhirRequest<FhirClaimStatusResponse>(
+          `/nphies-fs/Claim/${externalClaimId}`,
+          null,
+          'GET',
+        );
 
       return {
         found: true,
@@ -640,11 +728,11 @@ export class NphiesClaimService {
         disposition: response.disposition,
         rawResponse: response,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       return {
         found: false,
         status: 'error',
-        errorMessage: error.message,
+        errorMessage: getErrorMessage(error),
       };
     }
   }
@@ -652,14 +740,18 @@ export class NphiesClaimService {
   /**
    * تحليل استجابة NPHIES للمطالبة
    */
-  private parseClaimResponse(fhirResponse: any): NphiesClaimSubmissionResult {
+  private parseClaimResponse(
+    fhirResponse: FhirBundleResponse,
+  ): NphiesClaimSubmissionResult {
     try {
       const entries = fhirResponse?.entry || [];
 
       // البحث عن ClaimResponse
-      const claimResponse = entries.find(
-        (e: any) => e.resource?.resourceType === 'ClaimResponse',
-      )?.resource;
+      const claimResponseEntry = entries.find(
+        (e): e is { resource: FhirClaimResponseResource } =>
+          e.resource?.resourceType === 'ClaimResponse',
+      );
+      const claimResponse = claimResponseEntry?.resource;
 
       if (claimResponse) {
         return {
@@ -673,9 +765,11 @@ export class NphiesClaimService {
       }
 
       // التحقق من OperationOutcome
-      const outcome = entries.find(
-        (e: any) => e.resource?.resourceType === 'OperationOutcome',
-      )?.resource;
+      const outcomeEntry = entries.find(
+        (e): e is { resource: FhirOperationOutcomeResource } =>
+          e.resource?.resourceType === 'OperationOutcome',
+      );
+      const outcome = outcomeEntry?.resource;
 
       if (outcome) {
         const issues = outcome.issue || [];
@@ -683,19 +777,19 @@ export class NphiesClaimService {
           accepted: false,
           status: 'error',
           errorMessage: issues
-            .map((i: any) =>
+            .map((i) =>
               this.translateNphiesError(
-                i.code,
-                i.diagnostics || i.details?.text,
+                i.code || 'unknown',
+                i.diagnostics || i.details?.text || '',
               ),
             )
             .join(' | '),
-          errors: issues.map((i: any) => ({
-            severity: i.severity,
-            code: i.code,
+          errors: issues.map((i) => ({
+            severity: i.severity || 'error',
+            code: i.code || 'unknown',
             message: this.translateNphiesError(
-              i.code,
-              i.diagnostics || i.details?.text,
+              i.code || 'unknown',
+              i.diagnostics || i.details?.text || '',
             ),
           })),
         };
@@ -706,11 +800,11 @@ export class NphiesClaimService {
         status: 'unknown',
         errorMessage: 'لم يتم العثور على ClaimResponse في رد NPHIES',
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       return {
         accepted: false,
         status: 'parse-error',
-        errorMessage: `فشل تحليل الاستجابة: ${error.message}`,
+        errorMessage: `فشل تحليل الاستجابة: ${getErrorMessage(error)}`,
       };
     }
   }
@@ -737,7 +831,9 @@ export class NphiesClaimService {
   /**
    * استخراج تفاصيل التسوية (Adjudication)
    */
-  private extractAdjudication(claimResponse: any): AdjudicationItem[] {
+  private extractAdjudication(
+    claimResponse: FhirClaimResponseResource,
+  ): AdjudicationItem[] {
     const items: AdjudicationItem[] = [];
 
     for (const item of claimResponse.item || []) {
@@ -785,7 +881,7 @@ export interface NphiesClaimSubmissionResult {
   errorMessage?: string;
   adjudicationItems?: AdjudicationItem[];
   errors?: Array<{ severity: string; code: string; message: string }>;
-  rawResponse?: any;
+  rawResponse?: unknown;
 }
 
 export interface AdjudicationItem {
@@ -801,5 +897,5 @@ export interface NphiesClaimStatusResult {
   outcome?: string;
   disposition?: string;
   errorMessage?: string;
-  rawResponse?: any;
+  rawResponse?: unknown;
 }

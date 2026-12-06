@@ -1,16 +1,21 @@
 // src/pages/NursingStationPage.tsx
 // صفحة محطة التمريض - تنفيذ أوامر الأطباء
 
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { useNursingWebSocket } from "../hooks/useNursingWebSocket";
 import { NursingNotificationCenter } from "../components/nursing/NursingNotificationCenter";
 import { ExclamationTriangleIcon } from "@heroicons/react/24/outline";
+import {
+  extractApiErrorMessage,
+  STALE_TIME,
+} from "../lib/queryClient";
+import { queryKeys } from "../lib/queryKeys";
 
 type CarePlanExecution = {
   id: number;
@@ -57,11 +62,13 @@ export default function NursingStationPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
   const navigate = useNavigate();
-  const [selectedEncounter, setSelectedEncounter] = useState<InpatientEncounter | null>(null);
+  const queryClient = useQueryClient();
+  const [selectedEncounterId, setSelectedEncounterId] = useState<number | null>(
+    null,
+  );
   const [showExecuteModal, setShowExecuteModal] = useState(false);
   const [selectedItem, setSelectedItem] = useState<CarePlanItem | null>(null);
   const [executeForm, setExecuteForm] = useState({ resultValue: "", note: "" });
-  const [saving, setSaving] = useState(false);
 
   // WebSocket integration
   const {
@@ -78,15 +85,20 @@ export default function NursingStationPage() {
   const {
     data: encounters = [],
     isLoading: loading,
-  } = useQuery({
-    queryKey: ["nursing-inpatients"],
+  } = useQuery<InpatientEncounter[]>({
+    queryKey: queryKeys.nursing.inpatients,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
     queryFn: async () => {
       try {
-        const res = await apiClient.get<any>("/clinical/inpatient/all-patients");
-        return Array.isArray(res.data) ? res.data : (res.data.data || []);
-      } catch (err) {
-        const res = await apiClient.get<any>("/clinical/inpatient/my-rotation?doctorId=1");
-        return Array.isArray(res.data) ? res.data : (res.data.data || []);
+        const res = await apiClient.get<
+          InpatientEncounter[] | { data?: InpatientEncounter[] }
+        >("/clinical/inpatient/all-patients");
+        return Array.isArray(res.data) ? res.data : (res.data?.data ?? []);
+      } catch {
+        const res = await apiClient.get<
+          InpatientEncounter[] | { data?: InpatientEncounter[] }
+        >("/clinical/inpatient/my-rotation?doctorId=1");
+        return Array.isArray(res.data) ? res.data : (res.data?.data ?? []);
       }
     },
     meta: {
@@ -94,14 +106,70 @@ export default function NursingStationPage() {
     },
   });
 
-  const handleSelectPatient = async (enc: InpatientEncounter) => {
-    // Reload care plan for this encounter
-    try {
-      const res = await apiClient.get<CarePlanItem[]>(`/clinical/inpatient/encounters/${enc.id}/care-plan?t=${Date.now()}`);
-      setSelectedEncounter({ ...enc, carePlanItems: res.data });
-    } catch {
-      setSelectedEncounter(enc);
-    }
+  const carePlanQuery = useQuery<CarePlanItem[]>({
+    queryKey: queryKeys.nursing.carePlan(selectedEncounterId ?? 0),
+    enabled: selectedEncounterId !== null,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
+    queryFn: async () => {
+      const res = await apiClient.get<CarePlanItem[]>(
+        `/clinical/inpatient/encounters/${selectedEncounterId}/care-plan`,
+      );
+      return Array.isArray(res.data) ? res.data : [];
+    },
+  });
+
+  const selectedEncounter = useMemo<InpatientEncounter | null>(() => {
+    if (selectedEncounterId === null) return null;
+    const base = encounters.find((e) => e.id === selectedEncounterId);
+    if (!base) return null;
+    return {
+      ...base,
+      carePlanItems: carePlanQuery.data ?? base.carePlanItems ?? [],
+    };
+  }, [encounters, selectedEncounterId, carePlanQuery.data]);
+
+  const executeMutation = useMutation({
+    mutationFn: async (vars: {
+      itemId: number;
+      resultValue: string | null;
+      note: string | null;
+    }) => {
+      await apiClient.post(
+        `/clinical/inpatient/care-plan/${vars.itemId}/execute`,
+        {
+          resultValue: vars.resultValue,
+          note: vars.note,
+        },
+      );
+    },
+    onSuccess: async () => {
+      toast.success(t("nursing.saveSuccess", "تم تسجيل التنفيذ بنجاح"));
+      setShowExecuteModal(false);
+      if (selectedEncounterId !== null) {
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.nursing.carePlan(selectedEncounterId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.nursing.inpatients,
+          }),
+        ]);
+      }
+    },
+    onError: (err) => {
+      toast.error(
+        extractApiErrorMessage(err, t("nursing.errorMsg", "حدث خطأ")),
+      );
+    },
+  });
+
+  const saving = executeMutation.isPending;
+
+  const handleSelectPatient = (enc: InpatientEncounter) => {
+    setSelectedEncounterId(enc.id);
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.nursing.carePlan(enc.id),
+    });
   };
 
   const openExecuteModal = (item: CarePlanItem) => {
@@ -112,23 +180,11 @@ export default function NursingStationPage() {
 
   const handleExecute = async () => {
     if (!selectedItem || !selectedEncounter) return;
-    setSaving(true);
-    try {
-      await apiClient.post(`/clinical/inpatient/care-plan/${selectedItem.id}/execute`, {
-        resultValue: executeForm.resultValue || null,
-        note: executeForm.note || null,
-      });
-      
-      
-      toast.success(t("nursing.saveSuccess", "تم تسجيل التنفيذ بنجاح"));
-      setShowExecuteModal(false);
-      handleSelectPatient(selectedEncounter); // Refresh
-     
-    } catch (err: any) {
-      toast.error(err.response?.data?.message || t("nursing.errorMsg", "حدث خطأ"));
-    } finally {
-      setSaving(false);
-    }
+    await executeMutation.mutateAsync({
+      itemId: selectedItem.id,
+      resultValue: executeForm.resultValue || null,
+      note: executeForm.note || null,
+    });
   };
 
   const getTypeLabel = (type: string) => {

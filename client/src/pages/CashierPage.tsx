@@ -4,12 +4,18 @@ import { InvoiceRefundsPanel } from '../components/InvoiceRefundsPanel';
 import { RefundWorklistPicker } from '../components/RefundWorklistPicker';
 // src/pages/CashierPage.tsx
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { HasPermission } from "../components/HasPermission";
 import { Money } from "../utils/money";
+import {
+  extractApiErrorMessage,
+  STALE_TIME,
+} from "../lib/queryClient";
+import { queryKeys } from "../lib/queryKeys";
 import {
   Banknote,
   FileBarChart2,
@@ -65,18 +71,6 @@ type CashierInvoice = {
   } | null;
 };
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function formatDateTime(iso: string) {
-  const d = new Date(iso);
-  return d.toLocaleString("ar-LY", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
 function formatMoney(val: number | string | null | undefined) {
   return Money.toFixed(val ?? 0, 3);
 }
@@ -91,19 +85,44 @@ function isPaymentAmountZero(raw: string): boolean {
   }
 }
 
-// ✅ دالة مساعدة لحساب القيم الفعلية
-
 export default function CashierPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.dir() === "rtl";
-  const [loading, setLoading] = useState(false);
-  const [invoices, setInvoices] = useState<CashierInvoice[]>([]);
+  const queryClient = useQueryClient();
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [reference, setReference] = useState("");
-  const [cancelling, setCancelling] = useState(false);
+
+  const worklistQuery = useQuery({
+    queryKey: queryKeys.cashier.worklist,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
+    queryFn: async () => {
+      try {
+        const res = await apiClient.get<CashierInvoice[]>("/cashier/worklist");
+        return Array.isArray(res.data) ? res.data : [];
+      } catch (err) {
+        console.error(err);
+        toast.error(
+          t(
+            "treasury.cashier.toast.loadError",
+            "حدث خطأ أثناء تحميل قائمة الفواتير للكاشير.",
+          ),
+        );
+        throw err;
+      }
+    },
+  });
+
+  const invoices = useMemo(
+    () => worklistQuery.data ?? [],
+    [worklistQuery.data],
+  );
+  const loading = worklistQuery.isPending || worklistQuery.isFetching;
+
+  const refreshWorklist = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.cashier.worklist });
 
   const selectedInvoice = invoices.find((x) => x.id === selectedId) || null;
   const selectedValues = selectedInvoice
@@ -119,51 +138,115 @@ export default function CashierPage() {
     };
   }, [invoices]);
 
-  const loadWorklist = async () => {
-    setLoading(true);
-    try {
-      const res = await apiClient.get<CashierInvoice[]>("/cashier/worklist");
-      setInvoices(res.data);
-    } catch (err) {
+  const cancelInvoiceMutation = useMutation({
+    mutationFn: async (invoiceId: number) => {
+      await apiClient.post(`/billing/invoices/${invoiceId}/cancel`);
+    },
+    onSuccess: async () => {
+      toast.success(
+        t(
+          "treasury.cashier.toast.cancelSuccess",
+          "تم إلغاء الفاتورة بنجاح وتحرير الخدمات للفوترة مجدداً.",
+        ),
+      );
+      setSelectedId(null);
+      await refreshWorklist();
+    },
+    onError: (err) => {
       console.error(err);
-      toast.error(t("treasury.cashier.toast.loadError", "حدث خطأ أثناء تحميل قائمة الفواتير للكاشير."));
-    } finally {
-      setLoading(false);
-    }
-  };
+      toast.error(
+        extractApiErrorMessage(
+          err,
+          t("treasury.cashier.toast.cancelError", "حدث خطأ أثناء إلغاء الفاتورة."),
+        ),
+      );
+    },
+  });
+
+  const payMutation = useMutation({
+    mutationFn: async (vars: {
+      invoiceId: number;
+      value: number;
+      method: PaymentMethod;
+      reference?: string;
+    }) => {
+      const res = await apiClient.post<{
+        id?: number;
+        paymentId?: number | null;
+      }>(`/cashier/invoices/${vars.invoiceId}/payments`, {
+        amount: vars.value,
+        method: vars.method,
+        reference: vars.reference,
+      });
+      return { data: res.data, value: vars.value };
+    },
+    onSuccess: async ({ data, value }) => {
+      const paymentId = data?.paymentId;
+
+      if (value === 0) {
+        toast.success(
+          t(
+            "treasury.cashier.toast.confirmedInsurance",
+            "تم تأكيد الفاتورة (مغطاة بالتأمين).",
+          ),
+        );
+      } else {
+        toast.success(
+          t("treasury.cashier.toast.paymentSuccess", "تم تسجيل الدفعة بنجاح."),
+        );
+      }
+
+      if (paymentId) {
+        window.open(
+          `/payments/${paymentId}/receipt`,
+          "_blank",
+          "noopener,noreferrer",
+        );
+      }
+
+      setAmount("");
+      setReference("");
+      setSelectedId(null);
+      await refreshWorklist();
+    },
+    onError: (err) => {
+      console.error(err);
+      toast.error(
+        extractApiErrorMessage(
+          err,
+          t("treasury.cashier.toast.paymentError", "حدث خطأ أثناء تسجيل الدفعة."),
+        ),
+      );
+    },
+  });
+
+  const cancelling = cancelInvoiceMutation.isPending;
 
   const handleCancelInvoice = async () => {
     if (!selectedInvoice) return;
     if (selectedInvoice.paidAmount > 0) {
-      toast.error(t("treasury.cashier.toast.cannotCancelPaid", "لا يمكن إلغاء فاتورة تم دفع جزء منها أو كاملة. يرجى استخدام المرتجعات."));
-      return;
-    }
-
-    if (!window.confirm(t("treasury.cashier.toast.confirmCancel", { id: selectedInvoice.id, defaultValue: `هل أنت متأكد من إلغاء الفاتورة #${selectedInvoice.id}؟` }))) {
-      return;
-    }
-
-    setCancelling(true);
-    try {
-      await apiClient.post(`/billing/invoices/${selectedInvoice.id}/cancel`);
-      toast.success(t("treasury.cashier.toast.cancelSuccess", "تم إلغاء الفاتورة بنجاح وتحرير الخدمات للفوترة مجدداً."));
-      setSelectedId(null);
-      await loadWorklist();
-     
-    } catch (err: any) {
-      console.error(err);
-      const msg = err?.response?.data?.message;
       toast.error(
-        typeof msg === "string" ? msg : t("treasury.cashier.toast.cancelError", "حدث خطأ أثناء إلغاء الفاتورة."),
+        t(
+          "treasury.cashier.toast.cannotCancelPaid",
+          "لا يمكن إلغاء فاتورة تم دفع جزء منها أو كاملة. يرجى استخدام المرتجعات.",
+        ),
       );
-    } finally {
-      setCancelling(false);
+      return;
     }
-  };
 
-  useEffect(() => {
-    loadWorklist();
-  }, []);
+    if (
+      !window.confirm(
+        t("treasury.cashier.toast.confirmCancel", {
+          id: selectedInvoice.id,
+          defaultValue: `هل أنت متأكد من إلغاء الفاتورة #${selectedInvoice.id}؟`,
+        }),
+      )
+    ) {
+      return;
+    }
+
+    await cancelInvoiceMutation.mutateAsync(selectedInvoice.id);
+  };
 
   const handleSelect = (id: number) => {
     setSelectedId(id);
@@ -232,50 +315,12 @@ export default function CashierPage() {
 
     const value = Number(Money.toFixed(parsedAmount, 3));
 
-    try {
-      const res = await apiClient.post(
-        `/cashier/invoices/${selectedInvoice.id}/payments`,
-        {
-          amount: value,
-          method,
-          reference: reference || undefined,
-        },
-      );
-
-      // ✅ [FIX] قراءة البيانات بشكل صحيح من استجابة الباكيند
-       
-      const data: any = res.data;
-
-      // الباكيند يعيد: { id: (InvoiceId), paymentId: number | null, ... }
-      const paymentId = data.paymentId;
-
-      if (value === 0) {
-        toast.success(t("treasury.cashier.toast.confirmedInsurance", "تم تأكيد الفاتورة (مغطاة بالتأمين)."));
-      } else {
-        toast.success(t("treasury.cashier.toast.paymentSuccess", "تم تسجيل الدفعة بنجاح."));
-      }
-
-      // ✅ [FIX] فتح الإيصال فقط إذا كان هناك ID للدفعة
-      if (paymentId) {
-        window.open(
-          `/payments/${paymentId}/receipt`,
-          "_blank",
-          "noopener,noreferrer",
-        );
-      }
-
-      setAmount("");
-      setReference("");
-      setSelectedId(null);
-      await loadWorklist();
-     
-    } catch (err: any) {
-      console.error(err);
-      const msg = err?.response?.data?.message;
-      toast.error(
-        typeof msg === "string" ? msg : t("treasury.cashier.toast.paymentError", "حدث خطأ أثناء تسجيل الدفعة."),
-      );
-    }
+    await payMutation.mutateAsync({
+      invoiceId: selectedInvoice.id,
+      value,
+      method,
+      reference: reference || undefined,
+    });
   };
 
   return (
@@ -284,9 +329,9 @@ export default function CashierPage() {
       dir={isRtl ? "rtl" : "ltr"}
       data-testid="cashier-page"
     >
-      <CashierSessionsPanel onChanged={() => void loadWorklist()} />
+      <CashierSessionsPanel onChanged={() => void refreshWorklist()} />
       <RefundWorklistPicker onSelect={setSelectedId} />
-      {selectedId !== null && <InvoiceRefundsPanel invoiceId={selectedId} onChanged={() => void loadWorklist()} />}
+      {selectedId !== null && <InvoiceRefundsPanel invoiceId={selectedId} onChanged={() => void refreshWorklist()} />}
       {/* الهيدر */}
       <SarayaPageHeader
         title={t("treasury.cashier.title", "خزينة / الكاشير")}
@@ -296,7 +341,7 @@ export default function CashierPage() {
           <>
             <button
               type="button"
-              onClick={loadWorklist}
+              onClick={() => void refreshWorklist()}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />

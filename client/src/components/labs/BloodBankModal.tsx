@@ -1,8 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiClient } from "../../api/apiClient";
 import { toast } from "sonner";
 import { useAuth } from "../../hooks/useAuth";
 import { useIdempotentPost } from "../../hooks/useIdempotentPost";
+import { STALE_TIME } from "../../lib/queryClient";
+import { queryKeys } from "../../lib/queryKeys";
 import { BedsideScanForm, CrossmatchForm } from "./BloodBankForms";
 import { BLOOD_GROUPS } from "./blood-bank.constants";
 import {
@@ -134,13 +137,7 @@ function BloodBankContents({
   const [activeTab, setActiveTab] = useState<
     "inventory" | "crossmatch" | "transfusion"
   >(bedsideOnly ? "transfusion" : "inventory");
-  const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-
-  const [units, setUnits] = useState<BloodUnitRow[]>([]);
-  const [summary, setSummary] = useState<InventorySummary | null>(null);
-  const [crossmatches, setCrossmatches] = useState<CrossmatchRow[]>([]);
-  const [transfusions, setTransfusions] = useState<TransfusionRow[]>([]);
 
   // Register Unit form
   const [unitNumber, setUnitNumber] = useState("");
@@ -155,42 +152,58 @@ function BloodBankContents({
   );
   const [storageLocation, setStorageLocation] = useState("FRIDGE-A1 (2-6°C)");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      if (bedsideEncounterId !== undefined) {
-        const { data } = await apiClient.get<TransfusionRow[]>(
-          `/blood-bank/transfusions?encounterId=${bedsideEncounterId}`,
-        );
-        setTransfusions(data);
-        return;
+  const queryClient = useQueryClient();
+  const isBedside = bedsideEncounterId !== undefined;
+
+  const bloodBankQuery = useQuery({
+    queryKey: isBedside
+      ? queryKeys.bloodBank.bedsideTransfusions(bedsideEncounterId)
+      : queryKeys.bloodBank.overview,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
+    retry: false,
+    queryFn: async () => {
+      try {
+        if (isBedside) {
+          const { data } = await apiClient.get<TransfusionRow[]>(
+            `/blood-bank/transfusions?encounterId=${bedsideEncounterId}`,
+          );
+          return {
+            units: [] as BloodUnitRow[],
+            summary: null as InventorySummary | null,
+            crossmatches: [] as CrossmatchRow[],
+            transfusions: data,
+          };
+        }
+
+        const [invRes, cmRes, trRes] = await Promise.all([
+          apiClient.get<{ units: BloodUnitRow[]; summary: InventorySummary }>(
+            "/blood-bank/inventory",
+          ),
+          apiClient.get<CrossmatchRow[]>("/blood-bank/crossmatches"),
+          apiClient.get<TransfusionRow[]>("/blood-bank/transfusions"),
+        ]);
+        return {
+          units: invRes.data?.units || [],
+          summary: invRes.data?.summary || null,
+          crossmatches: cmRes.data || [],
+          transfusions: trRes.data || [],
+        };
+      } catch (err) {
+        toast.error("تعذر تحميل بيانات بنك الدم");
+        throw err;
       }
+    },
+  });
 
-      const [invRes, cmRes, trRes] = await Promise.all([
-        apiClient.get<{ units: BloodUnitRow[]; summary: InventorySummary }>(
-          "/blood-bank/inventory",
-        ),
-        apiClient.get<CrossmatchRow[]>("/blood-bank/crossmatches"),
-        apiClient.get<TransfusionRow[]>("/blood-bank/transfusions"),
-      ]);
-      setUnits(invRes.data?.units || []);
-      setSummary(invRes.data?.summary || null);
-      setCrossmatches(cmRes.data || []);
-      setTransfusions(trRes.data || []);
-    } catch {
-      setUnits([]);
-      setSummary(null);
-      setCrossmatches([]);
-      setTransfusions([]);
-      toast.error("تعذر تحميل بيانات بنك الدم");
-    } finally {
-      setLoading(false);
-    }
-  }, [bedsideEncounterId]);
+  const loading = bloodBankQuery.isPending || bloodBankQuery.isFetching;
+  const units = bloodBankQuery.data?.units ?? [];
+  const summary = bloodBankQuery.data?.summary ?? null;
+  const crossmatches = bloodBankQuery.data?.crossmatches ?? [];
+  const transfusions = bloodBankQuery.data?.transfusions ?? [];
 
-  useEffect(() => {
-    void loadData();
-  }, [loadData]);
+  const reloadData = async () => {
+    await queryClient.invalidateQueries({ queryKey: queryKeys.bloodBank.all });
+  };
 
   const handleBedsideScan = async (id: number, mrn: string, bag: string) => {
     setBusyAction(`bedside-${id}`);
@@ -210,7 +223,7 @@ function BloodBankContents({
       );
     } finally {
       setScanningId(null);
-      await loadData();
+      await reloadData();
       setBusyAction(null);
     }
   };
@@ -230,7 +243,7 @@ function BloodBankContents({
       });
       toast.success("تم تسجيل وحدة الدم تحت الحجر لحين إتمام الفحص المصلي");
       setUnitNumber("");
-      await loadData();
+      await reloadData();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -257,7 +270,7 @@ function BloodBankContents({
           : "تم تسجيل النتيجة والإبقاء على الوحدة في الحجر",
       );
       setScreeningUnitId(null);
-      await loadData();
+      await reloadData();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -273,7 +286,7 @@ function BloodBankContents({
     try {
       await apiClient.post(`/blood-bank/crossmatches/${cmId}/verify`);
       toast.success("تم اعتماد فحص التوافق برقابة 4 عيون");
-      await loadData();
+      await reloadData();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -291,7 +304,7 @@ function BloodBankContents({
       toast.success(
         "تم صرف وحدة الدم إلى القسم؛ يلزم التحقق المزدوج بجانب السرير",
       );
-      await loadData();
+      await reloadData();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -307,7 +320,7 @@ function BloodBankContents({
     try {
       await apiClient.post(`/blood-bank/transfusions/${trId}/start`);
       toast.success("تم بدء نقل الدم بعد اكتمال التحقق المزدوج");
-      await loadData();
+      await reloadData();
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data
@@ -376,7 +389,7 @@ function BloodBankContents({
     } finally {
       if (refresh) {
         setMonitoring(null);
-        await loadData();
+        await reloadData();
       }
       setBusyAction(null);
     }
@@ -451,7 +464,7 @@ function BloodBankContents({
               type="button"
               onClick={() => {
                 setScanningId(null);
-                void loadData();
+                void reloadData();
               }}
               disabled={loading || busyAction !== null}
               className="px-3 py-2 rounded-xl bg-slate-800 text-xs"
@@ -749,7 +762,7 @@ function BloodBankContents({
                     !!unit.screeningReportReference &&
                     Date.parse(unit.expiresAt) > Date.now(),
                 )}
-                onSaved={loadData}
+                onSaved={reloadData}
               />
             )}
             <div className="overflow-x-auto rounded-2xl border border-slate-800">

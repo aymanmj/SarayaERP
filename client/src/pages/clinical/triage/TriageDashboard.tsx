@@ -1,14 +1,18 @@
 // src/pages/clinical/triage/TriageDashboard.tsx
 
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "../../../api/apiClient";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { RefreshCw } from "lucide-react";
 import {
   ClockIcon,
   UserIcon,
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
+import { STALE_TIME } from "../../../lib/queryClient";
+import { queryKeys } from "../../../lib/queryKeys";
 
 interface WaitingPatient {
   id: number;
@@ -61,35 +65,34 @@ const ESI_META: Record<string, { rank: number; label: string; badgeClass: string
 export function TriageDashboard() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
-  const [waitingList, setWaitingList] = useState<WaitingPatient[]>([]);
   const navigate = useNavigate();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const waitingQuery = useQuery({
+    queryKey: queryKeys.triage.waiting,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
+    refetchInterval: 30_000,
+    queryFn: async () => {
+      const res = await apiClient.get<WaitingPatient[]>("/triage/waiting");
+      return Array.isArray(res.data) ? res.data : [];
+    },
+  });
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/immutability
-    loadWaitingList();
-    const interval = setInterval(loadWaitingList, 30000); // تحديث كل 30 ثانية
+    const interval = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(interval);
   }, []);
 
-  async function loadWaitingList() {
-    try {
-      const res = await apiClient.get("/triage/waiting");
-      setWaitingList(res.data);
-    } catch (err) {
-      console.error("Failed to load waiting list", err);
-    }
-  }
+  const waitingList = waitingQuery.data ?? [];
 
   const getWaitTime = (arrivedAt: string) => {
-    // eslint-disable-next-line react-hooks/purity
-    const diff = Date.now() - new Date(arrivedAt).getTime();
-    const minutes = Math.floor(diff / 60000);
-    return minutes;
+    const diff = Math.max(0, nowMs - new Date(arrivedAt).getTime());
+    return Math.floor(diff / 60000);
   };
 
   return (
     <div dir={isRtl ? "rtl" : "ltr"} className="p-6 space-y-6">
-      <header className="flex justify-between items-center">
+      <header className="flex justify-between items-center gap-3 flex-wrap">
         <div>
           <h1 className="text-2xl font-bold text-white">
             {t("triage.liveBoardTitle", "شاشة فرز الطوارئ (Live Triage Board)")}
@@ -98,8 +101,21 @@ export function TriageDashboard() {
             {t("triage.liveBoardSubtitle", "قائمة المرضى بانتظار الفرز أو الطبيب")}
           </p>
         </div>
-        <div className="bg-slate-800 px-4 py-2 rounded-lg text-slate-300">
-          {t("triage.waitingCount", "العدد في الانتظار: ")} <span className="font-bold text-white">{waitingList.length}</span>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void waitingQuery.refetch()}
+            data-testid="triage-refresh-btn"
+            className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 rounded-lg text-xs font-semibold text-slate-200 transition-colors cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${waitingQuery.isFetching ? "animate-spin" : ""}`}
+            />
+            <span>{t("common.refresh", "تحديث")}</span>
+          </button>
+          <div className="bg-slate-800 px-4 py-2 rounded-lg text-slate-300">
+            {t("triage.waitingCount", "العدد في الانتظار: ")} <span className="font-bold text-white">{waitingList.length}</span>
+          </div>
         </div>
       </header>
 

@@ -5,8 +5,16 @@ import { OutboundQueueService } from './outbound-queue.service';
 
 describe('OutboxRelayService', () => {
   let service: OutboxRelayService;
-  let prisma: any;
-  let outboundQueueService: any;
+  let prisma: {
+    outboxEvent: {
+      findMany: jest.Mock;
+      update: jest.Mock;
+      deleteMany: jest.Mock;
+    };
+  };
+  let outboundQueueService: {
+    enqueue: jest.Mock;
+  };
 
   beforeEach(async () => {
     prisma = {
@@ -83,7 +91,7 @@ describe('OutboxRelayService', () => {
 
       expect(prisma.outboxEvent.update).toHaveBeenCalledWith({
         where: { id: 1 },
-        data: expect.objectContaining({ status: 'QUEUED' }),
+        data: { status: 'QUEUED', error: null },
       });
     });
 
@@ -120,14 +128,12 @@ describe('OutboxRelayService', () => {
 
       await service.cleanupOldOutboxEvents();
 
-      expect(prisma.outboxEvent.deleteMany).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            status: 'PROCESSED',
-            processedAt: expect.anything(),
-          }),
-        }),
-      );
+      expect(prisma.outboxEvent.deleteMany).toHaveBeenCalledWith({
+        where: {
+          status: 'PROCESSED',
+          processedAt: { lt: expect.any(Date) as Date },
+        },
+      });
     });
   });
 });

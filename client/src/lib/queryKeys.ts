@@ -22,4 +22,24 @@ export const queryKeys = {
   pharmacy: {
     catalog: ["pharmacy", "catalog"] as const,
   },
+  cashier: {
+    all: ["cashier"] as const,
+    worklist: ["cashier", "worklist"] as const,
+  },
+  triage: {
+    all: ["triage"] as const,
+    waiting: ["triage", "waiting"] as const,
+  },
+  nursing: {
+    all: ["nursing"] as const,
+    inpatients: ["nursing", "inpatients"] as const,
+    carePlan: (encounterId: number) =>
+      ["nursing", "care-plan", encounterId] as const,
+  },
+  bloodBank: {
+    all: ["blood-bank"] as const,
+    overview: ["blood-bank", "overview"] as const,
+    bedsideTransfusions: (encounterId: number) =>
+      ["blood-bank", "transfusions", encounterId] as const,
+  },
 } as const;

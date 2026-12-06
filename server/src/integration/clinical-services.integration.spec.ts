@@ -12,8 +12,32 @@ describe('Clinical Services Integration Tests', () => {
   let pharmacyService: PharmacyService;
   let labService: LabService;
   let radiologyService: RadiologyService;
-  let prisma: any;
-  let eventEmitter: any;
+  let prisma: {
+    financialYear: { findMany: jest.Mock; findUniqueOrThrow: jest.Mock };
+    financialPeriod: { findMany: jest.Mock; findUniqueOrThrow: jest.Mock };
+    $queryRaw: jest.Mock;
+    $executeRaw: jest.Mock;
+    serviceItem: { findFirst: jest.Mock };
+    auditLog: { findFirst: jest.Mock; create: jest.Mock };
+    encounter: { findUnique: jest.Mock };
+    patient: { findUnique: jest.Mock };
+    user: { findUnique: jest.Mock };
+    product: { findMany: jest.Mock };
+    prescription: { create: jest.Mock };
+    prescriptionItem: { create: jest.Mock };
+    cDSSAlert: { create: jest.Mock };
+    labTest: { findMany: jest.Mock };
+    order: { create: jest.Mock };
+    labOrder: { create: jest.Mock };
+    radiologyStudy: { findMany: jest.Mock };
+    radiologyOrder: { create: jest.Mock };
+    encounterCharge: { create: jest.Mock; updateMany: jest.Mock };
+    invoice: { create: jest.Mock };
+    $transaction: jest.Mock;
+  };
+  let eventEmitter: {
+    emit: jest.Mock;
+  };
 
   const accountingService = {
     validateDateInOpenPeriod: jest.fn().mockResolvedValue({
@@ -110,7 +134,9 @@ describe('Clinical Services Integration Tests', () => {
       invoice: {
         create: createInvoice,
       },
-      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $transaction: jest.fn(<T>(fn: (tx: typeof prisma) => T) =>
+        Promise.resolve(fn(prisma)),
+      ),
     };
 
     eventEmitter = {

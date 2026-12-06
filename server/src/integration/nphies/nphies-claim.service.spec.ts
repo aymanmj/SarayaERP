@@ -6,15 +6,34 @@ import { NphiesService } from './nphies.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ConnectivityService } from '../../common/services/connectivity.service';
 import { OutboundQueueService } from '../outbound-queue.service';
-import { NotFoundException, BadRequestException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { ClaimStatus } from '@prisma/client';
 
 describe('Nphies Services Tenant Isolation', () => {
   let claimService: NphiesClaimService;
   let eligibilityService: NphiesEligibilityService;
-  let prismaService: any;
-  let nphiesService: any;
-  let authService: any;
+  let prismaService: {
+    claim: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      update: jest.Mock;
+    };
+    claimHistory: {
+      create: jest.Mock;
+    };
+    patient: {
+      findFirst: jest.Mock;
+    };
+  };
+  let nphiesService: {
+    buildPatient: jest.Mock;
+    buildCoverage: jest.Mock;
+    buildMessageHeader: jest.Mock;
+    buildBundle: jest.Mock;
+  };
+  let authService: {
+    sendFhirRequest: jest.Mock;
+  };
 
   beforeEach(async () => {
     prismaService = {
@@ -117,10 +136,11 @@ describe('Nphies Services Tenant Isolation', () => {
         NotFoundException,
       );
 
-      expect(prismaService.claim.findFirst).toHaveBeenCalledWith({
-        where: { id: 100, hospitalId: 1 },
-        include: expect.any(Object),
-      });
+      expect(prismaService.claim.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 100, hospitalId: 1 },
+        }),
+      );
     });
 
     it('should proceed if claim belongs to the hospital tenant', async () => {

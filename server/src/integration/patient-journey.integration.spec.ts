@@ -13,7 +13,48 @@ describe('Patient Journey Integration Tests', () => {
   let patientsService: PatientsService;
   let encountersService: EncountersService;
   let visitsService: VisitsService;
-  let prisma: any;
+  let prisma: {
+    patient: {
+      findFirst: jest.Mock;
+      findUnique: jest.Mock;
+      create: jest.Mock;
+    };
+    encounter: {
+      findFirst: jest.Mock;
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+    };
+    serviceItem: {
+      findFirst: jest.Mock;
+    };
+    encounterCharge: {
+      create: jest.Mock;
+      update: jest.Mock;
+    };
+    invoice: {
+      create: jest.Mock;
+    };
+    visit: {
+      create: jest.Mock;
+      findMany: jest.Mock;
+    };
+    globalPatient: {
+      findUnique: jest.Mock;
+      create: jest.Mock;
+      update: jest.Mock;
+    };
+    systemSetting: {
+      findUnique: jest.Mock;
+    };
+    hospital: {
+      findUnique: jest.Mock;
+    };
+    orgSetting: {
+      findUnique: jest.Mock;
+    };
+    $transaction: jest.Mock;
+  };
 
   const mockSoftDeleteService = {
     softDelete: jest.fn(),
@@ -76,7 +117,9 @@ describe('Patient Journey Integration Tests', () => {
       orgSetting: {
         findUnique: jest.fn(),
       },
-      $transaction: jest.fn(async (fn: any) => fn(prisma)),
+      $transaction: jest.fn(<T>(fn: (tx: typeof prisma) => T) =>
+        Promise.resolve(fn(prisma)),
+      ),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -94,16 +137,16 @@ describe('Patient Journey Integration Tests', () => {
           useValue: {
             explodeServiceCharges: jest
               .fn()
-              .mockImplementation(async (hospitalId, itemId) => {
-                return [
+              .mockImplementation((_hospitalId: number, itemId: number) =>
+                Promise.resolve([
                   {
                     serviceItemId: itemId,
                     quantity: 1,
                     name: 'Test',
                     cptCode: null,
                   },
-                ];
-              }),
+                ]),
+              ),
           },
         },
       ],
@@ -175,10 +218,10 @@ describe('Patient Journey Integration Tests', () => {
 
     const patient = await patientsService.create(1, {
       fullName: 'Ahmed Ali',
-    } as any);
+    } as Parameters<PatientsService['create']>[1]);
     const encounter = await encountersService.createEncounter(1, {
       patientId: patient.id,
-      type: 'ER' as any,
+      type: 'ER' as Parameters<EncountersService['createEncounter']>[1]['type'],
       doctorId: 5,
       chiefComplaint: 'Chest pain',
     });
@@ -200,7 +243,7 @@ describe('Patient Journey Integration Tests', () => {
         patientId: 15,
         encounterId: 200,
         totalAmount: '75.000',
-      }),
+      }) as Record<string, unknown>,
     });
     expect(prisma.visit.create).toHaveBeenCalledWith({
       data: {

@@ -69,25 +69,8 @@
     "src/clinical/scheduling/resources.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 2
     },
-    "src/common/bullmq-mock.ts": {
-      "@typescript-eslint/no-require-imports": 1,
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-call": 1,
-      "@typescript-eslint/no-unsafe-member-access": 5,
-      "@typescript-eslint/no-unsafe-return": 1,
-      "@typescript-eslint/no-unused-vars": 6,
-      "@typescript-eslint/require-await": 8,
-      "prefer-rest-params": 1
-    },
     "src/common/decorators/bypass-localization.decorator.ts": {
       "prettier/prettier": 1
-    },
-    "src/common/in-memory-redis.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 1,
-      "@typescript-eslint/no-unsafe-call": 1,
-      "@typescript-eslint/no-unsafe-function-type": 2,
-      "@typescript-eslint/no-unused-vars": 1,
-      "@typescript-eslint/require-await": 6
     },
     "src/common/interceptors/localization.interceptor.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
@@ -157,13 +140,6 @@
     "src/icu/icu.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1
     },
-    "src/integration/clinical-services.integration.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-call": 11,
-      "@typescript-eslint/no-unsafe-member-access": 15,
-      "@typescript-eslint/no-unsafe-return": 1,
-      "@typescript-eslint/require-await": 1
-    },
     "src/integration/developer/developer.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 8
     },
@@ -183,17 +159,6 @@
       "@typescript-eslint/no-unsafe-member-access": 3,
       "@typescript-eslint/unbound-method": 3
     },
-    "src/integration/nphies/nphies-claim.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-call": 10,
-      "@typescript-eslint/no-unsafe-member-access": 13,
-      "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/integration/nphies/nphies-claim.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 47,
-      "@typescript-eslint/no-unsafe-call": 12,
-      "@typescript-eslint/no-unsafe-member-access": 53
-    },
     "src/integration/nphies/nphies-crypto.service.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 2,
       "@typescript-eslint/no-unsafe-member-access": 4
@@ -208,11 +173,6 @@
     "src/integration/outbound-queue.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1
     },
-    "src/integration/outbound.consumer.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-call": 4,
-      "@typescript-eslint/no-unsafe-member-access": 10
-    },
     "src/integration/outbound.consumer.ts": {
       "@typescript-eslint/await-thenable": 1,
       "@typescript-eslint/no-misused-promises": 1,
@@ -220,21 +180,9 @@
       "@typescript-eslint/no-unsafe-member-access": 1,
       "@typescript-eslint/require-await": 1
     },
-    "src/integration/outbox-relay.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 5,
-      "@typescript-eslint/no-unsafe-call": 6,
-      "@typescript-eslint/no-unsafe-member-access": 12
-    },
     "src/integration/outbox-relay.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
       "@typescript-eslint/no-unsafe-member-access": 3
-    },
-    "src/integration/patient-journey.integration.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-call": 13,
-      "@typescript-eslint/no-unsafe-member-access": 14,
-      "@typescript-eslint/no-unsafe-return": 1,
-      "@typescript-eslint/require-await": 2
     },
     "src/lab-orders/lab-orders.controller.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 2,
@@ -246,11 +194,6 @@
     },
     "src/lab-orders/lab-orders.service.ts": {
       "@typescript-eslint/no-unsafe-return": 2
-    },
-    "src/licensing/license.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-member-access": 4,
-      "@typescript-eslint/require-await": 1
     },
     "src/modules/clinical/consent-forms/consent-forms.controller.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,

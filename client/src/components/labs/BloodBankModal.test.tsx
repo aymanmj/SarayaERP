@@ -1,3 +1,5 @@
+import { type ReactElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BloodBankModal } from "./BloodBankModal";
@@ -29,6 +31,25 @@ vi.mock("sonner", () => ({
     error: vi.fn(),
   },
 }));
+
+function renderModal(ui: ReactElement) {
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  const rendered = render(
+    <QueryClientProvider client={client}>{ui}</QueryClientProvider>,
+  );
+  return {
+    ...rendered,
+    rerender: (nextUi: ReactElement) =>
+      rendered.rerender(
+        <QueryClientProvider client={client}>{nextUi}</QueryClientProvider>,
+      ),
+  };
+}
 
 describe("BloodBankModal (CAP04)", () => {
   beforeEach(() => {
@@ -161,7 +182,7 @@ describe("BloodBankModal (CAP04)", () => {
   });
 
   it("renders quarantined blood units and clears serology screening", async () => {
-    render(<BloodBankModal open={true} onClose={vi.fn()} />);
+    renderModal(<BloodBankModal open={true} onClose={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByText("ISBT-2026-0001")).toBeInTheDocument();
@@ -193,7 +214,7 @@ describe("BloodBankModal (CAP04)", () => {
   });
 
   it("records a reactive result without submitting a clearance", async () => {
-    render(<BloodBankModal open={true} onClose={vi.fn()} />);
+    renderModal(<BloodBankModal open={true} onClose={vi.fn()} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "تسجيل نتيجة الفحص المصلي" }),
     );
@@ -216,7 +237,7 @@ describe("BloodBankModal (CAP04)", () => {
   });
 
   it("submits only an explicitly reviewed match for the loaded encounter", async () => {
-    render(<BloodBankModal open onClose={vi.fn()} />);
+    renderModal(<BloodBankModal open onClose={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /التوافق \(/ }));
     fireEvent.change(screen.getByLabelText("رقم الزيارة"), {
       target: { value: "23" },
@@ -256,7 +277,7 @@ describe("BloodBankModal (CAP04)", () => {
     const modal = (
       <BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />
     );
-    const { rerender } = render(modal);
+    const { rerender } = renderModal(modal);
     await screen.findByText("التحقق الأول مكتمل — بانتظار الممرض الثاني");
     expect(
       screen.queryByRole("button", { name: "إجراء التحقق الثاني" }),
@@ -298,7 +319,7 @@ describe("BloodBankModal (CAP04)", () => {
 
   it("lists only the applicable monitoring phases and rejects an empty observation", async () => {
     transfusion.status = "VERIFIED_BEDSIDE";
-    render(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
+    renderModal(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "تسجيل المراقبة" }),
     );
@@ -333,7 +354,7 @@ describe("BloodBankModal (CAP04)", () => {
   it("retries the same measurement after a lost response while keeping reaction reporting available", async () => {
     transfusion.status = "IN_PROGRESS";
     vi.mocked(apiClient.post).mockRejectedValueOnce(new Error("no response"));
-    render(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
+    renderModal(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "تسجيل المراقبة" }),
     );
@@ -363,7 +384,7 @@ describe("BloodBankModal (CAP04)", () => {
 
   it("records completion volume and reloads the current transfusion", async () => {
     transfusion.status = "IN_PROGRESS";
-    render(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
+    renderModal(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
     fireEvent.click(await screen.findByRole("button", { name: "إنهاء النقل" }));
     fireEvent.change(screen.getByLabelText("الحجم المنقول (مل)"), {
       target: { value: "200" },
@@ -380,7 +401,7 @@ describe("BloodBankModal (CAP04)", () => {
 
   it("reports a late reaction without offering to change the completed volume", async () => {
     transfusion.status = "COMPLETED";
-    render(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
+    renderModal(<BloodBankModal open onClose={vi.fn()} bedsideEncounterId={23} />);
     fireEvent.click(
       await screen.findByRole("button", { name: "الإبلاغ عن تفاعل" }),
     );
@@ -417,7 +438,7 @@ describe("BloodBankModal (CAP04)", () => {
   });
 
   it("supports 4-eyes crossmatch verification and displays linked hemovigilance incidents", async () => {
-    render(<BloodBankModal open={true} onClose={vi.fn()} />);
+    renderModal(<BloodBankModal open={true} onClose={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByText(/التوافق \(1\)/)).toBeInTheDocument();
