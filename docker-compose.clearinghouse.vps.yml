@@ -121,10 +121,10 @@ services:
     image: cloudflare/cloudflared:${CLOUDFLARED_IMAGE_TAG:-2026.11.2}
     container_name: saraya_clearinghouse_tunnel
     restart: always
-    command: tunnel --no-autoupdate run
+    command: tunnel --no-autoupdate --protocol quic --post-quantum run
     environment:
       TUNNEL_TOKEN: ${CLEARINGHOUSE_TUNNEL_TOKEN:?CLEARINGHOUSE_TUNNEL_TOKEN is required}
-      TUNNEL_TRANSPORT_PROTOCOL: http2
+      TUNNEL_TRANSPORT_PROTOCOL: quic
       TUNNEL_RETRIES: "30"
       TUNNEL_EDGE_BIND_ADDRESS: "0.0.0.0"
       TUNNEL_GRACE_PERIOD: "60s"

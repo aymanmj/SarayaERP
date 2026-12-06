@@ -11,6 +11,7 @@ import { AuthHelper } from './auth-helper';
 describe('FHIR & SMART App Launch (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
+  const getServer = () => app.getHttpServer() as Parameters<typeof request>[0];
 
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -66,34 +67,87 @@ describe('FHIR & SMART App Launch (e2e)', () => {
 
   describe('SMART on FHIR Discovery', () => {
     it('should return SMART configuration from .well-known endpoint', async () => {
-      const response = await request(app.getHttpServer())
+      const response = await request(getServer())
         .get('/fhir/.well-known/smart-configuration')
         .expect(200);
 
-      expect(response.body).not.toHaveProperty('authorization_endpoint');
-      expect(response.body).toHaveProperty('token_endpoint');
-      expect(response.body.grant_types_supported).toEqual([
-        'client_credentials',
+      const body = response.body as {
+        authorization_endpoint: string;
+        token_endpoint: string;
+        token_endpoint_auth_methods_supported: string[];
+        grant_types_supported: string[];
+        code_challenge_methods_supported: string[];
+        capabilities: string[];
+      };
+
+      expect(body.authorization_endpoint).toMatch(/\/fhir\/oauth\/consent$/);
+      expect(body.token_endpoint).toMatch(/\/fhir\/oauth\/token$/);
+      expect(body.token_endpoint_auth_methods_supported).toEqual([
+        'client_secret_post',
+        'none',
       ]);
-      expect(response.body.capabilities).toContain(
-        'client-confidential-symmetric',
+      expect(body.grant_types_supported).toEqual([
+        'client_credentials',
+        'authorization_code',
+        'refresh_token',
+      ]);
+      expect(body.code_challenge_methods_supported).toEqual(['S256']);
+      expect(body.capabilities).toEqual(
+        expect.arrayContaining([
+          'launch-standalone',
+          'client-public',
+          'client-confidential-symmetric',
+          'context-standalone-patient',
+          'permission-patient',
+          'permission-offline',
+          'permission-user',
+        ]),
       );
-      expect(response.body.capabilities).not.toContain('launch-standalone');
+    });
+
+    it('keeps legacy GET /fhir/oauth/authorize fail-closed', async () => {
+      await request(getServer())
+        .get('/fhir/oauth/authorize')
+        .query({
+          response_type: 'code',
+          client_id: 'ext-app-client',
+          scope: 'patient/*.read',
+          redirect_uri: 'https://app.example.org/callback',
+          state: 'test-state',
+        })
+        .expect(401);
+    });
+
+    it('rejects unauthenticated POST /fhir/oauth/consent without patient JWT', async () => {
+      await request(getServer())
+        .post('/fhir/oauth/consent')
+        .send({
+          client_id: 'saraya-patient-mobile',
+          redirect_uri: 'saraya://oauth/callback',
+          scope: 'patient/*.read',
+          code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+          code_challenge_method: 'S256',
+        })
+        .expect(401);
     });
 
     it('should return basic Capability Statement', async () => {
-      const response = await request(app.getHttpServer())
+      const response = await request(getServer())
         .get('/fhir/metadata')
         .expect(200);
 
-      expect(response.body.resourceType).toEqual('CapabilityStatement');
-      expect(response.body.status).toEqual('active');
+      const body = response.body as {
+        resourceType: string;
+        status: string;
+      };
+      expect(body.resourceType).toEqual('CapabilityStatement');
+      expect(body.status).toEqual('active');
     });
   });
 
   describe('Patient Context Isolation (Authorization)', () => {
     it('should reject unauthenticated access to clinical data', async () => {
-      return request(app.getHttpServer()).get('/fhir/Patient/1').expect(401); // Requires Bearer token
+      return request(getServer()).get('/fhir/Patient/1').expect(401); // Requires Bearer token
     });
 
     it('should block access if patient context does not match requested resource', async () => {
@@ -141,19 +195,20 @@ describe('FHIR & SMART App Launch (e2e)', () => {
       );
 
       // 3. Request data for Patient A (Should succeed)
-      await request(app.getHttpServer())
+      await request(getServer())
         .get(`/fhir/Patient/${patientA.id}`)
         .set('Authorization', `Bearer ${tokenForPatientA}`)
         .expect(200);
 
       // 4. Request data for Patient B with Patient A's token (Should be Forbidden!)
-      const response = await request(app.getHttpServer())
+      const response = await request(getServer())
         .get(`/fhir/Patient/${patientB.id}`)
         .set('Authorization', `Bearer ${tokenForPatientA}`)
         .expect(403);
 
-      expect(response.body.message).toContain('Access denied');
-      expect(response.body.message).toContain('prohibits cross-patient access');
+      const errorBody = response.body as { message: string };
+      expect(errorBody.message).toContain('Access denied');
+      expect(errorBody.message).toContain('prohibits cross-patient access');
     });
   });
 });

@@ -2,7 +2,7 @@
 
 ## 1. بروفة نفق `QUIC / PQC` المعزولة على الـ VPS
 
-> **القاعدة المعتمدة:** تبقى ملفات الإنتاج والديمو ([docker-compose.demo.yml](../docker-compose.demo.yml) و[docker-compose.clearinghouse.vps.yml](../docker-compose.clearinghouse.vps.yml)) على بروتوكول `http2` دون تغيير حتى يثبت نجاح البروفة المعزولة ميدانيًا.
+> **القاعدة المعتمدة والوضع الحالي:** بعد نجاح البروفة الحيّة المعزولة على خادم `vmi3800219` بتاريخ `2026-12-06` (`UDP:7844` إلى `region1.v2.argotunnel.com`، تسجيل `protocol=quic`، استجابة `HTTP 200` على `https://pqc-demo.alsarayatech.ly/api/health/ready`، والتفكيك التلقائي للحاوية المؤقتة)، تم التحوّل إلى `--protocol quic --post-quantum` في [docker-compose.demo.yml](../docker-compose.demo.yml) و[docker-compose.clearinghouse.vps.yml](../docker-compose.clearinghouse.vps.yml). أما ملف الإنتاج الموقعي [docker-compose.production.yml](../docker-compose.production.yml) فيبقى على `http2` لحين إجراء البروفة المعزولة على جدار الحماية داخل كل مستشفى.
 
 ### المتطلبات المسبقة
 1. إنشاء **نفق اختبار منفصل** في لوحة `Cloudflare Zero Trust` يوجّه اسمًا فرعيًا تجريبيًا (مثل `pqc-demo.alsarayatech.ly`) إلى `http://nginx:80` على شبكة `saraya-demo_demo_tunnel_net`.
