@@ -166,6 +166,19 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    // 🔒 في وضع القراءة فقط: حدّث حالة الترخيص فوراً ليظهر الشريط دون انتظار المزامنة الدورية
+    if (
+      error.response &&
+      error.response.status === 403 &&
+      (error.response.data?.message === "LICENSE_READ_ONLY" ||
+        error.response.data?.message === "LICENSE_READ_ONLY_EXPORT_BLOCKED")
+    ) {
+      void import("../stores/licenseStore").then(({ useLicenseStore }) =>
+        useLicenseStore.getState().refetchLicenseStatus(),
+      );
+      return Promise.reject(error);
+    }
+
     return Promise.reject(error);
   }
 );

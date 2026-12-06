@@ -475,7 +475,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
     }
     const intervalMs = Math.max(
       60_000,
-      Number(process.env.SARAYA_LICENSE_SYNC_INTERVAL_MS || 6 * 60 * 60 * 1000),
+      Number(process.env.SARAYA_LICENSE_SYNC_INTERVAL_MS || 5 * 60 * 1000),
     );
     void this.syncWithControlPlane();
     this._syncTimer = setInterval(() => {

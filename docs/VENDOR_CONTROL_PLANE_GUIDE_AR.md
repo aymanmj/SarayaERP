@@ -46,4 +46,4 @@ curl -fsS http://127.0.0.1:4100/api/health
 ```env
 SARAYA_LICENSE_SERVER_URL=https://licenses.alsarayatech.ly
 ```
-ثم سيتزامن المستشفى دورياً (كل `6` ساعات افتراضياً عبر `SARAYA_LICENSE_SYNC_INTERVAL_MS`) أو فوراً عند ضغط **«مزامنة الاشتراك»**، ليُرسل بصمة إصداره (`APP_VERSION`, `RELEASE_CHANNEL`, `SCHEMA_MIGRATION_HEAD`) ويستلم أحدث عقد موقّع فوراً.
+ثم سيتزامن المستشفى دورياً (كل `5` دقائق افتراضياً، وقابلة للضبط حتى دقيقة واحدة عبر `SARAYA_LICENSE_SYNC_INTERVAL_MS=60000`) أو فوراً عند ضغط **«مزامنة الاشتراك»**، ليُرسل بصمة إصداره (`APP_VERSION`, `RELEASE_CHANNEL`, `SCHEMA_MIGRATION_HEAD`) ويستلم أحدث عقد موقّع فوراً.

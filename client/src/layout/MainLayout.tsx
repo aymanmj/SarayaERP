@@ -708,10 +708,10 @@ export function MainLayout() {
         {isReadOnly && (
           <div
             data-testid="license-read-only-banner"
-            className="saraya-solid-bg bg-amber-950/95 text-white text-center text-sm py-2.5 px-4 shadow-lg backdrop-blur-sm z-50 border-b border-amber-500/40 flex items-center justify-center gap-3 flex-wrap"
+            className="saraya-solid-bg bg-[#78350f] text-white text-center text-sm py-2.5 px-4 shadow-lg z-50 border-b border-[#f59e0b]/60 flex items-center justify-center gap-3 flex-wrap"
           >
-            <Lock size={16} className="text-amber-300 shrink-0" />
-            <span>
+            <Lock size={16} className="text-[#fde68a] shrink-0" />
+            <span className="text-white">
               <strong>وضع القراءة فقط (اشتراك معلّق):</strong> يُمنع الإضافة
               والتعديل والحذف والاستيراد والتصدير والطباعة مؤقتاً.
               {licenseDetails?.reason ? ` (${licenseDetails.reason})` : ""}
@@ -729,7 +729,7 @@ export function MainLayout() {
                   toast.error(result.message);
                 }
               }}
-              className="inline-flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors border border-white/20 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 bg-[#451a03] hover:bg-[#5c2507] text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors border border-[#fcd34d]/40 disabled:opacity-50"
             >
               <RefreshCw
                 size={12}
@@ -739,7 +739,7 @@ export function MainLayout() {
             </button>
             <a
               href="/activation"
-              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
             >
               تفعيل / إدخال مفتاح
             </a>
@@ -747,18 +747,18 @@ export function MainLayout() {
         )}
 
         {licenseDetails?.isGracePeriod && (
-          <div className="saraya-solid-bg bg-rose-900/90 text-white text-center text-sm py-2 px-4 shadow-lg backdrop-blur-sm z-50 border-b border-rose-500/30 flex items-center justify-center gap-3 flex-wrap">
-            <AlertTriangle size={16} className="text-amber-300 shrink-0" />
-            <span>
+          <div className="saraya-solid-bg bg-[#881337] text-white text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fb7185]/50 flex items-center justify-center gap-3 flex-wrap">
+            <AlertTriangle size={16} className="text-[#fde68a] shrink-0" />
+            <span className="text-white">
               <strong>تنبيه:</strong> انتهت فترة الاشتراك. متبقي{" "}
-              <strong className="text-amber-300">
+              <strong className="text-[#fde68a]">
                 {licenseDetails.graceDaysRemaining ?? "?"} يوم
               </strong>{" "}
               من فترة السماح. سيتوقف النظام بعدها.
             </span>
             <a
               href="/activation"
-              className="inline-flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/20"
+              className="inline-flex items-center gap-1.5 bg-[#4c0519] hover:bg-[#6b0a26] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
             >
               <RefreshCw size={12} />
               <span>تجديد الاشتراك الآن</span>
@@ -770,16 +770,16 @@ export function MainLayout() {
           licenseDetails?.daysRemaining !== undefined &&
           licenseDetails.daysRemaining <= 7 &&
           licenseDetails.daysRemaining > 0 && (
-            <div className="saraya-solid-bg bg-amber-900/80 text-white text-center text-sm py-2 px-4 shadow-lg backdrop-blur-sm z-50 border-b border-amber-500/30 flex items-center justify-center gap-3 flex-wrap">
-              <Clock size={16} className="text-amber-200 shrink-0" />
-              <span>
+            <div className="saraya-solid-bg bg-[#92400e] text-white text-center text-sm py-2 px-4 shadow-lg z-50 border-b border-[#fbbf24]/50 flex items-center justify-center gap-3 flex-wrap">
+              <Clock size={16} className="text-[#fde68a] shrink-0" />
+              <span className="text-white">
                 ينتهي اشتراكك خلال{" "}
-                <strong className="text-amber-200">{licenseDetails.daysRemaining} يوم</strong>.
+                <strong className="text-[#fde68a]">{licenseDetails.daysRemaining} يوم</strong>.
                 جدّد مبكراً للاحتفاظ بالأيام المتبقية!
               </span>
               <a
                 href="/activation"
-                className="inline-block bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/20"
+                className="inline-block bg-[#451a03] hover:bg-[#5c2507] text-white text-xs font-bold px-4 py-1.5 rounded-lg transition-colors border border-white/25"
               >
                 تجديد مبكر
               </a>
