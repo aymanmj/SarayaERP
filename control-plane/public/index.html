@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>لوحة تحكم المورّد | السرايا للأنظمة الطبية</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Login View -->
+  <section id="login-view" class="login-shell">
+    <div class="login-card">
+      <div class="brand-badge">SARAYA CONTROL PLANE v2.0.0</div>
+      <h1>لوحة إدارة اشتراكات السرايا</h1>
+      <p class="muted">إدارة المنشآت الطبية، الباقات، التراخيص الموقّعة (RS256)، والتفعيل والإيقاف عن بُعد</p>
+      <form id="login-form" class="form-stack">
+        <label>
+          <span>اسم المستخدم</span>
+          <input type="text" id="login-username" required autocomplete="username" placeholder="saraya-owner" />
+        </label>
+        <label>
+          <span>كلمة المرور</span>
+          <input type="password" id="login-password" required autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <div id="login-error" class="alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block">تسجيل الدخول</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Dashboard View -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-title">
+        <span class="brand-pill">السرايا للتقنية</span>
+        <div>
+          <h2>لوحة تحكم المورّد — الاشتراكات والتراخيص</h2>
+          <small id="admin-name-label" class="muted"></small>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" id="btn-show-fleet" class="btn btn-ghost active-tab">المؤسسات والأسطول</button>
+        <button type="button" id="btn-show-audit" class="btn btn-ghost">سجل التدقيق المقيّد</button>
+        <button type="button" id="btn-open-create" class="btn btn-emerald">+ إضافة مؤسسة / ترخيص</button>
+        <button type="button" id="btn-logout" class="btn btn-danger-outline">خروج</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">إجمالي المؤسسات</span>
+          <strong id="kpi-total" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-emerald">
+          <span class="kpi-label">اشتراكات نشطة</span>
+          <strong id="kpi-active" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-sky">
+          <span class="kpi-label">تنتهي خلال 30 يوماً</span>
+          <strong id="kpi-expiring" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-amber">
+          <span class="kpi-label">معلّقة (قراءة فقط)</span>
+          <strong id="kpi-suspended" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-rose">
+          <span class="kpi-label">ملغاة (إغلاق تام)</span>
+          <strong id="kpi-revoked" class="kpi-value">0</strong>
+        </div>
+      </section>
+
+      <!-- Fleet View -->
+      <section id="fleet-section">
+        <div class="toolbar">
+          <input type="text" id="filter-search" class="input-search" placeholder="ابحث بالاسم، الكود، المدينة، أو معرّف الجهاز..." />
+          <select id="filter-state" class="input-select">
+            <option value="ALL">كل الحالات</option>
+            <option value="ACTIVE">نشط</option>
+            <option value="EXPIRING_SOON">ينتهي خلال 30 يوماً</option>
+            <option value="SUSPENDED">معلّق (قراءة فقط)</option>
+            <option value="REVOKED">ملغى (إغلاق تام)</option>
+          </select>
+          <select id="filter-edition" class="input-select">
+            <option value="ALL">كل الباقات</option>
+            <option value="CLINIC">CLINIC (العيادات)</option>
+            <option value="HOSPITAL">HOSPITAL (المستشفيات)</option>
+            <option value="ENTERPRISE">ENTERPRISE (المؤسسات الكبرى)</option>
+          </select>
+          <button type="button" id="btn-refresh" class="btn btn-ghost">↻ تحديث</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>المؤسسة والكود</th>
+                <th>الباقة والوحدات</th>
+                <th>تاريخ الانتهاء</th>
+                <th>الحالة والفرض</th>
+                <th>الإصدار وآخر نبض</th>
+                <th>إجراءات التحكم</th>
+              </tr>
+            </thead>
+            <tbody id="tenants-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Audit Log View -->
+      <section id="audit-section" class="hidden">
+        <div class="toolbar">
+          <div id="audit-chain-badge" class="chain-badge">جاري فحص سلسلة التدقيق...</div>
+          <button type="button" id="btn-refresh-audit" class="btn btn-ghost">↻ تحديث السجل</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>الوقت</th>
+                <th>الإجراء</th>
+                <th>المؤسسة</th>
+                <th>المنفّذ</th>
+                <th>التفاصيل</th>
+                <th>بصمة السلسلة</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Tenant Create / Edit Modal -->
+  <div id="tenant-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h3 id="tenant-modal-title">إضافة مؤسسة طبية جديدة</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="tenant-modal">✕</button>
+      </div>
+      <form id="tenant-form" class="form-stack">
+        <input type="hidden" id="t-id" />
+        <div class="form-grid-2">
+          <label>
+            <span>كود المؤسسة (فريد بالإنجليزية)</span>
+            <input type="text" id="t-code" required placeholder="ALSHIFA-TRI" />
+          </label>
+          <label>
+            <span>اسم المستشفى / العيادة</span>
+            <input type="text" id="t-name" required placeholder="مستشفى الشفاء التخصصي" />
+          </label>
+          <label>
+            <span>المدينة</span>
+            <input type="text" id="t-city" placeholder="طرابلس" />
+          </label>
+          <label>
+            <span>معرّف الجهاز (Machine ID)</span>
+            <input type="text" id="t-machine" required placeholder="c04a2b..." />
+          </label>
+          <label>
+            <span>الباقة القياسية</span>
+            <select id="t-edition">
+              <option value="CLINIC">CLINIC — العيادات والمجمعات</option>
+              <option value="HOSPITAL" selected>HOSPITAL — المستشفيات العامة</option>
+              <option value="ENTERPRISE">ENTERPRISE — المؤسسات الكبرى</option>
+            </select>
+          </label>
+          <label>
+            <span>تاريخ انتهاء الاشتراك</span>
+            <input type="date" id="t-expiry" required />
+          </label>
+          <label>
+            <span>الحد الأقصى للمستخدمين</span>
+            <input type="number" id="t-max-users" min="1" value="120" required />
+          </label>
+          <label>
+            <span>مهلة الانقطاع بدون إنترنت (أيام)</span>
+            <input type="number" id="t-grace-days" min="1" value="7" required />
+          </label>
+          <label>
+            <span>قناة التحديث المستهدفة</span>
+            <select id="t-channel">
+              <option value="stable">stable (مستقر)</option>
+              <option value="lts">lts (دعم طويل)</option>
+              <option value="canary">canary (تجريبي)</option>
+            </select>
+          </label>
+          <label>
+            <span>هاتف / بريد المسؤول</span>
+            <input type="text" id="t-contact" placeholder="091xxxxxxx / admin@hospital.ly" />
+          </label>
+        </div>
+
+        <div class="modules-box">
+          <div class="modules-title">الوحدات والمزايا المفعّلة (الباقة + الإضافات الانتقائية Add-ons):</div>
+          <div id="t-modules-grid" class="modules-grid"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close" data-close="tenant-modal">إلغاء</button>
+          <button type="submit" class="btn btn-emerald">حفظ وإصدار مفتاح RS256</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Action Confirmation Modal (Renew / Suspend / Revoke) -->
+  <div id="action-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="action-modal-title">تنفيذ إجراء</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="action-modal">✕</button>
+      </div>
+      <form id="action-form" class="form-stack">
+        <input type="hidden" id="a-tenant-id" />
+        <input type="hidden" id="a-type" />
+        <div id="action-summary" class="summary-pill"></div>
+
+        <div id="a-renew-fields" class="hidden form-stack">
+          <label>
+            <span>تمديد لعدد أيام من اليوم / الحالي</span>
+            <select id="a-add-days">
+              <option value="365">سنة كاملة (+365 يوم)</option>
+              <option value="180">6 أشهر (+180 يوم)</option>
+              <option value="90">3 أشهر (+90 يوم)</option>
+              <option value="30">شهر واحد (+30 يوم)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="a-suspend-fields" class="hidden form-stack">
+          <label>
+            <span>نمط التقييد</span>
+            <select id="a-enforcement-mode">
+              <option value="READ_ONLY">وضع القراءة فقط (READ_ONLY — يمنع الكتابة والتصدير والطباعة)</option>
+              <option value="HARD_LOCK">إغلاق تام لشاشة التفعيل (HARD_LOCK)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="a-reason-field" class="hidden form-stack">
+          <label>
+            <span>السبب الموقّع (يظهر لإدارة المستشفى)</span>
+            <textarea id="a-reason" rows="3" placeholder="مثال: تأخر سداد الفاتورة رقم #INV-2026-04"></textarea>
+          </label>
+        </div>
+
+        <div id="a-revoke-confirm-field" class="hidden form-stack">
+          <label>
+            <span>تأكيد ثنائي — اكتب كود المؤسسة للمتابعة (<strong id="a-expected-code"></strong>):</span>
+            <input type="text" id="a-confirm-code" placeholder="اكتب كود المؤسسة بالضبط" />
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close" data-close="action-modal">إلغاء</button>
+          <button type="submit" id="a-submit-btn" class="btn btn-primary">تأكيد التنفيذ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

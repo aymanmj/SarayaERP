@@ -1,4 +1,6 @@
 export enum SystemEdition {
   STANDARD = 'STANDARD',
+  CLINIC = 'CLINIC',
+  HOSPITAL = 'HOSPITAL',
   ENTERPRISE = 'ENTERPRISE',
 }

@@ -1,5 +1,5 @@
 // server/src/licensing/license.guard.ts
-// Professional Licensing System 2.0
+// Professional Licensing System 4.1 — Graduated Enforcement (READ_ONLY / HARD_LOCK)
 
 import {
   Injectable,
@@ -11,6 +11,22 @@ import { Reflector } from '@nestjs/core';
 import { LicenseService } from './license.service';
 import { IS_PUBLIC_KEY, REQUIRED_FEATURE_KEY } from './license.decorator';
 
+const READ_ONLY_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const READ_ONLY_EXEMPT_PREFIXES = [
+  '/api/license',
+  '/license',
+  '/api/auth/login',
+  '/auth/login',
+  '/api/auth/logout',
+  '/auth/logout',
+  '/api/auth/refresh',
+  '/auth/refresh',
+  '/api/auth/me',
+  '/auth/me',
+];
+const EXPORT_OR_PRINT_PATTERN =
+  /(?:^|\/)(export|import|download|print|pdf|backup|restore|xlsx|csv|docx)(?:\/|$)/i;
+
 @Injectable()
 export class LicenseGuard implements CanActivate {
   constructor(
@@ -19,7 +35,6 @@ export class LicenseGuard implements CanActivate {
   ) {}
 
   canActivate(context: ExecutionContext): boolean {
-    // 1. Check if route is marked as @Public()
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -29,8 +44,8 @@ export class LicenseGuard implements CanActivate {
       return true;
     }
 
-    // 📊 Allow Prometheus to scrape metrics without license-locking the health/obs layer
     const request = context.switchToHttp().getRequest<{
+      method?: string;
       url?: string;
       path?: string;
     }>();
@@ -40,6 +55,7 @@ export class LicenseGuard implements CanActivate {
         ? request.path
         : rawUrl.split('?')[0]) || ''
     ).replace(/\/+$/, '');
+
     if (
       pathname === '/api/metrics' ||
       pathname === '/metrics' ||
@@ -49,18 +65,50 @@ export class LicenseGuard implements CanActivate {
       return true;
     }
 
-    // 2. Check license validity
     const status = this.licenseService.getStatus();
 
     if (!status.isValid) {
       throw new ForbiddenException({
         statusCode: 403,
         message: 'LICENSE_REQUIRED',
+        code: status.enforcementMode || 'HARD_LOCK',
         error: status.error || 'الترخيص غير صالح أو منتهي الصلاحية.',
       });
     }
 
-    // 3. Check for required feature (if any)
+    // Graduated enforcement: READ_ONLY mode (SUSPENDED or offline grace exceeded)
+    if (status.isReadOnly || status.enforcementMode === 'READ_ONLY') {
+      const isExemptPath = READ_ONLY_EXEMPT_PREFIXES.some(
+        (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+      );
+
+      if (!isExemptPath) {
+        const method = (request.method || 'GET').toUpperCase();
+
+        if (!READ_ONLY_SAFE_METHODS.has(method)) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            message: 'LICENSE_READ_ONLY',
+            code: 'READ_ONLY',
+            error:
+              status.reason ||
+              'النظام في وضع القراءة فقط بسبب تعليق الاشتراك. يُمنع الإضافة أو التعديل أو الحذف.',
+          });
+        }
+
+        if (EXPORT_OR_PRINT_PATTERN.test(pathname)) {
+          throw new ForbiddenException({
+            statusCode: 403,
+            message: 'LICENSE_READ_ONLY_EXPORT_BLOCKED',
+            code: 'READ_ONLY',
+            error:
+              status.reason ||
+              'النظام في وضع القراءة فقط. يُمنع التصدير والاستيراد والطباعة حتى إعادة تفعيل الاشتراك.',
+          });
+        }
+      }
+    }
+
     const requiredFeature = this.reflector.getAllAndOverride<string>(
       REQUIRED_FEATURE_KEY,
       [context.getHandler(), context.getClass()],

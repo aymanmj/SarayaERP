@@ -9,8 +9,11 @@ import { apiClient } from "../api/apiClient";
 // ============================================================
 
 export type LicenseState = "idle" | "loading" | "active" | "inactive" | "error";
+export type SubscriptionState = "ACTIVE" | "SUSPENDED" | "REVOKED";
+export type LicenseEnforcementMode = "FULL" | "READ_ONLY" | "HARD_LOCK";
 
 interface LicenseDetails {
+  licenseId?: string;
   plan?: string;
   hospitalName?: string;
   expiryDate?: string;
@@ -20,6 +23,11 @@ interface LicenseDetails {
   isExpired?: boolean;
   daysRemaining?: number;
   graceDaysRemaining?: number;
+  subscriptionState?: SubscriptionState;
+  enforcementMode?: LicenseEnforcementMode;
+  isReadOnly?: boolean;
+  reason?: string;
+  lastSyncedAt?: string;
 }
 
 interface LicenseStoreState {
@@ -29,12 +37,14 @@ interface LicenseStoreState {
   details: LicenseDetails | null;
   edition: string;
   features: string[];
+  isReadOnly: boolean;
   errorMessage: string | null;
   hasFetched: boolean;
 
   // Actions
   fetchLicenseStatus: () => Promise<void>;
   refetchLicenseStatus: () => Promise<void>;
+  syncLicense: () => Promise<{ success: boolean; message: string }>;
   isModuleEnabled: (moduleName: string) => boolean;
   hasFeature: (featureName: string) => boolean;
   reset: () => void;
@@ -84,15 +94,21 @@ async function doFetch(set: any, get: any) {
     }
 
     if (data?.isValid === true) {
+      const readOnly = Boolean(
+        data.isReadOnly || data.enforcementMode === "READ_ONLY",
+      );
       console.log("[LicenseStore] ✅ License VALID", {
         isGracePeriod: data.isGracePeriod,
         daysRemaining: data.daysRemaining,
         graceDaysRemaining: data.graceDaysRemaining,
+        isReadOnly: readOnly,
       });
       set({
         licenseState: "active",
         machineId: data.machineId || "",
+        isReadOnly: readOnly,
         details: {
+          licenseId: data.licenseId,
           plan: data.plan,
           hospitalName: data.hospitalName,
           expiryDate: data.expiryDate,
@@ -102,6 +118,11 @@ async function doFetch(set: any, get: any) {
           isExpired: data.isExpired,
           daysRemaining: data.daysRemaining,
           graceDaysRemaining: data.graceDaysRemaining,
+          subscriptionState: data.subscriptionState,
+          enforcementMode: data.enforcementMode,
+          isReadOnly: readOnly,
+          reason: data.reason,
+          lastSyncedAt: data.lastSyncedAt,
         },
         edition: featuresData.edition || "STANDARD",
         features: featuresData.features || [],
@@ -118,6 +139,7 @@ async function doFetch(set: any, get: any) {
         details: null,
         edition: "STANDARD",
         features: [],
+        isReadOnly: false,
         errorMessage: data?.error || "الترخيص غير صالح",
       });
 
@@ -133,6 +155,7 @@ async function doFetch(set: any, get: any) {
       details: null,
       edition: "STANDARD",
       features: [],
+      isReadOnly: false,
       errorMessage: err.message || "حدث خطأ أثناء التحقق من الترخيص.",
     });
   }
@@ -149,6 +172,7 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
   details: null,
   edition: "STANDARD",
   features: [],
+  isReadOnly: false,
   errorMessage: null,
   hasFetched: false,
 
@@ -197,15 +221,23 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
       }
 
       if (data?.isValid === true) {
-        // Only update if something actually changed
+        const readOnly = Boolean(
+          data.isReadOnly || data.enforcementMode === "READ_ONLY",
+        );
         const currentState = get();
-        if (currentState.licenseState !== "active" || 
-            currentState.edition !== (featuresData.edition || "STANDARD")) {
-          console.log("[LicenseStore] 🔄 Silent re-check: license still valid");
+        if (
+          currentState.licenseState !== "active" ||
+          currentState.edition !== (featuresData.edition || "STANDARD") ||
+          currentState.isReadOnly !== readOnly ||
+          currentState.details?.subscriptionState !== data.subscriptionState
+        ) {
+          console.log("[LicenseStore] 🔄 Silent re-check: license state updated");
           set({
             licenseState: "active",
             machineId: data.machineId || currentState.machineId,
+            isReadOnly: readOnly,
             details: {
+              licenseId: data.licenseId,
               plan: data.plan,
               hospitalName: data.hospitalName,
               expiryDate: data.expiryDate,
@@ -215,6 +247,11 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
               isExpired: data.isExpired,
               daysRemaining: data.daysRemaining,
               graceDaysRemaining: data.graceDaysRemaining,
+              subscriptionState: data.subscriptionState,
+              enforcementMode: data.enforcementMode,
+              isReadOnly: readOnly,
+              reason: data.reason,
+              lastSyncedAt: data.lastSyncedAt,
             },
             edition: featuresData.edition || "STANDARD",
             features: featuresData.features || [],
@@ -222,8 +259,6 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
           });
         }
       } else {
-        // License became invalid — this is the only case where we
-        // interrupt the user, because continuing is not allowed
         console.log("[LicenseStore] ❌ Silent re-check: license became INVALID");
         set({
           licenseState: "inactive",
@@ -231,6 +266,7 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
           details: null,
           edition: "STANDARD",
           features: [],
+          isReadOnly: false,
           errorMessage: data?.error || "الترخيص غير صالح",
         });
         get().stopPeriodicCheck();
@@ -240,6 +276,25 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
       // Network error during periodic check — DON'T interrupt the user
       // Just log and retry next cycle
       console.warn("[LicenseStore] ⚠️ Silent re-check failed (will retry):", err.message);
+    }
+  },
+
+  syncLicense: async () => {
+    try {
+      const response = await apiClient.post("/license/sync");
+      let payload = response.data;
+      if (payload && typeof payload === "object" && "data" in payload) {
+        payload = payload.data;
+      }
+      await get().refetchLicenseStatus();
+      return {
+        success: Boolean(payload?.success),
+        message: payload?.message || "تمت المزامنة",
+      };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "تعذرت المزامنة مع خادم التراخيص";
+      return { success: false, message: msg };
     }
   },
 
@@ -303,6 +358,7 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
       details: null,
       edition: "STANDARD",
       features: [],
+      isReadOnly: false,
       errorMessage: null,
       hasFetched: false,
     });

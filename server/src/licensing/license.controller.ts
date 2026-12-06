@@ -1,5 +1,5 @@
 // server/src/licensing/license.controller.ts
-// Professional Licensing System 4.0 - Smart Renewal
+// Professional Licensing System 4.1 - Smart Renewal & Remote Lease Sync
 
 import {
   Controller,
@@ -16,21 +16,18 @@ import { Public } from './license.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+
 @Controller('license')
 export class LicenseController {
   constructor(private readonly licenseService: LicenseService) {}
 
-  /**
-   * Get current license status.
-   * This endpoint is PUBLIC and can be called without authentication.
-   */
   @Public()
   @Get('status')
   getStatus() {
-    // Force fresh validation (bypass cache) without exposing server path or active HW fingerprint
     const status = this.licenseService.getStatus(true);
     const {
       isValid,
+      licenseId,
       plan,
       hospitalName,
       expiryDate,
@@ -40,11 +37,17 @@ export class LicenseController {
       isExpired,
       daysRemaining,
       graceDaysRemaining,
+      subscriptionState,
+      enforcementMode,
+      isReadOnly,
+      reason,
+      lastSyncedAt,
       error,
       machineId,
     } = status;
     return {
       isValid,
+      ...(licenseId !== undefined ? { licenseId } : {}),
       ...(plan !== undefined ? { plan } : {}),
       ...(hospitalName !== undefined ? { hospitalName } : {}),
       ...(expiryDate !== undefined ? { expiryDate } : {}),
@@ -54,16 +57,16 @@ export class LicenseController {
       ...(isExpired !== undefined ? { isExpired } : {}),
       ...(daysRemaining !== undefined ? { daysRemaining } : {}),
       ...(graceDaysRemaining !== undefined ? { graceDaysRemaining } : {}),
+      ...(subscriptionState !== undefined ? { subscriptionState } : {}),
+      ...(enforcementMode !== undefined ? { enforcementMode } : {}),
+      ...(isReadOnly !== undefined ? { isReadOnly } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(error !== undefined ? { error } : {}),
-      ...(isValid && !isGracePeriod ? {} : { machineId }),
+      ...(isValid && !isGracePeriod && !isReadOnly ? {} : { machineId }),
     };
   }
 
-  /**
-   * Get machine ID for activation purposes.
-   * [SECURITY FIX F-012] Restricted to authenticated users only.
-   * Machine fingerprint must not be publicly accessible.
-   */
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Permissions('admin:view')
   @Get('machine-id')
@@ -73,20 +76,12 @@ export class LicenseController {
     };
   }
 
-  /**
-   * Get enabled features based on the current license edition (Unified Codebase Support).
-   * This endpoint is PUBLIC.
-   */
   @Public()
   @Get('features')
   getFeatures() {
     return this.licenseService.getActiveEditionAndFeatures();
   }
 
-  /**
-   * Activate a license using a license key (first time / new install).
-   * This endpoint is PUBLIC.
-   */
   @Public()
   @Post('activate')
   @HttpCode(HttpStatus.OK)
@@ -104,11 +99,6 @@ export class LicenseController {
     return result;
   }
 
-  /**
-   * Renew using the issuer-signed expiry date. Any carry-over must be included
-   * in the new signed license; local metadata cannot extend its validity.
-   * This endpoint is PUBLIC (must be accessible even when license is expired).
-   */
   @Public()
   @Post('renew')
   @HttpCode(HttpStatus.OK)
@@ -126,18 +116,25 @@ export class LicenseController {
     return result;
   }
 
-  // Legacy endpoint for backward compatibility
+  @Public()
+  @Post('sync')
+  @HttpCode(HttpStatus.OK)
+  async sync() {
+    return this.licenseService.syncWithControlPlane();
+  }
+
   @Public()
   @Get('info')
   getInfo() {
     const status = this.licenseService.getStatus();
     return {
-      ...(status.isValid && !status.isGracePeriod
+      ...(status.isValid && !status.isGracePeriod && !status.isReadOnly
         ? {}
         : { machineId: status.machineId }),
       isValid: status.isValid,
       details: status.isValid
         ? {
+            licenseId: status.licenseId,
             plan: status.plan,
             hospitalName: status.hospitalName,
             expiryDate: status.expiryDate,
@@ -147,6 +144,11 @@ export class LicenseController {
             isExpired: status.isExpired,
             daysRemaining: status.daysRemaining,
             graceDaysRemaining: status.graceDaysRemaining,
+            subscriptionState: status.subscriptionState,
+            enforcementMode: status.enforcementMode,
+            isReadOnly: status.isReadOnly,
+            reason: status.reason,
+            lastSyncedAt: status.lastSyncedAt,
           }
         : null,
     };

@@ -128,4 +128,77 @@ describe('Signed license expiry integrity', () => {
     expect(service.renewLicense(sign('2000-01-01')).success).toBe(false);
     expect(service.getStatus(true).expiryDate).toBe('2041-06-01');
   });
+
+  it('applies vendor-signed SUSPENDED READ_ONLY and REVOKED HARD_LOCK leases and blocks lower revocationVersion replay', () => {
+    expect(
+      service.applySignedLease(
+        sign('2041-06-01', {
+          subscriptionState: 'ACTIVE',
+          enforcementMode: 'FULL',
+          revocationVersion: 5,
+        }),
+      ).success,
+    ).toBe(true);
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: true,
+      isReadOnly: false,
+      enforcementMode: 'FULL',
+      revocationVersion: 5,
+    });
+
+    // Replaying an older revocationVersion is blocked
+    expect(
+      service.applySignedLease(
+        sign('2041-06-01', {
+          subscriptionState: 'ACTIVE',
+          enforcementMode: 'FULL',
+          revocationVersion: 4,
+        }),
+      ).success,
+    ).toBe(false);
+
+    // Vendor suspends into READ_ONLY
+    expect(
+      service.applySignedLease(
+        sign('2041-06-01', {
+          subscriptionState: 'SUSPENDED',
+          enforcementMode: 'READ_ONLY',
+          reason: 'Billing overdue',
+          revocationVersion: 6,
+        }),
+      ),
+    ).toMatchObject({
+      success: true,
+      subscriptionState: 'SUSPENDED',
+      enforcementMode: 'READ_ONLY',
+    });
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: true,
+      isReadOnly: true,
+      enforcementMode: 'READ_ONLY',
+      reason: 'Billing overdue',
+    });
+
+    // Vendor revokes into HARD_LOCK
+    expect(
+      service.applySignedLease(
+        sign('2041-06-01', {
+          subscriptionState: 'REVOKED',
+          enforcementMode: 'HARD_LOCK',
+          reason: 'Contract terminated',
+          revocationVersion: 7,
+        }),
+      ),
+    ).toMatchObject({
+      success: true,
+      subscriptionState: 'REVOKED',
+      enforcementMode: 'HARD_LOCK',
+    });
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: false,
+      isReadOnly: false,
+      enforcementMode: 'HARD_LOCK',
+      subscriptionState: 'REVOKED',
+    });
+  });
 });

@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { NotificationBell } from "../components/NotificationBell";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { ThemeSwitcher } from "../components/ThemeSwitcher";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   Baby,
@@ -25,6 +26,7 @@ import {
   GitBranch,
   Home,
   Loader2,
+  Lock,
   LogOut,
   Menu,
   Network,
@@ -96,6 +98,9 @@ export function MainLayout() {
   const licenseDetails = useLicenseStore((s) => s.details);
   const licenseState = useLicenseStore((s) => s.licenseState);
   const licenseFeatures = useLicenseStore((s) => s.features);
+  const isReadOnly = useLicenseStore((s) => s.isReadOnly);
+  const syncLicense = useLicenseStore((s) => s.syncLicense);
+  const [syncingLicense, setSyncingLicense] = useState(false);
 
   const toggleSection = (key: string) => {
     setOpenSection((prev) => (prev === key ? null : key));
@@ -700,6 +705,47 @@ export function MainLayout() {
       </aside>
 
       <main className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 relative">
+        {isReadOnly && (
+          <div
+            data-testid="license-read-only-banner"
+            className="saraya-solid-bg bg-amber-950/95 text-white text-center text-sm py-2.5 px-4 shadow-lg backdrop-blur-sm z-50 border-b border-amber-500/40 flex items-center justify-center gap-3 flex-wrap"
+          >
+            <Lock size={16} className="text-amber-300 shrink-0" />
+            <span>
+              <strong>وضع القراءة فقط (اشتراك معلّق):</strong> يُمنع الإضافة
+              والتعديل والحذف والاستيراد والتصدير والطباعة مؤقتاً.
+              {licenseDetails?.reason ? ` (${licenseDetails.reason})` : ""}
+            </span>
+            <button
+              type="button"
+              disabled={syncingLicense}
+              onClick={async () => {
+                setSyncingLicense(true);
+                const result = await syncLicense();
+                setSyncingLicense(false);
+                if (result.success) {
+                  toast.success(result.message);
+                } else {
+                  toast.error(result.message);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors border border-white/20 disabled:opacity-50"
+            >
+              <RefreshCw
+                size={12}
+                className={syncingLicense ? "animate-spin" : ""}
+              />
+              <span>مزامنة الاشتراك</span>
+            </button>
+            <a
+              href="/activation"
+              className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3.5 py-1.5 rounded-lg transition-colors"
+            >
+              تفعيل / إدخال مفتاح
+            </a>
+          </div>
+        )}
+
         {licenseDetails?.isGracePeriod && (
           <div className="saraya-solid-bg bg-rose-900/90 text-white text-center text-sm py-2 px-4 shadow-lg backdrop-blur-sm z-50 border-b border-rose-500/30 flex items-center justify-center gap-3 flex-wrap">
             <AlertTriangle size={16} className="text-amber-300 shrink-0" />

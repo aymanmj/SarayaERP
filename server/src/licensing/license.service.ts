@@ -1,18 +1,29 @@
 // server/src/licensing/license.service.ts
-// Professional Licensing System 4.0
-// Host-bound signed licenses; the issuer authorizes the effective expiry.
+// Professional Licensing System 4.1
+// Host-bound RS256 signed licenses, graduated enforcement (READ_ONLY / HARD_LOCK),
+// and optional Vendor Control Plane lease synchronization.
 
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import * as jwt from 'jsonwebtoken';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { SystemEdition } from './enums/system-editions.enum';
 import { SystemFeature } from './enums/system-features.enum';
+import {
+  APP_VERSION,
+  BUILD_GIT_SHA,
+  RELEASE_CHANNEL,
+  SCHEMA_MIGRATION_HEAD,
+} from '../common/version';
 
-// ============================================================
-// TYPES
-// ============================================================
+export type SubscriptionState = 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
+export type LicenseEnforcementMode = 'FULL' | 'READ_ONLY' | 'HARD_LOCK';
 
 export interface LicensePayload {
   hwId: string;
@@ -22,11 +33,20 @@ export interface LicensePayload {
   plan: string;
   maxUsers: number;
   modules: string[];
+  licenseId?: string;
+  subscriptionState?: SubscriptionState;
+  enforcementMode?: LicenseEnforcementMode;
+  reason?: string;
+  leaseIssuedAt?: string;
+  leaseExpiresAt?: string;
+  revocationVersion?: number;
+  offlineGraceDays?: number;
 }
 
 export interface LicenseStatus {
   isValid: boolean;
   machineId: string;
+  licenseId?: string;
   plan?: string;
   hospitalName?: string;
   expiryDate?: string;
@@ -36,6 +56,13 @@ export interface LicenseStatus {
   isExpired?: boolean;
   daysRemaining?: number;
   graceDaysRemaining?: number;
+  subscriptionState?: SubscriptionState;
+  enforcementMode?: LicenseEnforcementMode;
+  isReadOnly?: boolean;
+  reason?: string;
+  revocationVersion?: number;
+  lastSyncedAt?: string;
+  leaseExpiresAt?: string;
   error?: string;
   licensePath?: string;
 }
@@ -45,6 +72,14 @@ export interface RenewalResult {
   message: string;
   newExpiryDate?: string;
   bonusDays?: number;
+}
+
+export interface LicenseSyncResult {
+  success: boolean;
+  message: string;
+  subscriptionState?: SubscriptionState;
+  enforcementMode?: LicenseEnforcementMode;
+  lastSyncedAt?: string;
 }
 
 function validatedExpiry(value: string): Date {
@@ -61,15 +96,11 @@ function validatedExpiry(value: string): Date {
   return date;
 }
 
-// ============================================================
-// SERVICE
-// ============================================================
-
 @Injectable()
-export class LicenseService implements OnModuleInit {
+export class LicenseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(LicenseService.name);
 
-  // Grace period = exactly 7 full days
+  // Offline / Expiry Grace period = 7 full days by default
   private readonly GRACE_PERIOD_DAYS = 7;
 
   private readonly licenseFilePath =
@@ -83,36 +114,36 @@ export class LicenseService implements OnModuleInit {
 
   private _machineId = 'LOADING';
   private _publicKey: string | null = null;
-
   private _cachedStatus: LicenseStatus | null = null;
   private _lastValidationTime = 0;
-  private readonly CACHE_TTL_MS = 30 * 1000; // 30 seconds cache
+  private _lastSyncedAt: string | undefined;
+  private _syncTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly CACHE_TTL_MS = 30 * 1000;
 
-  // ============================================================
-  // INIT
-  // ============================================================
-
-  async onModuleInit() {
-    this.logger.log('🔑 Initializing License Service v4.0...');
+  onModuleInit(): Promise<void> {
+    this.logger.log('🔑 Initializing License Service v4.1...');
     this._loadPublicKey();
-    await this._initMachineId();
+    this._initMachineId();
     this._validateLicenseInternal();
+    this._startPeriodicControlPlaneSync();
     this.logger.log('🔑 License Service Ready');
+    return Promise.resolve();
   }
 
-  // ============================================================
-  // MACHINE ID
-  // ============================================================
+  onModuleDestroy() {
+    if (this._syncTimer) {
+      clearInterval(this._syncTimer);
+      this._syncTimer = null;
+    }
+  }
 
-  private async _initMachineId(): Promise<void> {
-    // 1️⃣ Persistent ID
+  private _initMachineId(): void {
     if (fs.existsSync(this.machineIdFilePath)) {
       this._machineId = fs.readFileSync(this.machineIdFilePath, 'utf8').trim();
       this.logger.log(`📍 Machine ID loaded: ${this._machineId}`);
       return;
     }
 
-    // 2️⃣ Host Machine ID (Docker-safe)
     const hostPath = process.env.MACHINE_ID_PATH;
     if (hostPath && fs.existsSync(hostPath)) {
       this._machineId = fs.readFileSync(hostPath, 'utf8').trim();
@@ -121,14 +152,13 @@ export class LicenseService implements OnModuleInit {
       return;
     }
 
-    // 3️⃣ Fallback (DEV only)
     this._machineId = crypto.randomUUID().replace(/-/g, '');
     this.logger.warn('⚠️ Fallback Machine ID generated');
     this._persistMachineId();
   }
 
   private _persistMachineId() {
-    const dir = path.dirname(this.machineIdFilePath);
+    const dir = path.dirname(this.licenseFilePath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(this.machineIdFilePath, this._machineId, 'utf8');
   }
@@ -136,10 +166,6 @@ export class LicenseService implements OnModuleInit {
   getMachineId(): string {
     return this._machineId;
   }
-
-  // ============================================================
-  // CRYPTO
-  // ============================================================
 
   private _generateFingerprint(
     machineId: string,
@@ -163,17 +189,13 @@ export class LicenseService implements OnModuleInit {
     for (const p of paths) {
       if (fs.existsSync(p)) {
         this._publicKey = fs.readFileSync(p, 'utf8');
-        this.logger.log(`✅ Public key loaded`);
+        this.logger.log('✅ Public key loaded');
         return;
       }
     }
 
     this.logger.error('❌ Public key not found');
   }
-
-  // ============================================================
-  // PUBLIC STATUS API
-  // ============================================================
 
   getStatus(force = false): LicenseStatus {
     if (
@@ -191,6 +213,9 @@ export class LicenseService implements OnModuleInit {
         isGracePeriod: false,
         isExpired: false,
         daysRemaining: 9999,
+        subscriptionState: 'ACTIVE',
+        enforcementMode: 'FULL',
+        isReadOnly: false,
         licensePath: this.licenseFilePath,
       };
     }
@@ -204,15 +229,10 @@ export class LicenseService implements OnModuleInit {
     return this._validateLicenseInternal();
   }
 
-  // 🔁 Backward compatibility
   get details(): LicenseStatus | null {
     const status = this.getStatus();
     return status.isValid ? status : null;
   }
-
-  // ============================================================
-  // FEATURE CHECKS & EDITIONS (UNIFIED CODEBASE STRATEGY)
-  // ============================================================
 
   getActiveEditionAndFeatures(): {
     edition: SystemEdition;
@@ -223,7 +243,6 @@ export class LicenseService implements OnModuleInit {
       return { edition: SystemEdition.STANDARD, features: [] };
     }
 
-    // Determine Edition based on legacy plan strings or new enum strings
     const planStr = (status.plan || '').toLowerCase();
     let edition = SystemEdition.STANDARD;
     if (
@@ -232,19 +251,20 @@ export class LicenseService implements OnModuleInit {
       planStr.includes('enterprise')
     ) {
       edition = SystemEdition.ENTERPRISE;
+    } else if (planStr.includes('hospital') || planStr.includes('مستشفى')) {
+      edition = SystemEdition.HOSPITAL;
+    } else if (planStr.includes('clinic') || planStr.includes('عياد')) {
+      edition = SystemEdition.CLINIC;
     }
 
-    // Collect base features from license token
     const features: Set<string> = new Set(status.modules || []);
 
-    // Always grant core standard features
     features.add(SystemFeature.LAB);
     features.add(SystemFeature.RADIOLOGY);
     features.add(SystemFeature.PHARMACY);
     features.add(SystemFeature.RECEPTION);
     features.add(SystemFeature.BILLING);
 
-    // If Enterprise, unlock ALL advanced system features implicitly!
     if (edition === SystemEdition.ENTERPRISE) {
       Object.values(SystemFeature).forEach((f) => features.add(f));
     }
@@ -266,48 +286,54 @@ export class LicenseService implements OnModuleInit {
     return activeUsers < status.maxUsers;
   }
 
-  // ============================================================
-  // ACTIVATION (New install / First time)
-  // ============================================================
-
-  activateLicense(key: string): { success: boolean; message: string } {
+  private _verifySignedPayload(key: string): LicensePayload {
     if (!this._publicKey) {
-      return { success: false, message: 'Public key missing' };
+      throw new Error('Public key missing');
+    }
+    const decoded = jwt.verify(key, this._publicKey, {
+      algorithms: ['RS256'],
+    }) as LicensePayload;
+
+    validatedExpiry(decoded.expiryDate);
+
+    if (decoded.hwId !== this._machineId) {
+      throw new Error('كود الجهاز غير مطابق. هذا المفتاح خاص بجهاز آخر.');
     }
 
+    const expectedFp = this._generateFingerprint(
+      this._machineId,
+      decoded.hospitalName,
+    );
+    if (decoded.hwFingerprint !== expectedFp) {
+      throw new Error('بصمة الترخيص غير مطابقة.');
+    }
+
+    const current = this.getStatus(true);
+    if (
+      typeof decoded.revocationVersion === 'number' &&
+      typeof current.revocationVersion === 'number' &&
+      decoded.revocationVersion < current.revocationVersion
+    ) {
+      throw new Error('لا يمكن استبدال عقد ترخيص أحدث بنسخة أقدم.');
+    }
+
+    return decoded;
+  }
+
+  activateLicense(key: string): { success: boolean; message: string } {
     try {
-      const decoded = jwt.verify(key, this._publicKey, {
-        algorithms: ['RS256'],
-      }) as LicensePayload;
-
-      validatedExpiry(decoded.expiryDate);
-
-      if (decoded.hwId !== this._machineId) {
-        return { success: false, message: 'Machine ID mismatch' };
-      }
-
-      const expectedFp = this._generateFingerprint(
-        this._machineId,
-        decoded.hospitalName,
-      );
-
-      if (decoded.hwFingerprint !== expectedFp) {
-        return { success: false, message: 'License fingerprint mismatch' };
-      }
+      const decoded = this._verifySignedPayload(key);
 
       const downgradeError = this._assertNotDowngradingActiveLicense(
         decoded.expiryDate,
+        decoded,
       );
       if (downgradeError) {
         return { success: false, message: downgradeError };
       }
 
       this._storeSignedLicense(key);
-
-      // Clear any old bonus metadata to prevent overriding the new expiry date
       this._clearBonusMetadata();
-
-      // Invalidate cache to force re-validation
       this._cachedStatus = null;
       this._lastValidationTime = 0;
 
@@ -316,64 +342,33 @@ export class LicenseService implements OnModuleInit {
       );
 
       return { success: true, message: 'تم تفعيل الترخيص بنجاح' };
-    } catch (e: any) {
-      return { success: false, message: e.message };
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'فشل التفعيل';
+      return { success: false, message };
     }
   }
 
-  // ============================================================
-  // RENEWAL (Smart renewal with remaining days)
-  // ============================================================
-
   renewLicense(key: string): RenewalResult {
-    if (!this._publicKey) {
-      return { success: false, message: 'Public key missing' };
-    }
-
     try {
-      // 1. Decode the new license key
-      const newLicense = jwt.verify(key, this._publicKey, {
-        algorithms: ['RS256'],
-      }) as LicensePayload;
+      const newLicense = this._verifySignedPayload(key);
 
-      // 2. Validate machine ID
-      if (newLicense.hwId !== this._machineId) {
-        return {
-          success: false,
-          message: 'كود الجهاز غير مطابق. هذا المفتاح خاص بجهاز آخر.',
-        };
-      }
-
-      // 3. Validate fingerprint
-      const expectedFp = this._generateFingerprint(
-        this._machineId,
-        newLicense.hospitalName,
-      );
-      if (newLicense.hwFingerprint !== expectedFp) {
-        return { success: false, message: 'بصمة الترخيص غير مطابقة.' };
-      }
-
-      // Only the issuer can authorize a new expiry. Carry-over must be included
-      // in the RS256-signed key; local metadata cannot grant additional days.
-      validatedExpiry(newLicense.expiryDate);
       const downgradeError = this._assertNotDowngradingActiveLicense(
         newLicense.expiryDate,
+        newLicense,
       );
       if (downgradeError) {
         return { success: false, message: downgradeError };
       }
+
       const finalExpiryDate = newLicense.expiryDate;
       const bonusDays = 0;
       this._storeSignedLicense(key);
       this._clearBonusMetadata();
-
-      // 7. Invalidate cache
       this._cachedStatus = null;
       this._lastValidationTime = 0;
 
       this.logger.log(
-        `🔄 License renewed for ${newLicense.hospitalName}. ` +
-          `New expiry: ${finalExpiryDate} (bonus: +${bonusDays} days)`,
+        `🔄 License renewed for ${newLicense.hospitalName}. New expiry: ${finalExpiryDate}`,
       );
 
       return {
@@ -382,15 +377,112 @@ export class LicenseService implements OnModuleInit {
         newExpiryDate: finalExpiryDate,
         bonusDays,
       };
-    } catch (e: any) {
-      this.logger.error(`❌ Renewal failed: ${e.message}`);
-      return { success: false, message: `فشل التجديد: ${e.message}` };
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'خطأ غير معروف';
+      this.logger.error(`❌ Renewal failed: ${msg}`);
+      return { success: false, message: `فشل التجديد: ${msg}` };
     }
   }
 
-  // ============================================================
-  // BONUS DAYS METADATA (for remaining days carry-over)
-  // ============================================================
+  /**
+   * Applies an authoritative RS256-signed lease returned by the Vendor Control Plane.
+   * Unlike manual renewals, vendor-signed leases may lower state to SUSPENDED (READ_ONLY)
+   * or REVOKED (HARD_LOCK) when revocationVersion >= currentRevocationVersion.
+   */
+  applySignedLease(key: string): LicenseSyncResult {
+    try {
+      this._verifySignedPayload(key);
+      this._storeSignedLicense(key);
+      this._clearBonusMetadata();
+      this._lastSyncedAt = new Date().toISOString();
+      this._cachedStatus = null;
+      this._lastValidationTime = 0;
+      const nextStatus = this.getStatus(true);
+
+      return {
+        success: true,
+        message: 'تمت مزامنة حالة الاشتراك بنجاح.',
+        subscriptionState: nextStatus.subscriptionState,
+        enforcementMode: nextStatus.enforcementMode,
+        lastSyncedAt: this._lastSyncedAt,
+      };
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : 'فشل تطبيق عقد الاشتراك';
+      return { success: false, message: msg };
+    }
+  }
+
+  async syncWithControlPlane(): Promise<LicenseSyncResult> {
+    const baseUrl = (process.env.SARAYA_LICENSE_SERVER_URL || '').trim();
+    if (!baseUrl) {
+      return {
+        success: false,
+        message:
+          'خادم التراخيص المركزي غير مهيأ في هذا التنصيب (وضع مستقل/معزول).',
+      };
+    }
+
+    const current = this.getStatus(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const endpoint = `${baseUrl.replace(/\/+$/, '')}/api/v1/fleet/sync`;
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          machineId: this._machineId,
+          hospitalName: current.hospitalName || undefined,
+          licenseId: current.licenseId || undefined,
+          currentVersion: APP_VERSION,
+          releaseChannel: RELEASE_CHANNEL,
+          gitSha: BUILD_GIT_SHA,
+          schemaMigrationHead: SCHEMA_MIGRATION_HEAD,
+          currentRevocationVersion: current.revocationVersion ?? 0,
+        }),
+      });
+
+      const body = (await response.json()) as {
+        signedLease?: string;
+        message?: string;
+      };
+
+      if (!response.ok || !body?.signedLease) {
+        return {
+          success: false,
+          message:
+            body?.message ||
+            `تعذرت المزامنة مع خادم التراخيص (HTTP ${response.status}).`,
+        };
+      }
+
+      return this.applySignedLease(body.signedLease);
+    } catch (e: unknown) {
+      const msg =
+        e instanceof Error ? e.message : 'تعذر الوصول إلى خادم التراخيص';
+      return { success: false, message: msg };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private _startPeriodicControlPlaneSync() {
+    const baseUrl = (process.env.SARAYA_LICENSE_SERVER_URL || '').trim();
+    if (!baseUrl || process.env.NODE_ENV === 'test') {
+      return;
+    }
+    const intervalMs = Math.max(
+      60_000,
+      Number(process.env.SARAYA_LICENSE_SYNC_INTERVAL_MS || 6 * 60 * 60 * 1000),
+    );
+    void this.syncWithControlPlane();
+    this._syncTimer = setInterval(() => {
+      void this.syncWithControlPlane();
+    }, intervalMs);
+    this._syncTimer.unref?.();
+  }
 
   private get _bonusMetadataPath(): string {
     return path.join(path.dirname(this.licenseFilePath), 'renewal.meta.json');
@@ -398,11 +490,26 @@ export class LicenseService implements OnModuleInit {
 
   private _assertNotDowngradingActiveLicense(
     newExpiryStr: string,
+    incomingPayload?: LicensePayload,
   ): string | null {
     const current = this.getStatus(true);
     if (!current.isValid || current.isExpired || !current.expiryDate) {
       return null;
     }
+
+    const incomingIsRestoringNormal =
+      !incomingPayload?.subscriptionState ||
+      incomingPayload.subscriptionState === 'ACTIVE';
+    if (
+      current.isReadOnly &&
+      incomingIsRestoringNormal &&
+      typeof incomingPayload?.revocationVersion === 'number' &&
+      typeof current.revocationVersion === 'number' &&
+      incomingPayload.revocationVersion > current.revocationVersion
+    ) {
+      return null;
+    }
+
     const currentExpiry = validatedExpiry(current.expiryDate);
     const newExpiry = validatedExpiry(newExpiryStr);
     if (
@@ -426,7 +533,6 @@ export class LicenseService implements OnModuleInit {
       } finally {
         fs.closeSync(descriptor);
       }
-      // Same-directory rename avoids truncating the current license in place.
       fs.renameSync(temporary, this.licenseFilePath);
     } finally {
       if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
@@ -443,15 +549,12 @@ export class LicenseService implements OnModuleInit {
     }
   }
 
-  // ============================================================
-  // VALIDATION (Fixed Grace Period Calculation)
-  // ============================================================
-
   private _validateLicenseInternal(): LicenseStatus {
     const base: LicenseStatus = {
       isValid: false,
       machineId: this._machineId,
       licensePath: this.licenseFilePath,
+      lastSyncedAt: this._lastSyncedAt,
     };
 
     if (!this._publicKey || !fs.existsSync(this.licenseFilePath)) {
@@ -479,72 +582,174 @@ export class LicenseService implements OnModuleInit {
         return this._cache(base);
       }
 
-      // Never trust unsigned renewal.meta.json to extend an issuer-signed key.
+      const subscriptionState: SubscriptionState =
+        decoded.subscriptionState || 'ACTIVE';
+      const enforcementMode: LicenseEnforcementMode =
+        decoded.enforcementMode ||
+        (subscriptionState === 'REVOKED'
+          ? 'HARD_LOCK'
+          : subscriptionState === 'SUSPENDED'
+            ? 'READ_ONLY'
+            : 'FULL');
+
+      // 1. Vendor-revoked or HARD_LOCK lease
+      if (subscriptionState === 'REVOKED' || enforcementMode === 'HARD_LOCK') {
+        return this._cache({
+          ...base,
+          isValid: false,
+          licenseId: decoded.licenseId,
+          hospitalName: decoded.hospitalName,
+          plan: decoded.plan,
+          expiryDate: decoded.expiryDate,
+          maxUsers: decoded.maxUsers,
+          modules: decoded.modules,
+          subscriptionState: 'REVOKED',
+          enforcementMode: 'HARD_LOCK',
+          isReadOnly: false,
+          reason: decoded.reason,
+          revocationVersion: decoded.revocationVersion,
+          leaseExpiresAt: decoded.leaseExpiresAt,
+          error:
+            decoded.reason || 'تم إلغاء الاشتراك وإغلاق النظام من مزود الخدمة.',
+        });
+      }
+
+      // 2. Vendor-suspended or READ_ONLY lease
+      if (
+        subscriptionState === 'SUSPENDED' ||
+        enforcementMode === 'READ_ONLY'
+      ) {
+        return this._cache({
+          ...base,
+          isValid: true,
+          licenseId: decoded.licenseId,
+          hospitalName: decoded.hospitalName,
+          plan: decoded.plan,
+          expiryDate: decoded.expiryDate,
+          maxUsers: decoded.maxUsers,
+          modules: decoded.modules,
+          subscriptionState: 'SUSPENDED',
+          enforcementMode: 'READ_ONLY',
+          isReadOnly: true,
+          reason: decoded.reason,
+          revocationVersion: decoded.revocationVersion,
+          leaseExpiresAt: decoded.leaseExpiresAt,
+          isGracePeriod: false,
+          isExpired: false,
+          daysRemaining: 0,
+        });
+      }
+
       const effectiveExpiryStr = decoded.expiryDate;
       const expiry = validatedExpiry(effectiveExpiryStr);
       expiry.setHours(23, 59, 59, 999);
       const now = new Date();
-
-      // ── Calculate days remaining ──
       const diffMs = expiry.getTime() - now.getTime();
       const daysRemaining = Math.ceil(diffMs / 86400000);
 
-      // ── License is still active (not expired) ──
+      // 3. Online lease sync check (7-day offline grace window)
+      if (decoded.leaseExpiresAt) {
+        const leaseExpiry = new Date(decoded.leaseExpiresAt);
+        if (Number.isFinite(leaseExpiry.getTime()) && now > leaseExpiry) {
+          const graceDays = Math.max(
+            1,
+            Number(decoded.offlineGraceDays ?? this.GRACE_PERIOD_DAYS),
+          );
+          const daysPastLease = Math.floor(
+            (now.getTime() - leaseExpiry.getTime()) / 86400000,
+          );
+          if (daysPastLease >= graceDays) {
+            return this._cache({
+              ...base,
+              isValid: true,
+              licenseId: decoded.licenseId,
+              hospitalName: decoded.hospitalName,
+              plan: decoded.plan,
+              expiryDate: effectiveExpiryStr,
+              maxUsers: decoded.maxUsers,
+              modules: decoded.modules,
+              subscriptionState: 'SUSPENDED',
+              enforcementMode: 'READ_ONLY',
+              isReadOnly: true,
+              isGracePeriod: true,
+              isExpired: false,
+              daysRemaining: Math.max(0, daysRemaining),
+              graceDaysRemaining: 0,
+              reason:
+                'انتهت مهلة الاتصال بخادم التراخيص (7 أيام) — النظام في وضع القراءة فقط لحين المزامنة.',
+              revocationVersion: decoded.revocationVersion,
+              leaseExpiresAt: decoded.leaseExpiresAt,
+            });
+          }
+        }
+      }
+
       if (now <= expiry) {
         return this._cache({
+          ...base,
           isValid: true,
-          machineId: this._machineId,
+          licenseId: decoded.licenseId,
           hospitalName: decoded.hospitalName,
           plan: decoded.plan,
           expiryDate: effectiveExpiryStr,
           maxUsers: decoded.maxUsers,
           modules: decoded.modules,
+          subscriptionState: 'ACTIVE',
+          enforcementMode: 'FULL',
+          isReadOnly: false,
           isGracePeriod: false,
           isExpired: false,
           daysRemaining: Math.max(0, daysRemaining),
-          licensePath: this.licenseFilePath,
+          revocationVersion: decoded.revocationVersion,
+          leaseExpiresAt: decoded.leaseExpiresAt,
         });
       }
 
-      // ── License expired - check grace period ──
+      const graceDays = Math.max(
+        1,
+        Number(decoded.offlineGraceDays ?? this.GRACE_PERIOD_DAYS),
+      );
       const daysPastExpiry = Math.floor(
         (now.getTime() - expiry.getTime()) / 86400000,
       );
 
-      if (daysPastExpiry < this.GRACE_PERIOD_DAYS) {
-        // In grace period
-        const graceDaysLeft = this.GRACE_PERIOD_DAYS - daysPastExpiry;
+      if (daysPastExpiry < graceDays) {
+        const graceDaysLeft = graceDays - daysPastExpiry;
 
         this.logger.warn(
-          `⏳ Grace period: day ${daysPastExpiry + 1}/${this.GRACE_PERIOD_DAYS}, ` +
-            `${graceDaysLeft} days left`,
+          `⏳ Grace period: day ${daysPastExpiry + 1}/${graceDays}, ${graceDaysLeft} days left`,
         );
 
         return this._cache({
+          ...base,
           isValid: true,
-          machineId: this._machineId,
+          licenseId: decoded.licenseId,
           hospitalName: decoded.hospitalName,
           plan: decoded.plan,
           expiryDate: effectiveExpiryStr,
           maxUsers: decoded.maxUsers,
           modules: decoded.modules,
+          subscriptionState: 'ACTIVE',
+          enforcementMode: 'FULL',
+          isReadOnly: false,
           isGracePeriod: true,
           isExpired: true,
           daysRemaining: 0,
           graceDaysRemaining: graceDaysLeft,
-          licensePath: this.licenseFilePath,
+          revocationVersion: decoded.revocationVersion,
+          leaseExpiresAt: decoded.leaseExpiresAt,
         });
       }
 
-      // ── Grace period exhausted - license is dead ──
       this.logger.error(
-        `❌ License expired ${daysPastExpiry} days ago. Grace period (${this.GRACE_PERIOD_DAYS} days) exhausted.`,
+        `❌ License expired ${daysPastExpiry} days ago. Grace period (${graceDays} days) exhausted.`,
       );
       base.error = 'License expired';
       base.isExpired = true;
+      base.enforcementMode = 'HARD_LOCK';
       return this._cache(base);
-    } catch (e: any) {
-      base.error = e.message;
+    } catch (e: unknown) {
+      base.error = e instanceof Error ? e.message : 'License error';
       return this._cache(base);
     }
   }

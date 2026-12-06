@@ -1,0 +1,35 @@
+# ==============================================================================
+# Saraya Medical ERP — Isolated Vendor Control Plane Stack
+# Publish on an admin-only domain (e.g. licenses.alsarayatech.ly) behind TLS/Tunnel.
+# NEVER bundle vendor private.key inside customer hospital containers.
+# ==============================================================================
+
+services:
+  control-plane:
+    build:
+      context: ./control-plane
+      dockerfile: Dockerfile
+    container_name: saraya_vendor_control_plane
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4100"
+      HOST: "0.0.0.0"
+      FORCE_SECURE_COOKIE: "${FORCE_SECURE_COOKIE:-true}"
+      VENDOR_ADMIN_USERNAME: "${VENDOR_ADMIN_USERNAME:?VENDOR_ADMIN_USERNAME is required}"
+      VENDOR_ADMIN_PASSWORD: "${VENDOR_ADMIN_PASSWORD:?VENDOR_ADMIN_PASSWORD is required}"
+      VENDOR_SESSION_SECRET: "${VENDOR_SESSION_SECRET:?VENDOR_SESSION_SECRET is required}"
+      VENDOR_PRIVATE_KEY_PATH: "${VENDOR_PRIVATE_KEY_PATH:-/app/data/keys/private.key}"
+      VENDOR_PUBLIC_KEY_PATH: "${VENDOR_PUBLIC_KEY_PATH:-/app/data/keys/public.key}"
+    ports:
+      - "${CONTROL_PLANE_BIND_IP:-127.0.0.1}:${CONTROL_PLANE_PORT:-4100}:4100"
+    volumes:
+      - saraya_control_plane_data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  saraya_control_plane_data:

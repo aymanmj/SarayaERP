@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('../api/apiClient', () => ({
   apiClient: {
     get: vi.fn(),
+    post: vi.fn(),
   },
 }));
 
@@ -238,6 +239,50 @@ describe('licenseStore', () => {
       await useLicenseStore.getState().refetchLicenseStatus();
 
       expect(apiClient.get).not.toHaveBeenCalled();
+    });
+
+    it('captures READ_ONLY enforcement mode and triggers remote sync', async () => {
+      (apiClient.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          data: {
+            isValid: true,
+            machineId: 'M-001',
+            subscriptionState: 'SUSPENDED',
+            enforcementMode: 'READ_ONLY',
+            isReadOnly: true,
+            reason: 'Invoice overdue',
+          },
+        })
+        .mockResolvedValueOnce({
+          data: { edition: 'CLINIC', features: ['RECEPTION', 'BILLING'] },
+        });
+
+      await useLicenseStore.getState().fetchLicenseStatus();
+
+      expect(useLicenseStore.getState().isReadOnly).toBe(true);
+      expect(useLicenseStore.getState().details?.subscriptionState).toBe('SUSPENDED');
+      expect(useLicenseStore.getState().details?.reason).toBe('Invoice overdue');
+
+      (apiClient.post as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+        data: { success: true, message: 'Synced OK' },
+      });
+      (apiClient.get as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          data: {
+            isValid: true,
+            machineId: 'M-001',
+            subscriptionState: 'ACTIVE',
+            enforcementMode: 'FULL',
+            isReadOnly: false,
+          },
+        })
+        .mockResolvedValueOnce({
+          data: { edition: 'CLINIC', features: ['RECEPTION', 'BILLING'] },
+        });
+
+      const syncRes = await useLicenseStore.getState().syncLicense();
+      expect(syncRes).toEqual({ success: true, message: 'Synced OK' });
+      expect(useLicenseStore.getState().isReadOnly).toBe(false);
     });
   });
 });

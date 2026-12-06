@@ -21,6 +21,10 @@ interface LicenseInfo {
   expiryDate?: string;
   daysRemaining?: number;
   graceDaysRemaining?: number;
+  subscriptionState?: "ACTIVE" | "SUSPENDED" | "REVOKED";
+  enforcementMode?: "FULL" | "READ_ONLY" | "HARD_LOCK";
+  isReadOnly?: boolean;
+  reason?: string;
   error?: string;
 }
 
@@ -33,6 +37,7 @@ export default function ActivationPage() {
   const [licenseInfo, setLicenseInfo] = useState<LicenseInfo | null>(null);
   const [licenseKey, setLicenseKey] = useState("");
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [pageLoading, setPageLoading] = useState(true);
   const [mode, setMode] = useState<PageMode>("activation");
   const navigate = useNavigate();
@@ -106,6 +111,30 @@ export default function ActivationPage() {
       toast.error(errorMsg);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSyncRemote = async () => {
+    setSyncing(true);
+    try {
+      const res = await apiClient.post("/license/sync");
+      const result = res.data?.data ?? res.data;
+      if (result?.success) {
+        toast.success(result.message || "تمت مزامنة حالة الاشتراك بنجاح");
+        useLicenseStore.getState().reset();
+        setTimeout(() => {
+          window.location.href = "/";
+        }, 1200);
+      } else {
+        toast.error(result?.message || "تعذرت المزامنة مع خادم التراخيص");
+      }
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر الاتصال بخادم التراخيص";
+      toast.error(msg);
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -226,6 +255,12 @@ export default function ActivationPage() {
                 </div>
               )}
 
+              {licenseInfo.reason && (
+                <div className="bg-amber-950/40 border border-amber-600/30 rounded-lg p-3 text-xs text-amber-200">
+                  <strong>سبب الحالة:</strong> {licenseInfo.reason}
+                </div>
+              )}
+
               {licenseInfo.isGracePeriod && licenseInfo.graceDaysRemaining !== undefined && (
                 <div className="mt-2 bg-red-900/30 border border-red-500/30 rounded-lg p-3 text-center">
                   <div className="text-xs text-red-400 mb-1">⚠️ فترة السماح</div>
@@ -331,6 +366,17 @@ export default function ActivationPage() {
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={() => void handleSyncRemote()}
+            disabled={syncing || loading}
+            className="w-full mt-3 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-xl border border-slate-700 transition disabled:opacity-50"
+          >
+            {syncing
+              ? "جارِ المزامنة مع خادم التراخيص..."
+              : "🔄 مزامنة حالة الاشتراك من خادم المورّد"}
+          </button>
+
           {/* Footer */}
           <div className="mt-6 pt-4 border-t border-slate-800 text-center">
             <p className="text-[10px] text-slate-600">
@@ -349,6 +395,20 @@ export default function ActivationPage() {
 
 function getStatusBadge(info: LicenseInfo | null): { label: string; className: string } {
   if (!info) return { label: "غير معروف", className: "bg-slate-700 text-slate-300" };
+
+  if (info.subscriptionState === "REVOKED" || info.enforcementMode === "HARD_LOCK") {
+    return {
+      label: "⛔ ملغى (إغلاق تام)",
+      className: "bg-rose-900/60 text-rose-200 border border-rose-500/40",
+    };
+  }
+
+  if (info.isReadOnly || info.subscriptionState === "SUSPENDED" || info.enforcementMode === "READ_ONLY") {
+    return {
+      label: "🔒 معلّق (قراءة فقط)",
+      className: "bg-amber-900/60 text-amber-200 border border-amber-500/40",
+    };
+  }
 
   if (!info.isValid) {
     return { label: "❌ منتهي", className: "bg-red-900/50 text-red-300 border border-red-500/30" };
