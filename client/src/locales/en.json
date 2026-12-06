@@ -3431,27 +3431,46 @@
     }
   },
   "about": {
+    "badge": "Enterprise Hospital Suite",
+    "title": "Saraya Medical ERP",
+    "subtitle": "Enterprise Healthcare Operations & Clinical Interoperability Platform",
     "description": "An integrated hospital management system, designed to international standards to provide financial accuracy, operational efficiency, and an unmatched user experience.",
+    "meta": {
+      "version": "Release Version",
+      "edition": "License Edition",
+      "facility": "Active Facility",
+      "standards": "Clinical Standards",
+      "defaultFacility": "Licensed Medical Facility"
+    },
     "features": {
       "clinical": {
-        "title": "Clinical Accuracy",
-        "desc": "Full management of patients, nursing, and doctors with Triage and ADT support."
+        "title": "Clinical Precision",
+        "desc": "Full end-to-end management for patients, barcode MAR, surgery, blood bank, and physicians built to global safety standards."
       },
       "security": {
-        "title": "Security & Reliability",
-        "desc": "Advanced data protection, precise access control (RBAC), and comprehensive audit logs."
+        "title": "Security & Governance",
+        "desc": "Multi-tenant isolation, fine-grained ABAC/RBAC permissions, v2 field encryption, and tamper-evident audit trails."
       },
       "finance": {
-        "title": "Financial Strength",
-        "desc": "Double-entry accounting, complex insurance billing, and strict inventory control."
+        "title": "Financial & RCM Integrity",
+        "desc": "Precision double-entry accounting, insurance claims & clearinghouse RCM, cashier control, and strict inventory governance."
+      },
+      "interoperability": {
+        "title": "Global Interoperability",
+        "desc": "FHIR R4 & SMART on FHIR (PKCE), DICOM/Orthanc PACS imaging, and seamless National Health Clearinghouse connectivity."
       }
     },
     "architecture": {
-      "title": "Technical Architecture"
+      "title": "Technical Architecture",
+      "subtitle": "High-reliability clinical stack with strict tenant isolation"
     },
     "company": {
       "name": "Saraya Tech Company",
-      "desc": "We innovate smart software solutions that redefine how health institutions are managed. Committed to quality, speed, and continuous support."
+      "tagline": "Technology Partner for Healthcare Institutions",
+      "desc": "We innovate smart software solutions that redefine how health institutions are managed. Committed to quality, reliability, and continuous support.",
+      "website": "alsarayatech.ly",
+      "email": "info@alsarayatech.ly",
+      "phone": "0916523434"
     },
     "footer": {
       "developedWith": "Developed with",

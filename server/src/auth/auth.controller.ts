@@ -15,7 +15,10 @@ import {
   UnauthorizedException,
   BadRequestException,
 } from '@nestjs/common';
-import { SensitiveThrottle } from '../common/security/sensitive-throttle';
+import {
+  NatAwareLoginThrottle,
+  SensitiveThrottle,
+} from '../common/security/sensitive-throttle';
 import type { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
@@ -58,7 +61,7 @@ export class AuthController {
 
   @Post('login')
   @Header('Cache-Control', 'no-store')
-  @SensitiveThrottle(5) // 5 requests per minute
+  @NatAwareLoginThrottle(5, 30) // 5/min per (IP+account); 30/min shared hospital NAT ceiling (AUTH_LOGIN_NAT_LIMIT_PER_MIN)
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() dto: LoginDto,

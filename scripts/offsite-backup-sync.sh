@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+# Encrypt and upload the latest verified Saraya backup set to offsite storage.
+# Supported transports: rclone | s3 | ssh | local
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+BACKUP_DIR="${BACKUP_DIR:-/opt/saraya-demo/backups}"
+OFFSITE_TRANSPORT="${OFFSITE_TRANSPORT:?Set OFFSITE_TRANSPORT to rclone, s3, ssh, or local}"
+: "${OFFSITE_BACKUP_PASSPHRASE:?OFFSITE_BACKUP_PASSPHRASE is required (>= 24 characters)}"
+CRYPTO_CLI="${OFFSITE_CRYPTO_CLI:-$SCRIPT_DIR/offsite-backup-crypto.cjs}"
+
+if [[ ! -d "$BACKUP_DIR" ]]; then
+  echo "Backup directory not found: $BACKUP_DIR" >&2
+  exit 1
+fi
+if [[ ! -f "$CRYPTO_CLI" ]]; then
+  echo "Crypto CLI not found: $CRYPTO_CLI" >&2
+  exit 1
+fi
+
+BACKUP_DIR="$(cd -- "$BACKUP_DIR" && pwd -P)"
+
+resolve_latest_stamp() {
+  if [[ -n "${BACKUP_STAMP:-}" ]]; then
+    printf '%s' "$BACKUP_STAMP"
+    return 0
+  fi
+  local latest_file
+  latest_file=$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'saraya_backup_*.sql.gz' -printf '%f\n' | sort | tail -n 1 || true)
+  if [[ -z "$latest_file" ]]; then
+    echo "No saraya_backup_*.sql.gz archives found in $BACKUP_DIR" >&2
+    exit 1
+  fi
+  local stamp="${latest_file#saraya_backup_}"
+  stamp="${stamp%.sql.gz}"
+  printf '%s' "$stamp"
+}
+
+STAMP="$(resolve_latest_stamp)"
+DB_FILE="saraya_backup_${STAMP}.sql.gz"
+DB_SHA_FILE="${DB_FILE}.sha256"
+UPLOADS_FILE="saraya_uploads_${STAMP}.tar.gz"
+UPLOADS_SHA_FILE="${UPLOADS_FILE}.sha256"
+
+if [[ ! -f "$BACKUP_DIR/$DB_FILE" || ! -f "$BACKUP_DIR/$DB_SHA_FILE" ]]; then
+  echo "Missing database backup or checksum for stamp '$STAMP' in $BACKUP_DIR" >&2
+  exit 1
+fi
+
+(
+  cd -- "$BACKUP_DIR"
+  sha256sum -c "$DB_SHA_FILE"
+)
+
+BUNDLE_MEMBERS=("$DB_FILE" "$DB_SHA_FILE")
+INCLUDES_UPLOADS="false"
+if [[ -f "$BACKUP_DIR/$UPLOADS_FILE" ]]; then
+  if [[ ! -f "$BACKUP_DIR/$UPLOADS_SHA_FILE" ]]; then
+    echo "Missing uploads checksum file: $UPLOADS_SHA_FILE" >&2
+    exit 1
+  fi
+  (
+    cd -- "$BACKUP_DIR"
+    sha256sum -c "$UPLOADS_SHA_FILE"
+  )
+  BUNDLE_MEMBERS+=("$UPLOADS_FILE" "$UPLOADS_SHA_FILE")
+  INCLUDES_UPLOADS="true"
+fi
+
+STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/.saraya-offsite-sync.XXXXXXXX")"
+cleanup() {
+  rm -rf -- "$STAGING_DIR"
+}
+trap cleanup EXIT
+
+BUNDLE_NAME="saraya_offsite_${STAMP}.tar"
+ENC_NAME="${BUNDLE_NAME}.enc"
+ENC_SHA_NAME="${ENC_NAME}.sha256"
+BUNDLE_PATH="$STAGING_DIR/$BUNDLE_NAME"
+ENC_PATH="$STAGING_DIR/$ENC_NAME"
+ENC_SHA_PATH="$STAGING_DIR/$ENC_SHA_NAME"
+
+(
+  cd -- "$BACKUP_DIR"
+  tar -cf "$BUNDLE_PATH" "${BUNDLE_MEMBERS[@]}"
+)
+node "$CRYPTO_CLI" encrypt "$BUNDLE_PATH" "$ENC_PATH"
+node "$CRYPTO_CLI" verify "$ENC_PATH"
+
+SHA256_HEX="$(awk 'NR==1{print $1}' "$ENC_SHA_PATH")"
+
+upload_offsite() {
+  case "$OFFSITE_TRANSPORT" in
+    rclone)
+      : "${OFFSITE_RCLONE_REMOTE:?OFFSITE_RCLONE_REMOTE is required (e.g. r2:saraya-backups)}"
+      local target="${OFFSITE_RCLONE_REMOTE%/}"
+      rclone copyto "$ENC_PATH" "$target/$ENC_NAME"
+      rclone copyto "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME"
+      rclone lsf "$target/$ENC_NAME" >/dev/null
+      rclone lsf "$target/$ENC_SHA_NAME" >/dev/null
+      ;;
+    s3)
+      : "${OFFSITE_S3_URI:?OFFSITE_S3_URI is required (e.g. s3://saraya-backups/demo)}"
+      local target="${OFFSITE_S3_URI%/}"
+      local endpoint_args=()
+      if [[ -n "${OFFSITE_S3_ENDPOINT:-}" ]]; then
+        endpoint_args=(--endpoint-url "$OFFSITE_S3_ENDPOINT")
+      fi
+      aws "${endpoint_args[@]}" s3 cp "$ENC_PATH" "$target/$ENC_NAME"
+      aws "${endpoint_args[@]}" s3 cp "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME"
+      aws "${endpoint_args[@]}" s3 ls "$target/$ENC_NAME" >/dev/null
+      ;;
+    ssh)
+      : "${OFFSITE_SSH_TARGET:?OFFSITE_SSH_TARGET is required (e.g. backup@offsite:/srv/saraya-backups)}"
+      local remote_host="${OFFSITE_SSH_TARGET%%:*}"
+      local remote_dir="${OFFSITE_SSH_TARGET#*:}"
+      local ssh_opts=()
+      local scp_opts=(-B)
+      if [[ -n "${OFFSITE_SSH_PORT:-}" ]]; then
+        ssh_opts+=(-p "$OFFSITE_SSH_PORT")
+        scp_opts+=(-P "$OFFSITE_SSH_PORT")
+      fi
+      if [[ -n "${OFFSITE_SSH_KEY:-}" ]]; then
+        ssh_opts+=(-i "$OFFSITE_SSH_KEY")
+        scp_opts+=(-i "$OFFSITE_SSH_KEY")
+      fi
+      ssh "${ssh_opts[@]}" "$remote_host" "mkdir -p '$remote_dir' && chmod 700 '$remote_dir'"
+      scp "${scp_opts[@]}" "$ENC_PATH" "$ENC_SHA_PATH" "$OFFSITE_SSH_TARGET/"
+      ssh "${ssh_opts[@]}" "$remote_host" "cd '$remote_dir' && sha256sum -c '$ENC_SHA_NAME'"
+      ;;
+    local)
+      : "${OFFSITE_LOCAL_DIR:?OFFSITE_LOCAL_DIR is required for OFFSITE_TRANSPORT=local}"
+      mkdir -p -- "$OFFSITE_LOCAL_DIR"
+      chmod 700 -- "$OFFSITE_LOCAL_DIR"
+      cp -- "$ENC_PATH" "$OFFSITE_LOCAL_DIR/$ENC_NAME"
+      cp -- "$ENC_SHA_PATH" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME"
+      chmod 600 -- "$OFFSITE_LOCAL_DIR/$ENC_NAME" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME"
+      (
+        cd -- "$OFFSITE_LOCAL_DIR"
+        sha256sum -c "$ENC_SHA_NAME"
+      )
+      ;;
+    *)
+      echo "Unsupported OFFSITE_TRANSPORT: $OFFSITE_TRANSPORT" >&2
+      exit 1
+      ;;
+  esac
+}
+
+upload_offsite
+
+RECEIPT_PATH="$BACKUP_DIR/last-offsite-sync.json"
+node -e '
+const fs = require("fs");
+const receipt = {
+  timestamp: new Date().toISOString(),
+  stamp: process.argv[1],
+  transport: process.argv[2],
+  encryptedArtifact: process.argv[3],
+  encryptedSha256: process.argv[4],
+  includesUploads: process.argv[5] === "true",
+  status: "ok",
+};
+fs.writeFileSync(process.argv[6], JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
+' "$STAMP" "$OFFSITE_TRANSPORT" "$ENC_NAME" "$SHA256_HEX" "$INCLUDES_UPLOADS" "$RECEIPT_PATH"
+
+echo "OFFSITE_SYNC_OK stamp=$STAMP transport=$OFFSITE_TRANSPORT artifact=$ENC_NAME sha256=$SHA256_HEX"

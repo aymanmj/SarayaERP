@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { useAuthStore } from "../stores/authStore";
+import { APP_VERSION_LABEL } from "../config/appVersion";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -192,7 +193,7 @@ export function LoginPage() {
             {t("login.companyInfo", "شركة السرايا للتقنية — طرابلس، ليبيا")}
           </span>
           <span dir="ltr" className="font-mono">
-            v1.0.0
+            {APP_VERSION_LABEL}
           </span>
         </div>
       </div>

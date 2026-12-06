@@ -1,0 +1,66 @@
+# ==============================================================================
+# Saraya ERP - Hardened On-Call Alerting & Host Telemetry Stack (VPS)
+# Connects to the live Saraya demo/prod Docker network without exposing public ports.
+# ==============================================================================
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: saraya_alerts_prometheus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.vps.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+      - saraya_alerts_prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+    networks:
+      - alerts_net
+      - saraya_app_net
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: saraya_alerts_alertmanager
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./alertmanager.generated.yml:/etc/alertmanager/alertmanager.yml:ro
+      - saraya_alerts_alertmanager_data:/alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+    networks:
+      - alerts_net
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: saraya_alerts_node_exporter
+    restart: unless-stopped
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--path.rootfs=/rootfs'
+      - '--collector.filesystem.ignored-mount-points=^/(sys|proc|dev|host|etc)($$|/)'
+    networks:
+      - alerts_net
+
+networks:
+  alerts_net:
+    driver: bridge
+  saraya_app_net:
+    external: true
+    name: ${SARAYA_DEMO_NETWORK:-saraya-demo_saraya_demo_net}
+
+volumes:
+  saraya_alerts_prometheus_data:
+  saraya_alerts_alertmanager_data:

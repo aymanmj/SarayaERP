@@ -237,9 +237,9 @@ describe('NphiesService', () => {
         1,
       );
       expect(att).not.toBeNull();
-      expect(att.title).toBe('Lab Report');
-      expect(att.contentType).toBe('application/pdf');
-      expect(Buffer.from(att.data, 'base64').toString()).toBe(
+      expect(att!.title).toBe('Lab Report');
+      expect(att!.contentType).toBe('application/pdf');
+      expect(Buffer.from(att!.data, 'base64').toString()).toBe(
         'mock PDF content',
       );
     });
@@ -252,7 +252,7 @@ describe('NphiesService', () => {
 
     it('should use custom contentType', () => {
       const att = service.buildAttachment(tempFile, 'XRay', 'image/jpeg', 1);
-      expect(att.contentType).toBe('image/jpeg');
+      expect(att!.contentType).toBe('image/jpeg');
     });
   });
 });

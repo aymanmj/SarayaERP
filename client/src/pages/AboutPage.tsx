@@ -11,209 +11,361 @@ import {
   Layout,
   Stethoscope,
   HeartPulse,
+  Network,
+  Lock,
+  ScanLine,
+  Layers,
+  Building2,
+  Award,
+  CheckCircle2,
 } from "lucide-react";
+import { APP_RELEASE_EDITION, APP_VERSION_LABEL } from "../config/appVersion";
+import { useLicenseStore } from "../stores/licenseStore";
 
 export const AboutPage = () => {
   const { t, i18n } = useTranslation();
-  const isRtl = i18n.dir() === "rtl";
-  
+  const isRtl =
+    typeof i18n?.dir === "function"
+      ? i18n.dir() === "rtl"
+      : i18n?.language !== "en";
+  const edition = useLicenseStore((s) => s.edition);
+  const details = useLicenseStore((s) => s.details);
+
+  const facilityName =
+    details?.hospitalName ||
+    t("about.meta.defaultFacility", "منشأة طبية مرخّصة");
+  const activeEdition = details?.plan || edition || "ENTERPRISE";
+
+  const pillars = [
+    {
+      icon: <Stethoscope className="w-6 h-6 text-emerald-500" />,
+      badgeBg: "bg-emerald-500/10 border-emerald-500/25",
+      title: t("about.features.clinical.title", "دقة سريرية متناهية"),
+      desc: t(
+        "about.features.clinical.desc",
+        "إدارة شاملة لملفات المرضى، التمريض بالباركود، العمليات، بنك الدم، والأطباء بمعايير سريرية عالمية.",
+      ),
+    },
+    {
+      icon: <ShieldCheck className="w-6 h-6 text-sky-500" />,
+      badgeBg: "bg-sky-500/10 border-sky-500/25",
+      title: t("about.features.security.title", "أمان وحوكمة متقدمة"),
+      desc: t(
+        "about.features.security.desc",
+        "عزل متعدد المستأجرين، صلاحيات دقيقة (ABAC/RBAC)، تشفير v2 للبيانات الحساسة، وسجلات تدقيق متسلسلة.",
+      ),
+    },
+    {
+      icon: <Activity className="w-6 h-6 text-indigo-500" />,
+      badgeBg: "bg-indigo-500/10 border-indigo-500/25",
+      title: t("about.features.finance.title", "قوة مالية ومقاصة ذكية"),
+      desc: t(
+        "about.features.finance.desc",
+        "محاسبة مزدوجة القيد بدقة Money، فوترة تأمين ومطالبات RCM، رقابة الصندوق، وإدارة مخزون صارمة.",
+      ),
+    },
+    {
+      icon: <Network className="w-6 h-6 text-amber-500" />,
+      badgeBg: "bg-amber-500/10 border-amber-500/25",
+      title: t("about.features.interoperability.title", "تشغيل بيني عالمي"),
+      desc: t(
+        "about.features.interoperability.desc",
+        "تكامل FHIR R4 وSMART on FHIR (PKCE)، وأرشفة أشعة DICOM/Orthanc، والربط مع المنصة الوطنية للتأمين.",
+      ),
+    },
+  ];
+
+  const techStack = [
+    {
+      label: "Frontend",
+      value: "React 19 + TypeScript",
+      icon: <Layout className="text-sky-500 w-5 h-5" />,
+    },
+    {
+      label: "State & UI",
+      value: "TanStack Query + Vite",
+      icon: <Layers className="text-emerald-500 w-5 h-5" />,
+    },
+    {
+      label: "Backend Engine",
+      value: "NestJS + Prisma ORM",
+      icon: <Server className="text-rose-500 w-5 h-5" />,
+    },
+    {
+      label: "Data & Cache",
+      value: "PostgreSQL 16 + Redis",
+      icon: <Database className="text-indigo-500 w-5 h-5" />,
+    },
+    {
+      label: "Imaging PACS",
+      value: "Orthanc + OHIF Viewer",
+      icon: <ScanLine className="text-amber-500 w-5 h-5" />,
+    },
+    {
+      label: "Edge & Secrets",
+      value: "TLS 1.3 • QUIC/PQC • Vault",
+      icon: <Lock className="text-cyan-500 w-5 h-5" />,
+    },
+  ];
+
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 text-slate-100 overflow-hidden relative">
-      {/* Dynamic Background Decor */}
+    <div
+      dir={isRtl ? "rtl" : "ltr"}
+      className="min-h-[calc(100vh-4rem)] bg-slate-950 text-slate-100 relative overflow-hidden"
+    >
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-[-20%] right-[-10%] w-[600px] h-[600px] bg-sky-600/10 rounded-full blur-[120px] animate-pulse" style={{ animationDuration: '8s' }} />
-        <div className="absolute bottom-[-20%] left-[-10%] w-[600px] h-[600px] bg-emerald-600/10 rounded-full blur-[120px] animate-pulse" style={{ animationDuration: '10s' }} />
-        <div className="absolute top-[40%] left-[50%] -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] bg-indigo-600/5 rounded-full blur-[150px]" />
+        <div className="absolute -top-24 -end-24 w-96 h-96 bg-sky-500/5 rounded-full blur-3xl" />
+        <div className="absolute -bottom-24 -start-24 w-96 h-96 bg-emerald-500/5 rounded-full blur-3xl" />
       </div>
 
-      <div className="relative z-10 container mx-auto px-6 py-20 lg:py-32 flex flex-col items-center">
-        {/* Header / Hero */}
-        <div className="text-center mb-24 max-w-4xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-10 duration-1000">
-          <div className="inline-flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/80 border border-sky-500/30 text-sky-400 text-sm font-semibold shadow-[0_0_15px_rgba(14,165,233,0.15)] backdrop-blur-md">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-sky-500"></span>
-            </span>
-            v1.1.0 Production Ready
-          </div>
-
-          <h1 className="text-5xl md:text-7xl font-extrabold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-white via-sky-100 to-sky-300 drop-shadow-sm">
-            Saraya Medical ERP
-          </h1>
-          <p className="text-xl md:text-2xl text-slate-300 max-w-3xl mx-auto leading-relaxed font-light">
-            {t("about.description", "نظام إدارة مستشفيات متكامل، صُمم بمعايير عالمية ليوفر دقة مالية، كفاءة تشغيلية، وتجربة مستخدم لا تضاهى.")}
-          </p>
-        </div>
-
-        {/* Feature Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8 w-full max-w-6xl mb-32 animate-in fade-in slide-in-from-bottom-16 duration-1000 delay-150 fill-mode-both">
-          <FeatureCard
-            icon={<Stethoscope className="w-8 h-8 text-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.5)]" />}
-            title={t("about.features.clinical.title", "دقة سريرية متناهية")}
-            desc={t("about.features.clinical.desc", "إدارة شاملة لسجلات المرضى، خطط العلاج، التمريض، والعيادات بدعم كامل لمعايير HL7 و ICD-10.")}
-            gradient="from-emerald-500/10 to-emerald-500/5"
-            border="border-emerald-500/20"
-          />
-          <FeatureCard
-            icon={<ShieldCheck className="w-8 h-8 text-sky-400 drop-shadow-[0_0_8px_rgba(56,189,248,0.5)]" />}
-            title={t("about.features.security.title", "أمان وموثوقية")}
-            desc={t("about.features.security.desc", "حماية بيانات متقدمة، صلاحيات دقيقة (RBAC) متعددة المستأجرين، وسجلات تدقيق شاملة لكل حركة.")}
-            gradient="from-sky-500/10 to-sky-500/5"
-            border="border-sky-500/20"
-          />
-          <FeatureCard
-            icon={<Activity className="w-8 h-8 text-indigo-400 drop-shadow-[0_0_8px_rgba(129,140,248,0.5)]" />}
-            title={t("about.features.finance.title", "قوة مالية ولوجستية")}
-            desc={t("about.features.finance.desc", "دورة إيرادات ذكية (RCM)، فوترة تأمين، وإدارة مستودعات طبية بتقنية التتبع اللحظي.")}
-            gradient="from-indigo-500/10 to-indigo-500/5"
-            border="border-indigo-500/20"
-          />
-        </div>
-
-        {/* Technical Architecture */}
-        <div className="w-full max-w-5xl mb-32 animate-in fade-in slide-in-from-bottom-16 duration-1000 delay-300 fill-mode-both">
-          <div className="text-center mb-12">
-            <h2 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-slate-200 to-slate-400 inline-block">
-              {t("about.architecture.title", "البنية التقنية - Technical Architecture")}
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
-            <TechItem
-              label="Frontend"
-              value="React 19 + Vite"
-              icon={<Layout className="text-sky-400 w-6 h-6" />}
-              glowColor="bg-sky-500/20"
-            />
-            <TechItem
-              label="State & Caching"
-              value="TanStack Query"
-              icon={<Database className="text-amber-400 w-6 h-6" />}
-              glowColor="bg-amber-500/20"
-            />
-            <TechItem
-              label="Backend Engine"
-              value="NestJS Node.js"
-              icon={<Server className="text-rose-400 w-6 h-6" />}
-              glowColor="bg-rose-500/20"
-            />
-            <TechItem
-              label="Primary Database"
-              value="PostgreSQL 16"
-              icon={<Database className="text-indigo-400 w-6 h-6" />}
-              glowColor="bg-indigo-500/20"
-            />
-          </div>
-        </div>
-
-        {/* Company Info */}
-        <div className="w-full max-w-4xl rounded-3xl bg-slate-900/60 backdrop-blur-xl border border-slate-700/50 p-10 md:p-14 relative overflow-hidden group shadow-2xl animate-in fade-in slide-in-from-bottom-16 duration-1000 delay-500 fill-mode-both hover:border-slate-600/60 transition-colors">
-          <div className="absolute top-0 right-0 w-full h-1.5 bg-gradient-to-r from-transparent via-sky-500 to-transparent opacity-70 group-hover:opacity-100 transition-opacity"></div>
-          <div className="absolute bottom-0 left-0 w-full h-full bg-gradient-to-t from-sky-900/5 to-transparent pointer-events-none"></div>
-
-          <div className="flex flex-col md:flex-row items-center gap-10 relative z-10">
-            {/* Logo Container */}
-            <div className="relative group flex-shrink-0">
-              <div className="absolute -inset-2 bg-gradient-to-r from-sky-500 via-indigo-500 to-purple-600 rounded-full blur-lg opacity-40 group-hover:opacity-80 transition duration-500"></div>
-              <div className="relative w-36 h-36 md:w-44 md:h-44 bg-white rounded-full p-2 shadow-2xl flex items-center justify-center overflow-hidden ring-4 ring-slate-800">
+      <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-14 space-y-10">
+        {/* Executive Hero Card */}
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 shadow-sm p-6 sm:p-8 lg:p-10">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex items-start sm:items-center gap-5">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-slate-950 border border-slate-800 p-2.5 flex items-center justify-center flex-shrink-0 shadow-xs">
                 <img
-                  src="/saraya-tech-logo.jpg"
-                  alt="Saraya Tech"
-                  className="w-full h-full object-contain transform group-hover:scale-110 transition-transform duration-700 ease-out"
+                  src="/sarayalogo.png"
+                  alt="Saraya Medical ERP"
+                  className="w-full h-full object-contain"
                 />
               </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span
+                    dir="ltr"
+                    className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-bold font-mono"
+                  >
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                    </span>
+                    {APP_VERSION_LABEL}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950 border border-slate-800 text-slate-300 text-xs font-semibold">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    {t("about.badge", APP_RELEASE_EDITION)}
+                  </span>
+                </div>
+
+                <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight text-slate-100">
+                  {t("about.title", "Saraya Medical ERP")}
+                </h1>
+                <p className="text-sm sm:text-base font-medium text-sky-400">
+                  {t(
+                    "about.subtitle",
+                    "منظومة السرايا الطبية المؤسسية لإدارة المستشفيات والمنشآت الصحية",
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <p className="mt-6 text-base sm:text-lg text-slate-300 max-w-4xl leading-relaxed">
+            {t(
+              "about.description",
+              "نظام إدارة مستشفيات متكامل، صُمم بمعايير عالمية ليوفر دقة مالية، كفاءة تشغيلية، وتجربة مستخدم لا تضاهى.",
+            )}
+          </p>
+
+          {/* System & License Telemetry Strip */}
+          <div className="mt-8 pt-6 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <TelemetryItem
+              icon={<Award className="w-4 h-4 text-sky-400" />}
+              label={t("about.meta.version", "إصدار النظام")}
+              value={APP_VERSION_LABEL}
+              ltr
+            />
+            <TelemetryItem
+              icon={<ShieldCheck className="w-4 h-4 text-emerald-400" />}
+              label={t("about.meta.edition", "نسخة الترخيص")}
+              value={activeEdition}
+              ltr
+            />
+            <TelemetryItem
+              icon={<Building2 className="w-4 h-4 text-amber-400" />}
+              label={t("about.meta.facility", "المنشأة المفعّلة")}
+              value={facilityName}
+            />
+            <TelemetryItem
+              icon={<Network className="w-4 h-4 text-indigo-400" />}
+              label={t("about.meta.standards", "المعايير المعتمدة")}
+              value="FHIR R4 • HL7 • DICOM • ICD-10"
+              ltr
+            />
+          </div>
+        </section>
+
+        {/* Core Clinical & Operational Pillars */}
+        <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+          {pillars.map((item) => (
+            <div
+              key={item.title}
+              className="rounded-2xl bg-slate-900 border border-slate-800 p-6 shadow-xs hover:border-sky-500/40 transition-colors"
+            >
+              <div
+                className={`w-12 h-12 rounded-xl border flex items-center justify-center mb-4 ${item.badgeBg}`}
+              >
+                {item.icon}
+              </div>
+              <h2 className="text-lg font-bold text-slate-100 mb-2">
+                {item.title}
+              </h2>
+              <p className="text-sm text-slate-400 leading-relaxed">
+                {item.desc}
+              </p>
+            </div>
+          ))}
+        </section>
+
+        {/* Technical Architecture */}
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 p-6 sm:p-8 shadow-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-100">
+                {t(
+                  "about.architecture.title",
+                  "البنية التقنية — Technical Architecture",
+                )}
+              </h2>
+              <p className="text-sm text-slate-400 mt-1">
+                {t(
+                  "about.architecture.subtitle",
+                  "مكوّنات التشغيل عالية الاعتمادية والعزل التام للمستأجرين",
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+            {techStack.map((tech) => (
+              <div
+                key={tech.label}
+                className="rounded-xl bg-slate-950 border border-slate-800 p-4 flex flex-col items-center text-center gap-3 hover:border-sky-500/35 transition-colors"
+              >
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  {tech.icon}
+                </div>
+                <div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    {tech.label}
+                  </div>
+                  <div
+                    dir="ltr"
+                    className="mt-1 text-xs font-mono font-bold text-slate-100"
+                  >
+                    {tech.value}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Company Info Card */}
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 p-6 sm:p-8 lg:p-10 shadow-sm">
+          <div className="flex flex-col md:flex-row items-center gap-8">
+            <div className="w-32 h-32 sm:w-36 sm:h-36 rounded-2xl bg-white p-3 border border-slate-800 shadow-xs flex items-center justify-center flex-shrink-0 overflow-hidden">
+              <img
+                src="/saraya-tech-logo.jpg"
+                alt="Saraya Tech"
+                className="w-full h-full object-contain"
+              />
             </div>
 
-            <div className="flex-1 text-center md:text-start space-y-5">
-              <h3 className="text-3xl md:text-4xl font-bold text-white tracking-wide">
+            <div className="flex-1 text-center md:text-start space-y-3">
+              <div className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                {t("about.company.tagline", "الشريك التقني للمؤسسات الصحية")}
+              </div>
+              <h3 className="text-2xl sm:text-3xl font-black text-slate-100">
                 {t("about.company.name", "شركة السرايا للتقنية")}
               </h3>
-              <p className="text-slate-300 text-lg leading-relaxed">
-                {t("about.company.desc", "نبتكر حلولاً برمجية ذكية تعيد تعريف طريقة إدارة المؤسسات الصحية. نلتزم بالجودة، السرعة، والدعم المستمر لضمان تفوق شركائنا.")}
+              <p className="text-slate-300 text-sm sm:text-base leading-relaxed max-w-3xl">
+                {t(
+                  "about.company.desc",
+                  "نبتكر حلولاً برمجية ذكية تعيد تعريف طريقة إدارة المؤسسات الصحية. نلتزم بالجودة، السرعة، والدعم المستمر لضمان تفوق شركائنا.",
+                )}
               </p>
 
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-8 gap-y-4 pt-6">
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 pt-3">
                 <a
                   href="https://alsarayatech.ly"
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center gap-2.5 text-sky-400 hover:text-sky-300 transition-all hover:-translate-y-0.5 font-medium"
+                  dir="ltr"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-sky-400 hover:border-sky-500/40 text-sm font-medium transition-colors"
                 >
-                  <Globe className="w-5 h-5" /> alsarayatech.ly
+                  <Globe className="w-4 h-4" />
+                  <span>{t("about.company.website", "alsarayatech.ly")}</span>
                 </a>
                 <a
                   href="mailto:info@alsarayatech.ly"
-                  className="flex items-center gap-2.5 text-slate-300 hover:text-white transition-all hover:-translate-y-0.5 font-medium"
+                  dir="ltr"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 hover:border-sky-500/40 text-sm font-medium transition-colors"
                 >
-                  <Mail className="w-5 h-5" /> info@alsarayatech.ly
+                  <Mail className="w-4 h-4 text-sky-400" />
+                  <span>
+                    {t("about.company.email", "info@alsarayatech.ly")}
+                  </span>
                 </a>
-                <span className="flex items-center gap-2.5 text-slate-200 font-semibold bg-slate-800/50 px-4 py-2 rounded-full border border-slate-700">
-                  <Phone className="w-5 h-5 text-emerald-400" /> 0916523434
+                <span
+                  dir="ltr"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 text-sm font-mono font-semibold"
+                >
+                  <Phone className="w-4 h-4 text-emerald-500" />
+                  <span>{t("about.company.phone", "0916523434")}</span>
                 </span>
               </div>
             </div>
           </div>
-        </div>
+        </section>
 
         {/* Footer */}
-        <div className="text-center mt-24 text-slate-500 text-sm animate-in fade-in duration-1000 delay-700 fill-mode-both">
-          <p className="mb-2">
-            {t("about.footer.developedWith", "Developed with")} <HeartPulse className="inline-block w-4 h-4 text-rose-500 animate-bounce mx-1" /> by Eng. Ayman Jaballa & Saraya Team
+        <footer className="text-center pt-2 pb-4 text-slate-400 text-xs sm:text-sm space-y-1.5">
+          <p>
+            {t("about.footer.developedWith", "تم التطوير بـ")}{" "}
+            <HeartPulse className="inline-block w-4 h-4 text-rose-500 mx-1" />{" "}
+            by Eng. Ayman Jaballa & Saraya Team
           </p>
-          <p>© {new Date().getFullYear()} Saraya Medical ERP. {t("about.footer.rights", "All Rights Reserved.")}</p>
-        </div>
+          <p>
+            © {new Date().getFullYear()} Saraya Medical ERP{" "}
+            <span dir="ltr" className="font-mono font-semibold text-slate-300">
+              {APP_VERSION_LABEL}
+            </span>{" "}
+            · {t("about.footer.rights", "جميع الحقوق محفوظة.")}
+          </p>
+        </footer>
       </div>
     </div>
   );
 };
 
-function FeatureCard({
+function TelemetryItem({
   icon,
-  title,
-  desc,
-  gradient,
-  border
-}: {
-  icon: React.ReactNode;
-  title: string;
-  desc: string;
-  gradient: string;
-  border: string;
-}) {
-  return (
-    <div className={`p-8 rounded-3xl bg-gradient-to-br ${gradient} backdrop-blur-sm border ${border} hover:border-slate-500/30 hover:bg-slate-800/50 hover:shadow-2xl transition-all duration-300 group cursor-default hover:-translate-y-1`}>
-      <div className="w-16 h-16 rounded-2xl bg-slate-900/80 border border-slate-700/50 shadow-inner flex items-center justify-center mb-6 group-hover:scale-110 transition-transform duration-300">
-        {icon}
-      </div>
-      <h3 className="text-xl font-bold text-slate-100 mb-3 tracking-wide">{title}</h3>
-      <p className="text-slate-400 text-base leading-relaxed">{desc}</p>
-    </div>
-  );
-}
-
-function TechItem({
   label,
   value,
-  icon,
-  glowColor,
+  ltr = false,
 }: {
+  icon: React.ReactNode;
   label: string;
   value: string;
-  icon: React.ReactNode;
-  glowColor: string;
+  ltr?: boolean;
 }) {
   return (
-    <div className="relative group p-6 rounded-2xl bg-slate-900/40 backdrop-blur-sm border border-slate-800 hover:bg-slate-800/60 hover:border-slate-700 transition-all duration-300 hover:-translate-y-1">
-      <div className={`absolute inset-0 ${glowColor} opacity-0 group-hover:opacity-10 blur-xl transition-opacity duration-300 rounded-2xl`}></div>
-      <div className="relative z-10 flex flex-col items-center gap-4 text-center">
-        <div className="p-3 bg-slate-950/80 rounded-xl shadow-inner border border-slate-800/50 group-hover:scale-110 transition-transform duration-300">
-          {icon}
+    <div className="rounded-xl bg-slate-950 border border-slate-800 px-4 py-3 flex items-center gap-3">
+      <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center flex-shrink-0">
+        {icon}
+      </div>
+      <div className="min-w-0">
+        <div className="text-[11px] font-medium text-slate-400 truncate">
+          {label}
         </div>
-        <div>
-          <div className="text-xs text-slate-500 font-semibold uppercase tracking-widest mb-1.5">
-            {label}
-          </div>
-          <div className="font-mono text-slate-200 font-bold">{value}</div>
+        <div
+          dir={ltr ? "ltr" : undefined}
+          className={`text-sm font-bold text-slate-100 truncate ${ltr ? "font-mono" : ""}`}
+        >
+          {value}
         </div>
       </div>
     </div>

@@ -10,9 +10,6 @@
     "src/analytics/analytics.controller.spec.ts": {
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/analytics/analytics.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 11
-    },
     "src/analytics/analytics.service.spec.ts": {
       "@typescript-eslint/no-unused-vars": 1
     },
@@ -174,22 +171,6 @@
       "@typescript-eslint/no-unsafe-assignment": 2,
       "@typescript-eslint/no-unsafe-member-access": 5
     },
-    "src/integration/fhir/fhir.controller.ts": {
-      "@typescript-eslint/no-unsafe-return": 1
-    },
-    "src/integration/fhir/fhir.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 3,
-      "@typescript-eslint/no-unsafe-call": 19,
-      "@typescript-eslint/no-unsafe-member-access": 21,
-      "@typescript-eslint/no-unsafe-return": 4
-    },
-    "src/integration/fhir/fhir.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 106,
-      "@typescript-eslint/no-unsafe-call": 54,
-      "@typescript-eslint/no-unsafe-member-access": 281,
-      "@typescript-eslint/no-unsafe-return": 3,
-      "@typescript-eslint/no-unused-vars": 3
-    },
     "src/integration/hl7.consumer.ts": {
       "@typescript-eslint/no-unsafe-assignment": 3,
       "@typescript-eslint/no-unsafe-member-access": 2
@@ -198,13 +179,9 @@
       "@typescript-eslint/require-await": 2
     },
     "src/integration/nphies/nphies-auth.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
+      "@typescript-eslint/no-unsafe-assignment": 1,
       "@typescript-eslint/no-unsafe-member-access": 3,
       "@typescript-eslint/unbound-method": 3
-    },
-    "src/integration/nphies/nphies-auth.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 3,
-      "@typescript-eslint/no-unsafe-member-access": 8
     },
     "src/integration/nphies/nphies-claim.service.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 4,
@@ -213,7 +190,7 @@
       "@typescript-eslint/no-unused-vars": 1
     },
     "src/integration/nphies/nphies-claim.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 57,
+      "@typescript-eslint/no-unsafe-assignment": 47,
       "@typescript-eslint/no-unsafe-call": 12,
       "@typescript-eslint/no-unsafe-member-access": 53
     },
@@ -225,21 +202,8 @@
       "@typescript-eslint/no-unsafe-member-access": 3,
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/integration/nphies/nphies-eligibility.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 30,
-      "@typescript-eslint/no-unsafe-call": 7,
-      "@typescript-eslint/no-unsafe-member-access": 31,
-      "@typescript-eslint/no-unsafe-return": 1
-    },
     "src/integration/nphies/nphies.service.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 18,
-      "@typescript-eslint/no-unsafe-member-access": 34,
       "@typescript-eslint/unbound-method": 1
-    },
-    "src/integration/nphies/nphies.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 6,
-      "@typescript-eslint/no-unsafe-call": 3,
-      "@typescript-eslint/no-unsafe-member-access": 6
     },
     "src/integration/outbound-queue.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1

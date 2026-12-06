@@ -1,9 +1,105 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { NphiesCryptoService } from './nphies-crypto.service';
+
+export interface NphiesCoding {
+  system: string;
+  code: string;
+  display?: string;
+}
+
+export interface NphiesOrganizationReference {
+  type: 'Organization';
+  identifier: {
+    system: string;
+    value: string;
+  };
+  display?: string;
+}
+
+export interface NphiesMessageHeader {
+  resourceType: 'MessageHeader';
+  id: string;
+  meta: { profile: string[] };
+  eventCoding: NphiesCoding;
+  destination: Array<{
+    endpoint: string;
+    receiver: NphiesOrganizationReference;
+  }>;
+  sender: NphiesOrganizationReference;
+  source: { endpoint: string };
+  focus: Array<{ reference: string }>;
+  extension: Array<{
+    url: string;
+    valueSignature: {
+      type: NphiesCoding[];
+      when: string;
+      who: { reference: string };
+      sigFormat: string;
+      data: string;
+    };
+  }>;
+}
+
+export interface NphiesPatientResource {
+  resourceType: 'Patient';
+  id: string;
+  meta: { profile: string[] };
+  identifier: Array<{
+    type: { coding: NphiesCoding[] };
+    system: string;
+    value: string;
+  }>;
+  name: Array<{
+    text: string;
+    family: string;
+    given: string[];
+  }>;
+  gender: string;
+  birthDate?: string;
+  telecom: Array<{ system: string; value: string }>;
+}
+
+export interface NphiesCoverageResource {
+  resourceType: 'Coverage';
+  id: string;
+  meta: { profile: string[] };
+  identifier: Array<{ system: string; value: string }>;
+  status: string;
+  type: { coding: NphiesCoding[] };
+  subscriber: { reference: string };
+  beneficiary: { reference: string };
+  relationship: { coding: NphiesCoding[] };
+  payor: NphiesOrganizationReference[];
+  class: Array<{
+    type: { coding: NphiesCoding[] };
+    value: string;
+    name: string;
+  }>;
+}
+
+export interface NphiesBundleEntry<T extends { id?: string }> {
+  fullUrl: string;
+  resource: T;
+}
+
+export interface NphiesBundle<T extends { id?: string } = { id?: string }> {
+  resourceType: 'Bundle';
+  id: string;
+  type: 'message' | 'transaction';
+  timestamp: string;
+  entry: NphiesBundleEntry<T>[];
+}
+
+export interface NphiesAttachment {
+  contentType: string;
+  data: string;
+  title: string;
+  creation: string;
+}
 
 /**
  * خدمة بناء رسائل FHIR المتوافقة مع NPHIES
@@ -52,10 +148,10 @@ export class NphiesService {
    * @param eventType نوع الحدث: eligibility-request | preauthorization | claim
    * @param focusRef مرجع المورد الأساسي في الـ Bundle
    */
-  buildMessageHeader(eventType: string, focusRef: string): any {
-    const messageHeader: any = {
+  buildMessageHeader(eventType: string, focusRef: string): NphiesMessageHeader {
+    const messageHeader: NphiesMessageHeader = {
       resourceType: 'MessageHeader',
-      id: uuidv4(),
+      id: randomUUID(),
       meta: {
         profile: [`${this.profileBase}/message-header|1.0.0`],
       },
@@ -86,6 +182,7 @@ export class NphiesService {
         endpoint: `http://nphies.sa/license/provider-license/${this.senderId}`,
       },
       focus: [{ reference: focusRef }],
+      extension: [],
     };
 
     // NPHIES Requires MessageHeader to be digitally signed (JWS)
@@ -133,7 +230,7 @@ export class NphiesService {
     dateOfBirth?: Date;
     gender?: string;
     phone?: string;
-  }): any {
+  }): NphiesPatientResource {
     return {
       resourceType: 'Patient',
       id: patient.id,
@@ -183,7 +280,7 @@ export class NphiesService {
     relationship?: string;
     classValue?: string;
     className?: string;
-  }): any {
+  }): NphiesCoverageResource {
     return {
       resourceType: 'Coverage',
       id: coverage.id,
@@ -253,14 +350,17 @@ export class NphiesService {
    * @param type نوع البوندل (message)
    * @param entries مصفوفة الموارد
    */
-  buildBundle(type: 'message' | 'transaction', entries: any[]): any {
+  buildBundle<T extends { id?: string }>(
+    type: 'message' | 'transaction',
+    entries: T[],
+  ): NphiesBundle<T> {
     return {
       resourceType: 'Bundle',
-      id: uuidv4(),
+      id: randomUUID(),
       type,
       timestamp: new Date().toISOString(),
       entry: entries.map((resource) => ({
-        fullUrl: `urn:uuid:${resource.id || uuidv4()}`,
+        fullUrl: `urn:uuid:${resource.id || randomUUID()}`,
         resource,
       })),
     };
@@ -292,7 +392,7 @@ export class NphiesService {
     title: string,
     contentType: string = 'application/pdf',
     hospitalId?: number,
-  ): any {
+  ): NphiesAttachment | null {
     if (!Number.isSafeInteger(hospitalId) || !hospitalId || hospitalId <= 0) {
       throw new BadRequestException('A hospital-scoped attachment is required');
     }
@@ -333,8 +433,9 @@ export class NphiesService {
         title,
         creation: new Date().toISOString(),
       };
-    } catch (error: any) {
-      this.logger.error(`❌ فشل قراءة المرفق: ${error.message}`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ فشل قراءة المرفق: ${message}`);
       return null;
     }
   }

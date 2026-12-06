@@ -1,8 +1,72 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { NphiesAuthService } from './nphies-auth.service';
 import { NphiesService } from './nphies.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { v4 as uuidv4 } from 'uuid';
+
+interface FhirCoding {
+  system?: string;
+  code?: string;
+  display?: string;
+}
+
+interface FhirOperationOutcomeIssue {
+  diagnostics?: string;
+  details?: { text?: string };
+}
+
+interface FhirEligibilityBenefitEntry {
+  type?: { coding?: FhirCoding[] };
+  allowedMoney?: { value?: number; currency?: string };
+  allowedUnsignedInt?: number;
+  usedMoney?: { value?: number; currency?: string };
+  usedUnsignedInt?: number;
+}
+
+interface FhirEligibilityInsuranceItem {
+  category?: { coding?: FhirCoding[] };
+  benefit?: FhirEligibilityBenefitEntry[];
+}
+
+export interface FhirCoverageEligibilityResponse {
+  resourceType: 'CoverageEligibilityResponse';
+  outcome?: string;
+  disposition?: string;
+  insurance?: Array<{ item?: FhirEligibilityInsuranceItem[] }>;
+  [key: string]: unknown;
+}
+
+interface FhirOperationOutcomeResource {
+  resourceType: 'OperationOutcome';
+  issue?: FhirOperationOutcomeIssue[];
+}
+
+type FhirEligibilityBundleEntryResource =
+  | FhirCoverageEligibilityResponse
+  | FhirOperationOutcomeResource
+  | { resourceType?: string };
+
+interface FhirEligibilityBundleResponse {
+  resourceType?: string;
+  entry?: Array<{ resource?: FhirEligibilityBundleEntryResource }>;
+}
+
+interface CoverageEligibilityRequestResource {
+  resourceType: 'CoverageEligibilityRequest';
+  id: string;
+  status: 'active';
+  purpose: string[];
+  patient: { reference: string };
+  created: string;
+  insurer: {
+    type: 'Organization';
+    identifier: { system: string; value: string };
+  };
+  insurance: Array<{
+    focal: boolean;
+    coverage: { reference: string };
+  }>;
+}
 
 /**
  * التحقق من أهلية المريض التأمينية عبر NPHIES
@@ -60,9 +124,9 @@ export class NphiesEligibilityService {
       }
     }
 
-    const patientId = uuidv4();
-    const coverageId = uuidv4();
-    const requestId = uuidv4();
+    const patientId = randomUUID();
+    const coverageId = randomUUID();
+    const requestId = randomUUID();
 
     // بناء الموارد
     const patientResource = this.nphiesService.buildPatient({
@@ -79,7 +143,7 @@ export class NphiesEligibilityService {
     });
 
     // بناء CoverageEligibilityRequest
-    const eligibilityRequest = {
+    const eligibilityRequest: CoverageEligibilityRequestResource = {
       resourceType: 'CoverageEligibilityRequest',
       id: requestId,
       status: 'active',
@@ -117,18 +181,20 @@ export class NphiesEligibilityService {
 
     try {
       // إرسال الطلب
-      const response = await this.authService.sendFhirRequest<any>(
-        '/nphies-fs/CoverageEligibility/$submit',
-        bundle,
-      );
+      const response =
+        await this.authService.sendFhirRequest<FhirEligibilityBundleResponse>(
+          '/nphies-fs/CoverageEligibility/$submit',
+          bundle,
+        );
 
       return this.parseEligibilityResponse(response);
-    } catch (error: any) {
-      this.logger.error(`❌ فشل التحقق من الأهلية: ${error.message}`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ فشل التحقق من الأهلية: ${message}`);
       return {
         eligible: false,
         status: 'error',
-        errorMessage: error.message,
+        errorMessage: message,
         benefits: [],
       };
     }
@@ -138,19 +204,21 @@ export class NphiesEligibilityService {
    * تحليل استجابة NPHIES وتحويلها لصيغة مبسطة
    */
   private parseEligibilityResponse(
-    fhirResponse: any,
+    fhirResponse: FhirEligibilityBundleResponse,
   ): NphiesEligibilityResponse {
     try {
       // البحث عن CoverageEligibilityResponse في الـ Bundle
       const entries = fhirResponse?.entry || [];
-      const eligibilityResponse = entries.find(
-        (e: any) => e.resource?.resourceType === 'CoverageEligibilityResponse',
+      const eligibilityResource = entries.find(
+        (e): e is { resource: FhirCoverageEligibilityResponse } =>
+          e.resource?.resourceType === 'CoverageEligibilityResponse',
       )?.resource;
 
-      if (!eligibilityResponse) {
+      if (!eligibilityResource) {
         // التحقق من وجود OperationOutcome (أخطاء)
         const operationOutcome = entries.find(
-          (e: any) => e.resource?.resourceType === 'OperationOutcome',
+          (e): e is { resource: FhirOperationOutcomeResource } =>
+            e.resource?.resourceType === 'OperationOutcome',
         )?.resource;
 
         if (operationOutcome) {
@@ -159,7 +227,8 @@ export class NphiesEligibilityService {
             eligible: false,
             status: 'rejected',
             errorMessage: issues
-              .map((i: any) => i.diagnostics || i.details?.text)
+              .map((i) => i.diagnostics || i.details?.text || '')
+              .filter(Boolean)
               .join('; '),
             benefits: [],
           };
@@ -174,7 +243,7 @@ export class NphiesEligibilityService {
       }
 
       // تحليل التغطيات
-      const insuranceItems = eligibilityResponse.insurance || [];
+      const insuranceItems = eligibilityResource.insurance || [];
       const benefits: EligibilityBenefit[] = [];
 
       for (const ins of insuranceItems) {
@@ -198,18 +267,19 @@ export class NphiesEligibilityService {
       }
 
       return {
-        eligible: eligibilityResponse.outcome === 'complete',
-        status: eligibilityResponse.outcome || 'unknown',
-        dispositionMessage: eligibilityResponse.disposition,
+        eligible: eligibilityResource.outcome === 'complete',
+        status: eligibilityResource.outcome || 'unknown',
+        dispositionMessage: eligibilityResource.disposition,
         benefits,
-        rawResponse: eligibilityResponse,
+        rawResponse: eligibilityResource,
       };
-    } catch (error: any) {
-      this.logger.error(`❌ خطأ في تحليل استجابة الأهلية: ${error.message}`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`❌ خطأ في تحليل استجابة الأهلية: ${message}`);
       return {
         eligible: false,
         status: 'parse-error',
-        errorMessage: `فشل تحليل الاستجابة: ${error.message}`,
+        errorMessage: `فشل تحليل الاستجابة: ${message}`,
         benefits: [],
       };
     }
@@ -225,7 +295,7 @@ export interface NphiesEligibilityResponse {
   dispositionMessage?: string;
   errorMessage?: string;
   benefits: EligibilityBenefit[];
-  rawResponse?: any;
+  rawResponse?: FhirCoverageEligibilityResponse;
 }
 
 export interface EligibilityBenefit {

@@ -23,6 +23,7 @@ import {
   isCorsOriginAllowed,
   parseConfiguredOrigins,
 } from './common/security/http-security.config';
+import { APP_VERSION } from './common/version';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -181,7 +182,7 @@ async function bootstrap() {
     const config = new DocumentBuilder()
       .setTitle('Saraya ERP API')
       .setDescription('Hospital Management System API Documentation')
-      .setVersion('1.0')
+      .setVersion(APP_VERSION)
       .addBearerAuth()
       .addTag('auth', 'Authentication endpoints')
       .addTag('patients', 'Patient management')

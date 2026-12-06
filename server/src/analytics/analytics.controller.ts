@@ -10,6 +10,16 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
+
+type AnalyticsUserContext = Pick<JwtPayload, 'hospitalId'>;
+
+interface AnalyticsDateRangeRequest {
+  query?: {
+    startDate?: unknown;
+    endDate?: unknown;
+  };
+}
 
 @ApiTags('analytics')
 @ApiBearerAuth()
@@ -18,6 +28,28 @@ import { CurrentUser } from '../auth/current-user.decorator';
 export class AnalyticsController {
   constructor(private analyticsService: AnalyticsService) {}
 
+  private parseDateRange(query?: AnalyticsDateRangeRequest['query']): {
+    startDate: Date;
+    endDate: Date;
+  } {
+    const parseDateValue = (value: unknown): Date | undefined => {
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return new Date(value);
+      }
+      if (Array.isArray(value) && typeof value[0] === 'string') {
+        return new Date(value[0]);
+      }
+      return undefined;
+    };
+
+    const endDate = parseDateValue(query?.endDate) ?? new Date();
+    const startDate =
+      parseDateValue(query?.startDate) ??
+      new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+
+    return { startDate, endDate };
+  }
+
   @ApiOperation({ summary: 'Get executive dashboard statistics' })
   @ApiResponse({
     status: 200,
@@ -25,7 +57,7 @@ export class AnalyticsController {
   })
   @Get('executive')
   @Permissions('analytics:manage')
-  async getExecutiveStats(@CurrentUser() user: any) {
+  async getExecutiveStats(@CurrentUser() user: AnalyticsUserContext) {
     return this.analyticsService.getExecutiveStats(user.hospitalId);
   }
 
@@ -36,14 +68,12 @@ export class AnalyticsController {
   })
   @Get('clinical-variance')
   @Permissions('analytics:manage')
-  async getClinicalVarianceReport(@CurrentUser() user: any, @Req() req: any) {
+  async getClinicalVarianceReport(
+    @CurrentUser() user: AnalyticsUserContext,
+    @Req() req: AnalyticsDateRangeRequest,
+  ) {
     // Default to last 30 days if not provided
-    const endDate = req.query.endDate
-      ? new Date(req.query.endDate)
-      : new Date();
-    const startDate = req.query.startDate
-      ? new Date(req.query.startDate)
-      : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const { startDate, endDate } = this.parseDateRange(req?.query);
 
     return this.analyticsService.getClinicalVarianceReport(
       user.hospitalId,
@@ -59,14 +89,12 @@ export class AnalyticsController {
   })
   @Get('clinical-kpis')
   @Permissions('analytics:manage')
-  async getClinicalKPIs(@CurrentUser() user: any, @Req() req: any) {
+  async getClinicalKPIs(
+    @CurrentUser() user: AnalyticsUserContext,
+    @Req() req: AnalyticsDateRangeRequest,
+  ) {
     // Default to last 30 days if not provided
-    const endDate = req.query.endDate
-      ? new Date(req.query.endDate)
-      : new Date();
-    const startDate = req.query.startDate
-      ? new Date(req.query.startDate)
-      : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    const { startDate, endDate } = this.parseDateRange(req?.query);
 
     return this.analyticsService.getClinicalKPIs(
       user.hospitalId,

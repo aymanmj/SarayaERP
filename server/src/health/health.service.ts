@@ -4,6 +4,7 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BackupService } from '../backup/backup.service';
+import { APP_VERSION } from '../common/version';
 import * as os from 'os';
 
 export interface HealthStatus {
@@ -147,7 +148,7 @@ export class HealthService implements OnModuleDestroy {
       status,
       timestamp: new Date().toISOString(),
       uptime: Math.floor((Date.now() - this.startTime) / 1000),
-      version: process.env.npm_package_version || '1.0.0',
+      version: APP_VERSION,
       services: {
         database: dbStatus,
         redis: redisStatus,

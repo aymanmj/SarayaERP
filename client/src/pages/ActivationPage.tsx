@@ -7,6 +7,7 @@ import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
 import { useLicenseStore } from "../stores/licenseStore";
+import { APP_VERSION_LABEL } from "../config/appVersion";
 
 // Types
 interface LicenseInfo {
@@ -333,7 +334,7 @@ export default function ActivationPage() {
           {/* Footer */}
           <div className="mt-6 pt-4 border-t border-slate-800 text-center">
             <p className="text-[10px] text-slate-600">
-              Saraya ERP v4.0 • Protected by RSA-2048 Encryption
+              Saraya Medical ERP {APP_VERSION_LABEL} • Protected by RSA-2048 Encryption
             </p>
           </div>
         </div>

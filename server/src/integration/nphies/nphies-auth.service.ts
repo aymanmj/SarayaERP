@@ -5,6 +5,18 @@ import { firstValueFrom } from 'rxjs';
 import * as https from 'https';
 import * as fs from 'fs';
 
+interface NphiesTokenResponse {
+  access_token: string;
+  expires_in?: number;
+}
+
+interface HttpErrorDetails {
+  message: string;
+  status?: number;
+  data?: unknown;
+  errorDescription?: string;
+}
+
 /**
  * خدمة المصادقة مع منصة NPHIES السعودية
  *
@@ -44,6 +56,35 @@ export class NphiesAuthService {
     );
 
     this.initializeHttpsAgent();
+  }
+
+  private extractErrorDetails(error: unknown): HttpErrorDetails {
+    const message = error instanceof Error ? error.message : String(error);
+    if (typeof error !== 'object' || error === null) {
+      return { message };
+    }
+
+    const record = error as {
+      message?: unknown;
+      response?: { status?: unknown; data?: unknown };
+    };
+    const resolvedMessage =
+      typeof record.message === 'string' ? record.message : message;
+    const status =
+      typeof record.response?.status === 'number'
+        ? record.response.status
+        : undefined;
+    const data = record.response?.data;
+    const errorDescription =
+      typeof data === 'object' &&
+      data !== null &&
+      'error_description' in data &&
+      typeof (data as { error_description?: unknown }).error_description ===
+        'string'
+        ? (data as { error_description: string }).error_description
+        : undefined;
+
+    return { message: resolvedMessage, status, data, errorDescription };
   }
 
   /**
@@ -86,9 +127,10 @@ export class NphiesAuthService {
         );
         this.httpsAgent = new https.Agent({ rejectUnauthorized: false });
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const { message } = this.extractErrorDetails(error);
       this.logger.error(
-        `❌ Failed to initialize NPHIES mTLS Agent: ${error.message}`,
+        `❌ Failed to initialize NPHIES mTLS Agent: ${message}`,
       );
       this.httpsAgent = new https.Agent({ rejectUnauthorized: isProduction });
     }
@@ -119,10 +161,14 @@ export class NphiesAuthService {
       params.append('client_secret', this.clientSecret);
 
       const response = await firstValueFrom(
-        this.httpService.post(tokenUrl, params.toString(), {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          httpsAgent: this.httpsAgent,
-        }),
+        this.httpService.post<NphiesTokenResponse>(
+          tokenUrl,
+          params.toString(),
+          {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            httpsAgent: this.httpsAgent,
+          },
+        ),
       );
 
       this.accessToken = response.data.access_token;
@@ -131,12 +177,13 @@ export class NphiesAuthService {
       this.tokenExpiresAt = new Date(Date.now() + expiresIn * 1000);
 
       this.logger.log('✅ تم الحصول على NPHIES Access Token بنجاح');
-      return this.accessToken!;
-    } catch (error: any) {
+      return this.accessToken;
+    } catch (error: unknown) {
+      const { message, errorDescription } = this.extractErrorDetails(error);
       this.logger.error(
-        `❌ فشل الحصول على NPHIES Token: ${error.response?.data?.error_description || error.message}`,
+        `❌ فشل الحصول على NPHIES Token: ${errorDescription || message}`,
       );
-      throw new Error(`NPHIES Authentication Failed: ${error.message}`);
+      throw new Error(`NPHIES Authentication Failed: ${message}`);
     }
   }
 
@@ -158,9 +205,9 @@ export class NphiesAuthService {
   /**
    * إرسال طلب FHIR مع التوكن (helper مشترك)
    */
-  async sendFhirRequest<T = any>(
+  async sendFhirRequest<T = Record<string, unknown>>(
     endpoint: string,
-    bundle: any,
+    bundle: unknown,
     method: 'POST' | 'GET' = 'POST',
   ): Promise<T> {
     const token = await this.getAccessToken();
@@ -189,9 +236,8 @@ export class NphiesAuthService {
             );
 
       return response.data;
-    } catch (error: any) {
-      const status = error.response?.status;
-      const detail = error.response?.data;
+    } catch (error: unknown) {
+      const { status, data: detail } = this.extractErrorDetails(error);
 
       this.logger.error(
         `❌ NPHIES ${endpoint} failed [${status}]: ${JSON.stringify(detail)}`,

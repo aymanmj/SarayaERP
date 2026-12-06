@@ -14,6 +14,7 @@ import { resetDatabase } from '../db-reset';
 describe('Distributed identity limits and single-use patient sessions', () => {
   let app: NestExpressApplication;
   let db: PrismaService;
+  const getServer = () => app.getHttpServer() as Parameters<typeof request>[0];
   beforeAll(async () => {
     const mod = await Test.createTestingModule({
       imports: [AppModule],
@@ -55,30 +56,77 @@ describe('Distributed identity limits and single-use patient sessions', () => {
     }
   });
 
-  it('serves staff on a shared address and returns a standard retry deadline at its configured limit', async () => {
-    const previous = process.env.DISABLE_THROTTLER;
-    const users = ['rate-fixture-a', 'rate-fixture-b'];
+  it('serves multiple staff behind a shared hospital NAT IP while enforcing per-account and NAT IP caps', async () => {
+    const prevDisableThrottler = process.env.DISABLE_THROTTLER;
+    const prevNatLimit = process.env.AUTH_LOGIN_NAT_LIMIT_PER_MIN;
+    const staffUsers = Array.from(
+      { length: 16 },
+      (_, idx) => `rate-nat-${idx}`,
+    );
     const password = 'Synthetic-staff-fixture';
     const helper = new AuthHelper(db, app.get(JwtService));
-    for (const user of users) await helper.createTestUser(user, password);
-    const address =
+    for (const user of staffUsers) {
+      await helper.createTestUser(user, password);
+    }
+
+    const sharedHospitalNatIp =
       '2001:db8::' + randomUUID().slice(0, 4) + ':' + randomUUID().slice(0, 4);
+    const constrainedNatIp =
+      '2001:db8::' + randomUUID().slice(0, 4) + ':' + randomUUID().slice(0, 4);
+
     try {
       process.env.DISABLE_THROTTLER = 'false';
-      const login = (username: string) =>
-        request(app.getHttpServer())
+      delete process.env.AUTH_LOGIN_NAT_LIMIT_PER_MIN;
+
+      const loginFrom = (ipAddress: string, username: string) =>
+        request(getServer())
           .post('/auth/login')
-          .set('X-Forwarded-For', address)
+          .set('X-Forwarded-For', ipAddress)
           .send({ username, password });
-      for (let i = 0; i < 5; i++)
-        await login(users[i % users.length]).expect(200);
-      const response = await login(users[0]).expect(429);
-      const retry = Number(response.headers['retry-after']);
-      expect(retry).toBeGreaterThan(0);
-      expect(retry).toBeLessThanOrEqual(60);
+
+      // 1) Shift-change burst: 8 distinct colleagues behind one shared hospital NAT IP succeed.
+      for (let i = 0; i < 8; i++) {
+        await loginFrom(sharedHospitalNatIp, staffUsers[i]).expect(200);
+      }
+
+      // 2) Single-account brute-force limit remains 5/min with Retry-After,
+      //    without locking out another colleague sharing the exact same NAT IP.
+      for (let i = 0; i < 4; i++) {
+        await loginFrom(sharedHospitalNatIp, staffUsers[0]).expect(200);
+      }
+      const accountBlocked = await loginFrom(
+        sharedHospitalNatIp,
+        staffUsers[0],
+      ).expect(429);
+      const accountRetry = Number(accountBlocked.headers['retry-after']);
+      expect(accountRetry).toBeGreaterThan(0);
+      expect(accountRetry).toBeLessThanOrEqual(60);
+
+      await loginFrom(sharedHospitalNatIp, staffUsers[8]).expect(200);
+
+      // 3) Configurable shared-NAT IP ceiling still caps aggregate abuse from one NAT IP.
+      process.env.AUTH_LOGIN_NAT_LIMIT_PER_MIN = '6';
+      for (let i = 9; i < 15; i++) {
+        await loginFrom(constrainedNatIp, staffUsers[i]).expect(200);
+      }
+      const natBlocked = await loginFrom(
+        constrainedNatIp,
+        staffUsers[15],
+      ).expect(429);
+      const natRetry = Number(natBlocked.headers['retry-after']);
+      expect(natRetry).toBeGreaterThan(0);
+      expect(natRetry).toBeLessThanOrEqual(60);
     } finally {
-      if (previous === undefined) delete process.env.DISABLE_THROTTLER;
-      else process.env.DISABLE_THROTTLER = previous;
+      if (prevDisableThrottler === undefined) {
+        delete process.env.DISABLE_THROTTLER;
+      } else {
+        process.env.DISABLE_THROTTLER = prevDisableThrottler;
+      }
+      if (prevNatLimit === undefined) {
+        delete process.env.AUTH_LOGIN_NAT_LIMIT_PER_MIN;
+      } else {
+        process.env.AUTH_LOGIN_NAT_LIMIT_PER_MIN = prevNatLimit;
+      }
     }
   });
 
@@ -103,7 +151,7 @@ describe('Distributed identity limits and single-use patient sessions', () => {
       },
     });
     const confirm = () =>
-      request(app.getHttpServer())
+      request(getServer())
         .post('/patient-portal/v1/auth/verify-otp')
         .send({ mrn: patient.mrn, code });
     const responses = await Promise.all([confirm(), confirm()]);

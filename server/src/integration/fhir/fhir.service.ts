@@ -7,7 +7,36 @@ import {
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../../prisma/prisma.service';
-import { Prisma, PrescriptionStatus } from '@prisma/client';
+import {
+  Encounter,
+  Hospital,
+  Patient,
+  PatientAllergy,
+  PatientProblem,
+  Prisma,
+  PrescriptionStatus,
+  User,
+} from '@prisma/client';
+import type {
+  CdsHooksCard,
+  FhirAllergyIntoleranceResource,
+  FhirBundle,
+  FhirConditionResource,
+  FhirDocumentReferenceResource,
+  FhirEncounterResource,
+  FhirMedicationDosageInstruction,
+  FhirMedicationRequestResource,
+  FhirNamedResource,
+  FhirObservationComponent,
+  FhirObservationResource,
+  FhirOrganizationResource,
+  FhirPatientResource,
+  FhirPractitionerResource,
+  FhirProcedureResource,
+  FhirSubscriptionResource,
+  FhirWebhookNotificationPayload,
+} from './fhir.types';
+import { APP_VERSION } from '../../common/version';
 
 export type PatientDeviceHealthSource =
   | 'APPLE_HEALTHKIT'
@@ -37,6 +66,24 @@ const medicationRequestInclude = {
     take: 1,
   },
 } satisfies Prisma.PrescriptionInclude;
+
+type VitalSignWithEncounter = Prisma.VitalSignGetPayload<{
+  include: { encounter: true };
+}>;
+
+type PrescriptionWithMedicationInclude = Prisma.PrescriptionGetPayload<{
+  include: typeof medicationRequestInclude;
+}>;
+
+type SurgeryWithEncounter = Prisma.SurgeryCaseGetPayload<{
+  include: { encounter: true };
+}>;
+
+type ClinicalNoteWithEncounter = Prisma.ClinicalNoteGetPayload<{
+  include: { encounter: true };
+}>;
+
+type FhirSearchQuery = Record<string, unknown>;
 
 /**
  * Enterprise FHIR R4 Service
@@ -116,7 +163,7 @@ export class FhirService {
       kind: 'instance',
       software: {
         name: 'Saraya HIS',
-        version: '2.0.0',
+        version: APP_VERSION,
       },
       implementation: {
         description:
@@ -226,9 +273,53 @@ export class FhirService {
   }
 
   // ==========================================
+  // Query & Payload Helpers
+  // ==========================================
+  private asRecord(value: unknown): Record<string, unknown> | undefined {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
+  }
+
+  private getQueryString(
+    query: FhirSearchQuery | undefined,
+    key: string,
+  ): string | undefined {
+    const val = query?.[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val;
+    }
+    if (Array.isArray(val) && typeof val[0] === 'string' && val[0].trim()) {
+      return val[0];
+    }
+    return undefined;
+  }
+
+  private resolvePatientFilter(
+    query: FhirSearchQuery | undefined,
+    patientContext?: number,
+  ): number | undefined {
+    if (patientContext !== undefined) {
+      return patientContext;
+    }
+    const patientParam = this.getQueryString(query, 'patient');
+    if (!patientParam) {
+      return undefined;
+    }
+    const rawId = patientParam.startsWith('Patient/')
+      ? patientParam.split('/')[1]
+      : patientParam;
+    return Number(rawId);
+  }
+
+  // ==========================================
   // Bundle Generator
   // ==========================================
-  private createBundle(resources: any[], total: number, url: string) {
+  private createBundle<T extends FhirNamedResource>(
+    resources: T[],
+    total: number,
+    url: string,
+  ): FhirBundle<T> {
     return {
       resourceType: 'Bundle',
       type: 'searchset',
@@ -246,14 +337,18 @@ export class FhirService {
   // ==========================================
   // PATIENT
   // ==========================================
-  async getPatient(id: number) {
+  async getPatient(id: number): Promise<FhirPatientResource> {
     const patient = await this.prisma.patient.findUnique({ where: { id } });
     if (!patient)
       throw new NotFoundException(`Patient with ID ${id} not found`);
     return this.mapToFhirPatient(patient);
   }
 
-  async searchPatients(query: any, baseUrl: string, patientContext?: number) {
+  async searchPatients(
+    query: FhirSearchQuery,
+    baseUrl: string,
+    patientContext?: number,
+  ): Promise<FhirBundle<FhirPatientResource>> {
     const where: Prisma.PatientWhereInput = {};
 
     // SMART Patient Context Isolation: force filter to the scoped patient
@@ -261,17 +356,20 @@ export class FhirService {
       where.id = patientContext;
     }
 
-    if (query.name) {
-      where.fullName = { contains: query.name, mode: 'insensitive' };
+    const nameQuery = this.getQueryString(query, 'name');
+    if (nameQuery) {
+      where.fullName = { contains: nameQuery, mode: 'insensitive' };
     }
-    if (query.identifier) {
+    const identifierQuery = this.getQueryString(query, 'identifier');
+    if (identifierQuery) {
       where.OR = [
-        { mrn: { equals: query.identifier } },
-        { nationalId: { equals: query.identifier } },
+        { mrn: { equals: identifierQuery } },
+        { nationalId: { equals: identifierQuery } },
       ];
     }
-    if (query.phone) {
-      where.phone = { contains: query.phone };
+    const phoneQuery = this.getQueryString(query, 'phone');
+    if (phoneQuery) {
+      where.phone = { contains: phoneQuery };
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -283,7 +381,7 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/Patient`);
   }
 
-  private mapToFhirPatient(patient: any) {
+  private mapToFhirPatient(patient: Patient): FhirPatientResource {
     const nameParts = patient.fullName.split(' ');
     const family = nameParts.pop() || '';
     const given = nameParts;
@@ -346,7 +444,7 @@ export class FhirService {
     };
   }
 
-  private mapGender(gender: string): string {
+  private mapGender(gender?: string | null): string {
     if (!gender) return 'unknown';
     const g = gender.toLowerCase();
     if (g === 'male' || g === 'm') return 'male';
@@ -357,16 +455,20 @@ export class FhirService {
   // ==========================================
   // PRACTITIONER (User)
   // ==========================================
-  async getPractitioner(id: number) {
+  async getPractitioner(id: number): Promise<FhirPractitionerResource> {
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) throw new NotFoundException(`Practitioner not found`);
     return this.mapToFhirPractitioner(user);
   }
 
-  async searchPractitioners(query: any, baseUrl: string) {
+  async searchPractitioners(
+    query: FhirSearchQuery,
+    baseUrl: string,
+  ): Promise<FhirBundle<FhirPractitionerResource>> {
     const where: Prisma.UserWhereInput = { isActive: true };
-    if (query.name) {
-      where.fullName = { contains: query.name, mode: 'insensitive' };
+    const nameQuery = this.getQueryString(query, 'name');
+    if (nameQuery) {
+      where.fullName = { contains: nameQuery, mode: 'insensitive' };
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -378,7 +480,7 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/Practitioner`);
   }
 
-  private mapToFhirPractitioner(user: any) {
+  private mapToFhirPractitioner(user: User): FhirPractitionerResource {
     return {
       resourceType: 'Practitioner',
       id: user.id.toString(),
@@ -394,13 +496,19 @@ export class FhirService {
   // ==========================================
   // ORGANIZATION (Hospital)
   // ==========================================
-  async getOrganization(id: number) {
+  async getOrganization(id: number): Promise<FhirOrganizationResource> {
     const hospital = await this.prisma.hospital.findUnique({ where: { id } });
     if (!hospital) throw new NotFoundException('Organization not found');
     return this.mapToFhirOrganization(hospital);
   }
 
-  private mapToFhirOrganization(hospital: any) {
+  private mapToFhirOrganization(hospital: Hospital): FhirOrganizationResource {
+    const addressParts = [
+      hospital.addressLine1,
+      hospital.addressLine2,
+      hospital.city,
+    ].filter((part): part is string => Boolean(part));
+
     return {
       resourceType: 'Organization',
       id: hospital.id.toString(),
@@ -410,14 +518,20 @@ export class FhirService {
         ...(hospital.phone ? [{ system: 'phone', value: hospital.phone }] : []),
         ...(hospital.email ? [{ system: 'email', value: hospital.email }] : []),
       ],
-      address: hospital.address ? [{ text: hospital.address }] : undefined,
+      address:
+        addressParts.length > 0
+          ? [{ text: addressParts.join(', ') }]
+          : undefined,
     };
   }
 
   // ==========================================
   // ENCOUNTER (with patient context isolation)
   // ==========================================
-  async getEncounter(id: number, patientContext?: number) {
+  async getEncounter(
+    id: number,
+    patientContext?: number,
+  ): Promise<FhirEncounterResource> {
     const encounter = await this.prisma.encounter.findUnique({ where: { id } });
     if (!encounter) throw new NotFoundException('Encounter not found');
 
@@ -435,17 +549,17 @@ export class FhirService {
     return this.mapToFhirEncounter(encounter);
   }
 
-  async searchEncounters(query: any, baseUrl: string, patientContext?: number) {
+  async searchEncounters(
+    query: FhirSearchQuery,
+    baseUrl: string,
+    patientContext?: number,
+  ): Promise<FhirBundle<FhirEncounterResource>> {
     const where: Prisma.EncounterWhereInput = {};
 
     // SMART Patient Context Isolation
-    if (patientContext !== undefined) {
-      where.patientId = patientContext;
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.patientId = Number(patientId);
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.patientId = scopedPatientId;
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -461,8 +575,8 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/Encounter`);
   }
 
-  private mapToFhirEncounter(encounter: any) {
-    const statusMap: any = {
+  private mapToFhirEncounter(encounter: Encounter): FhirEncounterResource {
+    const statusMap: Record<string, string> = {
       OPEN: 'in-progress',
       COMPLETED: 'finished',
       CANCELLED: 'cancelled',
@@ -486,8 +600,8 @@ export class FhirService {
       subject: { reference: `Patient/${encounter.patientId}` },
       period: {
         start: encounter.createdAt.toISOString(),
-        ...(encounter.dischargedAt
-          ? { end: encounter.dischargedAt.toISOString() }
+        ...(encounter.dischargeDate
+          ? { end: encounter.dischargeDate.toISOString() }
           : {}),
       },
     };
@@ -496,7 +610,10 @@ export class FhirService {
   // ==========================================
   // OBSERVATION (Vitals/Labs) — with patient isolation
   // ==========================================
-  async getObservation(id: number, patientContext?: number) {
+  async getObservation(
+    id: number,
+    patientContext?: number,
+  ): Promise<FhirObservationResource> {
     const vital = await this.prisma.vitalSign.findUnique({
       where: { id },
       include: { encounter: true },
@@ -518,20 +635,16 @@ export class FhirService {
   }
 
   async searchObservations(
-    query: any,
+    query: FhirSearchQuery,
     baseUrl: string,
     patientContext?: number,
-  ) {
+  ): Promise<FhirBundle<FhirObservationResource>> {
     const where: Prisma.VitalSignWhereInput = {};
 
     // SMART Patient Context Isolation
-    if (patientContext !== undefined) {
-      where.encounter = { patientId: patientContext };
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.encounter = { patientId: Number(patientId) };
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.encounter = { patientId: scopedPatientId };
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -557,8 +670,10 @@ export class FhirService {
    *  - 8480-6: Systolic blood pressure
    *  - 8462-4: Diastolic blood pressure
    */
-  private mapToFhirObservation(vital: any) {
-    const components: any[] = [];
+  private mapToFhirObservation(
+    vital: VitalSignWithEncounter,
+  ): FhirObservationResource {
+    const components: FhirObservationComponent[] = [];
 
     if (vital.pulse) {
       components.push({
@@ -690,8 +805,7 @@ export class FhirService {
       resourceType: 'Observation',
       id: vital.id.toString(),
       meta: {
-        lastUpdated:
-          vital.updatedAt?.toISOString() || vital.createdAt?.toISOString(),
+        lastUpdated: vital.createdAt?.toISOString(),
         profile: [
           'http://hl7.org/fhir/us/core/StructureDefinition/us-core-vital-signs',
         ],
@@ -734,7 +848,10 @@ export class FhirService {
   // with Blood Pressure LOINC parsing
   // ==========================================
 
-  async createObservation(payload: any, patientContext?: number) {
+  async createObservation(
+    payload: Record<string, unknown>,
+    patientContext?: number,
+  ): Promise<FhirObservationResource> {
     if (payload.resourceType !== 'Observation') {
       throw new BadRequestException(
         'Invalid resourceType, expected Observation',
@@ -742,13 +859,15 @@ export class FhirService {
     }
 
     // Extract Patient ID from reference "Patient/123"
-    const subjectRef = payload.subject?.reference;
+    const subject = this.asRecord(payload.subject);
+    const subjectRef =
+      typeof subject?.reference === 'string' ? subject.reference : undefined;
     if (!subjectRef || !subjectRef.startsWith('Patient/')) {
       throw new BadRequestException(
         'Observation requires a valid subject reference (Patient/id)',
       );
     }
-    const patientId = parseInt(subjectRef.split('/')[1]);
+    const patientId = parseInt(subjectRef.split('/')[1], 10);
 
     // Enforce patient context isolation on writes
     if (patientContext !== undefined && patientContext !== patientId) {
@@ -779,65 +898,87 @@ export class FhirService {
     let bpSystolic: number | undefined;
     let bpDiastolic: number | undefined;
 
-    if (payload.component && Array.isArray(payload.component)) {
-      for (const comp of payload.component) {
-        const code = comp.code?.coding?.[0]?.code;
-        const value = comp.valueQuantity?.value;
+    const getLoincCode = (
+      node: Record<string, unknown> | undefined,
+    ): string | undefined => {
+      const codeObj = this.asRecord(node?.code);
+      if (!Array.isArray(codeObj?.coding)) return undefined;
+      const firstCoding = this.asRecord(codeObj.coding[0]);
+      return typeof firstCoding?.code === 'string'
+        ? firstCoding.code
+        : undefined;
+    };
 
-        if (value === undefined || value === null) continue;
+    const getQuantityValue = (
+      node: Record<string, unknown> | undefined,
+    ): number | undefined => {
+      const vq = this.asRecord(node?.valueQuantity);
+      if (vq?.value === undefined || vq?.value === null) return undefined;
+      const num = Number(vq.value);
+      return Number.isFinite(num) ? num : undefined;
+    };
+
+    if (Array.isArray(payload.component)) {
+      for (const rawComp of payload.component) {
+        const comp = this.asRecord(rawComp);
+        if (!comp) continue;
+        const code = getLoincCode(comp);
+        const value = getQuantityValue(comp);
+
+        if (code === '85354-9' && Array.isArray(comp.component)) {
+          // Blood pressure panel (legacy support): parse sub-components
+          for (const rawSub of comp.component) {
+            const sub = this.asRecord(rawSub);
+            if (!sub) continue;
+            const subCode = getLoincCode(sub);
+            const subVal = getQuantityValue(sub);
+            if (subVal === undefined) continue;
+            if (subCode === '8480-6') bpSystolic = subVal;
+            if (subCode === '8462-4') bpDiastolic = subVal;
+          }
+          continue;
+        }
+
+        if (value === undefined) continue;
 
         switch (code) {
           case '8867-4': // Heart rate
-            pulse = Number(value);
+            pulse = value;
             break;
           case '9279-1': // Respiratory rate
-            respRate = Number(value);
+            respRate = value;
             break;
           case '8310-5': // Body temperature
-            temperature = Number(value);
+            temperature = value;
             break;
           case '2708-6': // Oxygen saturation (SpO2)
-            o2Sat = Number(value);
+            o2Sat = value;
             break;
           case '8480-6': // Systolic blood pressure
-            bpSystolic = Number(value);
+            bpSystolic = value;
             break;
           case '8462-4': // Diastolic blood pressure
-            bpDiastolic = Number(value);
-            break;
-          case '85354-9': // Blood pressure panel (legacy support)
-            // If someone sends BP as a panel with sub-components, parse them
-            if (comp.component && Array.isArray(comp.component)) {
-              for (const sub of comp.component) {
-                const subCode = sub.code?.coding?.[0]?.code;
-                if (subCode === '8480-6')
-                  bpSystolic = Number(sub.valueQuantity?.value);
-                if (subCode === '8462-4')
-                  bpDiastolic = Number(sub.valueQuantity?.value);
-              }
-            }
+            bpDiastolic = value;
             break;
         }
       }
     }
 
     // Direct mapping for simple single-value Observations
-    if (payload.valueQuantity) {
-      const code = payload.code?.coding?.[0]?.code;
-      const singleVal = Number(payload.valueQuantity.value);
-      if (Number.isFinite(singleVal)) {
-        if (code === '8867-4' && pulse === undefined) pulse = singleVal;
-        if (code === '9279-1' && respRate === undefined) respRate = singleVal;
-        if (code === '8310-5' && temperature === undefined) {
-          temperature = singleVal;
-        }
-        if (code === '2708-6' && o2Sat === undefined) o2Sat = singleVal;
-        if (code === '8480-6' && bpSystolic === undefined) {
-          bpSystolic = singleVal;
-        }
-        if (code === '8462-4' && bpDiastolic === undefined) {
-          bpDiastolic = singleVal;
-        }
+    const singleVal = getQuantityValue(payload);
+    if (singleVal !== undefined) {
+      const code = getLoincCode(payload);
+      if (code === '8867-4' && pulse === undefined) pulse = singleVal;
+      if (code === '9279-1' && respRate === undefined) respRate = singleVal;
+      if (code === '8310-5' && temperature === undefined) {
+        temperature = singleVal;
+      }
+      if (code === '2708-6' && o2Sat === undefined) o2Sat = singleVal;
+      if (code === '8480-6' && bpSystolic === undefined) {
+        bpSystolic = singleVal;
+      }
+      if (code === '8462-4' && bpDiastolic === undefined) {
+        bpDiastolic = singleVal;
       }
     }
 
@@ -1078,7 +1219,10 @@ export class FhirService {
   // ==========================================
   // CONDITION (Problems/Diagnoses) — with patient isolation
   // ==========================================
-  async getCondition(id: number, patientContext?: number) {
+  async getCondition(
+    id: number,
+    patientContext?: number,
+  ): Promise<FhirConditionResource> {
     const problem = await this.prisma.patientProblem.findUnique({
       where: { id },
     });
@@ -1094,16 +1238,16 @@ export class FhirService {
     return this.mapToFhirCondition(problem);
   }
 
-  async searchConditions(query: any, baseUrl: string, patientContext?: number) {
+  async searchConditions(
+    query: FhirSearchQuery,
+    baseUrl: string,
+    patientContext?: number,
+  ): Promise<FhirBundle<FhirConditionResource>> {
     const where: Prisma.PatientProblemWhereInput = {};
 
-    if (patientContext !== undefined) {
-      where.patientId = patientContext;
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.patientId = Number(patientId);
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.patientId = scopedPatientId;
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -1118,7 +1262,7 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/Condition`);
   }
 
-  private mapToFhirCondition(problem: any) {
+  private mapToFhirCondition(problem: PatientProblem): FhirConditionResource {
     const clinicalStatus = problem.resolvedDate ? 'resolved' : 'active';
     return {
       resourceType: 'Condition',
@@ -1156,15 +1300,6 @@ export class FhirService {
       ],
       code: {
         coding: [
-          ...(problem.icdCode
-            ? [
-                {
-                  system: 'http://hl7.org/fhir/sid/icd-10',
-                  code: problem.icdCode,
-                  display: problem.description,
-                },
-              ]
-            : []),
           { system: 'http://snomed.info/sct', display: problem.description },
         ],
         text: problem.description,
@@ -1183,7 +1318,10 @@ export class FhirService {
   // ==========================================
   // ALLERGY INTOLERANCE — with patient isolation
   // ==========================================
-  async getAllergy(id: number, patientContext?: number) {
+  async getAllergy(
+    id: number,
+    patientContext?: number,
+  ): Promise<FhirAllergyIntoleranceResource> {
     const allergy = await this.prisma.patientAllergy.findUnique({
       where: { id },
     });
@@ -1199,16 +1337,16 @@ export class FhirService {
     return this.mapToFhirAllergy(allergy);
   }
 
-  async searchAllergies(query: any, baseUrl: string, patientContext?: number) {
+  async searchAllergies(
+    query: FhirSearchQuery,
+    baseUrl: string,
+    patientContext?: number,
+  ): Promise<FhirBundle<FhirAllergyIntoleranceResource>> {
     const where: Prisma.PatientAllergyWhereInput = {};
 
-    if (patientContext !== undefined) {
-      where.patientId = patientContext;
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.patientId = Number(patientId);
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.patientId = scopedPatientId;
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -1223,7 +1361,9 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/AllergyIntolerance`);
   }
 
-  private mapToFhirAllergy(allergy: any) {
+  private mapToFhirAllergy(
+    allergy: PatientAllergy,
+  ): FhirAllergyIntoleranceResource {
     // Map severity to FHIR ValueSet
     const severityMap: Record<string, string> = {
       MILD: 'mild',
@@ -1275,7 +1415,9 @@ export class FhirService {
                   text: allergy.reaction,
                 },
               ],
-              severity: severityMap[allergy.severity] || 'moderate',
+              severity:
+                (allergy.severity && severityMap[allergy.severity]) ||
+                'moderate',
             },
           ]
         : undefined,
@@ -1294,7 +1436,12 @@ export class FhirService {
    * This follows the FHIR R4 specification which recommends one MedicationRequest
    * per medication, rather than bundling them into a single resource.
    */
-  async getMedicationRequest(id: number, patientContext?: number) {
+  async getMedicationRequest(
+    id: number,
+    patientContext?: number,
+  ): Promise<
+    FhirMedicationRequestResource | FhirBundle<FhirMedicationRequestResource>
+  > {
     const prescription = await this.prisma.prescription.findUnique({
       where: { id },
       include: medicationRequestInclude,
@@ -1327,7 +1474,7 @@ export class FhirService {
       resourceType: 'Bundle',
       type: 'collection',
       total: resources.length,
-      entry: resources.map((r: any) => ({
+      entry: resources.map((r) => ({
         fullUrl: `MedicationRequest/${r.id}`,
         resource: r,
       })),
@@ -1335,33 +1482,26 @@ export class FhirService {
   }
 
   async searchMedicationRequests(
-    query: any,
+    query: FhirSearchQuery,
     baseUrl: string,
     patientContext?: number,
-  ) {
+  ): Promise<FhirBundle<FhirMedicationRequestResource>> {
     const where: Prisma.PrescriptionWhereInput = {};
 
-    if (patientContext !== undefined) {
-      where.patientId = patientContext;
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.patientId = Number(patientId);
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.patientId = scopedPatientId;
     }
 
-    const requestedStatus: unknown = query.status;
-    if (
-      typeof requestedStatus === 'string' &&
-      requestedStatus.toLowerCase() === 'stopped'
-    ) {
+    const requestedStatus = this.getQueryString(query, 'status');
+    if (requestedStatus && requestedStatus.toLowerCase() === 'stopped') {
       where.status = 'PARTIALLY_COMPLETED';
       where.dispenses = { some: { partialClosureReason: { not: null } } };
-    } else if (typeof requestedStatus === 'string' && requestedStatus) {
+    } else if (requestedStatus) {
       where.status = requestedStatus.toUpperCase() as PrescriptionStatus;
     }
 
-    const [items, total] = await this.prisma.$transaction([
+    const [items] = await this.prisma.$transaction([
       this.prisma.prescription.findMany({
         where,
         include: medicationRequestInclude,
@@ -1372,7 +1512,7 @@ export class FhirService {
     ]);
 
     // Flatten: each PrescriptionItem becomes its own MedicationRequest
-    const resources: any[] = [];
+    const resources: FhirMedicationRequestResource[] = [];
     for (const prescription of items) {
       resources.push(
         ...this.mapPrescriptionToMedicationRequests(
@@ -1395,12 +1535,12 @@ export class FhirService {
    * dosageInstruction, making it compliant with the FHIR R4 standard.
    */
   private mapPrescriptionToMedicationRequests(
-    prescription: any,
+    prescription: PrescriptionWithMedicationInclude,
     closureReason?: string | null,
-  ): any[] {
-    const { status: sourceStatus } = prescription as { status: string };
+  ): FhirMedicationRequestResource[] {
+    const sourceStatus: string = prescription.status;
     const finalPartial =
-      sourceStatus === 'PARTIALLY_COMPLETED' && closureReason;
+      sourceStatus === 'PARTIALLY_COMPLETED' && Boolean(closureReason);
     const status = finalPartial
       ? 'stopped'
       : sourceStatus === 'DRAFT'
@@ -1431,19 +1571,18 @@ export class FhirService {
       ];
     }
 
-    return prescription.items.map((item: any, index: number) => {
-      const resource: any = {
+    return prescription.items.map((item, index: number) => {
+      const resource: FhirMedicationRequestResource = {
         resourceType: 'MedicationRequest',
         id: `${prescription.id}-${index}`,
         meta: {
-          lastUpdated:
-            prescription.updatedAt?.toISOString() ||
-            prescription.createdAt?.toISOString(),
+          lastUpdated: prescription.createdAt?.toISOString(),
         },
         status,
-        ...(finalPartial && {
-          statusReason: { text: closureReason },
-        }),
+        ...(sourceStatus === 'PARTIALLY_COMPLETED' &&
+          closureReason && {
+            statusReason: { text: closureReason },
+          }),
         intent: 'order',
         subject: { reference: `Patient/${prescription.patientId}` },
         encounter: { reference: `Encounter/${prescription.encounterId}` },
@@ -1471,11 +1610,11 @@ export class FhirService {
       };
 
       // Dosage instructions
-      const dosageInstruction: any = {};
-      if (item.dosage) dosageInstruction.text = item.dosage;
+      const dosageInstruction: FhirMedicationDosageInstruction = {};
+      if (item.dose) dosageInstruction.text = item.dose;
       if (item.frequency)
         dosageInstruction.timing = { code: { text: item.frequency } };
-      if (item.duration)
+      if (item.durationDays)
         dosageInstruction.timing = {
           ...(dosageInstruction.timing || {}),
           repeat: {
@@ -1488,7 +1627,7 @@ export class FhirService {
           {
             doseQuantity: {
               value: Number(item.quantity),
-              unit: item.unit || 'dose',
+              unit: 'dose',
             },
           },
         ];
@@ -1501,7 +1640,7 @@ export class FhirService {
       // Dispense request
       if (item.quantity) {
         resource.dispenseRequest = {
-          quantity: { value: Number(item.quantity), unit: item.unit || 'dose' },
+          quantity: { value: Number(item.quantity), unit: 'dose' },
         };
       }
 
@@ -1516,7 +1655,10 @@ export class FhirService {
   // ==========================================
   // PROCEDURE (SurgeryCase) — with patient isolation
   // ==========================================
-  async getProcedure(id: number, patientContext?: number) {
+  async getProcedure(
+    id: number,
+    patientContext?: number,
+  ): Promise<FhirProcedureResource> {
     const surgery = await this.prisma.surgeryCase.findUnique({
       where: { id },
       include: { encounter: true },
@@ -1534,16 +1676,16 @@ export class FhirService {
     return this.mapToFhirProcedure(surgery);
   }
 
-  async searchProcedures(query: any, baseUrl: string, patientContext?: number) {
+  async searchProcedures(
+    query: FhirSearchQuery,
+    baseUrl: string,
+    patientContext?: number,
+  ): Promise<FhirBundle<FhirProcedureResource>> {
     const where: Prisma.SurgeryCaseWhereInput = {};
 
-    if (patientContext !== undefined) {
-      where.encounter = { patientId: patientContext };
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.encounter = { patientId: Number(patientId) };
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.encounter = { patientId: scopedPatientId };
     }
 
     const [items, total] = await this.prisma.$transaction([
@@ -1559,7 +1701,9 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/Procedure`);
   }
 
-  private mapToFhirProcedure(surgery: any) {
+  private mapToFhirProcedure(
+    surgery: SurgeryWithEncounter,
+  ): FhirProcedureResource {
     const statusMap: Record<string, string> = {
       COMPLETED: 'completed',
       SCHEDULED: 'preparation',
@@ -1586,17 +1730,6 @@ export class FhirService {
         ],
       },
       code: {
-        ...(surgery.cptCode
-          ? {
-              coding: [
-                {
-                  system: 'http://www.ama-assn.org/go/cpt',
-                  code: surgery.cptCode,
-                  display: surgery.surgeryName,
-                },
-              ],
-            }
-          : {}),
         text: surgery.surgeryName,
       },
       subject: { reference: patientRef },
@@ -1615,7 +1748,9 @@ export class FhirService {
   // SUBSCRIPTIONS — Real Webhook Dispatch
   // ==========================================
 
-  async createSubscription(payload: any) {
+  async createSubscription(
+    payload: Record<string, unknown>,
+  ): Promise<FhirSubscriptionResource> {
     if (payload.resourceType !== 'Subscription') {
       throw new BadRequestException(
         'Invalid resourceType, expected Subscription',
@@ -1623,21 +1758,46 @@ export class FhirService {
     }
 
     // Validate required fields
-    if (!payload.criteria) {
+    const criteria =
+      typeof payload.criteria === 'string' && payload.criteria.trim()
+        ? payload.criteria
+        : undefined;
+    if (!criteria) {
       throw new BadRequestException(
         'Subscription requires a criteria field (e.g., "Observation?patient=Patient/1")',
       );
     }
-    if (!payload.channel?.type || payload.channel.type !== 'rest-hook') {
+    const channel = this.asRecord(payload.channel);
+    if (channel?.type !== 'rest-hook') {
       throw new BadRequestException(
         'Only rest-hook channel type is currently supported',
       );
     }
-    if (!payload.channel?.endpoint) {
+    const endpoint =
+      typeof channel.endpoint === 'string' && channel.endpoint.trim()
+        ? channel.endpoint
+        : undefined;
+    if (!endpoint) {
       throw new BadRequestException(
         'Subscription channel requires an endpoint URL',
       );
     }
+
+    const reason =
+      typeof payload.reason === 'string' && payload.reason
+        ? payload.reason
+        : 'FHIR event notification';
+    const channelPayload =
+      typeof channel.payload === 'string' && channel.payload
+        ? channel.payload
+        : 'application/fhir+json';
+    const headers = Array.isArray(channel.header)
+      ? channel.header.map((h) => String(h))
+      : [];
+    const endDate =
+      typeof payload.end === 'string' || payload.end instanceof Date
+        ? new Date(payload.end)
+        : undefined;
 
     const id = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
 
@@ -1645,28 +1805,28 @@ export class FhirService {
       data: {
         id,
         status: 'active',
-        reason: payload.reason || 'FHIR event notification',
-        criteria: payload.criteria,
-        endpoint: payload.channel.endpoint,
-        payload: payload.channel.payload || 'application/fhir+json',
-        headers: payload.channel.header || [],
-        end: payload.end ? new Date(payload.end) : null,
+        reason,
+        criteria,
+        endpoint,
+        payload: channelPayload,
+        headers,
+        end: endDate ?? null,
       },
     });
 
     this.logger.log(
-      `📡 FHIR Subscription created: ${id} | criteria: ${payload.criteria} | endpoint: ${payload.channel.endpoint}`,
+      `📡 FHIR Subscription created: ${id} | criteria: ${criteria} | endpoint: ${endpoint}`,
     );
 
     return this.mapToFhirSubscription(
       id,
       'active',
-      payload.reason || 'FHIR event notification',
-      payload.criteria,
-      payload.channel.endpoint,
-      payload.channel.payload || 'application/fhir+json',
-      payload.channel.header || [],
-      payload.end ? new Date(payload.end) : undefined,
+      reason,
+      criteria,
+      endpoint,
+      channelPayload,
+      headers,
+      endDate,
     );
   }
 
@@ -1677,9 +1837,13 @@ export class FhirService {
     criteria: string,
     endpoint: string,
     payloadStr: string,
-    headers: any,
+    headers: Prisma.JsonValue | string[] | null | undefined,
     end?: Date,
-  ) {
+  ): FhirSubscriptionResource {
+    const rawHeaders: unknown[] = Array.isArray(headers) ? headers : [];
+    const normalizedHeaders = rawHeaders.filter(
+      (h): h is string => typeof h === 'string',
+    );
     return {
       resourceType: 'Subscription',
       id,
@@ -1690,7 +1854,7 @@ export class FhirService {
         type: 'rest-hook',
         endpoint,
         payload: payloadStr,
-        header: headers || [],
+        header: normalizedHeaders,
       },
       end: end ? end.toISOString() : undefined,
     };
@@ -1783,7 +1947,7 @@ export class FhirService {
 
       // Dispatch the webhook
       const endpoint = sub.endpoint;
-      const notificationPayload = {
+      const notificationPayload: FhirWebhookNotificationPayload = {
         resourceType: 'Bundle',
         type: 'history',
         timestamp: new Date().toISOString(),
@@ -1802,12 +1966,16 @@ export class FhirService {
         ],
       };
 
+      const normalizedHeaders = Array.isArray(sub.headers)
+        ? sub.headers.filter((h): h is string => typeof h === 'string')
+        : [];
+
       // Non-blocking HTTP dispatch using native fetch
-      this.dispatchWebhook(
+      void this.dispatchWebhook(
         sub.id,
         endpoint,
         notificationPayload,
-        sub.headers as string[],
+        normalizedHeaders,
       );
     }
   }
@@ -1856,7 +2024,7 @@ export class FhirService {
   private async dispatchWebhook(
     subId: string,
     endpoint: string,
-    payload: any,
+    payload: FhirWebhookNotificationPayload,
     headers?: string[],
   ) {
     try {
@@ -1894,10 +2062,11 @@ export class FhirService {
           `⚠️ Webhook ${subId} returned ${response.status}: ${response.statusText}`,
         );
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       // Network errors are logged but don't crash the system
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        `❌ Webhook ${subId} dispatch failed to ${endpoint}: ${error.message}`,
+        `❌ Webhook ${subId} dispatch failed to ${endpoint}: ${message}`,
       );
     }
   }
@@ -1913,7 +2082,6 @@ export class FhirService {
    */
   async exportPatientData(patientId: number): Promise<string> {
     const ndjsonLines: string[] = [];
-    const baseUrl = 'https://saraya-erp.com/api/fhir';
 
     // 1. Patient Resource
     const patientResponse = await this.getPatient(patientId);
@@ -1962,7 +2130,7 @@ export class FhirService {
         p,
         p.dispenses[0]?.partialClosureReason,
       );
-      mappedItems.forEach((reqItem: any) =>
+      mappedItems.forEach((reqItem) =>
         ndjsonLines.push(JSON.stringify(reqItem)),
       );
     });
@@ -2002,27 +2170,19 @@ export class FhirService {
   }
 
   async searchDocumentReferences(
-    query: any,
+    query: FhirSearchQuery,
     baseUrl: string,
     patientContext?: number,
-  ) {
+  ): Promise<FhirBundle<FhirDocumentReferenceResource>> {
     const where: Prisma.ClinicalNoteWhereInput = {};
 
-    if (patientContext !== undefined) {
-      where.encounter = { patientId: patientContext };
-    } else if (query.patient) {
-      const patientId = query.patient.startsWith('Patient/')
-        ? query.patient.split('/')[1]
-        : query.patient;
-      where.encounter = { patientId: Number(patientId) };
+    const scopedPatientId = this.resolvePatientFilter(query, patientContext);
+    if (scopedPatientId !== undefined) {
+      where.encounter = { patientId: scopedPatientId };
     }
 
-    if (query.type) {
-      // E.g., type=http://loinc.org|11488-4 (Consultation Note)
-      const code = query.type.split('|')[1] || query.type;
-      // In a real system, we'd map LOINC codes to our internal types.
-      // For now, simple text match if requested
-    }
+    // Optional query.type (e.g., http://loinc.org|11488-4 Consultation Note)
+    // reserved for future LOINC-to-note-type mapping.
 
     const [items, total] = await this.prisma.$transaction([
       this.prisma.clinicalNote.findMany({
@@ -2038,7 +2198,9 @@ export class FhirService {
     return this.createBundle(resources, total, `${baseUrl}/DocumentReference`);
   }
 
-  private mapToFhirDocumentReference(note: any) {
+  private mapToFhirDocumentReference(
+    note: ClinicalNoteWithEncounter,
+  ): FhirDocumentReferenceResource {
     const patientRef = note.encounter?.patientId
       ? `Patient/${note.encounter.patientId}`
       : 'Patient/unknown';
@@ -2061,15 +2223,15 @@ export class FhirService {
       context: note.encounterId
         ? { encounter: [{ reference: `Encounter/${note.encounterId}` }] }
         : undefined,
-      author: note.authorId
-        ? [{ reference: `Practitioner/${note.authorId}` }]
+      author: note.createdById
+        ? [{ reference: `Practitioner/${note.createdById}` }]
         : undefined,
       date: note.createdAt.toISOString(),
       content: [
         {
           attachment: {
             contentType: 'text/plain',
-            data: Buffer.from(note.content).toString('base64'),
+            data: Buffer.from(note.content ?? '').toString('base64'),
             title: 'Clinical Note Details',
           },
         },
@@ -2121,11 +2283,16 @@ export class FhirService {
    * @param serviceId - The CDS service to invoke (e.g., 'medication-advisor-1')
    * @param payload - The CDS Hooks request payload with context and prefetch data
    */
-  async handleCdsHook(serviceId: string, payload: any) {
-    const patientId = Number(
-      (payload as { context?: { patientId?: string | number } })?.context
-        ?.patientId,
-    );
+  async handleCdsHook(
+    serviceId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ cards: CdsHooksCard[] }> {
+    const context = this.asRecord(payload?.context);
+    const rawPatientId = context?.patientId;
+    const patientId =
+      typeof rawPatientId === 'string' || typeof rawPatientId === 'number'
+        ? Number(rawPatientId)
+        : NaN;
     if (
       !Number.isSafeInteger(patientId) ||
       patientId <= 0 ||
@@ -2146,6 +2313,20 @@ export class FhirService {
     throw new NotFoundException(`CDS service '${serviceId}' not found`);
   }
 
+  private parseCdsPatientId(
+    context: Record<string, unknown> | undefined,
+    includeFallbackPatientKey: boolean = false,
+  ): number | null {
+    const raw =
+      context?.patientId ??
+      (includeFallbackPatientKey ? context?.patient : undefined);
+    if (typeof raw !== 'string' && typeof raw !== 'number') {
+      return null;
+    }
+    const parsed = parseInt(String(raw), 10);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+
   /**
    * Medication Advisor CDS Hook — Drug-Allergy Interaction Checker
    *
@@ -2162,17 +2343,18 @@ export class FhirService {
    *   prefetch: { ... }
    * }
    */
-  private async handleMedicationAdvisor(payload: any) {
-    const cards: any[] = [];
+  private async handleMedicationAdvisor(
+    payload: Record<string, unknown>,
+  ): Promise<{ cards: CdsHooksCard[] }> {
+    const cards: CdsHooksCard[] = [];
 
     // Extract patient ID from context
-    const patientId = payload.context?.patientId
-      ? parseInt(payload.context.patientId)
-      : payload.context?.patient
-        ? parseInt(payload.context.patient)
-        : null;
+    const patientId = this.parseCdsPatientId(
+      this.asRecord(payload?.context),
+      true,
+    );
 
-    if (!patientId || isNaN(patientId)) {
+    if (!patientId) {
       return { cards: [] }; // No patient context — can't evaluate
     }
 
@@ -2254,14 +2436,14 @@ export class FhirService {
   /**
    * Patient Alerts CDS Hook — Shows active safety alerts
    */
-  private async handlePatientAlerts(payload: any) {
-    const cards: any[] = [];
+  private async handlePatientAlerts(
+    payload: Record<string, unknown>,
+  ): Promise<{ cards: CdsHooksCard[] }> {
+    const cards: CdsHooksCard[] = [];
 
-    const patientId = payload.context?.patientId
-      ? parseInt(payload.context.patientId)
-      : null;
+    const patientId = this.parseCdsPatientId(this.asRecord(payload?.context));
 
-    if (!patientId || isNaN(patientId)) {
+    if (!patientId) {
       return { cards: [] };
     }
 
@@ -2289,40 +2471,61 @@ export class FhirService {
    * Extracts medication names from the CDS Hooks payload.
    * Supports multiple formats used by different EHR systems.
    */
-  private extractMedicationsFromContext(payload: any): string[] {
+  private extractMedicationsFromContext(
+    payload: Record<string, unknown>,
+  ): string[] {
     const medications: string[] = [];
+    const context = this.asRecord(payload?.context);
+    const draftOrders = this.asRecord(context?.draftOrders);
 
     // Format 1: draftOrders Bundle (standard CDS Hooks)
-    if (payload.context?.draftOrders?.entry) {
-      for (const entry of payload.context.draftOrders.entry) {
-        const resource = entry.resource;
+    if (Array.isArray(draftOrders?.entry)) {
+      for (const rawEntry of draftOrders.entry) {
+        const entry = this.asRecord(rawEntry);
+        const resource = this.asRecord(entry?.resource);
         if (resource?.resourceType === 'MedicationRequest') {
+          const medConcept = this.asRecord(resource.medicationCodeableConcept);
+          const firstCoding = Array.isArray(medConcept?.coding)
+            ? this.asRecord(medConcept.coding[0])
+            : undefined;
+          const medRef = this.asRecord(resource.medicationReference);
           const medName =
-            resource.medicationCodeableConcept?.text ||
-            resource.medicationCodeableConcept?.coding?.[0]?.display ||
-            resource.medicationReference?.display;
+            (typeof medConcept?.text === 'string' && medConcept.text) ||
+            (typeof firstCoding?.display === 'string' && firstCoding.display) ||
+            (typeof medRef?.display === 'string' && medRef.display) ||
+            undefined;
           if (medName) medications.push(medName);
         }
       }
     }
 
     // Format 2: Simple medications array (custom format)
-    if (
-      payload.context?.medications &&
-      Array.isArray(payload.context.medications)
-    ) {
-      for (const med of payload.context.medications) {
-        if (typeof med === 'string') medications.push(med);
-        else if (med.name) medications.push(med.name);
-        else if (med.text) medications.push(med.text);
+    if (Array.isArray(context?.medications)) {
+      for (const rawMed of context.medications) {
+        if (typeof rawMed === 'string') {
+          medications.push(rawMed);
+          continue;
+        }
+        const med = this.asRecord(rawMed);
+        if (typeof med?.name === 'string' && med.name) {
+          medications.push(med.name);
+        } else if (typeof med?.text === 'string' && med.text) {
+          medications.push(med.text);
+        }
       }
     }
 
     // Format 3: Prefetch data (if medications were prefetched)
-    if (payload.prefetch?.medications?.entry) {
-      for (const entry of payload.prefetch.medications.entry) {
-        const name = entry.resource?.medicationCodeableConcept?.text;
-        if (name) medications.push(name);
+    const prefetch = this.asRecord(payload?.prefetch);
+    const prefetchMeds = this.asRecord(prefetch?.medications);
+    if (Array.isArray(prefetchMeds?.entry)) {
+      for (const rawEntry of prefetchMeds.entry) {
+        const entry = this.asRecord(rawEntry);
+        const resource = this.asRecord(entry?.resource);
+        const medConcept = this.asRecord(resource?.medicationCodeableConcept);
+        if (typeof medConcept?.text === 'string' && medConcept.text) {
+          medications.push(medConcept.text);
+        }
       }
     }
 

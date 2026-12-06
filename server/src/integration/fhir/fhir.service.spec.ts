@@ -18,12 +18,61 @@ import {
 import { FhirService } from './fhir.service';
 import { PrismaService } from '../../prisma/prisma.service';
 
+interface MockFhirPrisma {
+  patient: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    count: jest.Mock;
+  };
+  user: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    count: jest.Mock;
+  };
+  hospital: {
+    findUnique: jest.Mock;
+  };
+  encounter: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    findFirst: jest.Mock;
+    count: jest.Mock;
+  };
+  vitalSign: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    create: jest.Mock;
+    count: jest.Mock;
+  };
+  patientProblem: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    count: jest.Mock;
+  };
+  patientAllergy: {
+    findUnique: jest.Mock;
+    findMany: jest.Mock;
+    count: jest.Mock;
+  };
+  prescription: {
+    findMany: jest.Mock;
+    count: jest.Mock;
+  };
+  prescriptionItem: {
+    findMany: jest.Mock;
+  };
+  fhirSubscription: {
+    findMany: jest.Mock;
+  };
+  $transaction: jest.Mock;
+}
+
 describe('FhirService', () => {
   let service: FhirService;
-  let prisma: any;
+  let prisma: MockFhirPrisma;
 
-  const mockPrisma = () => {
-    const mock: any = {
+  const mockPrisma = (): MockFhirPrisma => {
+    const mock: MockFhirPrisma = {
       patient: {
         findUnique: jest.fn(),
         findMany: jest.fn(),
@@ -69,10 +118,12 @@ describe('FhirService', () => {
       fhirSubscription: {
         findMany: jest.fn().mockResolvedValue([]),
       },
-      $transaction: jest.fn((fn: any) => {
-        if (Array.isArray(fn)) return Promise.all(fn);
-        return fn(mock);
-      }),
+      $transaction: jest.fn(
+        (fn: ((tx: MockFhirPrisma) => unknown) | Promise<unknown>[]) => {
+          if (Array.isArray(fn)) return Promise.all(fn);
+          return fn(mock);
+        },
+      ),
     };
     return mock;
   };
@@ -88,7 +139,7 @@ describe('FhirService', () => {
     }).compile();
 
     service = module.get<FhirService>(FhirService);
-    prisma = module.get<PrismaService>(PrismaService);
+    prisma = prismaMock;
     jest.clearAllMocks();
   });
 
@@ -291,29 +342,40 @@ describe('FhirService', () => {
         status: 'OPEN',
       });
 
-      prisma.vitalSign.create.mockImplementation((args: any) => ({
-        id: 1,
-        ...args.data,
-        createdAt: new Date(),
-        encounter: { id: 10, patientId: 1 },
-      }));
+      prisma.vitalSign.create.mockImplementation(
+        (args: { data: Record<string, unknown> }) => ({
+          id: 1,
+          ...args.data,
+          createdAt: new Date(),
+          encounter: { id: 10, patientId: 1 },
+        }),
+      );
 
       prisma.fhirSubscription.findMany.mockResolvedValue([]);
     });
 
     it('should parse BP components (8480-6 systolic, 8462-4 diastolic)', async () => {
+      let capturedCreateData: Record<string, unknown> | undefined;
+      prisma.vitalSign.create.mockImplementationOnce(
+        (args: { data: Record<string, unknown> }) => {
+          capturedCreateData = args.data;
+          return {
+            id: 1,
+            ...args.data,
+            createdAt: new Date(),
+            encounter: { id: 10, patientId: 1 },
+          };
+        },
+      );
+
       await service.createObservation(bpObservation);
 
-      expect(prisma.vitalSign.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            bpSystolic: 120,
-            bpDiastolic: 80,
-            pulse: 72,
-            o2Sat: 98,
-          }),
-        }),
-      );
+      expect(capturedCreateData).toMatchObject({
+        bpSystolic: 120,
+        bpDiastolic: 80,
+        pulse: 72,
+        o2Sat: 98,
+      });
     });
 
     it('should DENY cross-patient writes', async () => {
@@ -373,7 +435,7 @@ describe('FhirService', () => {
       expect(result.component).toHaveLength(6); // pulse + resp + temp + o2 + sys + dia
 
       // Verify LOINC codes
-      const codes = result.component!.map((c: any) => c.code.coding[0].code);
+      const codes = result.component!.map((c) => c.code.coding?.[0]?.code);
       expect(codes).toContain('8867-4'); // Heart rate
       expect(codes).toContain('9279-1'); // Respiratory rate
       expect(codes).toContain('8310-5'); // Body temperature
