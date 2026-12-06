@@ -113,7 +113,6 @@ check_service "Redis Exporter" "saraya_redis_exporter" true
 # ═══════════════════════════════════════
 echo -e "\n${BLUE}═══ الإدارة والصيانة ═══${NC}\n"
 
-check_service "Watchtower (تحديث)" "saraya_watchtower" || ((ERRORS++))
 check_service "Portainer (إدارة)" "saraya_portainer" || ((ERRORS++))
 check_service "Backup Worker" "saraya_backup" true
 

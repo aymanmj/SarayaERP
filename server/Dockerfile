@@ -95,6 +95,14 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh
 COPY --from=builder /app/scripts ./scripts
 
 # ========= طبقة كثيرة التغيير (كود التطبيق) — الأخيرة دائماً! =========
+ARG APP_VERSION=2.0.0
+ARG SARAYA_RELEASE_CHANNEL=stable
+ARG SARAYA_GIT_SHA=unknown
+ARG SARAYA_BUILD_DATE=unknown
+ENV APP_VERSION=${APP_VERSION} \
+    SARAYA_RELEASE_CHANNEL=${SARAYA_RELEASE_CHANNEL} \
+    SARAYA_GIT_SHA=${SARAYA_GIT_SHA} \
+    SARAYA_BUILD_DATE=${SARAYA_BUILD_DATE}
 COPY --from=builder /app/dist ./dist
 
 # سكربتات الصيانة (backfill, migration, etc.)

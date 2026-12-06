@@ -768,14 +768,14 @@ setup_ghcr() {
     if [ $? -eq 0 ]; then
         print_status "Successfully logged in to GHCR"
 
-        # Copy credentials for root (needed by Watchtower)
+        # Copy credentials for root controlled upgrades (sudo ./scripts/upgrade-release.sh)
         if [ -n "$SUDO_USER" ]; then
             USER_HOME=$(eval echo ~$SUDO_USER)
             if [ -f "$USER_HOME/.docker/config.json" ]; then
                 mkdir -p /root/.docker
                 cp "$USER_HOME/.docker/config.json" /root/.docker/config.json
                 chmod 600 /root/.docker/config.json
-                print_status "Watchtower configured for GHCR access"
+                print_status "Root Docker credentials configured for controlled upgrades"
             fi
         fi
     else

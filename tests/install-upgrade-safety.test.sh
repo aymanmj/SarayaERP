@@ -71,4 +71,9 @@ if grep -q ' restart nginx' "$TEST_CALLS"; then exit 1; fi
 : > "$TEST_CALLS"
 bash "$repo/scripts/auto-update.sh"
 grep -q ' exec -T nginx ' "$TEST_CALLS"
+
+export TEST_TAG="v2.0.0"
+: > "$TEST_CALLS"
+bash "$repo/scripts/auto-update.sh"
+grep -q ' exec -T nginx ' "$TEST_CALLS"
 echo 'PASS: Existing installation protected and controlled update exercised.'

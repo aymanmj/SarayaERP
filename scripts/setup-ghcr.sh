@@ -69,13 +69,13 @@ echo "$GITHUB_PAT" | docker login ghcr.io -u "$GITHUB_USER" --password-stdin
 if [ $? -eq 0 ]; then
     print_status "تم تسجيل الدخول بنجاح!"
     
-    # Copy config.json to root for Watchtower
+    # Copy config.json to root for controlled root Docker pulls
     if [ -f ~/.docker/config.json ]; then
-        print_status "جاري نسخ config.json لـ Watchtower..."
+        print_status "جاري نسخ config.json لحساب root لاستخدامه في الترقيات المتحكم بها..."
         sudo mkdir -p /root/.docker
         sudo cp ~/.docker/config.json /root/.docker/config.json
         sudo chmod 600 /root/.docker/config.json
-        print_status "تم إعداد Watchtower للوصول لـ GHCR!"
+        print_status "تم إعداد صلاحيات سحب الصور من GHCR للترقيات المتحكم بها!"
     fi
     
     # Test pulling images

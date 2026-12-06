@@ -1,8 +1,6 @@
 services:
   pacs-db:
     image: postgres@sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
     environment:
       POSTGRES_DB: orthanc
@@ -19,8 +17,6 @@ services:
 
   orthanc:
     image: orthancteam/orthanc@sha256:25738bcd515926ac8d33cacf09729a410a32c0a65d6cb8e61bd86fce81a4cd30
-    labels:
-      com.centurylinklabs.watchtower.enable: "false"
     restart: unless-stopped
     stop_grace_period: 60s
     depends_on:

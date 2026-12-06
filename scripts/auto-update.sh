@@ -74,9 +74,9 @@ images=$("${compose[@]}" config --format json | jq -er '.services.backend.image,
 mapfile -t image_pair <<< "$images"
 backend_image=${image_pair[0]}
 frontend_image=${image_pair[1]}
-if [[ ! "$backend_image" =~ ^ghcr\.io/[a-zA-Z0-9_-]+/saraya-backend:(sha-[0-9a-f]{7,40})$ ]] ||
+if [[ ! "$backend_image" =~ ^ghcr\.io/[a-zA-Z0-9_-]+/saraya-backend:(sha-[0-9a-f]{7,40}|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]] ||
    [[ "$frontend_image" != "${backend_image/\/saraya-backend:/\/saraya-frontend:}" ]]; then
-    log_error "Set the backend and frontend to the same explicit published Saraya commit tag."
+    log_error "Set the backend and frontend to the same explicit published Saraya SemVer (vX.Y.Z) or commit SHA (sha-...) tag."
     exit 1
 fi
 

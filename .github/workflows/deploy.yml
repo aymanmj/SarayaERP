@@ -3,6 +3,7 @@ name: Build and Publish Docker Images
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*.*.*" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -34,6 +35,9 @@ jobs:
 
       - name: Verify i18n keys are balanced
         run: node scripts/check-i18n.js
+
+      - name: Verify canonical version synchronization
+        run: node scripts/check-version-sync.cjs
 
       - name: Verify controller security declarations
         run: node scripts/verify-tenant-isolation.js
@@ -350,13 +354,29 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Read canonical release metadata
+        id: release
+        run: |
+          VERSION=$(node -e "console.log(require('./release-manifest.json').version)")
+          DEFAULT_CHANNEL=$(node -e "console.log(require('./release-manifest.json').channel)")
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            CHANNEL="$DEFAULT_CHANNEL"
+          else
+            CHANNEL="canary"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.image }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
             type=sha,format=long
             type=raw,value={{date 'YYYYMMDD-HHmmss'}}
@@ -370,4 +390,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.image }}
-          build-args: ${{ matrix.build_args }}
+          build-args: |
+            ${{ matrix.build_args }}
+            APP_VERSION=${{ steps.release.outputs.version }}
+            VITE_APP_VERSION=${{ steps.release.outputs.version }}
+            SARAYA_RELEASE_CHANNEL=${{ steps.release.outputs.channel }}
+            SARAYA_GIT_SHA=${{ github.sha }}

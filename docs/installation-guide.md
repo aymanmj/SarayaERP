@@ -271,10 +271,10 @@ TAILSCALE_HOSTNAME=saraya-CLIENT_NAME
 
 # GHCR
 GITHUB_REPOSITORY_OWNER=aymanmj
-IMAGE_TAG=latest
+IMAGE_TAG=v2.0.0
 
-# Watchtower
-WATCHTOWER_TOKEN=$WT_TOKEN
+# Controlled Upgrades (OPS06 — Watchtower غير مستخدم في بيئة الإنتاج الطبية)
+# استخدم ./scripts/upgrade-release.sh --to vX.Y.Z للترقية المحكومة مع نسخ احتياطي مسبق
 
 # Monitoring
 GRAFANA_PASSWORD=admin123
@@ -323,7 +323,7 @@ sleep 30
 sudo docker compose -f docker-compose.production.yml --env-file .env.production up -d frontend nginx
 
 # تشغيل الخدمات الإضافية
-sudo docker compose -f docker-compose.production.yml --env-file .env.production up -d tunnel portainer watchtower
+sudo docker compose -f docker-compose.production.yml --env-file .env.production up -d tunnel portainer backup
 ```
 
 ### 4.8 إنشاء خدمة systemd (تشغيل تلقائي)
@@ -508,7 +508,7 @@ saraya_backend          Up (healthy)        3000/tcp
 saraya_frontend         Up                  80/tcp
 saraya_nginx            Up (healthy)        0.0.0.0:80->80/tcp, 0.0.0.0:443->443/tcp
 saraya_tunnel           Up
-saraya_watchtower       Up
+saraya_backup           Up
 saraya_portainer        Up                  0.0.0.0:9000->9000/tcp
 ```
 
@@ -695,10 +695,10 @@ docker compose -f docker-compose.production.yml --env-file .env.production up -d
 │  │              │   (Vite/React)│                              │   │
 │  │              └──────────────┘                              │   │
 │  │                                                            │   │
-│  │  ┌──────────┐  ┌──────────┐  ┌───────────┐               │   │
-│  │  │ CF Tunnel│  │Tailscale │  │Watchtower │               │   │
-│  │  │(Internet)│  │  (VPN)   │  │(Auto-Update)│              │   │
-│  │  └──────────┘  └──────────┘  └───────────┘               │   │
+│  │  ┌──────────┐  ┌──────────┐  ┌───────────────┐           │   │
+│  │  │ CF Tunnel│  │Tailscale │  │Backup Worker  │           │   │
+│  │  │(Internet)│  │  (VPN)   │  │(Auto-Backup)  │           │   │
+│  │  └──────────┘  └──────────┘  └───────────────┘           │   │
 │  │                                                            │   │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐               │   │
 │  │  │Prometheus│  │ Grafana  │  │Portainer │               │   │

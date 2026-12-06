@@ -1,0 +1,14 @@
+{
+  "product": "Saraya Medical ERP",
+  "version": "2.0.0",
+  "channel": "stable",
+  "releaseDate": "2026-12-06",
+  "minUpgradeFrom": "2.0.0",
+  "requiredIntermediateReleases": [],
+  "schemaMigrationHead": "20261201220000_blood_crossmatch_expiry_guard",
+  "images": {
+    "backend": "ghcr.io/aymanmj/saraya-backend",
+    "frontend": "ghcr.io/aymanmj/saraya-frontend"
+  },
+  "rollbackPolicy": "restore-pre-upgrade-backup-and-pin-previous-image-tag"
+}

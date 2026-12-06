@@ -4,7 +4,11 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { BackupService } from '../backup/backup.service';
-import { APP_VERSION } from '../common/version';
+import {
+  APP_VERSION,
+  getReleaseMetadata,
+  type ReleaseMetadata,
+} from '../common/version';
 import * as os from 'os';
 
 export interface HealthStatus {
@@ -12,6 +16,7 @@ export interface HealthStatus {
   timestamp: string;
   uptime: number;
   version: string;
+  release?: ReleaseMetadata;
   services: {
     database: ServiceStatus;
     redis: ServiceStatus;
@@ -119,7 +124,7 @@ export class HealthService implements OnModuleDestroy {
    */
   async check() {
     await this.prisma.$queryRaw`SELECT 1`;
-    return { status: 'ok', db: 'up' };
+    return { status: 'ok', db: 'up', version: APP_VERSION };
   }
 
   /**
@@ -149,6 +154,7 @@ export class HealthService implements OnModuleDestroy {
       timestamp: new Date().toISOString(),
       uptime: Math.floor((Date.now() - this.startTime) / 1000),
       version: APP_VERSION,
+      release: getReleaseMetadata(),
       services: {
         database: dbStatus,
         redis: redisStatus,
