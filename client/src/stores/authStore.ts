@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { apiClient } from "../api/apiClient";
 import { useLicenseStore } from "./licenseStore"; 
 import { useSocketStore } from "./socketStore";
+import { queryClient } from "../lib/queryClient";
 
 // ============================================
 // Types
@@ -84,6 +85,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
 
     useLicenseStore.getState().reset();
+    queryClient.clear();
 
     set({
       user: payload.user,
@@ -122,6 +124,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     localStorage.removeItem("auth_token");
     localStorage.removeItem("accessible_branches");
     localStorage.removeItem("current_branch_id");
+    queryClient.clear();
   },
 
   acceptRefreshedSession(hospitalId, userId) {
@@ -179,6 +182,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         currentBranchId: targetHospitalId,
         isSwitchingBranch: false,
       });
+
+      queryClient.clear();
 
       // Reload page to refresh all data with new branch context
       window.location.reload();

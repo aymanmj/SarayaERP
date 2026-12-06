@@ -6152,7 +6152,22 @@
       "viewDate": "View Date:",
       "noCases": "No surgeries scheduled for this day.",
       "patient": "👤 Patient:",
-      "mrn": "🔢 MRN:"
+      "mrn": "🔢 MRN:",
+      "packagesBtn": "DRG Surgical Packages",
+      "activeTheatresCount": "{{count}} Operating Rooms",
+      "prevDay": "Previous Day",
+      "nextDay": "Next Day",
+      "today": "Today",
+      "searchPlaceholder": "Search patient, MRN, procedure, or surgeon...",
+      "filterTheatre": "Filter by operating theatre",
+      "allTheatres": "All Operating Theatres",
+      "listView": "List",
+      "boardView": "OR Board",
+      "refresh": "Refresh Schedule",
+      "roomCasesCount": "{{count}} cases",
+      "bookInRoom": "Book",
+      "roomAvailable": "Room available for booking",
+      "noFilteredCases": "No surgeries match the current filters."
     },
     "status": {
       "scheduled": "Scheduled",
@@ -6326,7 +6341,50 @@
       },
       "pacuNotesLabel": "PACU Recovery Notes",
       "pacuNotesPh": "Additional notes, pain level, nausea, etc...",
-      "savePacuBtn": "💾 Save PACU Assessment"
+      "savePacuBtn": "💾 Save PACU Assessment",
+      "estimatedTotalLabel": "Estimated Total",
+      "completedReviewBilling": "Surgery completed; review billing items and invoice completion",
+      "moveToRecoveryBtn": "Move to PACU Recovery",
+      "cancelBtn": "Cancel Surgery",
+      "cancelBlockedConsumables": "Cannot cancel surgery after consumables have been dispensed.",
+      "memberRemoved": "Team member removed",
+      "removeFailed": "Failed to remove team member",
+      "removeMember": "Remove {{name}}",
+      "removeMemberTitle": "Remove member",
+      "roleLabel": "Surgical Role",
+      "noConsumables": "No consumables dispensed yet."
+    },
+    "kpi": {
+      "totalToday": "Total Cases Today"
+    },
+    "safety": {
+      "loading": "Checking WHO Surgical Safety Readiness...",
+      "stripTitle": "Surgical Safety, Counts & Anesthesia Readiness (CAP05)",
+      "readyToClose": "Ready to Close & Complete",
+      "discrepancyAlert": "Count Discrepancy Alert!",
+      "readyForIncision": "Ready for Incision — Closing Gates Pending",
+      "gatesPending": "Safety Gates Pending",
+      "signIn": "Sign In",
+      "timeOut": "Time Out",
+      "signOut": "Sign Out",
+      "countsDiscrepancy": "Counts: Discrepancy ({{count}})",
+      "countsOpen": "Counts: Open ({{count}})",
+      "countsMatched": "Counts: Matched ({{total}})",
+      "anesthesiaSigned": "Anesthesia Record: Signed",
+      "anesthesiaDraft": "Anesthesia Record: Draft",
+      "anesthesiaPending": "Anesthesia Record: Pending",
+      "openSafetyConsole": "🛡️ Open Safety, Counts & Anesthesia"
+    },
+    "confirmModal": {
+      "title": "Confirm Surgery Status Change",
+      "completeBillingHint": "Surgery fee and surgical team commissions will be posted automatically on completion.",
+      "safetyWarningTitle": "CAP05 Surgical Safety Gates Warning:",
+      "discrepancyWarning": "Unresolved surgical sponge/instrument count discrepancy exists.",
+      "openCountsWarning": "Open surgical count items have not been finalized yet.",
+      "whoPendingWarning": "WHO Surgical Safety Checklist phases are incomplete.",
+      "anesthesiaUnsignedWarning": "Anesthesia record has not been signed yet.",
+      "goToSafetyModal": "Review Surgical Safety Console",
+      "confirmBtn": "Confirm Change"
     }
   },
   "clinicalPathways": {

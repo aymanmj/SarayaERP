@@ -6152,7 +6152,22 @@
       "viewDate": "تاريخ العرض:",
       "noCases": "لا توجد عمليات مجدولة لهذا اليوم.",
       "patient": "👤 المريض:",
-      "mrn": "🔢 الملف:"
+      "mrn": "🔢 الملف:",
+      "packagesBtn": "الحزم الجراحية DRG",
+      "activeTheatresCount": "{{count}} غرف عمليات",
+      "prevDay": "اليوم السابق",
+      "nextDay": "اليوم التالي",
+      "today": "اليوم",
+      "searchPlaceholder": "ابحث بالمريض، رقم الملف، العملية، أو الجراح...",
+      "filterTheatre": "تصفية حسب غرفة العمليات",
+      "allTheatres": "كل غرف العمليات",
+      "listView": "قائمة",
+      "boardView": "لوحة الغرف",
+      "refresh": "تحديث الجدول",
+      "roomCasesCount": "{{count}} عمليات",
+      "bookInRoom": "حجز",
+      "roomAvailable": "الغرفة متاحة للحجز",
+      "noFilteredCases": "لا توجد عمليات مطابقة لمعايير التصفية الحالية."
     },
     "status": {
       "scheduled": "مجدولة",
@@ -6326,7 +6341,50 @@
       },
       "pacuNotesLabel": "ملاحظات سريرية لوحدة الإفاقة (PACU Notes)",
       "pacuNotesPh": "ملاحظات إضافية، مستوى الألم، الغثيان، إلخ...",
-      "savePacuBtn": "💾 حفظ تقييم الإفاقة والدريد"
+      "savePacuBtn": "💾 حفظ تقييم الإفاقة والدريد",
+      "estimatedTotalLabel": "الإجمالي التقديري",
+      "completedReviewBilling": "اكتملت العملية؛ راجع بنود الرسوم والفاتورة للتأكد من استكمال الفوترة",
+      "moveToRecoveryBtn": "نقل للإفاقة (PACU)",
+      "cancelBtn": "إلغاء العملية",
+      "cancelBlockedConsumables": "لا يمكن إلغاء العملية بعد صرف مستهلكات من المخزن.",
+      "memberRemoved": "تمت إزالة العضو من الفريق",
+      "removeFailed": "تعذرت إزالة العضو",
+      "removeMember": "إزالة {{name}}",
+      "removeMemberTitle": "إزالة العضو",
+      "roleLabel": "الدور الجراحي",
+      "noConsumables": "لم تُصرف مستهلكات بعد."
+    },
+    "kpi": {
+      "totalToday": "إجمالي عمليات اليوم"
+    },
+    "safety": {
+      "loading": "جارِ فحص جاهزية السلامة الجراحية (WHO)...",
+      "stripTitle": "مؤشر السلامة الجراحية والعدّ والتخدير (CAP05)",
+      "readyToClose": "جاهز للإغلاق وإنهاء العملية",
+      "discrepancyAlert": "يوجد فرق في العدّ الجراحي!",
+      "readyForIncision": "جاهز للشق الجراحي — متبقي مراحل إغلاق",
+      "gatesPending": "بانتظار استكمال بوابات السلامة",
+      "signIn": "Sign In",
+      "timeOut": "Time Out",
+      "signOut": "Sign Out",
+      "countsDiscrepancy": "عدّ الأدوات: فرق ({{count}})",
+      "countsOpen": "عدّ الأدوات: مفتوح ({{count}})",
+      "countsMatched": "عدّ الأدوات: مطابق ({{total}})",
+      "anesthesiaSigned": "سجل التخدير: موقّع",
+      "anesthesiaDraft": "سجل التخدير: مسودة",
+      "anesthesiaPending": "سجل التخدير: غير مدخل",
+      "openSafetyConsole": "🛡️ فتح وحدة السلامة والعدّ والتخدير"
+    },
+    "confirmModal": {
+      "title": "تأكيد تغيير حالة العملية",
+      "completeBillingHint": "سيتم ترحيل رسوم العملية وعمولات الطاقم الجراحي إلى الفاتورة تلقائياً عند الإغلاق.",
+      "safetyWarningTitle": "تنبيه بوابات السلامة الجراحية (CAP05):",
+      "discrepancyWarning": "يوجد فرق غير محلول في عدّ الأدوات/الشاش.",
+      "openCountsWarning": "توجد بنود عدّ جراحي لم تُطابق نهائياً بعد.",
+      "whoPendingWarning": "قائمة WHO الجراحية غير مكتملة بجميع مراحلها.",
+      "anesthesiaUnsignedWarning": "سجل التخدير غير موقّع نهائياً بعد.",
+      "goToSafetyModal": "مراجعة وحدة السلامة الجراحية الآن",
+      "confirmBtn": "تأكيد التنفيذ"
     }
   },
   "clinicalPathways": {
