@@ -3,6 +3,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -510,6 +511,7 @@ describe('PaymentGatewayService', () => {
         mode: PaymentGatewayMode.SANDBOX,
         isActive: true,
         credentialsMask: '********1234',
+        encryptedCredentials: 'enc:v2:k1:iv:tag:{}',
         enabledMethods: ['SADAD'],
         settlementBankAccountId: null,
         settlementBankAccount: null,
@@ -523,5 +525,194 @@ describe('PaymentGatewayService', () => {
     expect(listed.configs[0]?.webhookUrl).toBe(
       'https://demo.alsarayatech.ly/api/webhooks/payments/plutu/1',
     );
+  });
+
+  it('returns publicConfig and per-field masked configuredSecrets without exposing raw secrets and supports clearing baseUrl', async () => {
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValueOnce(null);
+    mockTx.tenantPaymentConfig.upsert.mockImplementationOnce(
+      ({ create }: { create: Record<string, unknown> }) => ({
+        id: 44,
+        hospitalId: 1,
+        provider: PaymentGatewayProvider.PLUTU,
+        mode: create.mode,
+        isActive: create.isActive,
+        encryptedCredentials: create.encryptedCredentials,
+        credentialsMask: create.credentialsMask,
+        enabledMethods: create.enabledMethods,
+        settlementBankAccountId: null,
+        settlementBankAccount: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    );
+
+    const created = await service.upsertConfig(
+      1,
+      PaymentGatewayProvider.PLUTU,
+      {
+        mode: PaymentGatewayMode.SANDBOX,
+        isActive: true,
+        enabledMethods: ['SADAD'],
+        credentials: {
+          apiKey: 'api_key_9988',
+          accessToken: 'jwt_token_7766',
+          secretKey: 'hmac_sec_5544',
+          baseUrl: 'https://sandbox.plutus.ly/api/v1/transaction',
+        },
+      },
+      7,
+    );
+
+    expect(created.publicConfig).toEqual({
+      baseUrl: 'https://sandbox.plutus.ly/api/v1/transaction',
+      merchantLabel: null,
+    });
+    expect(created.configuredSecrets).toEqual({
+      apiKey: '********9988',
+      accessToken: '********7766',
+      secretKey: '********5544',
+    });
+    expect(JSON.stringify(created)).not.toContain('api_key_9988');
+    expect(JSON.stringify(created)).not.toContain('jwt_token_7766');
+    expect(JSON.stringify(created)).not.toContain('hmac_sec_5544');
+
+    const upsertCalls = mockTx.tenantPaymentConfig.upsert.mock.calls as Array<
+      [{ create?: { encryptedCredentials?: string } }]
+    >;
+    const storedCipher =
+      upsertCalls[0]?.[0]?.create?.encryptedCredentials ?? '';
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValueOnce({
+      id: 44,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.PLUTU,
+      encryptedCredentials: storedCipher,
+    });
+    mockTx.tenantPaymentConfig.upsert.mockImplementationOnce(
+      ({ update }: { update: Record<string, unknown> }) => ({
+        id: 44,
+        hospitalId: 1,
+        provider: PaymentGatewayProvider.PLUTU,
+        mode: update.mode,
+        isActive: update.isActive,
+        encryptedCredentials: update.encryptedCredentials,
+        credentialsMask: update.credentialsMask,
+        enabledMethods: update.enabledMethods,
+        settlementBankAccountId: null,
+        settlementBankAccount: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }),
+    );
+
+    const updated = await service.upsertConfig(
+      1,
+      PaymentGatewayProvider.PLUTU,
+      {
+        mode: PaymentGatewayMode.SANDBOX,
+        isActive: false,
+        enabledMethods: ['SADAD'],
+        credentials: {
+          baseUrl: '',
+        },
+      },
+      7,
+    );
+
+    expect(updated.publicConfig).toEqual({
+      baseUrl: null,
+      merchantLabel: null,
+    });
+    expect(updated.configuredSecrets).toEqual({
+      apiKey: '********9988',
+      accessToken: '********7766',
+      secretKey: '********5544',
+    });
+  });
+
+  it('verifies Plutu signed return-callback parameters and returns supportsActiveVerify=false on direct verify for Plutu', async () => {
+    const secretKey = 'plutu_ret_sec_1';
+    const queryParams = {
+      gateway: 'localbankcards',
+      approved: '1',
+      invoice_no: 'gw_1_3_cfa',
+      amount: '340.00',
+      transaction_id: 'PLT-TX-340',
+    };
+    const rawStr = Object.entries(queryParams)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&');
+    const hashed = createHmac('sha256', secretKey)
+      .update(rawStr)
+      .digest('hex')
+      .toUpperCase();
+
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue({
+      id: 1,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.PLUTU,
+      mode: PaymentGatewayMode.SANDBOX,
+      isActive: true,
+      settlementBankAccountId: null,
+      encryptedCredentials:
+        'enc:v2:k1:iv:tag:{"apiKey":"k","accessToken":"t","secretKey":"' +
+        secretKey +
+        '"}',
+    });
+    prismaMock.paymentTransaction.findFirst.mockResolvedValue({
+      id: 55,
+      hospitalId: 1,
+      invoiceId: 3,
+      provider: PaymentGatewayProvider.PLUTU,
+      methodCode: 'LOCAL_CARD',
+      idempotencyKey: 'gw_1_3_cfa',
+      providerSessionId: 'gw_1_3_cfa',
+      amount: new Prisma.Decimal('340.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.PROCESSING,
+      config: {
+        mode: PaymentGatewayMode.SANDBOX,
+        encryptedCredentials:
+          'enc:v2:k1:iv:tag:{"apiKey":"k","accessToken":"t","secretKey":"' +
+          secretKey +
+          '"}',
+      },
+      invoice: { patientId: 22 },
+    });
+
+    const verifyRes = await service.verifyTransaction(1, 55, { userId: 9 });
+    expect(verifyRes.supportsActiveVerify).toBe(false);
+    expect(verifyRes.status).toBe(PaymentTransactionStatus.PROCESSING);
+
+    const settleSpy = jest
+      .spyOn(service, 'settleSucceededTransaction')
+      .mockResolvedValue({
+        idempotent: false,
+        paymentId: 303,
+        transaction: {
+          id: 55,
+          status: PaymentTransactionStatus.SUCCEEDED,
+        } as never,
+      });
+
+    const cbRes = await service.handleReturnCallback(1, 'plutu', {
+      ...queryParams,
+      hashed,
+    });
+    expect(cbRes.settled).toBe(true);
+    expect(cbRes.paymentId).toBe(303);
+    expect(settleSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hospitalId: 1,
+        txId: 55,
+        gatewayReference: 'PLT-TX-340',
+      }),
+    );
+
+    await expect(
+      service.handleReturnCallback(1, 'plutu', {
+        ...queryParams,
+        hashed: 'TAMPERED',
+      }),
+    ).rejects.toThrow(UnauthorizedException);
   });
 });

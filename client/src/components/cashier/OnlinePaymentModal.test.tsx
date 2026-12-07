@@ -276,4 +276,89 @@ describe("OnlinePaymentModal", () => {
       expect(onPaid).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("uses passive status refresh button instead of direct verify alert for Plutu (supportsActiveVerify=false)", async () => {
+    vi.mocked(pgApi.fetchAvailableGateways).mockResolvedValue({
+      gateways: [
+        {
+          id: 2,
+          provider: "PLUTU",
+          mode: "SANDBOX",
+          enabledMethods: ["LOCAL_CARD"],
+          supportsActiveVerify: false,
+        },
+      ],
+      invoiceAssist: {
+        invoiceId: 503,
+        dueAmount: "340.000",
+        currency: "LYD",
+        birthYear: null,
+        mobileNumber: null,
+      },
+    });
+    const processingTx: pgApi.PaymentTransactionDto = {
+      id: 80,
+      hospitalId: 1,
+      invoiceId: 503,
+      paymentId: null,
+      provider: "PLUTU",
+      methodCode: "LOCAL_CARD",
+      flowType: "REDIRECT",
+      amount: "340.000",
+      currency: "LYD",
+      status: "PROCESSING",
+      idempotencyKey: "gw_1_503_abc",
+      providerSessionId: "gw_1_503_abc",
+      gatewayReference: null,
+      checkoutUrl: "https://api.plutus.ly/checkout/localbankcards/xyz",
+      failureCode: null,
+      failureReason: null,
+      expiresAt: null,
+      completedAt: null,
+      createdAt: "2026-12-08T00:00:00.000Z",
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+
+    vi.mocked(pgApi.fetchInvoiceGatewayTransactions)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([processingTx])
+      .mockResolvedValueOnce([
+        {
+          ...processingTx,
+          status: "SUCCEEDED",
+          paymentId: 910,
+          gatewayReference: "PLT-340",
+        },
+      ]);
+    vi.mocked(pgApi.initiateGatewayPayment).mockResolvedValue(processingTx);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const onPaid = vi.fn();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OnlinePaymentModal
+          isOpen
+          invoiceId={503}
+          patientName="محمد الفيتوري"
+          dueAmount="340.000"
+          onClose={vi.fn()}
+          onPaid={onPaid}
+        />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("online-initiate-btn"));
+
+    const refreshBtn = await screen.findByTestId("online-refresh-status-btn");
+    expect(screen.queryByTestId("online-verify-btn")).toBeNull();
+    fireEvent.click(refreshBtn);
+
+    await waitFor(() => {
+      expect(pgApi.verifyGatewayTransaction).not.toHaveBeenCalled();
+      expect(onPaid).toHaveBeenCalledTimes(1);
+    });
+  });
 });

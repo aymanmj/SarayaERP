@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import CashierPage from "./CashierPage";
 import { apiClient } from "../api/apiClient";
+import * as pgApi from "../api/paymentGateway";
 import { toast } from "sonner";
 
 vi.mock("react-i18next", () => ({
@@ -21,6 +22,14 @@ vi.mock("../api/apiClient", () => ({
     post: vi.fn(),
   },
 }));
+
+vi.mock("../api/paymentGateway", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/paymentGateway")>();
+  return {
+    ...actual,
+    submitGatewayReturnCallback: vi.fn(),
+  };
+});
 
 vi.mock("sonner", () => ({
   toast: {
@@ -158,5 +167,43 @@ describe("CashierPage (TanStack Query & Money precision)", () => {
 
     expect(apiClient.post).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalled();
+  });
+
+  it("processes Plutu return-callback query parameters automatically on mount and supports switching POS/Sessions/Refunds tabs", async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+    vi.mocked(pgApi.submitGatewayReturnCallback).mockResolvedValue({
+      received: true,
+      settled: true,
+      transactionId: 3,
+      paymentId: 88,
+    });
+
+    const replaceSpy = vi.spyOn(window.history, "replaceState");
+    window.history.pushState(
+      {},
+      "",
+      "/cashier?gateway=localbankcards&approved=1&invoice_no=gw_1_3&amount=340.00&transaction_id=PLT-1&hashed=ABCDEF",
+    );
+
+    renderCashier();
+
+    await waitFor(() => {
+      expect(pgApi.submitGatewayReturnCallback).toHaveBeenCalledWith("PLUTU", {
+        gateway: "localbankcards",
+        approved: "1",
+        invoice_no: "gw_1_3",
+        amount: "340.00",
+        transaction_id: "PLT-1",
+        hashed: "ABCDEF",
+      });
+    });
+    expect(replaceSpy).toHaveBeenCalled();
+    expect(toast.success).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("cashier-tab-sessions"));
+    expect(screen.getByTestId("cashier-sessions-panel")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("cashier-tab-refunds"));
+    expect(screen.getByTestId("refund-worklist-picker")).toBeInTheDocument();
   });
 });

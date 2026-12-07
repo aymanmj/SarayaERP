@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -157,7 +157,9 @@ export function OnlinePaymentModal({
         mobileNumber: resolvedMobile.trim() || undefined,
         birthYear: resolvedBirthYear.trim() || undefined,
         returnUrl:
-          typeof window !== "undefined" ? window.location.href : undefined,
+          typeof window !== "undefined"
+            ? `${window.location.origin}${window.location.pathname}`
+            : undefined,
       });
     },
     onSuccess: async (tx) => {
@@ -239,6 +241,57 @@ export function OnlinePaymentModal({
       toast.error(extractApiErrorMessage(err, "تعذر التحقق من حالة المعاملة"));
     },
   });
+
+  const [refreshingPassive, setRefreshingPassive] = useState(false);
+
+  const handleRefreshPassiveStatus = async (txId: number) => {
+    setRefreshingPassive(true);
+    try {
+      const [{ data: updatedList }] = await Promise.all([
+        transactionsQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: queryKeys.cashier.worklist }),
+      ]);
+      const matched = (updatedList ?? []).find((t) => t.id === txId);
+      if (matched) {
+        setActiveTx(matched);
+        if (matched.status === "SUCCEEDED") {
+          setInlineError(null);
+          toast.success("تم تأكيد سداد المعاملة بنجاح!");
+          onPaid();
+          return;
+        }
+        if (matched.status === "FAILED" || matched.status === "EXPIRED") {
+          const msg =
+            matched.failureReason || "فشل أو انتهت صلاحية العملية";
+          setInlineError(msg);
+          toast.error(msg);
+          return;
+        }
+      }
+      toast.info(
+        "بانتظار وصول إشعار التأكيد من بوابة بلوتو (أكمل الدفع في صفحة البوابة ليتم التحديث تلقائياً عند العودة).",
+      );
+    } finally {
+      setRefreshingPassive(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || !activeTx || activeTx.status !== "PROCESSING") return;
+    const latest = (transactionsQuery.data ?? []).find(
+      (t) => t.id === activeTx.id,
+    );
+    if (!latest || latest.status === activeTx.status) return;
+    setActiveTx(latest);
+    if (latest.status === "SUCCEEDED") {
+      setInlineError(null);
+      toast.success("تم تأكيد سداد المعاملة بنجاح!");
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.cashier.worklist,
+      });
+      onPaid();
+    }
+  }, [isOpen, activeTx, transactionsQuery.data, queryClient, onPaid]);
 
   const simulateMutation = useMutation({
     mutationFn: (outcome: "SUCCEEDED" | "FAILED") => {
@@ -521,18 +574,38 @@ export function OnlinePaymentModal({
                   )}
 
                   <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      data-testid="online-verify-btn"
-                      disabled={verifyMutation.isPending}
-                      onClick={() => verifyMutation.mutate(activeTx.id)}
-                      className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 ${verifyMutation.isPending ? "animate-spin" : ""}`}
-                      />
-                      <span>تحقق من حالة العملية</span>
-                    </button>
+                    {gateways.find((g) => g.provider === activeTx.provider)
+                      ?.supportsActiveVerify === false ? (
+                      <button
+                        type="button"
+                        data-testid="online-refresh-status-btn"
+                        disabled={refreshingPassive || transactionsQuery.isFetching}
+                        onClick={() => void handleRefreshPassiveStatus(activeTx.id)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            refreshingPassive || transactionsQuery.isFetching
+                              ? "animate-spin"
+                              : ""
+                          }`}
+                        />
+                        <span>تحديث حالة المعاملة</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="online-verify-btn"
+                        disabled={verifyMutation.isPending}
+                        onClick={() => verifyMutation.mutate(activeTx.id)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${verifyMutation.isPending ? "animate-spin" : ""}`}
+                        />
+                        <span>تحقق من حالة العملية</span>
+                      </button>
+                    )}
 
                     {activeTx.provider === "SANDBOX_MOCK" && (
                       <>
@@ -613,15 +686,27 @@ export function OnlinePaymentModal({
                             <span className="font-mono font-bold text-slate-200">
                               {item.amount} {item.currency}
                             </span>
-                            {item.status === "PROCESSING" && (
-                              <button
-                                type="button"
-                                onClick={() => verifyMutation.mutate(item.id)}
-                                className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
-                              >
-                                تحقق
-                              </button>
-                            )}
+                            {item.status === "PROCESSING" &&
+                              (gateways.find((g) => g.provider === item.provider)
+                                ?.supportsActiveVerify === false ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleRefreshPassiveStatus(item.id)
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
+                                >
+                                  تحديث
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => verifyMutation.mutate(item.id)}
+                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold cursor-pointer"
+                                >
+                                  تحقق
+                                </button>
+                              ))}
                           </div>
                         </div>
                       );

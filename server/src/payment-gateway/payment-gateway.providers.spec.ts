@@ -346,6 +346,60 @@ describe('Libyan Payment Gateway Providers', () => {
       });
       expect(tampered.verified).toBe(false);
     });
+
+    it('verifies Plutu localbankcards return callbacks using canonical & URL-encoded serialization and flags missing secretKey', async () => {
+      const sdkCanonical = new URLSearchParams({
+        gateway: 'localbankcards',
+        approved: '1',
+        canceled: '',
+        invoice_no: 'gw_1_3_cfa',
+        amount: '340.00',
+        transaction_id: 'PLT-340-OK',
+      }).toString();
+      const hashed = createHmac('sha256', creds.secretKey)
+        .update(sdkCanonical)
+        .digest('hex')
+        .toUpperCase();
+
+      const validWithExtraQuery = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: creds,
+        rawBody: '',
+        headers: {},
+        query: {
+          gateway: 'localbankcards',
+          approved: '1',
+          invoice_no: 'gw_1_3_cfa',
+          amount: '340.00',
+          transaction_id: 'PLT-340-OK',
+          extra_ui_hint: 'tab1',
+          hashed,
+        },
+        body: {},
+      });
+      expect(validWithExtraQuery.verified).toBe(true);
+      expect(validWithExtraQuery.isPaid).toBe(true);
+      expect(validWithExtraQuery.gatewayReference).toBe('PLT-340-OK');
+      expect(validWithExtraQuery.idempotencyKey).toBe('gw_1_3_cfa');
+
+      const missingSecret = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: { apiKey: creds.apiKey, accessToken: creds.accessToken },
+        rawBody: '',
+        headers: {},
+        query: {
+          gateway: 'localbankcards',
+          approved: '1',
+          invoice_no: 'gw_1_3_cfa',
+          hashed,
+        },
+        body: {},
+      });
+      expect(missingSecret.verified).toBe(false);
+      expect(missingSecret.failureCode).toBe('MISSING_SECRET_KEY');
+    });
   });
 
   describe('DpayProvider', () => {
@@ -373,7 +427,7 @@ describe('Libyan Payment Gateway Providers', () => {
       );
     });
 
-    it('creates checkout session with Idempotency-Key and validates active verify amount precision', async () => {
+    it('sends 2dp amounts, <=64 Idempotency-Key, surfaces RFC 7807 errors, and validates DPAY A34 verify responses', async () => {
       const fetchMock = jest
         .spyOn(globalThis, 'fetch')
         .mockResolvedValueOnce({
@@ -381,10 +435,36 @@ describe('Libyan Payment Gateway Providers', () => {
           status: 201,
           json: () =>
             Promise.resolve({
-              success: true,
               data: {
                 id: 'cs_live_101',
-                url: 'https://pay.dpay.ly/cs_live_101',
+                url: 'https://dpay.ly/pay/cs_live_101',
+                status: 'open',
+                live: true,
+              },
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 201,
+          json: () =>
+            Promise.resolve({
+              data: {
+                id: 'cs_live_longkey_102',
+                url: 'https://dpay.ly/pay/cs_live_longkey_102',
+              },
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 422,
+          json: () =>
+            Promise.resolve({
+              type: '/api/v2/problems/validation-error',
+              title: 'Validation failed',
+              status: 422,
+              detail: 'The request body or query string failed validation.',
+              errors: {
+                amount: ['The amount may have at most two decimal places.'],
               },
             }),
         } as Response)
@@ -393,13 +473,21 @@ describe('Libyan Payment Gateway Providers', () => {
           status: 200,
           json: () =>
             Promise.resolve({
-              success: true,
               data: {
                 id: 'cs_live_101',
                 status: 'paid',
-                amount: '310.750',
+                live: true,
+                amount: '310.75',
                 currency: 'LYD',
-                payment_id: 'dpay_pay_99',
+                payment: {
+                  session_id: 22,
+                  pay_method: 'edfali',
+                  tx_id: 'txn_live_99',
+                  amount_charged: '313.86',
+                  fee_amount: '3.108',
+                  fee_percent: '1.000',
+                  receipt_url: 'https://dpay.ly/receipt/22/tok',
+                },
               },
             }),
         } as Response)
@@ -408,16 +496,50 @@ describe('Libyan Payment Gateway Providers', () => {
           status: 200,
           json: () =>
             Promise.resolve({
-              success: true,
+              data: {
+                id: 'cs_test_999',
+                status: 'paid',
+                live: false,
+                amount: '310.75',
+                currency: 'LYD',
+              },
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
               data: {
                 id: 'cs_live_101',
                 status: 'paid',
-                amount: '10.000',
+                live: true,
+                amount: '10.00',
                 currency: 'LYD',
               },
             }),
         } as Response);
 
+      // 1. Strict 2dp enforcement before hitting network
+      await expect(
+        provider.initiate({
+          hospitalId: 1,
+          transactionId: 49,
+          invoiceId: 59,
+          idempotencyKey: 'gw_dpay_3dp',
+          methodCode: 'HOSTED_CHECKOUT',
+          amount: '10.005',
+          currency: 'LYD',
+          mode: PaymentGatewayMode.LIVE,
+          credentials: creds,
+          returnUrl: 'https://his.example.com/cashier',
+          cancelUrl: 'https://his.example.com/cashier',
+          callbackUrl: 'https://his.example.com/api/webhooks/payments/dpay/1',
+        }),
+      ).rejects.toThrow(BadRequestException);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // 2. Valid A34 initiate: sends 2dp "310.75", description, omits empty customer
       const init = await provider.initiate({
         hospitalId: 1,
         transactionId: 50,
@@ -436,7 +558,65 @@ describe('Libyan Payment Gateway Providers', () => {
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
         'Idempotency-Key': 'gw_dpay_1',
       });
+      const firstRawBody = fetchMock.mock.calls[0]?.[1]?.body;
+      const firstBody = JSON.parse(
+        typeof firstRawBody === 'string' ? firstRawBody : '{}',
+      ) as Record<string, unknown>;
+      expect(firstBody.amount).toBe('310.75');
+      expect(firstBody.description).toBe('Invoice #60');
+      expect(firstBody.customer).toBeUndefined();
 
+      // 3. Long idempotencyKey > 64 chars gets hashed deterministically to 64 hex chars
+      const longKey = 'gw_' + 'x'.repeat(80);
+      await provider.initiate({
+        hospitalId: 1,
+        transactionId: 51,
+        invoiceId: 61,
+        idempotencyKey: longKey,
+        methodCode: 'HOSTED_CHECKOUT',
+        amount: '25.000',
+        currency: 'LYD',
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+        mobileNumber: '+218912345678',
+        customerName: 'سالم علي',
+        returnUrl: 'https://his.example.com/cashier',
+        cancelUrl: 'https://his.example.com/cashier',
+        callbackUrl: 'https://his.example.com/api/webhooks/payments/dpay/1',
+      });
+      const secondHeaders = fetchMock.mock.calls[1]?.[1]?.headers as Record<
+        string,
+        string
+      >;
+      expect(secondHeaders['Idempotency-Key']).toMatch(/^[0-9a-f]{64}$/);
+      const secondRawBody = fetchMock.mock.calls[1]?.[1]?.body;
+      const secondBody = JSON.parse(
+        typeof secondRawBody === 'string' ? secondRawBody : '{}',
+      ) as Record<string, unknown>;
+      expect(secondBody.customer).toEqual({
+        name: 'سالم علي',
+        phone: '0912345678',
+      });
+
+      // 4. Surfaces RFC 7807 validation error cleanly
+      await expect(
+        provider.initiate({
+          hospitalId: 1,
+          transactionId: 52,
+          invoiceId: 62,
+          idempotencyKey: 'gw_dpay_422',
+          methodCode: 'HOSTED_CHECKOUT',
+          amount: '15.000',
+          currency: 'LYD',
+          mode: PaymentGatewayMode.LIVE,
+          credentials: creds,
+          returnUrl: 'http://insecure.local/cashier',
+          cancelUrl: 'https://his.example.com/cashier',
+          callbackUrl: 'https://his.example.com/api/webhooks/payments/dpay/1',
+        }),
+      ).rejects.toThrow('The amount may have at most two decimal places.');
+
+      // 5. Active verify extracts data.payment.tx_id and validates pre-fee data.amount (ignores amount_charged)
       const okVerify = await provider.verifyTransaction({
         hospitalId: 1,
         transactionId: 50,
@@ -450,8 +630,28 @@ describe('Libyan Payment Gateway Providers', () => {
         credentials: creds,
       });
       expect(okVerify.status).toBe('SUCCEEDED');
-      expect(okVerify.gatewayReference).toBe('dpay_pay_99');
+      expect(okVerify.gatewayReference).toBe('txn_live_99');
+      expect(okVerify.paidAmount).toBe('310.750');
 
+      // 6. Rejects sandbox session when mode is LIVE
+      const sandboxSessionVerify = await provider.verifyTransaction({
+        hospitalId: 1,
+        transactionId: 50,
+        invoiceId: 60,
+        idempotencyKey: 'gw_dpay_1',
+        methodCode: 'HOSTED_CHECKOUT',
+        expectedAmount: '310.750',
+        expectedCurrency: 'LYD',
+        providerSessionId: 'cs_test_999',
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+      });
+      expect(sandboxSessionVerify.status).toBe('FAILED');
+      expect(sandboxSessionVerify.failureCode).toBe(
+        'SANDBOX_SESSION_IN_LIVE_MODE',
+      );
+
+      // 7. Rejects pre-fee amount mismatch
       const mismatchVerify = await provider.verifyTransaction({
         hospitalId: 1,
         transactionId: 50,
@@ -468,7 +668,7 @@ describe('Libyan Payment Gateway Providers', () => {
       expect(mismatchVerify.failureCode).toBe('AMOUNT_MISMATCH');
     });
 
-    it('verifies X-DPAY-Signature over timestamp.rawBody, rejects >300s skew and rejects live=false in LIVE', async () => {
+    it('verifies A34 checkout.* & v1 payment.paid webhooks over rawBody, rejects >300s skew and sandbox in LIVE', async () => {
       const now = new Date('2026-12-07T12:00:00Z');
       const nowSec = Math.floor(now.getTime() / 1000);
       const staleSec = nowSec - 301;
@@ -478,54 +678,169 @@ describe('Libyan Payment Gateway Providers', () => {
           .update(`${ts}.${raw}`)
           .digest('hex');
 
-      const validPayload = {
-        event: 'checkout.session.completed',
-        live: true,
-        data: {
-          id: 'cs_live_101',
-          reference: 'gw_dpay_1',
-          payment_id: 'dpay_pay_99',
-          status: 'paid',
-          amount: '310.750',
-          currency: 'LYD',
-        },
-      };
-      const rawValid = JSON.stringify(validPayload);
+      // 1. Official DPAY A34 checkout.completed top-level webhook (with PHP \/ escaped URLs in rawBody)
+      const checkoutCompletedRaw =
+        '{"event":"checkout.completed","live":true,"checkout_session_id":"cs_live_125","reference":"gw_dpay_125","status":"paid","amount":125.5,"currency":"LYD","payment":{"session_id":22,"pay_method":"edfali","tx_id":"txn_edfali_22","amount_charged":126.76,"fee_amount":1.255,"receipt_url":"https:\\/\\/dpay.ly\\/receipt\\/22\\/tok"}}';
+      const checkoutCompletedBody = JSON.parse(checkoutCompletedRaw) as Record<
+        string,
+        unknown
+      >;
 
       const ok = await provider.parseAndVerifyWebhook({
         hospitalId: 1,
         mode: PaymentGatewayMode.LIVE,
         credentials: creds,
-        rawBody: rawValid,
+        rawBody: checkoutCompletedRaw,
         headers: {
           'x-dpay-timestamp': String(nowSec),
-          'x-dpay-signature': sign(nowSec, rawValid),
+          'x-dpay-event': 'checkout.completed',
+          'x-dpay-signature': sign(nowSec, checkoutCompletedRaw),
         },
         query: {},
-        body: validPayload,
+        body: checkoutCompletedBody,
         now,
       });
       expect(ok.verified).toBe(true);
       expect(ok.isPaid).toBe(true);
-      expect(ok.gatewayReference).toBe('dpay_pay_99');
+      expect(ok.providerSessionId).toBe('cs_live_125');
+      expect(ok.idempotencyKey).toBe('gw_dpay_125');
+      expect(ok.gatewayReference).toBe('txn_edfali_22');
+      expect(ok.amountStr).toBe('125.500');
 
+      // 2. Official DPAY v1 payment.paid hosted checkout attempt webhook (uses data.original_amount, not fee-inclusive top-level amount)
+      const v1AttemptPayload = {
+        event: 'payment.paid',
+        live: true,
+        session_id: 22,
+        status: 'paid',
+        amount: 126.76,
+        pay_method: 'edfali',
+        tx_id: 'txn_attempt_22',
+        data: {
+          reference: 'gw_dpay_125',
+          original_amount: 125.5,
+          checkout_session_id: 'cs_live_125',
+        },
+      };
+      const v1AttemptRaw = JSON.stringify(v1AttemptPayload);
+      const okV1Attempt = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+        rawBody: v1AttemptRaw,
+        headers: {
+          'x-dpay-timestamp': String(nowSec),
+          'x-dpay-event': 'payment.paid',
+          'x-dpay-signature': sign(nowSec, v1AttemptRaw),
+        },
+        query: {},
+        body: v1AttemptPayload,
+        now,
+      });
+      expect(okV1Attempt.verified).toBe(true);
+      expect(okV1Attempt.isPaid).toBe(true);
+      expect(okV1Attempt.providerSessionId).toBe('cs_live_125');
+      expect(okV1Attempt.gatewayReference).toBe('txn_attempt_22');
+      expect(okV1Attempt.amountStr).toBe('125.500');
+
+      // 3. Official DPAY A34 checkout.expired & checkout.cancelled top-level webhooks
+      const expiredPayload = {
+        event: 'checkout.expired',
+        live: false,
+        checkout_session_id: 'cs_test_40',
+        reference: 'gw_dpay_exp_40',
+        status: 'expired',
+        amount: 40,
+        currency: 'LYD',
+        payment: null,
+      };
+      const expiredRaw = JSON.stringify(expiredPayload);
+      const expiredRes = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: creds,
+        rawBody: expiredRaw,
+        headers: {
+          'x-dpay-timestamp': String(nowSec),
+          'x-dpay-signature': sign(nowSec, expiredRaw),
+        },
+        query: {},
+        body: expiredPayload,
+        now,
+      });
+      expect(expiredRes.verified).toBe(true);
+      expect(expiredRes.isPaid).toBe(false);
+      expect(expiredRes.isFailed).toBe(true);
+      expect(expiredRes.failureCode).toBe('EXPIRED');
+      expect(expiredRes.providerSessionId).toBe('cs_test_40');
+
+      const cancelledPayload = {
+        event: 'checkout.cancelled',
+        live: true,
+        checkout_session_id: 'cs_live_60',
+        reference: 'gw_dpay_can_60',
+        status: 'cancelled',
+        amount: 60,
+        currency: 'LYD',
+        payment: null,
+      };
+      const cancelledRaw = JSON.stringify(cancelledPayload);
+      const cancelledRes = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+        rawBody: cancelledRaw,
+        headers: {
+          'x-dpay-timestamp': String(nowSec),
+          'x-dpay-signature': sign(nowSec, cancelledRaw),
+        },
+        query: {},
+        body: cancelledPayload,
+        now,
+      });
+      expect(cancelledRes.verified).toBe(true);
+      expect(cancelledRes.isFailed).toBe(true);
+      expect(cancelledRes.failureCode).toBe('CANCELLED');
+
+      // 4. Stale timestamp (>300s) rejected
       const stale = await provider.parseAndVerifyWebhook({
         hospitalId: 1,
         mode: PaymentGatewayMode.LIVE,
         credentials: creds,
-        rawBody: rawValid,
+        rawBody: checkoutCompletedRaw,
         headers: {
           'x-dpay-timestamp': String(staleSec),
-          'x-dpay-signature': sign(staleSec, rawValid),
+          'x-dpay-signature': sign(staleSec, checkoutCompletedRaw),
         },
         query: {},
-        body: validPayload,
+        body: checkoutCompletedBody,
         now,
       });
       expect(stale.verified).toBe(false);
       expect(stale.failureCode).toBe('WEBHOOK_TIMESTAMP_EXPIRED');
 
-      const sandboxInLivePayload = { ...validPayload, live: false };
+      // 5. Invalid signature rejected
+      const invalidSig = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+        rawBody: checkoutCompletedRaw,
+        headers: {
+          'x-dpay-timestamp': String(nowSec),
+          'x-dpay-signature': '0'.repeat(64),
+        },
+        query: {},
+        body: checkoutCompletedBody,
+        now,
+      });
+      expect(invalidSig.verified).toBe(false);
+      expect(invalidSig.failureCode).toBe('INVALID_WEBHOOK_SIGNATURE');
+
+      // 6. Sandbox live=false event rejected in LIVE mode
+      const sandboxInLivePayload = {
+        ...checkoutCompletedBody,
+        live: false,
+      };
       const rawSandboxInLive = JSON.stringify(sandboxInLivePayload);
       const sandboxInLive = await provider.parseAndVerifyWebhook({
         hospitalId: 1,

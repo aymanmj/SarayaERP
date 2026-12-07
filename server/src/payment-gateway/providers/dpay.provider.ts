@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   PaymentFlowType,
   PaymentGatewayMode,
@@ -23,23 +23,47 @@ import {
 
 const DEFAULT_DPAY_BASE_URL = 'https://dpay.ly/api/v2';
 const MAX_WEBHOOK_SKEW_SECONDS = 300;
+const MAX_DPAY_IDEMPOTENCY_KEY_LENGTH = 64;
+
+interface DpayWinningPayment {
+  session_id?: number | string;
+  pay_method?: string;
+  tx_id?: string;
+  amount_charged?: string | number;
+  fee_amount?: string | number;
+  fee_percent?: string | number;
+  paid_at?: string;
+  receipt_url?: string | null;
+}
 
 interface DpaySessionPayload {
   id?: string;
+  checkout_session_id?: string;
+  session_id?: number | string;
   url?: string;
   checkout_url?: string;
   status?: string;
+  live?: boolean;
   amount?: string | number;
+  original_amount?: string | number;
   currency?: string;
   reference?: string;
   payment_id?: string;
   transaction_id?: string;
+  tx_id?: string;
+  payment?: DpayWinningPayment | null;
   expires_at?: string;
 }
 
 interface DpayApiResponse {
   success?: boolean;
   message?: string;
+  type?: string;
+  title?: string;
+  status?: number;
+  detail?: string;
+  code?: string;
+  errors?: Record<string, string[] | string>;
   data?: DpaySessionPayload;
 }
 
@@ -103,16 +127,32 @@ export class DpayProvider implements IPaymentProvider {
     const creds = this.extractCreds(ctx.credentials);
     const baseUrl = this.resolveBaseUrl(creds);
 
+    const amountTwoDp = Money.decimal(ctx.amount).toFixed(2);
+    if (!Money.eq(amountTwoDp, ctx.amount)) {
+      throw new BadRequestException(
+        'بوابة DPay تقبل مبالغ بحد أقصى منزلتين عشريتين فقط (0.01 د.ل) دون تقريب تلقائي',
+      );
+    }
+
+    const idempotencyKey = this.resolveIdempotencyKey(ctx.idempotencyKey);
+    const normalizedPhone = this.normalizePhone(ctx.mobileNumber);
+    const customerName = ctx.customerName?.trim();
+    const customer =
+      customerName || normalizedPhone
+        ? {
+            ...(customerName ? { name: customerName } : {}),
+            ...(normalizedPhone ? { phone: normalizedPhone } : {}),
+          }
+        : undefined;
+
     const requestBody = {
-      amount: Money.toDbString(ctx.amount),
+      amount: amountTwoDp,
       currency: ctx.currency || 'LYD',
+      description: `Invoice #${ctx.invoiceId}`,
       reference: ctx.idempotencyKey,
       return_url: ctx.returnUrl,
       cancel_url: ctx.cancelUrl,
-      customer: {
-        ...(ctx.customerName ? { name: ctx.customerName } : {}),
-        ...(ctx.mobileNumber ? { phone: ctx.mobileNumber } : {}),
-      },
+      ...(customer ? { customer } : {}),
       metadata: {
         hospitalId: ctx.hospitalId,
         invoiceId: ctx.invoiceId,
@@ -128,7 +168,7 @@ export class DpayProvider implements IPaymentProvider {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${creds.apiToken.trim()}`,
-          'Idempotency-Key': ctx.idempotencyKey,
+          'Idempotency-Key': idempotencyKey,
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
@@ -141,7 +181,10 @@ export class DpayProvider implements IPaymentProvider {
       const checkoutUrl = payload.data?.url || payload.data?.checkout_url;
       if (!res.ok || !sessionId || !checkoutUrl) {
         throw new BadRequestException(
-          payload.message || 'تعذر إنشاء جلسة الدفع عبر بوابة DPay',
+          this.extractApiErrorMessage(
+            payload,
+            'تعذر إنشاء جلسة الدفع عبر بوابة DPay',
+          ),
         );
       }
 
@@ -199,6 +242,16 @@ export class DpayProvider implements IPaymentProvider {
       }
 
       const data = payload.data;
+      if (ctx.mode === PaymentGatewayMode.LIVE && data.live === false) {
+        return {
+          status: 'FAILED',
+          failureCode: 'SANDBOX_SESSION_IN_LIVE_MODE',
+          failureReason:
+            'تم رفض جلسة اختبارية (Sandbox) داخل وضع التشغيل الفعلي LIVE',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
       const rawStatus = String(data.status ?? '').toLowerCase();
       if (rawStatus === 'paid' || rawStatus === 'succeeded') {
         const paidCurrency = (data.currency ?? 'LYD').toUpperCase();
@@ -217,7 +270,12 @@ export class DpayProvider implements IPaymentProvider {
         return {
           status: 'SUCCEEDED',
           gatewayReference:
-            data.payment_id || data.transaction_id || data.id || undefined,
+            data.payment?.tx_id ||
+            data.payment_id ||
+            data.transaction_id ||
+            data.tx_id ||
+            data.id ||
+            undefined,
           paidAmount: Money.toDbString(data.amount),
           paidCurrency,
           sanitizedResponse: sanitizeGatewayPayload(payload),
@@ -328,22 +386,27 @@ export class DpayProvider implements IPaymentProvider {
       });
     }
 
-    const data =
+    const nestedData =
       parsed.data && typeof parsed.data === 'object'
         ? (parsed.data as DpaySessionPayload)
-        : (parsed as unknown as DpaySessionPayload);
+        : undefined;
+    const topLevel = parsed as unknown as DpaySessionPayload;
+
     const rawEvent =
       typeof parsed.event === 'string'
         ? parsed.event
         : typeof parsed.type === 'string'
           ? parsed.type
-          : '';
+          : (this.readHeader(ctx.headers, 'x-dpay-event') ?? '');
     const eventType = rawEvent.toLowerCase();
+    const rawStatus = topLevel.status ?? nestedData?.status;
     const dataStatus =
-      typeof data.status === 'string' ? data.status.toLowerCase() : '';
+      typeof rawStatus === 'string' ? rawStatus.toLowerCase() : '';
 
     const isPaid =
+      eventType === 'checkout.completed' ||
       eventType === 'checkout.session.completed' ||
+      eventType === 'payment.paid' ||
       eventType === 'payment.succeeded' ||
       dataStatus === 'paid' ||
       dataStatus === 'succeeded';
@@ -356,19 +419,48 @@ export class DpayProvider implements IPaymentProvider {
         dataStatus === 'expired' ||
         dataStatus === 'cancelled');
 
+    const rawAmount =
+      nestedData?.original_amount !== undefined &&
+      nestedData.original_amount !== null
+        ? nestedData.original_amount
+        : topLevel.amount !== undefined && topLevel.amount !== null
+          ? topLevel.amount
+          : nestedData?.amount;
+
+    const providerSessionId =
+      topLevel.checkout_session_id ||
+      nestedData?.checkout_session_id ||
+      nestedData?.id ||
+      topLevel.id ||
+      (topLevel.session_id !== undefined
+        ? String(topLevel.session_id)
+        : undefined);
+
     return Promise.resolve({
       verified: true,
       isPaid,
       isFailed,
-      providerSessionId: data.id || undefined,
+      providerSessionId,
       gatewayReference:
-        data.payment_id || data.transaction_id || data.id || undefined,
-      idempotencyKey: data.reference || undefined,
+        topLevel.payment?.tx_id ||
+        nestedData?.payment?.tx_id ||
+        topLevel.tx_id ||
+        nestedData?.payment_id ||
+        nestedData?.transaction_id ||
+        topLevel.checkout_session_id ||
+        nestedData?.checkout_session_id ||
+        nestedData?.id ||
+        undefined,
+      idempotencyKey: topLevel.reference || nestedData?.reference || undefined,
       amountStr:
-        data.amount !== undefined && data.amount !== null
-          ? Money.toDbString(data.amount)
+        rawAmount !== undefined && rawAmount !== null
+          ? Money.toDbString(rawAmount)
           : undefined,
-      currency: data.currency ? data.currency.toUpperCase() : 'LYD',
+      currency: (
+        topLevel.currency ||
+        nestedData?.currency ||
+        'LYD'
+      ).toUpperCase(),
       live: isLivePayload,
       failureCode: isFailed
         ? (dataStatus || eventType || 'DPAY_FAILED').toUpperCase()
@@ -376,6 +468,40 @@ export class DpayProvider implements IPaymentProvider {
       failureReason: isFailed ? 'رفض أو إلغاء عملية الدفع في DPay' : undefined,
       sanitizedPayload: sanitizeGatewayPayload(parsed),
     });
+  }
+
+  private resolveIdempotencyKey(raw: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.length <= MAX_DPAY_IDEMPOTENCY_KEY_LENGTH) {
+      return trimmed;
+    }
+    return createHash('sha256').update(trimmed).digest('hex');
+  }
+
+  private normalizePhone(raw?: string): string {
+    const digits = (raw ?? '').replace(/[\s\-+()]/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('218') && digits.length >= 12) {
+      return `0${digits.slice(3)}`;
+    }
+    return digits;
+  }
+
+  private extractApiErrorMessage(
+    payload: DpayApiResponse,
+    fallback: string,
+  ): string {
+    if (payload.errors && typeof payload.errors === 'object') {
+      for (const value of Object.values(payload.errors)) {
+        if (Array.isArray(value) && typeof value[0] === 'string' && value[0]) {
+          return value[0];
+        }
+        if (typeof value === 'string' && value) {
+          return value;
+        }
+      }
+    }
+    return payload.detail || payload.message || payload.title || fallback;
   }
 
   private extractCreds(credentials: GatewayCredentials): DpayCredentials {

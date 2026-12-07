@@ -144,6 +144,65 @@ export class PaymentGatewayService {
     return maskSecretValue(candidate);
   }
 
+  private extractConfigViewMetadata(encryptedCredentials?: string | null): {
+    publicConfig: { baseUrl: string | null; merchantLabel: string | null };
+    configuredSecrets: Partial<
+      Record<
+        'apiKey' | 'accessToken' | 'secretKey' | 'apiToken' | 'webhookSecret',
+        string
+      >
+    >;
+  } {
+    let parsed: Record<string, unknown> = {};
+    if (encryptedCredentials) {
+      try {
+        parsed = this.decryptCredentials(encryptedCredentials) as Record<
+          string,
+          unknown
+        >;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        this.logger.warn(
+          `Failed to read payment gateway metadata from encrypted credentials: ${message}`,
+        );
+      }
+    }
+
+    const baseUrl =
+      typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim()
+        ? parsed.baseUrl.trim()
+        : null;
+    const merchantLabel =
+      typeof parsed.merchantLabel === 'string' && parsed.merchantLabel.trim()
+        ? parsed.merchantLabel.trim()
+        : null;
+
+    const secretKeys = [
+      'apiKey',
+      'accessToken',
+      'secretKey',
+      'apiToken',
+      'webhookSecret',
+    ] as const;
+    const configuredSecrets: Partial<
+      Record<(typeof secretKeys)[number], string>
+    > = {};
+    for (const key of secretKeys) {
+      const raw = parsed[key];
+      if (typeof raw === 'string') {
+        const masked = maskSecretValue(raw);
+        if (masked) {
+          configuredSecrets[key] = masked;
+        }
+      }
+    }
+
+    return {
+      publicConfig: { baseUrl, merchantLabel },
+      configuredSecrets,
+    };
+  }
+
   async listConfigs(hospitalId: number) {
     const [configs, bankAccounts] = await Promise.all([
       this.prisma.tenantPaymentConfig.findMany({
@@ -174,20 +233,27 @@ export class PaymentGatewayService {
     ]);
 
     return {
-      configs: configs.map((cfg) => ({
-        id: cfg.id,
-        hospitalId: cfg.hospitalId,
-        provider: cfg.provider,
-        mode: cfg.mode,
-        isActive: cfg.isActive,
-        credentialsMask: cfg.credentialsMask,
-        enabledMethods: cfg.enabledMethods,
-        settlementBankAccountId: cfg.settlementBankAccountId,
-        settlementBankAccount: cfg.settlementBankAccount,
-        webhookUrl: this.buildWebhookUrl(cfg.provider, hospitalId),
-        createdAt: cfg.createdAt,
-        updatedAt: cfg.updatedAt,
-      })),
+      configs: configs.map((cfg) => {
+        const metadata = this.extractConfigViewMetadata(
+          cfg.encryptedCredentials,
+        );
+        return {
+          id: cfg.id,
+          hospitalId: cfg.hospitalId,
+          provider: cfg.provider,
+          mode: cfg.mode,
+          isActive: cfg.isActive,
+          credentialsMask: cfg.credentialsMask,
+          publicConfig: metadata.publicConfig,
+          configuredSecrets: metadata.configuredSecrets,
+          enabledMethods: cfg.enabledMethods,
+          settlementBankAccountId: cfg.settlementBankAccountId,
+          settlementBankAccount: cfg.settlementBankAccount,
+          webhookUrl: this.buildWebhookUrl(cfg.provider, hospitalId),
+          createdAt: cfg.createdAt,
+          updatedAt: cfg.updatedAt,
+        };
+      }),
       bankAccounts,
     };
   }
@@ -230,19 +296,31 @@ export class PaymentGatewayService {
       where: { hospitalId_provider: { hospitalId, provider } },
     });
 
-    const existingCreds = existing
-      ? this.decryptCredentials(existing.encryptedCredentials)
+    const decryptedExisting = existing
+      ? (this.decryptCredentials(existing.encryptedCredentials) as Record<
+          string,
+          string
+        >)
       : {};
-    const mergedCreds: GatewayCredentials = dto.credentials
-      ? {
-          ...existingCreds,
-          ...Object.fromEntries(
-            Object.entries(dto.credentials).filter(
-              ([, v]) => typeof v === 'string' && v.trim().length > 0,
-            ),
-          ),
+    const existingCreds: Record<string, string> = { ...decryptedExisting };
+    if (dto.credentials) {
+      const incoming = dto.credentials as Record<string, unknown>;
+      const nonSecretKeys = new Set(['baseUrl', 'merchantLabel']);
+      for (const [key, value] of Object.entries(incoming)) {
+        if (typeof value !== 'string') continue;
+        const trimmed = value.trim();
+        if (nonSecretKeys.has(key)) {
+          if (trimmed.length > 0) {
+            existingCreds[key] = trimmed;
+          } else {
+            delete existingCreds[key];
+          }
+        } else if (trimmed.length > 0) {
+          existingCreds[key] = trimmed;
         }
-      : existingCreds;
+      }
+    }
+    const mergedCreds = existingCreds as unknown as GatewayCredentials;
 
     if (dto.isActive && strategy.validateConfig) {
       const validation = await strategy.validateConfig(mergedCreds, dto.mode);
@@ -288,6 +366,17 @@ export class PaymentGatewayService {
           settlementBankAccountId: dto.settlementBankAccountId ?? null,
           updatedById: userId,
         },
+        include: {
+          settlementBankAccount: {
+            select: {
+              id: true,
+              bankName: true,
+              accountNumber: true,
+              accountId: true,
+              isActive: true,
+            },
+          },
+        },
       });
 
       await appendChainedAuditInTransaction(tx, {
@@ -309,6 +398,8 @@ export class PaymentGatewayService {
       return record;
     });
 
+    const metadata = this.extractConfigViewMetadata(saved.encryptedCredentials);
+
     return {
       id: saved.id,
       hospitalId: saved.hospitalId,
@@ -316,9 +407,13 @@ export class PaymentGatewayService {
       mode: saved.mode,
       isActive: saved.isActive,
       credentialsMask: saved.credentialsMask,
+      publicConfig: metadata.publicConfig,
+      configuredSecrets: metadata.configuredSecrets,
       enabledMethods: saved.enabledMethods,
       settlementBankAccountId: saved.settlementBankAccountId,
+      settlementBankAccount: saved.settlementBankAccount,
       webhookUrl: this.buildWebhookUrl(saved.provider, hospitalId),
+      createdAt: saved.createdAt,
       updatedAt: saved.updatedAt,
     };
   }
@@ -833,8 +928,9 @@ export class PaymentGatewayService {
       return {
         status: txRecord.status,
         idempotent: false,
+        supportsActiveVerify: false,
         message:
-          'هذا المزود يعتمد على إشعار Webhook أو OTP ولا يدعم الاستعلام المباشر',
+          'بوابة بلوتو تعتمد على إشعار التأكيد التلقائي (Return Callback / Webhook) — تم تحديث أحدث حالة للمعاملة.',
         transaction: this.serializeTransaction(txRecord),
       };
     }
@@ -1001,9 +1097,12 @@ export class PaymentGatewayService {
     });
 
     if (!parsed.verified) {
-      if (parsed.failureCode === 'SANDBOX_EVENT_IN_LIVE_MODE') {
+      if (
+        parsed.failureCode === 'SANDBOX_EVENT_IN_LIVE_MODE' ||
+        parsed.failureCode === 'MISSING_SECRET_KEY'
+      ) {
         throw new BadRequestException(
-          parsed.failureReason || 'حدث Sandbox مرفوض في الوضع الفعلي LIVE',
+          parsed.failureReason || 'تعذر التحقق من صحة إشعار البوابة',
         );
       }
       throw new UnauthorizedException(
@@ -1074,10 +1173,13 @@ export class PaymentGatewayService {
       parsed.isFailed &&
       txRecord.status !== PaymentTransactionStatus.SUCCEEDED
     ) {
+      const nextStatus = parsed.failureCode?.includes('EXPIRED')
+        ? PaymentTransactionStatus.EXPIRED
+        : PaymentTransactionStatus.FAILED;
       await this.prisma.paymentTransaction.update({
         where: { id: txRecord.id },
         data: {
-          status: PaymentTransactionStatus.FAILED,
+          status: nextStatus,
           failureCode: parsed.failureCode ?? 'GATEWAY_FAILED',
           failureReason: parsed.failureReason ?? 'رفض العملية من البوابة',
           rawWebhookPayload: parsed.sanitizedPayload as Prisma.InputJsonValue,
@@ -1087,7 +1189,7 @@ export class PaymentGatewayService {
         received: true,
         settled: false,
         transactionId: txRecord.id,
-        status: PaymentTransactionStatus.FAILED,
+        status: nextStatus,
       };
     }
 
@@ -1097,6 +1199,29 @@ export class PaymentGatewayService {
       transactionId: txRecord.id,
       status: txRecord.status,
     };
+  }
+
+  async handleReturnCallback(
+    hospitalId: number,
+    providerParam: string,
+    rawParams: Record<string, unknown>,
+  ) {
+    const cleanParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawParams ?? {})) {
+      if (typeof v === 'string') {
+        cleanParams[k] = v;
+      } else if (typeof v === 'number' || typeof v === 'boolean') {
+        cleanParams[k] = String(v);
+      }
+    }
+    return this.handleWebhook({
+      providerParam,
+      hospitalId,
+      rawBody: '',
+      headers: {},
+      query: cleanParams,
+      body: {},
+    });
   }
 
   /**

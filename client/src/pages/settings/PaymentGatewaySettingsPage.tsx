@@ -16,11 +16,13 @@ import { toast } from "sonner";
 import {
   BankAccountOption,
   GatewayConfigItem,
+  GatewayConfigsResponse,
   GatewayCredentialsPayload,
   PROVIDER_DEFAULT_METHODS,
   PROVIDER_DISPLAY_NAMES,
   PaymentGatewayMode,
   PaymentGatewayProvider,
+  PaymentGatewaySecretField,
   fetchGatewayConfigs,
   getGatewayMethodMeta,
   testGatewayConfig,
@@ -54,20 +56,47 @@ function buildInitialDraft(
         ? "SANDBOX"
         : existing?.mode ?? "SANDBOX",
     isActive: existing?.isActive ?? false,
-    enabledMethods:
-      existing?.enabledMethods && existing.enabledMethods.length > 0
-        ? existing.enabledMethods
-        : [...PROVIDER_DEFAULT_METHODS[provider]],
+    enabledMethods: existing
+      ? [...existing.enabledMethods]
+      : [...PROVIDER_DEFAULT_METHODS[provider]],
     settlementBankAccountId: existing?.settlementBankAccountId ?? null,
-    credentials: {},
+    credentials: {
+      ...(existing?.publicConfig?.baseUrl
+        ? { baseUrl: existing.publicConfig.baseUrl }
+        : {}),
+      ...(existing?.publicConfig?.merchantLabel
+        ? { merchantLabel: existing.publicConfig.merchantLabel }
+        : {}),
+    },
   };
+}
+
+interface SecretFieldLabelProps {
+  title: string;
+  maskedValue?: string;
+}
+
+function SecretFieldLabel({ title, maskedValue }: SecretFieldLabelProps) {
+  return (
+    <span className="flex items-center justify-between gap-2 text-slate-400">
+      <span>{title}</span>
+      {maskedValue && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-[10px] text-emerald-300 font-medium">
+          <span>محفوظ</span>
+          <span className="font-mono" dir="ltr">
+            {maskedValue}
+          </span>
+        </span>
+      )}
+    </span>
+  );
 }
 
 interface ProviderConfigCardProps {
   provider: ManagedProvider;
   existing?: GatewayConfigItem;
   bankAccounts: BankAccountOption[];
-  onSaved: () => Promise<void>;
+  onSaved: (saved: GatewayConfigItem) => Promise<void>;
 }
 
 function ProviderConfigCard({
@@ -86,26 +115,65 @@ function ProviderConfigCard({
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const cleanedCreds = Object.fromEntries(
-        Object.entries(draft.credentials).filter(
-          ([, v]) => typeof v === "string" && v.trim().length > 0,
-        ),
-      ) as GatewayCredentialsPayload;
+      const credentialsToSend: GatewayCredentialsPayload = {};
+      const secretKeys: PaymentGatewaySecretField[] = [
+        "apiKey",
+        "accessToken",
+        "secretKey",
+        "apiToken",
+        "webhookSecret",
+      ];
+      for (const key of secretKeys) {
+        const val = draft.credentials[key]?.trim();
+        if (val) {
+          credentialsToSend[key] = val;
+        }
+      }
+      if (provider === "PLUTU" || provider === "DPAY") {
+        const nextBaseUrl = draft.credentials.baseUrl?.trim() ?? "";
+        const prevBaseUrl = existing?.publicConfig?.baseUrl ?? "";
+        if (nextBaseUrl || prevBaseUrl) {
+          credentialsToSend.baseUrl = nextBaseUrl;
+        }
+      }
+      if (provider === "SANDBOX_MOCK") {
+        const nextLabel = draft.credentials.merchantLabel?.trim() ?? "";
+        const prevLabel = existing?.publicConfig?.merchantLabel ?? "";
+        if (nextLabel || prevLabel) {
+          credentialsToSend.merchantLabel = nextLabel;
+        }
+      }
 
       return upsertGatewayConfig(provider, {
         mode: provider === "SANDBOX_MOCK" ? "SANDBOX" : draft.mode,
         isActive: draft.isActive,
         enabledMethods: draft.enabledMethods,
         settlementBankAccountId: draft.settlementBankAccountId,
-        ...(Object.keys(cleanedCreds).length > 0
-          ? { credentials: cleanedCreds }
+        ...(Object.keys(credentialsToSend).length > 0
+          ? { credentials: credentialsToSend }
           : {}),
       });
     },
-    onSuccess: async () => {
+    onSuccess: async (savedConfig) => {
       toast.success(`تم حفظ إعدادات ${PROVIDER_DISPLAY_NAMES[provider]} بنجاح`);
-      setDraft((prev) => ({ ...prev, credentials: {} }));
-      await onSaved();
+      setDraft({
+        mode:
+          provider === "SANDBOX_MOCK"
+            ? "SANDBOX"
+            : savedConfig.mode,
+        isActive: savedConfig.isActive,
+        enabledMethods: [...savedConfig.enabledMethods],
+        settlementBankAccountId: savedConfig.settlementBankAccountId ?? null,
+        credentials: {
+          ...(savedConfig.publicConfig?.baseUrl
+            ? { baseUrl: savedConfig.publicConfig.baseUrl }
+            : {}),
+          ...(savedConfig.publicConfig?.merchantLabel
+            ? { merchantLabel: savedConfig.publicConfig.merchantLabel }
+            : {}),
+        },
+      });
+      await onSaved(savedConfig);
     },
     onError: (err) => {
       toast.error(extractApiErrorMessage(err, "تعذر حفظ إعدادات البوابة"));
@@ -238,11 +306,22 @@ function ProviderConfigCard({
         {provider === "PLUTU" && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">API Key (X-API-KEY)</span>
+              <SecretFieldLabel
+                title="API Key (X-API-KEY)"
+                maskedValue={
+                  existing?.configuredSecrets?.apiKey ??
+                  existing?.credentialsMask ??
+                  undefined
+                }
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder={existing?.credentialsMask ? "•••••••• (محفوظ)" : "أدخل X-API-KEY"}
+                placeholder={
+                  existing?.configuredSecrets?.apiKey || existing?.credentialsMask
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "أدخل X-API-KEY"
+                }
                 value={draft.credentials.apiKey ?? ""}
                 onChange={(e) => setCred("apiKey", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -250,11 +329,18 @@ function ProviderConfigCard({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">Access Token (Bearer)</span>
+              <SecretFieldLabel
+                title="Access Token (Bearer)"
+                maskedValue={existing?.configuredSecrets?.accessToken}
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="أدخل Access Token"
+                placeholder={
+                  existing?.configuredSecrets?.accessToken
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "أدخل Access Token"
+                }
                 value={draft.credentials.accessToken ?? ""}
                 onChange={(e) => setCred("accessToken", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -262,11 +348,18 @@ function ProviderConfigCard({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">Secret Key (HMAC Webhook)</span>
+              <SecretFieldLabel
+                title="Secret Key (HMAC Webhook)"
+                maskedValue={existing?.configuredSecrets?.secretKey}
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="مطلوب للوضع الفعلي LIVE"
+                placeholder={
+                  existing?.configuredSecrets?.secretKey
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "مطلوب للوضع الفعلي LIVE"
+                }
                 value={draft.credentials.secretKey ?? ""}
                 onChange={(e) => setCred("secretKey", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -290,11 +383,23 @@ function ProviderConfigCard({
         {provider === "DPAY" && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">API Token (sb_tk_ / live_tk_)</span>
+              <SecretFieldLabel
+                title="API Token (sb_tk_ / live_tk_)"
+                maskedValue={
+                  existing?.configuredSecrets?.apiToken ??
+                  existing?.credentialsMask ??
+                  undefined
+                }
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder={existing?.credentialsMask ? "•••••••• (محفوظ)" : "أدخل API Token"}
+                placeholder={
+                  existing?.configuredSecrets?.apiToken ||
+                  existing?.credentialsMask
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "أدخل API Token"
+                }
                 value={draft.credentials.apiToken ?? ""}
                 onChange={(e) => setCred("apiToken", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -302,11 +407,18 @@ function ProviderConfigCard({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">Webhook Secret</span>
+              <SecretFieldLabel
+                title="Webhook Secret"
+                maskedValue={existing?.configuredSecrets?.webhookSecret}
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="لتوقيع X-DPAY-Signature"
+                placeholder={
+                  existing?.configuredSecrets?.webhookSecret
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "لتوقيع X-DPAY-Signature"
+                }
                 value={draft.credentials.webhookSecret ?? ""}
                 onChange={(e) => setCred("webhookSecret", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -340,11 +452,18 @@ function ProviderConfigCard({
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-slate-400">Sandbox Webhook Secret (اختياري)</span>
+              <SecretFieldLabel
+                title="Sandbox Webhook Secret (اختياري)"
+                maskedValue={existing?.configuredSecrets?.webhookSecret}
+              />
               <input
                 type="password"
                 autoComplete="new-password"
-                placeholder="الافتراضي الداخلي عند الترك فارغاً"
+                placeholder={
+                  existing?.configuredSecrets?.webhookSecret
+                    ? "•••••••• (محفوظ — اتركه فارغاً للإبقاء عليه)"
+                    : "الافتراضي الداخلي عند الترك فارغاً"
+                }
                 value={draft.credentials.webhookSecret ?? ""}
                 onChange={(e) => setCred("webhookSecret", e.target.value)}
                 className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 outline-none focus:border-sky-500"
@@ -491,7 +610,7 @@ export default function PaymentGatewaySettingsPage() {
 
   const configsQuery = useQuery({
     queryKey: queryKeys.paymentGateways.configs,
-    staleTime: STALE_TIME.REFERENCE_MS,
+    staleTime: STALE_TIME.CLINICAL_LIVE_MS,
     queryFn: fetchGatewayConfigs,
   });
 
@@ -500,6 +619,25 @@ export default function PaymentGatewaySettingsPage() {
       queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways.configs }),
       queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways.all }),
     ]);
+  };
+
+  const handleSaved = async (saved: GatewayConfigItem) => {
+    queryClient.setQueryData<GatewayConfigsResponse>(
+      queryKeys.paymentGateways.configs,
+      (prev) => {
+        if (!prev) return prev;
+        const exists = prev.configs.some((c) => c.provider === saved.provider);
+        return {
+          ...prev,
+          configs: exists
+            ? prev.configs.map((c) =>
+                c.provider === saved.provider ? saved : c,
+              )
+            : [...prev.configs, saved],
+        };
+      },
+    );
+    await handleRefresh();
   };
 
   const configsByProvider = new Map<PaymentGatewayProvider, GatewayConfigItem>(
@@ -545,7 +683,7 @@ export default function PaymentGatewaySettingsPage() {
                 provider={provider}
                 existing={existing}
                 bankAccounts={bankAccounts}
-                onSaved={handleRefresh}
+                onSaved={handleSaved}
               />
             );
           })}

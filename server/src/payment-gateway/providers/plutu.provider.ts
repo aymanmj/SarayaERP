@@ -269,7 +269,18 @@ export class PlutuProvider implements IPaymentProvider {
 
     const sanitizedPayload = sanitizeGatewayPayload(params);
     const receivedHash = params.hashed?.trim();
-    if (!secretKey || !receivedHash) {
+    if (!secretKey) {
+      return Promise.resolve({
+        verified: false,
+        isPaid: false,
+        isFailed: false,
+        failureCode: 'MISSING_SECRET_KEY',
+        failureReason:
+          'يلزم إدخال Secret Key في إعدادات بوابة بلوتو للتحقق من توقيع تأكيد الدفع',
+        sanitizedPayload,
+      });
+    }
+    if (!receivedHash) {
       return Promise.resolve({
         verified: false,
         isPaid: false,
@@ -278,19 +289,58 @@ export class PlutuProvider implements IPaymentProvider {
       });
     }
 
-    const sortedQuery = Object.keys(params)
-      .filter((k) => k !== 'hashed')
-      .sort()
-      .map((k) => `${k}=${params[k]}`)
-      .join('&');
-    const insertionOrderQuery = Object.keys(params)
-      .filter((k) => k !== 'hashed')
-      .map((k) => `${k}=${params[k]}`)
-      .join('&');
+    const withoutHashed = Object.entries(params).filter(
+      ([k]) => k !== 'hashed',
+    );
+    const sortedAll = [...withoutHashed].sort(([a], [b]) => a.localeCompare(b));
+    const canonicalOrder = [
+      'gateway',
+      'approved',
+      'canceled',
+      'cancelled',
+      'invoice_no',
+      'amount',
+      'transaction_id',
+      'process_id',
+    ];
+    const canonicalSubset = canonicalOrder
+      .filter((k) => k in params)
+      .map((k): [string, string] => [k, params[k]]);
+    const canonicalSorted = [...canonicalSubset].sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
 
-    const verified =
-      this.verifyHmacUpper(sortedQuery, secretKey, receivedHash) ||
-      this.verifyHmacUpper(insertionOrderQuery, secretKey, receivedHash);
+    const canonicalPairs: Array<[string, string][]> = [
+      withoutHashed,
+      sortedAll,
+      canonicalSubset,
+      canonicalSorted,
+    ];
+    if ('gateway' in params && ('approved' in params || 'canceled' in params)) {
+      const phpSdkPairs: [string, string][] = [
+        ['gateway', params.gateway ?? ''],
+        ['approved', params.approved ?? ''],
+        ['canceled', params.canceled ?? params.cancelled ?? ''],
+        ['invoice_no', params.invoice_no ?? ''],
+        ['amount', params.amount ?? ''],
+        ['transaction_id', params.transaction_id ?? ''],
+      ];
+      canonicalPairs.push(phpSdkPairs);
+      canonicalPairs.push(
+        [...phpSdkPairs].sort(([a], [b]) => a.localeCompare(b)),
+      );
+    }
+
+    const candidates = new Set<string>();
+    for (const pairList of canonicalPairs) {
+      if (pairList.length === 0) continue;
+      candidates.add(pairList.map(([k, v]) => `${k}=${v}`).join('&'));
+      candidates.add(new URLSearchParams(pairList).toString());
+    }
+
+    const verified = Array.from(candidates).some((candidate) =>
+      this.verifyHmacUpper(candidate, secretKey, receivedHash),
+    );
 
     if (!verified) {
       return Promise.resolve({

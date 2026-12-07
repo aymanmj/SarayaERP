@@ -30,6 +30,7 @@ import { RequireFeature } from '../../licensing/license.decorator';
 import {
   ConfirmGatewayOtpDto,
   PortalInitiatePaymentDto,
+  ReturnCallbackDto,
 } from '../../payment-gateway/dto/payment-gateway.dto';
 import { PaymentGatewayService } from '../../payment-gateway/payment-gateway.service';
 
@@ -167,6 +168,22 @@ export class PortalFinancialController {
       patient.hospitalId,
       txId,
       { patientId: patient.sub },
+    );
+  }
+
+  @Post('payment-gateways/return-callback/:provider')
+  @RequireFeature(SystemFeature.PAYMENT_GATEWAY)
+  @SensitiveThrottle(20)
+  @ApiOperation({ summary: 'تأكيد إشعار العودة من بوابة الدفع للمريض' })
+  async handleGatewayReturnCallback(
+    @CurrentPatient() patient: { sub: number; hospitalId: number },
+    @Param('provider') provider: string,
+    @Body() dto: ReturnCallbackDto,
+  ) {
+    return this.paymentGatewayService.handleReturnCallback(
+      patient.hospitalId,
+      provider,
+      dto.params,
     );
   }
 }

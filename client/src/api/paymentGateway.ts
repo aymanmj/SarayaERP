@@ -100,6 +100,13 @@ export interface BankAccountOption {
   accountId: number;
 }
 
+export type PaymentGatewaySecretField =
+  | "apiKey"
+  | "accessToken"
+  | "secretKey"
+  | "apiToken"
+  | "webhookSecret";
+
 export interface GatewayConfigItem {
   id: number;
   hospitalId: number;
@@ -107,6 +114,11 @@ export interface GatewayConfigItem {
   mode: PaymentGatewayMode;
   isActive: boolean;
   credentialsMask: string | null;
+  publicConfig?: {
+    baseUrl: string | null;
+    merchantLabel: string | null;
+  };
+  configuredSecrets?: Partial<Record<PaymentGatewaySecretField, string>>;
   enabledMethods: string[];
   settlementBankAccountId: number | null;
   settlementBankAccount: {
@@ -216,9 +228,19 @@ export interface ConfirmOtpResponse {
 export interface VerifyTransactionResponse {
   status: PaymentTransactionStatus;
   idempotent: boolean;
+  supportsActiveVerify?: boolean;
   message?: string;
   paymentId?: number;
   transaction: PaymentTransactionDto;
+}
+
+export interface ReturnCallbackResponse {
+  received: boolean;
+  settled: boolean;
+  idempotent?: boolean;
+  transactionId?: number;
+  paymentId?: number;
+  status?: PaymentTransactionStatus;
 }
 
 export async function fetchGatewayConfigs(): Promise<GatewayConfigsResponse> {
@@ -307,6 +329,17 @@ export async function simulateSandboxOutcome(
   const res = await apiClient.post<ConfirmOtpResponse>(
     `/payment-gateways/transactions/${txId}/sandbox-simulate`,
     { outcome, failureReason },
+  );
+  return res.data;
+}
+
+export async function submitGatewayReturnCallback(
+  provider: PaymentGatewayProvider,
+  params: Record<string, string>,
+): Promise<ReturnCallbackResponse> {
+  const res = await apiClient.post<ReturnCallbackResponse>(
+    `/payment-gateways/return-callback/${provider.toLowerCase()}`,
+    { params },
   );
   return res.data;
 }

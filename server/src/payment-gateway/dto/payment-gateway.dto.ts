@@ -4,6 +4,7 @@ import {
   IsEnum,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsPositive,
   IsString,
@@ -18,27 +19,27 @@ import { PaymentGatewayMode, PaymentGatewayProvider } from '@prisma/client';
 export class GatewayCredentialsDto {
   @IsOptional()
   @IsString()
-  @MaxLength(512)
+  @MaxLength(1024)
   apiKey?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(1024)
+  @MaxLength(4096)
   accessToken?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(512)
+  @MaxLength(1024)
   secretKey?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(1024)
+  @MaxLength(4096)
   apiToken?: string;
 
   @IsOptional()
   @IsString()
-  @MaxLength(512)
+  @MaxLength(1024)
   webhookSecret?: string;
 
   @IsOptional()
@@ -173,4 +174,9 @@ export class SandboxSimulateOutcomeDto {
   @IsString()
   @MaxLength(250)
   failureReason?: string;
+}
+
+export class ReturnCallbackDto {
+  @IsObject()
+  params!: Record<string, string>;
 }

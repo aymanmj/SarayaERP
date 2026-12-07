@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -22,6 +23,7 @@ import { RequireFeature } from '../licensing/license.decorator';
 import {
   ConfirmGatewayOtpDto,
   InitiateGatewayPaymentDto,
+  ReturnCallbackDto,
   SandboxSimulateOutcomeDto,
   UpsertGatewayConfigDto,
 } from './dto/payment-gateway.dto';
@@ -42,6 +44,7 @@ export class PaymentGatewayController {
   }
 
   @Get('configs')
+  @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
   @Permissions('admin:view', 'admin:manage')
   async listConfigs(@CurrentUser() user: JwtPayload) {
     return this.paymentGatewayService.listConfigs(user.hospitalId);
@@ -153,6 +156,20 @@ export class PaymentGatewayController {
       txId,
       dto,
       user.sub,
+    );
+  }
+
+  @Post('return-callback/:provider')
+  @Permissions('cashier:view', 'cashier:manage')
+  async handleReturnCallback(
+    @CurrentUser() user: JwtPayload,
+    @Param('provider') providerParam: string,
+    @Body() dto: ReturnCallbackDto,
+  ) {
+    return this.paymentGatewayService.handleReturnCallback(
+      user.hospitalId,
+      providerParam,
+      dto.params,
     );
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   CreditCard,
@@ -70,6 +70,7 @@ export default function PortalInvoices() {
   const [activeTx, setActiveTx] = useState<PaymentTransactionDto | null>(null);
   const [otpCode, setOtpCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const processedReturnRef = useRef<string | null>(null);
 
   const fetchFinancials = async () => {
     setLoading(true);
@@ -109,7 +110,42 @@ export default function PortalInvoices() {
   };
 
   useEffect(() => {
-    void fetchFinancials();
+    const search = typeof window !== "undefined" ? window.location.search : "";
+    if (!search || processedReturnRef.current === search) {
+      void fetchFinancials();
+      return;
+    }
+    const urlParams = new URLSearchParams(search);
+    if (!urlParams.has("hashed") || !urlParams.has("invoice_no")) {
+      void fetchFinancials();
+      return;
+    }
+    processedReturnRef.current = search;
+    const params: Record<string, string> = {};
+    urlParams.forEach((value, key) => {
+      params[key] = value;
+    });
+    window.history.replaceState({}, document.title, window.location.pathname);
+
+    void (async () => {
+      try {
+        const res = await portalApi.post<{ settled?: boolean }>(
+          "/financial/payment-gateways/return-callback/plutu",
+          { params },
+        );
+        if (res.data?.settled) {
+          toast.success("تم تأكيد الدفع الإلكتروني وتحديث حالة الفاتورة بنجاح.");
+        } else {
+          toast.warning("تم استلام رد البوابة دون تأكيد السداد.");
+        }
+      } catch (err) {
+        toast.error(
+          extractApiErrorMessage(err, "تعذر التحقق من توقيع بوابة الدفع"),
+        );
+      } finally {
+        await fetchFinancials();
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -155,7 +191,9 @@ export default function PortalInvoices() {
           mobileNumber: mobileNumber.trim() || undefined,
           birthYear: birthYear.trim() || undefined,
           returnUrl:
-            typeof window !== "undefined" ? window.location.href : undefined,
+            typeof window !== "undefined"
+              ? `${window.location.origin}${window.location.pathname}`
+              : undefined,
         },
       );
       setActiveTx(res.data);

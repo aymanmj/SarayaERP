@@ -56,6 +56,14 @@ describe("PaymentGatewaySettingsPage", () => {
           mode: "SANDBOX",
           isActive: true,
           credentialsMask: "********9876",
+          publicConfig: {
+            baseUrl: "https://api.plutus.ly/api/v1/transaction",
+            merchantLabel: null,
+          },
+          configuredSecrets: {
+            apiKey: "********9876",
+            accessToken: "********4321",
+          },
           enabledMethods: ["SADAD", "EDFALI"],
           settlementBankAccountId: 10,
           settlementBankAccount: {
@@ -66,6 +74,26 @@ describe("PaymentGatewaySettingsPage", () => {
             isActive: true,
           },
           webhookUrl: "https://demo.alsarayatech.ly/api/webhooks/payments/plutu/1",
+          updatedAt: "2026-12-07T18:00:00.000Z",
+        },
+        {
+          id: 2,
+          hospitalId: 1,
+          provider: "SANDBOX_MOCK",
+          mode: "SANDBOX",
+          isActive: true,
+          credentialsMask: "dbox********",
+          publicConfig: {
+            baseUrl: null,
+            merchantLabel: "مستشفى السرايا - اختبار",
+          },
+          configuredSecrets: {
+            webhookSecret: "********7788",
+          },
+          enabledMethods: ["SANDBOX_OTP"],
+          settlementBankAccountId: null,
+          settlementBankAccount: null,
+          webhookUrl: "https://demo.alsarayatech.ly/api/webhooks/payments/sandbox_mock/1",
           updatedAt: "2026-12-07T18:00:00.000Z",
         },
       ],
@@ -86,6 +114,14 @@ describe("PaymentGatewaySettingsPage", () => {
       mode: "LIVE",
       isActive: true,
       credentialsMask: "********1234",
+      publicConfig: {
+        baseUrl: "https://api.plutus.ly/api/v1/transaction",
+        merchantLabel: null,
+      },
+      configuredSecrets: {
+        apiKey: "********1234",
+        accessToken: "********4321",
+      },
       enabledMethods: ["SADAD", "EDFALI"],
       settlementBankAccountId: 10,
       settlementBankAccount: null,
@@ -101,7 +137,23 @@ describe("PaymentGatewaySettingsPage", () => {
 
     renderPage();
 
-    expect(await screen.findByText("********9876")).toBeTruthy();
+    const plutuCard = await screen.findByTestId("gateway-card-PLUTU");
+    expect(within(plutuCard).getByText("********4321")).toBeTruthy();
+
+    // Non-secret fields & custom method selection persist across load / refresh
+    const plutuBaseUrlInput = within(plutuCard).getByPlaceholderText(
+      "https://api.plutus.ly/api/v1/transaction",
+    ) as HTMLInputElement;
+    expect(plutuBaseUrlInput.value).toBe(
+      "https://api.plutus.ly/api/v1/transaction",
+    );
+
+    const sandboxCard = screen.getByTestId("gateway-card-SANDBOX_MOCK");
+    const merchantInput = within(sandboxCard).getByPlaceholderText(
+      "مثال: مستشفى السرايا - Sandbox",
+    ) as HTMLInputElement;
+    expect(merchantInput.value).toBe("مستشفى السرايا - اختبار");
+    expect(within(sandboxCard).getByText("********7788")).toBeTruthy();
 
     const sandboxModeSelect = screen.getByLabelText(
       "وضع التشغيل لمزود SANDBOX_MOCK",
@@ -109,7 +161,6 @@ describe("PaymentGatewaySettingsPage", () => {
     expect(sandboxModeSelect.disabled).toBe(true);
     expect(sandboxModeSelect.querySelector('option[value="LIVE"]')).toBeNull();
 
-    const plutuCard = screen.getByTestId("gateway-card-PLUTU");
     const testBtn = within(plutuCard).getByRole("button", {
       name: /فحص الإعدادات/i,
     });
@@ -123,8 +174,8 @@ describe("PaymentGatewaySettingsPage", () => {
     ) as HTMLSelectElement;
     fireEvent.change(plutuModeSelect, { target: { value: "LIVE" } });
 
-    const apiKeyInput = plutuCard.querySelector(
-      'input[placeholder*="محفوظ"]',
+    const apiKeyInput = within(plutuCard).getByLabelText(
+      /API Key \(X-API-KEY\)/i,
     ) as HTMLInputElement;
     fireEvent.change(apiKeyInput, { target: { value: "live_plutu_key_1234" } });
 
@@ -138,7 +189,10 @@ describe("PaymentGatewaySettingsPage", () => {
           mode: "LIVE",
           isActive: true,
           settlementBankAccountId: 10,
-          credentials: { apiKey: "live_plutu_key_1234" },
+          credentials: {
+            apiKey: "live_plutu_key_1234",
+            baseUrl: "https://api.plutus.ly/api/v1/transaction",
+          },
         }),
       );
     });
