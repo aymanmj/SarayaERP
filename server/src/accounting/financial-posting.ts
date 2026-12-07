@@ -90,7 +90,8 @@ export async function postPayment(
   tx: Prisma.TransactionClient,
   hospitalId: number,
   paymentId: number,
-  userId: number,
+  userId: number | null,
+  overrideDebitAccountId?: number | null,
 ) {
   const payment = await tx.payment.findFirst({
     where: { id: paymentId, hospitalId },
@@ -140,9 +141,23 @@ export async function postPayment(
       );
     return mapping.accountId;
   };
-  const debit = await account(
-    payment.method === PaymentMethod.CASH ? 'CASH_MAIN' : 'BANK_MAIN',
-  );
+  let debit: number;
+  if (overrideDebitAccountId != null) {
+    const customAccount = await tx.account.findFirst({
+      where: { id: overrideDebitAccountId, hospitalId, isActive: true },
+      select: { id: true },
+    });
+    if (!customAccount) {
+      throw new BadRequestException(
+        'حساب التسوية المحدد غير موجود أو غير نشط في هذه المنشأة',
+      );
+    }
+    debit = customAccount.id;
+  } else {
+    debit = await account(
+      payment.method === PaymentMethod.CASH ? 'CASH_MAIN' : 'BANK_MAIN',
+    );
+  }
   const credit = await account('RECEIVABLE_PATIENTS');
   return tx.accountingEntry.create({
     data: {
@@ -153,7 +168,7 @@ export async function postPayment(
       entryDate: payment.paidAt,
       financialYearId: financialYear.id,
       financialPeriodId: period.id,
-      createdById: userId,
+      createdById: userId ?? null,
       description: `تحصيل دفعة #${paymentId} على فاتورة #${payment.invoiceId}`,
       lines: {
         create: [

@@ -1,0 +1,487 @@
+import {
+  BadRequestException,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  InvoiceStatus,
+  PaymentFlowType,
+  PaymentGatewayMode,
+  PaymentGatewayProvider,
+  PaymentMethod,
+  PaymentTransactionStatus,
+  Prisma,
+} from '@prisma/client';
+import { AccountingService } from '../accounting/accounting.service';
+import { EncryptionService } from '../common/encryption/encryption.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { PaymentGatewayService } from './payment-gateway.service';
+import { DpayProvider } from './providers/dpay.provider';
+import { MockSandboxProvider } from './providers/mock-sandbox.provider';
+import { PlutuProvider } from './providers/plutu.provider';
+
+interface MockTx {
+  $queryRaw: jest.Mock;
+  $executeRaw: jest.Mock;
+  paymentTransaction: {
+    findFirst: jest.Mock;
+    create: jest.Mock;
+    update: jest.Mock;
+  };
+  invoice: {
+    findFirst: jest.Mock;
+    findFirstOrThrow: jest.Mock;
+    update: jest.Mock;
+  };
+  invoiceAdjustment: {
+    count: jest.Mock;
+    findMany: jest.Mock;
+  };
+  invoiceRefund: {
+    aggregate: jest.Mock;
+  };
+  patient: {
+    findUnique: jest.Mock;
+  };
+  payment: {
+    findUnique: jest.Mock;
+    create: jest.Mock;
+  };
+  encounterCharge: {
+    findMany: jest.Mock;
+  };
+  auditLog: {
+    findFirst: jest.Mock;
+    create: jest.Mock;
+  };
+  tenantPaymentConfig: {
+    upsert: jest.Mock;
+  };
+}
+
+describe('PaymentGatewayService', () => {
+  let service: PaymentGatewayService;
+  let mockTx: MockTx;
+  let prismaMock: {
+    $transaction: jest.Mock;
+    tenantPaymentConfig: {
+      findUnique: jest.Mock;
+      findMany: jest.Mock;
+    };
+    bankAccount: {
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+    };
+    paymentTransaction: {
+      findUnique: jest.Mock;
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+      update: jest.Mock;
+    };
+  };
+  let encryptionMock: { encrypt: jest.Mock; decrypt: jest.Mock };
+  let accountingMock: { recordPaymentEntry: jest.Mock };
+  let eventEmitterMock: { emit: jest.Mock };
+  let mockSandboxProvider: MockSandboxProvider;
+  let plutuProvider: PlutuProvider;
+  let dpayProvider: DpayProvider;
+
+  beforeEach(() => {
+    mockTx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      paymentTransaction: {
+        findFirst: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+      },
+      invoice: {
+        findFirst: jest.fn(),
+        findFirstOrThrow: jest.fn(),
+        update: jest.fn(),
+      },
+      invoiceAdjustment: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      invoiceRefund: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
+      },
+      patient: {
+        findUnique: jest.fn().mockResolvedValue({ fullName: 'مريض تجريبي' }),
+      },
+      payment: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn(),
+      },
+      encounterCharge: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue({ hash: 'GENESIS' }),
+        create: jest.fn().mockResolvedValue({ id: 9001 }),
+      },
+      tenantPaymentConfig: {
+        upsert: jest.fn(),
+      },
+    };
+
+    prismaMock = {
+      $transaction: jest.fn(async (cb: (tx: MockTx) => Promise<unknown>) =>
+        cb(mockTx),
+      ),
+      tenantPaymentConfig: {
+        findUnique: jest.fn(),
+        findMany: jest.fn(),
+      },
+      bankAccount: {
+        findFirst: jest.fn(),
+        findMany: jest.fn(),
+      },
+      paymentTransaction: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        findMany: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+
+    encryptionMock = {
+      encrypt: jest.fn((plain: string) => `enc:v2:k1:iv:tag:${plain}`),
+      decrypt: jest.fn((cipher: string) =>
+        cipher.startsWith('enc:v2:k1:iv:tag:')
+          ? cipher.slice('enc:v2:k1:iv:tag:'.length)
+          : cipher,
+      ),
+    };
+
+    accountingMock = {
+      recordPaymentEntry: jest.fn().mockResolvedValue(undefined),
+    };
+
+    eventEmitterMock = {
+      emit: jest.fn(),
+    };
+
+    const configMock = {
+      get: jest.fn().mockReturnValue('https://demo.alsarayatech.ly'),
+    };
+
+    mockSandboxProvider = new MockSandboxProvider();
+    plutuProvider = new PlutuProvider();
+    dpayProvider = new DpayProvider();
+
+    service = new PaymentGatewayService(
+      prismaMock as unknown as PrismaService,
+      encryptionMock as unknown as EncryptionService,
+      accountingMock as unknown as AccountingService,
+      configMock as unknown as ConfigService,
+      mockSandboxProvider,
+      plutuProvider,
+      dpayProvider,
+      eventEmitterMock as unknown as EventEmitter2,
+    );
+  });
+
+  it('encrypts credentials, masks secrets, and rejects SANDBOX_MOCK in LIVE mode', async () => {
+    await expect(
+      service.upsertConfig(
+        1,
+        PaymentGatewayProvider.SANDBOX_MOCK,
+        {
+          mode: PaymentGatewayMode.LIVE,
+          isActive: true,
+          enabledMethods: ['SANDBOX_OTP'],
+        },
+        7,
+      ),
+    ).rejects.toThrow(BadRequestException);
+
+    prismaMock.bankAccount.findFirst.mockResolvedValue({ id: 5 });
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue(null);
+    mockTx.tenantPaymentConfig.upsert.mockResolvedValue({
+      id: 12,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.PLUTU,
+      mode: PaymentGatewayMode.LIVE,
+      isActive: true,
+      encryptedCredentials: 'enc:v2:k1:iv:tag:{}',
+      credentialsMask: '********4321',
+      enabledMethods: ['SADAD', 'EDFALI'],
+      settlementBankAccountId: 5,
+      updatedAt: new Date(),
+    });
+
+    const saved = await service.upsertConfig(
+      1,
+      PaymentGatewayProvider.PLUTU,
+      {
+        mode: PaymentGatewayMode.LIVE,
+        isActive: true,
+        enabledMethods: ['sadad', 'edfali'],
+        settlementBankAccountId: 5,
+        credentials: {
+          apiKey: 'secret_key_987654321',
+          accessToken: 'tok_xyz',
+          secretKey: 'hmac_sec_99',
+        },
+      },
+      7,
+    );
+
+    expect(encryptionMock.encrypt).toHaveBeenCalled();
+    expect(saved.credentialsMask).toBe('********4321');
+    expect(JSON.stringify(saved)).not.toContain('secret_key_987654321');
+    expect(JSON.stringify(saved)).not.toContain('hmac_sec_99');
+  });
+
+  it('reuses existing transaction when idempotencyKey matches same invoice/provider', async () => {
+    prismaMock.paymentTransaction.findUnique.mockResolvedValue({
+      id: 77,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: null,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'SANDBOX_OTP',
+      flowType: PaymentFlowType.OTP_2STEP,
+      amount: new Prisma.Decimal('40.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.AWAITING_OTP,
+      idempotencyKey: 'idem_fixed_1',
+      providerSessionId: 'sbx_sess_77',
+      gatewayReference: null,
+      checkoutUrl: null,
+      failureCode: null,
+      failureReason: null,
+      expiresAt: null,
+      completedAt: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const res = await service.initiateStaffPayment(1, 9, {
+      invoiceId: 100,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'SANDBOX_OTP',
+      idempotencyKey: 'idem_fixed_1',
+    });
+
+    expect(res.id).toBe(77);
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('blocks initiation when requested amount exceeds patient remaining share', async () => {
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue({
+      id: 1,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      mode: PaymentGatewayMode.SANDBOX,
+      isActive: true,
+      enabledMethods: ['SANDBOX_OTP'],
+      encryptedCredentials: 'enc:v2:k1:iv:tag:{}',
+    });
+    mockTx.invoice.findFirst.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+      type: 'INVOICE',
+      status: InvoiceStatus.PARTIALLY_PAID,
+    });
+    mockTx.invoice.findFirstOrThrow.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+      type: 'INVOICE',
+      status: InvoiceStatus.PARTIALLY_PAID,
+      patientShare: new Prisma.Decimal('100.000'),
+      paidAmount: new Prisma.Decimal('60.000'),
+      currency: 'LYD',
+      encounter: { hospitalId: 1, patientId: 55 },
+      prepaidPrescription: null,
+    });
+
+    await expect(
+      service.initiateStaffPayment(1, 9, {
+        invoiceId: 100,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        methodCode: 'SANDBOX_OTP',
+        amount: 45,
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('settles succeeded payment atomically onto configured BankAccount GL with sessionId=null and preserves idempotency', async () => {
+    const configWithBank = {
+      id: 3,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      mode: PaymentGatewayMode.SANDBOX,
+      isActive: true,
+      settlementBankAccount: {
+        accountId: 405,
+        hospitalId: 1,
+        isActive: true,
+      },
+    };
+
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
+      id: 88,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: null,
+      configId: 3,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'LOCAL_CARD',
+      flowType: PaymentFlowType.REDIRECT,
+      amount: new Prisma.Decimal('75.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.PROCESSING,
+      idempotencyKey: 'gw_88',
+      initiatedByUserId: 9,
+      config: configWithBank,
+    });
+    mockTx.invoice.findFirst.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+    });
+    mockTx.invoice.findFirstOrThrow.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+      patientShare: new Prisma.Decimal('75.000'),
+      paidAmount: new Prisma.Decimal('0.000'),
+      encounter: { hospitalId: 1, patientId: 55 },
+      prepaidPrescription: null,
+    });
+    mockTx.payment.create.mockResolvedValue({
+      id: 501,
+      hospitalId: 1,
+      invoiceId: 100,
+      amount: new Prisma.Decimal('75.000'),
+      method: PaymentMethod.CARD,
+      sessionId: null,
+    });
+    mockTx.paymentTransaction.update.mockResolvedValue({
+      id: 88,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: 501,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'LOCAL_CARD',
+      flowType: PaymentFlowType.REDIRECT,
+      amount: new Prisma.Decimal('75.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.SUCCEEDED,
+    });
+
+    const settled = await service.settleSucceededTransaction({
+      hospitalId: 1,
+      txId: 88,
+      gatewayReference: 'CARD-REF-88',
+      actorUserId: 9,
+    });
+
+    expect(settled.idempotent).toBe(false);
+    expect(settled.paymentId).toBe(501);
+    const createCalls = mockTx.payment.create.mock.calls as Array<
+      [{ data: { requestKey: string; sessionId: null; method: PaymentMethod } }]
+    >;
+    const paymentCreateCall = createCalls[0]?.[0];
+    expect(paymentCreateCall?.data).toMatchObject({
+      requestKey: 'gateway:88',
+      sessionId: null,
+      method: PaymentMethod.CARD,
+    });
+    const entryCalls = accountingMock.recordPaymentEntry.mock.calls as Array<
+      [
+        {
+          paymentId: number;
+          hospitalId: number;
+          overrideDebitAccountId: number;
+        },
+      ]
+    >;
+    const entryCall = entryCalls[0]?.[0];
+    expect(entryCall).toMatchObject({
+      paymentId: 501,
+      hospitalId: 1,
+      overrideDebitAccountId: 405,
+    });
+    expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+      'payment.gateway_succeeded',
+      {
+        hospitalId: 1,
+        invoiceId: 100,
+        transactionId: 88,
+        paymentId: 501,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        methodCode: 'LOCAL_CARD',
+        amount: '75.000',
+      },
+    );
+
+    // Second invocation (e.g. concurrent Webhook + Verify) must be an Idempotent No-Op
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
+      id: 88,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: 501,
+      status: PaymentTransactionStatus.SUCCEEDED,
+      amount: new Prisma.Decimal('75.000'),
+      config: configWithBank,
+    });
+    const duplicate = await service.settleSucceededTransaction({
+      hospitalId: 1,
+      txId: 88,
+      gatewayReference: 'CARD-REF-88',
+      actorUserId: null,
+    });
+    expect(duplicate.idempotent).toBe(true);
+    expect(mockTx.payment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects webhooks with invalid HMAC signature or inactive tenant config', async () => {
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValueOnce(null);
+    await expect(
+      service.handleWebhook({
+        providerParam: 'dpay',
+        hospitalId: 1,
+        rawBody: '{}',
+        headers: {},
+        query: {},
+        body: {},
+      }),
+    ).rejects.toThrow(NotFoundException);
+
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValueOnce({
+      id: 2,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.DPAY,
+      mode: PaymentGatewayMode.LIVE,
+      isActive: true,
+      encryptedCredentials:
+        'enc:v2:k1:iv:tag:{"apiToken":"live_tk","webhookSecret":"wh_sec"}',
+    });
+
+    await expect(
+      service.handleWebhook({
+        providerParam: 'dpay',
+        hospitalId: 1,
+        rawBody: '{"live":true}',
+        headers: {
+          'x-dpay-timestamp': String(Math.floor(Date.now() / 1000)),
+          'x-dpay-signature': 'deadbeef',
+        },
+        query: {},
+        body: { live: true },
+      }),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+});

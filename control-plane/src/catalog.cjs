@@ -20,6 +20,7 @@ const SYSTEM_FEATURES = [
   { code: 'API_GATEWAY', nameAr: 'بوابة الربط البرمجي API', nameEn: 'Enterprise API Gateway', category: 'ENTERPRISE_INTEGRATION', coreDefault: false },
   { code: 'ADVANCED_ANALYTICS', nameAr: 'التحليلات ومؤشرات الأداء', nameEn: 'Executive Analytics & KPIs', category: 'ENTERPRISE_INTEGRATION', coreDefault: false },
   { code: 'TELEMETRY', nameAr: 'المراقبة والتشخيص عن بُعد', nameEn: 'Telemetry & Observability', category: 'ENTERPRISE_INTEGRATION', coreDefault: false },
+  { code: 'PAYMENT_GATEWAY', nameAr: 'بوابات الدفع الإلكتروني الليبية', nameEn: 'Libyan Electronic Payment Gateways', category: 'FINANCE_ADMIN', coreDefault: false },
 ];
 
 const EDITIONS = {

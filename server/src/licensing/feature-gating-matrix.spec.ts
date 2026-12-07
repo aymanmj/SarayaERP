@@ -26,6 +26,7 @@ import { LabController } from '../labs/labs.controller';
 import { RadiologyController } from '../radiology/radiology.controller';
 import { PharmacyController } from '../pharmacy/pharmacy.controller';
 import { AssetsController } from '../assets/assets.controller';
+import { PaymentGatewayController } from '../payment-gateway/payment-gateway.controller';
 import { PatientsController } from '../patients/patients.controller';
 import { BillingController } from '../billing/billing.controller';
 
@@ -57,6 +58,7 @@ describe('Feature Gating Controller Metadata Matrix', () => {
     [RadiologyController, SystemFeature.RADIOLOGY],
     [PharmacyController, SystemFeature.PHARMACY],
     [AssetsController, SystemFeature.ASSETS],
+    [PaymentGatewayController, SystemFeature.PAYMENT_GATEWAY],
   ];
 
   it.each(expectedGatedControllers)(

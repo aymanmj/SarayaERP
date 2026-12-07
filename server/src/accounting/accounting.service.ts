@@ -1280,7 +1280,8 @@ export class AccountingService {
   async recordPaymentEntry(params: {
     paymentId: number;
     hospitalId: number;
-    userId: number;
+    userId: number | null;
+    overrideDebitAccountId?: number | null;
     prisma?: Prisma.TransactionClient;
   }): Promise<void> {
     if (params.prisma) {
@@ -1289,6 +1290,7 @@ export class AccountingService {
         params.hospitalId,
         params.paymentId,
         params.userId,
+        params.overrideDebitAccountId,
       );
       return;
     }
@@ -1299,6 +1301,7 @@ export class AccountingService {
           params.hospitalId,
           params.paymentId,
           params.userId,
+          params.overrideDebitAccountId,
         );
       },
       { maxWait: 10000, timeout: 20000 },

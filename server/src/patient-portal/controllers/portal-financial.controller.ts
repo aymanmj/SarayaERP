@@ -24,13 +24,24 @@ import {
 import { PatientPortalService } from '../patient-portal.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
+import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
+import { RequireFeature } from '../../licensing/license.decorator';
+import {
+  ConfirmGatewayOtpDto,
+  PortalInitiatePaymentDto,
+} from '../../payment-gateway/dto/payment-gateway.dto';
+import { PaymentGatewayService } from '../../payment-gateway/payment-gateway.service';
 
 @ApiTags('Patient Portal — Financial')
 @ApiBearerAuth()
 @UseGuards(PatientAuthGuard)
 @Controller('patient-portal/v1/financial')
 export class PortalFinancialController {
-  constructor(private readonly portalService: PatientPortalService) {}
+  constructor(
+    private readonly portalService: PatientPortalService,
+    private readonly paymentGatewayService: PaymentGatewayService,
+  ) {}
 
   @Get('invoices')
   @ApiOperation({ summary: 'قائمة الفواتير' })
@@ -97,6 +108,65 @@ export class PortalFinancialController {
       id,
       dto.amount,
       dto.paymentMethod || 'PORTAL_SIMULATED',
+    );
+  }
+
+  @Get('payment-gateways/available')
+  @RequireFeature(SystemFeature.PAYMENT_GATEWAY)
+  @ApiOperation({ summary: 'البوابات الإلكترونية المفعّلة للمستشفى' })
+  async getAvailableGateways(
+    @CurrentPatient() patient: { sub: number; hospitalId: number },
+  ) {
+    return this.paymentGatewayService.getAvailableGateways(patient.hospitalId);
+  }
+
+  @Post('invoices/:id/pay-online')
+  @RequireFeature(SystemFeature.PAYMENT_GATEWAY)
+  @SensitiveThrottle(10)
+  @ApiOperation({ summary: 'بدء الدفع الإلكتروني لفاتورة المريض' })
+  async initiateOnlinePayment(
+    @CurrentPatient() patient: { sub: number; hospitalId: number },
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: PortalInitiatePaymentDto,
+  ) {
+    return this.paymentGatewayService.initiatePortalPayment(
+      patient.sub,
+      id,
+      dto,
+    );
+  }
+
+  @Post('payment-transactions/:txId/confirm-otp')
+  @RequireFeature(SystemFeature.PAYMENT_GATEWAY)
+  @SensitiveThrottle(5)
+  @ApiOperation({ summary: 'تأكيد رمز OTP للدفع الإلكتروني' })
+  async confirmOnlinePaymentOtp(
+    @CurrentPatient() patient: { sub: number; hospitalId: number },
+    @Param('txId', ParseIntPipe) txId: number,
+    @Body() dto: ConfirmGatewayOtpDto,
+  ) {
+    return this.paymentGatewayService.confirmOtp(
+      patient.hospitalId,
+      txId,
+      dto,
+      {
+        patientId: patient.sub,
+      },
+    );
+  }
+
+  @Post('payment-transactions/:txId/verify')
+  @RequireFeature(SystemFeature.PAYMENT_GATEWAY)
+  @SensitiveThrottle(15)
+  @ApiOperation({ summary: 'التحقق من حالة معاملة الدفع الإلكتروني' })
+  async verifyOnlinePayment(
+    @CurrentPatient() patient: { sub: number; hospitalId: number },
+    @Param('txId', ParseIntPipe) txId: number,
+  ) {
+    return this.paymentGatewayService.verifyTransaction(
+      patient.hospitalId,
+      txId,
+      { patientId: patient.sub },
     );
   }
 }

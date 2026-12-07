@@ -1,4 +1,8 @@
-import { financialPeriod } from '../accounting/financial-posting';
+import {
+  financialPeriod,
+  lockFinancialInvoice,
+} from '../accounting/financial-posting';
+import { markRelatedOrdersPaid } from '../billing/order-payment-sync';
 import { guardCashierMovement, lockCashier } from './cash-control';
 import {
   adjustmentBalance,
@@ -7,7 +11,6 @@ import {
   totalInvoiceAdjustment,
   netPaidAmount,
 } from '../billing/invoice-snapshot';
-import { lockFinancialInvoice } from '../accounting/financial-posting';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
@@ -32,7 +35,6 @@ import {
   SystemAccountKey,
   AccountingSourceModule,
   Prisma,
-  PaymentStatus,
 } from '@prisma/client';
 import { AccountingService } from '../accounting/accounting.service';
 
@@ -1201,42 +1203,7 @@ export class CashierService {
     tx: Prisma.TransactionClient,
     invoiceId: number,
   ) {
-    const charges = await tx.encounterCharge.findMany({
-      where: { invoiceId },
-      select: { sourceType: true, sourceId: true },
-    });
-
-    for (const charge of charges) {
-      if (charge.sourceType === ChargeSource.LAB_ORDER && charge.sourceId) {
-        // Lab Order SourceId is Order.id
-        // Lab Order SourceId is LabOrder.id, need to find orderId first
-        const labOrder = await tx.labOrder.findUnique({
-          where: { id: charge.sourceId },
-          select: { orderId: true },
-        });
-        if (labOrder) {
-          await tx.order.update({
-            where: { id: labOrder.orderId },
-            data: { paymentStatus: PaymentStatus.PAID },
-          });
-        }
-      } else if (
-        charge.sourceType === ChargeSource.RADIOLOGY_ORDER &&
-        charge.sourceId
-      ) {
-        // Radiology Order SourceId is RadiologyOrder.id
-        const radOrder = await tx.radiologyOrder.findUnique({
-          where: { id: charge.sourceId },
-          select: { orderId: true },
-        });
-        if (radOrder) {
-          await tx.order.update({
-            where: { id: radOrder.orderId },
-            data: { paymentStatus: PaymentStatus.PAID },
-          });
-        }
-      }
-    }
+    await markRelatedOrdersPaid(tx, invoiceId);
   }
 }
 

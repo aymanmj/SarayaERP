@@ -515,6 +515,13 @@ export function MainLayout() {
         { label: "الشبكة والمؤسسات", path: "/settings/organizations", access: "admin:settings:manage", translationKey: "tenants" },
         { label: "وصول الفروع", path: "/settings/branch-access", access: "admin:users:manage", translationKey: "branchAccess" },
         { label: "إعدادات النظام", path: "/settings/system", access: "admin:settings:manage", translationKey: "system" },
+        {
+          label: "بوابات الدفع الإلكتروني",
+          path: "/settings/payment-gateways",
+          access: "admin:settings:manage",
+          translationKey: "paymentGateways",
+          requiredModule: "PAYMENT_GATEWAY",
+        },
         { label: "الأقسام (Departments)", path: "/settings/departments", access: "admin:settings:manage", translationKey: "departments" },
         { label: "التخصصات (Specialties)", path: "/settings/specialties", access: "admin:settings:manage", translationKey: "specialties" },
         { label: "قوائم الأسعار", path: "/settings/price-lists", access: "admin:settings:manage", translationKey: "priceLists" },

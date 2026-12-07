@@ -582,4 +582,34 @@ export class EventsGateway
         link: `/nursing/encounters/${payload.encounterId}`,
       });
   }
+
+  @OnEvent('payment.gateway_succeeded')
+  handlePaymentGatewaySucceeded(payload: {
+    hospitalId: number;
+    invoiceId: number;
+    transactionId: number;
+    paymentId: number;
+    provider: string;
+    methodCode: string;
+    amount: string;
+  }) {
+    if (!payload?.hospitalId) return;
+    const rooms = ['ROLE_CASHIER', 'ROLE_ACCOUNTANT', 'ROLE_ADMIN'].map(
+      (role) => `HOSPITAL_${payload.hospitalId}:${role}`,
+    );
+    this.server.to(rooms).emit('payment:gateway_update', {
+      invoiceId: payload.invoiceId,
+      transactionId: payload.transactionId,
+      paymentId: payload.paymentId,
+      provider: payload.provider,
+      methodCode: payload.methodCode,
+      amount: payload.amount,
+    });
+    this.server.to(rooms).emit('notification', {
+      title: 'تم تأكيد دفع إلكتروني',
+      message: `تم تحصيل مبلغ ${payload.amount} د.ل للفاتورة #${payload.invoiceId} عبر ${payload.provider}`,
+      type: 'SUCCESS',
+      link: '/cashier',
+    });
+  }
 }

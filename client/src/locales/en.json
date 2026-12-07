@@ -282,6 +282,7 @@
     "closing": "Fiscal Closing",
     "coa": "Chart of Accounts",
     "commissions": "Commission Settings",
+    "paymentGateways": "Payment Gateways",
     "compliance": "Compliance Check (ISO/SOC2)",
     "costCenters": "Cost Centers",
     "counts": "Stock Counts",

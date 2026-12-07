@@ -271,6 +271,8 @@ model Hospital {
   documentVersions          DocumentVersion[]
   correspondences           Correspondence[]
   correspondenceRoutings    CorrespondenceRouting[]
+  tenantPaymentConfigs      TenantPaymentConfig[]
+  paymentTransactions       PaymentTransaction[]
 }
 
 model Department {
@@ -436,6 +438,7 @@ model Invoice {
   payments            Payment[]
   claims              Claim[]
   packageEnrollment   EncounterPackageEnrollment? @relation("PackageEnrollmentInvoice")
+  paymentTransactions PaymentTransaction[]
 
   @@index([hospitalId, status])
   @@index([patientId])
@@ -596,6 +599,7 @@ model Payment {
   cashier    User?         @relation("UserCashierPayments", fields: [cashierId], references: [id])
   hospital   Hospital      @relation(fields: [hospitalId], references: [id])
   invoice    Invoice       @relation(fields: [invoiceId], references: [id])
+  paymentTransaction PaymentTransaction?
 
   @@index([hospitalId, invoiceId])
 }
@@ -904,6 +908,7 @@ model User {
   createdCorrespondences     Correspondence[]          @relation("CorrespondenceCreator")
   routedCorrespondencesOut   CorrespondenceRouting[]   @relation("CorrespondenceRoutingFrom")
   routedCorrespondencesIn    CorrespondenceRouting[]   @relation("CorrespondenceRoutingTo")
+  paymentTransactionsInitiated PaymentTransaction[]    @relation("PaymentTxInitiatedByUser")
 
   @@unique([hospitalId, biometricId])
 }
@@ -1125,6 +1130,7 @@ model Patient {
   mergeRequestsAsSource PatientMergeRecord[] @relation("MergeSourcePatient")
   mergeRequestsAsTarget PatientMergeRecord[] @relation("MergeTargetPatient")
   deathEvents           PatientDeathEvent[]
+  paymentTransactionsInitiated PaymentTransaction[] @relation("PaymentTxInitiatedByPatient")
 
   @@unique([hospitalId, mrn])
   @@index([hospitalId, phone])
@@ -7909,6 +7915,7 @@ model BankAccount {
   sessions        BankReconciliationSession[]
   statementItems  TreasuryBankStatementItem[]
   fxRevaluations  FxRevaluationRun[]
+  paymentGatewayConfigs TenantPaymentConfig[]
 
   @@unique([hospitalId, accountNumber])
   @@index([hospitalId, isActive])
@@ -9230,4 +9237,98 @@ model CorrespondenceRouting {
 
   @@index([hospitalId, toUserId, readAt])
   @@index([correspondenceId])
+}
+
+// ============================================
+// Libyan Electronic Payment Gateways Module
+// ============================================
+
+enum PaymentGatewayProvider {
+  SANDBOX_MOCK
+  PLUTU
+  DPAY
+  TLYNC
+}
+
+enum PaymentGatewayMode {
+  SANDBOX
+  LIVE
+}
+
+enum PaymentFlowType {
+  OTP_2STEP
+  REDIRECT
+}
+
+enum PaymentTransactionStatus {
+  PENDING
+  AWAITING_OTP
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  EXPIRED
+}
+
+model TenantPaymentConfig {
+  id                      Int                    @id @default(autoincrement())
+  hospitalId              Int
+  provider                PaymentGatewayProvider
+  mode                    PaymentGatewayMode     @default(SANDBOX)
+  isActive                Boolean                @default(false)
+  encryptedCredentials    String
+  credentialsMask         String?                @db.VarChar(255)
+  enabledMethods          String[]               @default([])
+  settlementBankAccountId Int?
+  createdById             Int?
+  updatedById             Int?
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
+
+  hospital              Hospital             @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  settlementBankAccount BankAccount?         @relation(fields: [settlementBankAccountId], references: [id], onDelete: SetNull)
+  transactions          PaymentTransaction[]
+
+  @@unique([hospitalId, provider])
+  @@index([hospitalId, isActive])
+}
+
+model PaymentTransaction {
+  id                   Int                      @id @default(autoincrement())
+  hospitalId           Int
+  invoiceId            Int
+  paymentId            Int?                     @unique
+  configId             Int
+  provider             PaymentGatewayProvider
+  methodCode           String                   @db.VarChar(64)
+  flowType             PaymentFlowType
+  amount               Decimal                  @db.Decimal(18, 3)
+  currency             String                   @default("LYD") @db.VarChar(8)
+  status               PaymentTransactionStatus @default(PENDING)
+  idempotencyKey       String                   @unique @db.VarChar(128)
+  providerSessionId    String?                  @db.VarChar(191)
+  gatewayReference     String?                  @db.VarChar(191)
+  checkoutUrl          String?                  @db.VarChar(1024)
+  failureCode          String?                  @db.VarChar(64)
+  failureReason        String?                  @db.VarChar(500)
+  initiatedByUserId    Int?
+  initiatedByPatientId Int?
+  expiresAt            DateTime?
+  completedAt          DateTime?
+  rawWebhookPayload    Json?
+  createdAt            DateTime                 @default(now())
+  updatedAt            DateTime                 @updatedAt
+
+  hospital           Hospital            @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  invoice            Invoice             @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  payment            Payment?            @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  config             TenantPaymentConfig @relation(fields: [configId], references: [id], onDelete: Restrict)
+  initiatedByUser    User?               @relation("PaymentTxInitiatedByUser", fields: [initiatedByUserId], references: [id], onDelete: SetNull)
+  initiatedByPatient Patient?            @relation("PaymentTxInitiatedByPatient", fields: [initiatedByPatientId], references: [id], onDelete: SetNull)
+
+  @@unique([hospitalId, provider, gatewayReference])
+  @@index([hospitalId, invoiceId, status])
+  @@index([status, createdAt])
+  @@index([configId])
+  @@index([providerSessionId])
 }

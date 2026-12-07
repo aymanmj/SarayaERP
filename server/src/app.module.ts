@@ -26,6 +26,7 @@ import { BloodBankModule } from './blood-bank/blood-bank.module';
 import { RadiologyModule } from './radiology/radiology.module';
 import { LabOrdersModule } from './lab-orders/lab-orders.module';
 import { CashierModule } from './cashier/cashier.module';
+import { PaymentGatewayModule } from './payment-gateway/payment-gateway.module';
 import { FinancialYearsModule } from './financial-years/financial-years.module';
 import { SettingsModule } from './settings/settings.module';
 import { AccountingModule } from './accounting/accounting.module';
@@ -219,6 +220,7 @@ import { ArchiveModule } from './archive/archive.module'; // ✅ [NEW] Electroni
     // Finance & Billing
     BillingModule,
     CashierModule,
+    PaymentGatewayModule,
     AccountingModule,
     VouchersModule,
     FinancialYearsModule,

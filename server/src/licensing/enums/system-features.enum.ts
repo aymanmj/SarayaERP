@@ -17,4 +17,5 @@ export enum SystemFeature {
   ACCOUNTS = 'ACCOUNTS', // General accounting
   OBGYN = 'OBGYN', // Specialty
   INSURANCE_INTEGRATION = 'INSURANCE_INTEGRATION', // National insurance & clearinghouse integration
+  PAYMENT_GATEWAY = 'PAYMENT_GATEWAY', // Libyan electronic payment gateways (Plutu, DPay, Sandbox)
 }

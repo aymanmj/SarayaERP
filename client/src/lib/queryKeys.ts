@@ -42,4 +42,12 @@ export const queryKeys = {
     bedsideTransfusions: (encounterId: number) =>
       ["blood-bank", "transfusions", encounterId] as const,
   },
+  paymentGateways: {
+    all: ["payment-gateways"] as const,
+    configs: ["payment-gateways", "configs"] as const,
+    available: (invoiceId?: number) =>
+      ["payment-gateways", "available", invoiceId ?? "all"] as const,
+    invoiceTransactions: (invoiceId: number) =>
+      ["payment-gateways", "transactions", invoiceId] as const,
+  },
 } as const;

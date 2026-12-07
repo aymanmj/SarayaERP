@@ -4,12 +4,15 @@ import { InvoiceRefundsPanel } from '../components/InvoiceRefundsPanel';
 import { RefundWorklistPicker } from '../components/RefundWorklistPicker';
 // src/pages/CashierPage.tsx
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { HasPermission } from "../components/HasPermission";
+import { OnlinePaymentModal } from "../components/cashier/OnlinePaymentModal";
+import { useLicenseFeatures } from "../hooks/useLicenseFeatures";
+import { useSocketStore } from "../stores/socketStore";
 import { Money } from "../utils/money";
 import {
   extractApiErrorMessage,
@@ -94,6 +97,11 @@ export default function CashierPage() {
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<PaymentMethod>("CASH");
   const [reference, setReference] = useState("");
+  const [onlineModalOpen, setOnlineModalOpen] = useState(false);
+
+  const { hasFeature } = useLicenseFeatures();
+  const socket = useSocketStore((s) => s.socket);
+  const canUsePaymentGateway = hasFeature("PAYMENT_GATEWAY");
 
   const worklistQuery = useQuery({
     queryKey: queryKeys.cashier.worklist,
@@ -123,6 +131,19 @@ export default function CashierPage() {
 
   const refreshWorklist = () =>
     queryClient.invalidateQueries({ queryKey: queryKeys.cashier.worklist });
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleGatewayUpdate = () => {
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.cashier.worklist,
+      });
+    };
+    socket.on("payment:gateway_update", handleGatewayUpdate);
+    return () => {
+      socket.off("payment:gateway_update", handleGatewayUpdate);
+    };
+  }, [socket, queryClient]);
 
   const selectedInvoice = invoices.find((x) => x.id === selectedId) || null;
   const selectedValues = selectedInvoice
@@ -611,6 +632,18 @@ export default function CashierPage() {
                   : t("treasury.cashier.confirmAndReceive", "تأكيد واستلام النقدية")}
               </button>
 
+              {canUsePaymentGateway &&
+                Money.decimal(selectedValues.dueNow).gt(0) && (
+                  <button
+                    type="button"
+                    data-testid="cashier-open-online-payment"
+                    onClick={() => setOnlineModalOpen(true)}
+                    className="w-full py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm shadow-lg shadow-sky-500/20 transition-all mt-2 cursor-pointer"
+                  >
+                    تحصيل إلكتروني (سداد / ادفع لي / بطاقات)
+                  </button>
+                )}
+
               <HasPermission access="billing:manage">
                 {selectedInvoice.paidAmount === 0 && (
                   <button
@@ -626,6 +659,21 @@ export default function CashierPage() {
           )}
         </div>
       </div>
+
+      {selectedInvoice && selectedValues && (
+        <OnlinePaymentModal
+          isOpen={onlineModalOpen}
+          invoiceId={selectedInvoice.id}
+          patientName={selectedInvoice.patient.fullName}
+          dueAmount={Money.toFixed(selectedValues.dueNow, 3)}
+          onClose={() => setOnlineModalOpen(false)}
+          onPaid={() => {
+            setOnlineModalOpen(false);
+            setSelectedId(null);
+            setAmount("");
+          }}
+        />
+      )}
     </div>
   );
 }

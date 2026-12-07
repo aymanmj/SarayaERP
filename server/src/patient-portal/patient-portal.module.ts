@@ -16,6 +16,7 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { IntegrationModule } from '../integration/integration.module';
 import { AppointmentsModule } from '../appointments/appointments.module';
 import { EncryptionModule } from '../common/encryption/encryption.module';
+import { PaymentGatewayModule } from '../payment-gateway/payment-gateway.module';
 
 // Service Layer
 import { PatientPortalService } from './patient-portal.service';
@@ -52,6 +53,7 @@ import { PatientAuthGuard } from './auth/patient-auth.guard';
     forwardRef(() => IntegrationModule),
     AppointmentsModule,
     EncryptionModule,
+    PaymentGatewayModule,
   ],
   controllers: [
     PortalAuthController,
