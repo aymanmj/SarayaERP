@@ -72,7 +72,7 @@ export const PROVIDER_DEFAULT_METHODS: Record<
 > = {
   SANDBOX_MOCK: ["SANDBOX_OTP", "SANDBOX_REDIRECT"],
   PLUTU: ["SADAD", "EDFALI", "LOCAL_CARD", "TLYNC"],
-  DPAY: ["HOSTED_CHECKOUT", "LOCAL_CARD", "SADAD", "EDFALI", "TLYNC"],
+  DPAY: ["EDFALI", "LOCAL_CARD", "HOSTED_CHECKOUT", "SADAD"],
 };
 
 export const PROVIDER_DISPLAY_NAMES: Record<PaymentGatewayProvider, string> = {

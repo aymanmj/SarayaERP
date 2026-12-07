@@ -859,5 +859,284 @@ describe('Libyan Payment Gateway Providers', () => {
       expect(sandboxInLive.failureCode).toBe('SANDBOX_EVENT_IN_LIVE_MODE');
       expect(PaymentGatewayProvider.DPAY).toBe('DPAY');
     });
+
+    it('routes EDFALI & LOCAL_CARD to /api/sandbox/payment/sessions/* in SANDBOX, confirms magic OTPs (111111/424242/000000), and verifies direct sessions', async () => {
+      const sbxCreds = {
+        apiToken: 'sb_tk_sandbox_123',
+        webhookSecret: 'whsec_sandbox_123',
+        baseUrl: 'https://dpay.ly/api/v2',
+      };
+
+      const fetchMock = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              message: 'Payment session created successfully',
+              session_id: 14,
+              status: 'pending',
+              amount: 10.5,
+              total: 10.61,
+              pay_method: 'edfali',
+              expired_at: '2026-12-08T12:05:00.000000Z',
+              sandbox: true,
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 422,
+          json: () =>
+            Promise.resolve({
+              message:
+                'Invalid OTP. In sandbox mode, use 111111 for success or 000000 to simulate final failure.',
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 400,
+          json: () =>
+            Promise.resolve({
+              message:
+                'Sandbox: gateway declined the transaction (simulated final failure)',
+              status: 'failed',
+              session_id: 14,
+              sandbox: true,
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              message: 'Payment verified successfully',
+              payment_id: 6,
+              status: 'paid',
+              amount: '10.61',
+              pay_method: 'edfali',
+              tx_id: 'sb_txn_14',
+              sandbox: true,
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              message: 'Payment session created successfully',
+              session_id: 16,
+              status: 'pending',
+              amount: 25.5,
+              total: 26.14,
+              pay_method: 'moamalat',
+              sandbox: true,
+              payment_link: 'https://pg.dits.ly/sandbox/moamalat-pay/16/tok',
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              session_id: 16,
+              status: 'paid',
+              amount: '26.14',
+              pay_method: 'moamalat',
+              tx_id: 'sb_txn_moamalat_16',
+              data: {
+                original_amount: 25.5,
+                fee_amount: 0.64,
+              },
+              sandbox: true,
+            }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              session_id: 16,
+              status: 'paid',
+              amount: '26.14',
+              sandbox: true,
+            }),
+        } as Response);
+
+      // 1. Direct EDFALI open on /api/sandbox/payment/sessions/open
+      const edfaliInit = await provider.initiate({
+        hospitalId: 1,
+        transactionId: 70,
+        invoiceId: 80,
+        idempotencyKey: 'gw_dpay_sbx_edfali',
+        methodCode: 'EDFALI',
+        amount: '10.500',
+        currency: 'LYD',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+        mobileNumber: '+218912345678',
+        returnUrl: 'https://demo.alsarayatech.ly/cashier',
+        cancelUrl: 'https://demo.alsarayatech.ly/cashier',
+        callbackUrl:
+          'https://demo.alsarayatech.ly/api/webhooks/payments/dpay/1',
+      });
+      expect(edfaliInit.flowType).toBe(PaymentFlowType.OTP_2STEP);
+      expect(edfaliInit.status).toBe(PaymentTransactionStatus.AWAITING_OTP);
+      expect(edfaliInit.providerSessionId).toBe('14');
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        'https://dpay.ly/api/sandbox/payment/sessions/open',
+      );
+
+      // 2. confirmOtp magic codes (422 retryable -> 400 failed -> 200 succeeded)
+      const retryOtp = await provider.confirmOtp({
+        hospitalId: 1,
+        transactionId: 70,
+        invoiceId: 80,
+        idempotencyKey: 'gw_dpay_sbx_edfali',
+        methodCode: 'EDFALI',
+        amount: '10.500',
+        currency: 'LYD',
+        providerSessionId: '14',
+        otpCode: '424242',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+      });
+      expect(retryOtp.status).toBe('RETRYABLE_OTP_ERROR');
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        'https://dpay.ly/api/sandbox/payment/sessions/verify',
+      );
+
+      const failOtp = await provider.confirmOtp({
+        hospitalId: 1,
+        transactionId: 70,
+        invoiceId: 80,
+        idempotencyKey: 'gw_dpay_sbx_edfali',
+        methodCode: 'EDFALI',
+        amount: '10.500',
+        currency: 'LYD',
+        providerSessionId: '14',
+        otpCode: '000000',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+      });
+      expect(failOtp.status).toBe('FAILED');
+
+      const okOtp = await provider.confirmOtp({
+        hospitalId: 1,
+        transactionId: 70,
+        invoiceId: 80,
+        idempotencyKey: 'gw_dpay_sbx_edfali',
+        methodCode: 'EDFALI',
+        amount: '10.500',
+        currency: 'LYD',
+        providerSessionId: '14',
+        otpCode: '111111',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+      });
+      expect(okOtp.status).toBe('SUCCEEDED');
+      expect(okOtp.gatewayReference).toBe('sb_txn_14');
+
+      // 3. Direct LOCAL_CARD (moamalat) redirect + verifySession comparing pre-fee original_amount
+      const cardInit = await provider.initiate({
+        hospitalId: 1,
+        transactionId: 71,
+        invoiceId: 81,
+        idempotencyKey: 'gw_dpay_sbx_moamalat',
+        methodCode: 'LOCAL_CARD',
+        amount: '25.500',
+        currency: 'LYD',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+        returnUrl: 'https://demo.alsarayatech.ly/cashier',
+        cancelUrl: 'https://demo.alsarayatech.ly/cashier',
+        callbackUrl:
+          'https://demo.alsarayatech.ly/api/webhooks/payments/dpay/1',
+      });
+      expect(cardInit.flowType).toBe(PaymentFlowType.REDIRECT);
+      expect(cardInit.providerSessionId).toBe('16');
+      expect(cardInit.checkoutUrl).toBe(
+        'https://pg.dits.ly/sandbox/moamalat-pay/16/tok',
+      );
+
+      const cardVerify = await provider.verifyTransaction({
+        hospitalId: 1,
+        transactionId: 71,
+        invoiceId: 81,
+        idempotencyKey: 'gw_dpay_sbx_moamalat',
+        methodCode: 'LOCAL_CARD',
+        expectedAmount: '25.500',
+        expectedCurrency: 'LYD',
+        providerSessionId: '16',
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+      });
+      expect(fetchMock.mock.calls[5]?.[0]).toBe(
+        'https://dpay.ly/api/sandbox/payment/sessions/16',
+      );
+      expect(cardVerify.status).toBe('SUCCEEDED');
+      expect(cardVerify.gatewayReference).toBe('sb_txn_moamalat_16');
+      expect(cardVerify.paidAmount).toBe('25.500');
+
+      const sandboxInLiveVerify = await provider.verifyTransaction({
+        hospitalId: 1,
+        transactionId: 71,
+        invoiceId: 81,
+        idempotencyKey: 'gw_dpay_sbx_moamalat',
+        methodCode: 'LOCAL_CARD',
+        expectedAmount: '25.500',
+        expectedCurrency: 'LYD',
+        providerSessionId: '16',
+        mode: PaymentGatewayMode.LIVE,
+        credentials: creds,
+      });
+      expect(sandboxInLiveVerify.status).toBe('FAILED');
+      expect(sandboxInLiveVerify.failureCode).toBe(
+        'SANDBOX_SESSION_IN_LIVE_MODE',
+      );
+
+      // 4. Accepts v1 rawBody-only HMAC signature and rejects sandbox=true in LIVE mode
+      const rawOnlyPayload = {
+        event: 'payment.paid',
+        sandbox: true,
+        session_id: 14,
+        status: 'paid',
+        amount: 10.61,
+        tx_id: 'sb_txn_14',
+        data: { original_amount: 10.5 },
+      };
+      const rawOnlyStr = JSON.stringify(rawOnlyPayload);
+      const rawOnlySig = createHmac('sha256', sbxCreds.webhookSecret)
+        .update(rawOnlyStr)
+        .digest('hex');
+
+      const parsedRawSig = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.SANDBOX,
+        credentials: sbxCreds,
+        rawBody: rawOnlyStr,
+        headers: { 'x-dpay-signature': rawOnlySig },
+        query: {},
+        body: rawOnlyPayload,
+      });
+      expect(parsedRawSig.verified).toBe(true);
+      expect(parsedRawSig.isPaid).toBe(true);
+      expect(parsedRawSig.providerSessionId).toBe('14');
+      expect(parsedRawSig.amountStr).toBe('10.500');
+
+      const blockedRawSigInLive = await provider.parseAndVerifyWebhook({
+        hospitalId: 1,
+        mode: PaymentGatewayMode.LIVE,
+        credentials: sbxCreds,
+        rawBody: rawOnlyStr,
+        headers: { 'x-dpay-signature': rawOnlySig },
+        query: {},
+        body: rawOnlyPayload,
+      });
+      expect(blockedRawSigInLive.verified).toBe(false);
+      expect(blockedRawSigInLive.failureCode).toBe(
+        'SANDBOX_EVENT_IN_LIVE_MODE',
+      );
+    });
   });
 });

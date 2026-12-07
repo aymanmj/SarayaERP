@@ -9,6 +9,8 @@ import {
 import { Money } from '../../common/utils/money.util';
 import {
   ConfigValidationResult,
+  ConfirmOtpContext,
+  ConfirmPaymentOutcome,
   DpayCredentials,
   GatewayCredentials,
   IPaymentProvider,
@@ -21,7 +23,7 @@ import {
   sanitizeGatewayPayload,
 } from '../payment-gateway.types';
 
-const DEFAULT_DPAY_BASE_URL = 'https://dpay.ly/api/v2';
+const DEFAULT_DPAY_ORIGIN = 'https://dpay.ly';
 const MAX_WEBHOOK_SKEW_SECONDS = 300;
 const MAX_DPAY_IDEMPOTENCY_KEY_LENGTH = 64;
 
@@ -44,6 +46,7 @@ interface DpaySessionPayload {
   checkout_url?: string;
   status?: string;
   live?: boolean;
+  sandbox?: boolean;
   amount?: string | number;
   original_amount?: string | number;
   currency?: string;
@@ -65,6 +68,59 @@ interface DpayApiResponse {
   code?: string;
   errors?: Record<string, string[] | string>;
   data?: DpaySessionPayload;
+}
+
+interface DpayDirectOpenResponse {
+  message?: string;
+  session_id?: number | string;
+  status?: string;
+  amount?: number | string;
+  total?: number | string;
+  pay_method?: string;
+  expired_at?: string;
+  payment_link?: string;
+  redirect_url?: string;
+  url?: string;
+  sandbox?: boolean;
+  detail?: string;
+  errors?: Record<string, string[] | string>;
+}
+
+interface DpayDirectVerifyResponse {
+  message?: string;
+  payment_id?: number | string;
+  status?: string;
+  amount?: string | number;
+  pay_method?: string;
+  tx_id?: string;
+  sandbox?: boolean;
+  detail?: string;
+  errors?: Record<string, string[] | string>;
+  payment?: {
+    id?: number | string;
+    status?: string;
+    tx_id?: string;
+    amount?: string | number;
+  };
+}
+
+interface DpayDirectGetSessionResponse {
+  session_id?: number | string;
+  status?: string;
+  amount?: string | number;
+  currency?: string;
+  pay_method?: string;
+  tx_id?: string;
+  expired_at?: string;
+  payment_link?: string;
+  sandbox?: boolean;
+  message?: string;
+  detail?: string;
+  errors?: Record<string, string[] | string>;
+  data?: {
+    original_amount?: string | number;
+    reference?: string;
+  } | null;
 }
 
 @Injectable()
@@ -125,7 +181,6 @@ export class DpayProvider implements IPaymentProvider {
 
   async initiate(ctx: InitiatePaymentContext): Promise<InitiatePaymentResult> {
     const creds = this.extractCreds(ctx.credentials);
-    const baseUrl = this.resolveBaseUrl(creds);
 
     const amountTwoDp = Money.decimal(ctx.amount).toFixed(2);
     if (!Money.eq(amountTwoDp, ctx.amount)) {
@@ -135,6 +190,160 @@ export class DpayProvider implements IPaymentProvider {
     }
 
     const idempotencyKey = this.resolveIdempotencyKey(ctx.idempotencyKey);
+    const methodCode = ctx.methodCode.trim().toUpperCase();
+
+    if (
+      methodCode === 'EDFALI' ||
+      methodCode === 'SADAD' ||
+      methodCode === 'LOCAL_CARD'
+    ) {
+      return this.initiateDirectSession(
+        ctx,
+        creds,
+        methodCode,
+        amountTwoDp,
+        idempotencyKey,
+      );
+    }
+
+    return this.initiateCheckoutSession(
+      ctx,
+      creds,
+      amountTwoDp,
+      idempotencyKey,
+    );
+  }
+
+  private async initiateDirectSession(
+    ctx: InitiatePaymentContext,
+    creds: DpayCredentials,
+    methodCode: 'EDFALI' | 'SADAD' | 'LOCAL_CARD',
+    amountTwoDp: string,
+    idempotencyKey: string,
+  ): Promise<InitiatePaymentResult> {
+    const directBaseUrl = this.resolveDirectBaseUrl(creds, ctx.mode);
+    const normalizedPhone = this.normalizePhone(ctx.mobileNumber);
+    const birthYear = (ctx.birthYear ?? '').trim();
+
+    if (methodCode === 'EDFALI' && !normalizedPhone) {
+      throw new BadRequestException(
+        'رقم الهاتف الليبي مطلوب للدفع عبر خدمة ادفع لي في DPay',
+      );
+    }
+    if (methodCode === 'SADAD') {
+      if (!normalizedPhone) {
+        throw new BadRequestException(
+          'رقم الهاتف الليبي مطلوب للدفع عبر خدمة سداد في DPay',
+        );
+      }
+      if (!/^\d{4}$/.test(birthYear)) {
+        throw new BadRequestException(
+          'سنة الميلاد (4 أرقام) مطلوبة لخدمة سداد في DPay',
+        );
+      }
+    }
+
+    const payMethod =
+      methodCode === 'EDFALI'
+        ? 'edfali'
+        : methodCode === 'SADAD'
+          ? 'sadad'
+          : 'moamalat';
+
+    const requestBody: Record<string, unknown> = {
+      pay_method: payMethod,
+      amount: Number(amountTwoDp),
+      ...(normalizedPhone ? { customer_mobile: normalizedPhone } : {}),
+      ...(methodCode === 'SADAD' ? { birth_year: Number(birthYear) } : {}),
+      return_url: ctx.returnUrl,
+      data: {
+        description: `Invoice #${ctx.invoiceId}`,
+        reference: ctx.idempotencyKey,
+        hospitalId: ctx.hospitalId,
+        invoiceId: ctx.invoiceId,
+        transactionId: ctx.transactionId,
+        methodCode,
+      },
+    };
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`${directBaseUrl}/payment/sessions/open`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken.trim()}`,
+          'Idempotency-Key': idempotencyKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+
+      const payload = (await res
+        .json()
+        .catch(() => ({}))) as DpayDirectOpenResponse;
+      const sessionId =
+        payload.session_id !== undefined && payload.session_id !== null
+          ? String(payload.session_id)
+          : '';
+      if (!res.ok || !sessionId) {
+        throw new BadRequestException(
+          this.extractApiErrorMessage(
+            payload,
+            'تعذر فتح جلسة الدفع المباشر عبر بوابة DPay',
+          ),
+        );
+      }
+
+      const expiresAt = payload.expired_at
+        ? new Date(payload.expired_at)
+        : new Date(Date.now() + 5 * 60 * 1000);
+
+      if (methodCode === 'EDFALI' || methodCode === 'SADAD') {
+        return {
+          flowType: PaymentFlowType.OTP_2STEP,
+          status: PaymentTransactionStatus.AWAITING_OTP,
+          providerSessionId: sessionId,
+          expiresAt,
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      const checkoutUrl =
+        payload.payment_link || payload.redirect_url || payload.url;
+      if (!checkoutUrl) {
+        throw new BadRequestException(
+          'لم تُرجع بوابة DPay رابط الدفع للبطاقة المحلية',
+        );
+      }
+
+      return {
+        flowType: PaymentFlowType.REDIRECT,
+        status: PaymentTransactionStatus.PROCESSING,
+        providerSessionId: sessionId,
+        checkoutUrl,
+        expiresAt,
+        sanitizedResponse: sanitizeGatewayPayload(payload),
+      };
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      const message = err instanceof Error ? err.message : 'Network error';
+      this.logger.warn(`DPay direct open failed: ${message}`);
+      throw new BadRequestException('تعذر الاتصال بخادم بوابة DPay');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async initiateCheckoutSession(
+    ctx: InitiatePaymentContext,
+    creds: DpayCredentials,
+    amountTwoDp: string,
+    idempotencyKey: string,
+  ): Promise<InitiatePaymentResult> {
+    const v2BaseUrl = this.resolveV2BaseUrl(creds);
     const normalizedPhone = this.normalizePhone(ctx.mobileNumber);
     const customerName = ctx.customerName?.trim();
     const customer =
@@ -164,7 +373,7 @@ export class DpayProvider implements IPaymentProvider {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(`${baseUrl}/checkout-sessions`, {
+      const res = await fetch(`${v2BaseUrl}/checkout-sessions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${creds.apiToken.trim()}`,
@@ -210,6 +419,102 @@ export class DpayProvider implements IPaymentProvider {
     }
   }
 
+  async confirmOtp(ctx: ConfirmOtpContext): Promise<ConfirmPaymentOutcome> {
+    const creds = this.extractCreds(ctx.credentials);
+    const directBaseUrl = this.resolveDirectBaseUrl(creds, ctx.mode);
+    const sessionIdNum = Number(ctx.providerSessionId);
+    if (!Number.isInteger(sessionIdNum) || sessionIdNum <= 0) {
+      throw new BadRequestException('معرف جلسة DPay غير صالح لتأكيد OTP');
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(`${directBaseUrl}/payment/sessions/verify`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken.trim()}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          session_id: sessionIdNum,
+          otp: ctx.otpCode.trim(),
+        }),
+        signal: controller.signal,
+      });
+
+      const payload = (await res
+        .json()
+        .catch(() => ({}))) as DpayDirectVerifyResponse;
+
+      if (ctx.mode === PaymentGatewayMode.LIVE && payload.sandbox === true) {
+        return {
+          status: 'FAILED',
+          failureCode: 'SANDBOX_SESSION_IN_LIVE_MODE',
+          failureReason:
+            'تم رفض جلسة اختبارية (Sandbox) داخل وضع التشغيل الفعلي LIVE',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      const topStatus = String(payload.status ?? '').toLowerCase();
+      const nestedStatus = String(payload.payment?.status ?? '').toLowerCase();
+      const txRef =
+        payload.payment?.tx_id ||
+        payload.tx_id ||
+        (payload.payment_id !== undefined
+          ? String(payload.payment_id)
+          : undefined) ||
+        (payload.payment?.id !== undefined
+          ? String(payload.payment.id)
+          : undefined);
+
+      if (
+        res.ok &&
+        (topStatus === 'paid' ||
+          topStatus === 'completed' ||
+          nestedStatus === 'completed' ||
+          Boolean(txRef))
+      ) {
+        return {
+          status: 'SUCCEEDED',
+          gatewayReference: txRef || String(sessionIdNum),
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      const errMsg = this.extractApiErrorMessage(
+        payload,
+        'رفضت بوابة DPay رمز التأكيد أو العملية',
+      );
+      if (res.status === 422) {
+        return {
+          status: 'RETRYABLE_OTP_ERROR',
+          failureCode: 'INVALID_OTP',
+          failureReason: errMsg,
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      return {
+        status: 'FAILED',
+        failureCode: 'DPAY_OTP_DECLINED',
+        failureReason: errMsg,
+        sanitizedResponse: sanitizeGatewayPayload(payload),
+      };
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      const message = err instanceof Error ? err.message : 'Network error';
+      this.logger.warn(`DPay confirmOtp failed: ${message}`);
+      throw new BadRequestException(
+        'تعذر الاتصال بخادم بوابة DPay لتأكيد الرمز',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async verifyTransaction(
     ctx: VerifyTransactionContext,
   ): Promise<VerifyTransactionOutcome> {
@@ -217,13 +522,24 @@ export class DpayProvider implements IPaymentProvider {
       return { status: 'PENDING' };
     }
     const creds = this.extractCreds(ctx.credentials);
-    const baseUrl = this.resolveBaseUrl(creds);
+
+    if (ctx.providerSessionId.startsWith('cs_')) {
+      return this.verifyCheckoutSession(ctx, creds);
+    }
+    return this.verifyDirectSession(ctx, creds);
+  }
+
+  private async verifyCheckoutSession(
+    ctx: VerifyTransactionContext,
+    creds: DpayCredentials,
+  ): Promise<VerifyTransactionOutcome> {
+    const v2BaseUrl = this.resolveV2BaseUrl(creds);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await fetch(
-        `${baseUrl}/checkout-sessions/${encodeURIComponent(ctx.providerSessionId)}`,
+        `${v2BaseUrl}/checkout-sessions/${encodeURIComponent(ctx.providerSessionId!)}`,
         {
           method: 'GET',
           headers: {
@@ -306,7 +622,111 @@ export class DpayProvider implements IPaymentProvider {
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Network error';
-      this.logger.warn(`DPay verify failed: ${message}`);
+      this.logger.warn(`DPay v2 verify failed: ${message}`);
+      return { status: 'PENDING' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async verifyDirectSession(
+    ctx: VerifyTransactionContext,
+    creds: DpayCredentials,
+  ): Promise<VerifyTransactionOutcome> {
+    const directBaseUrl = this.resolveDirectBaseUrl(creds, ctx.mode);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const res = await fetch(
+        `${directBaseUrl}/payment/sessions/${encodeURIComponent(ctx.providerSessionId!)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${creds.apiToken.trim()}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        },
+      );
+      const payload = (await res
+        .json()
+        .catch(() => ({}))) as DpayDirectGetSessionResponse;
+      if (!res.ok) {
+        return {
+          status: 'PENDING',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      if (ctx.mode === PaymentGatewayMode.LIVE && payload.sandbox === true) {
+        return {
+          status: 'FAILED',
+          failureCode: 'SANDBOX_SESSION_IN_LIVE_MODE',
+          failureReason:
+            'تم رفض جلسة اختبارية (Sandbox) داخل وضع التشغيل الفعلي LIVE',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      const rawStatus = String(payload.status ?? '').toLowerCase();
+      if (
+        rawStatus === 'paid' ||
+        rawStatus === 'completed' ||
+        rawStatus === 'succeeded'
+      ) {
+        const preFeeAmount = payload.data?.original_amount ?? payload.amount;
+        const paidCurrency = (payload.currency ?? 'LYD').toUpperCase();
+        if (
+          paidCurrency !== ctx.expectedCurrency.toUpperCase() ||
+          preFeeAmount === undefined ||
+          !Money.eq(preFeeAmount, ctx.expectedAmount)
+        ) {
+          return {
+            status: 'FAILED',
+            failureCode: 'AMOUNT_MISMATCH',
+            failureReason: 'المبلغ أو العملة الواردة من DPay لا تطابق الفاتورة',
+            sanitizedResponse: sanitizeGatewayPayload(payload),
+          };
+        }
+        return {
+          status: 'SUCCEEDED',
+          gatewayReference:
+            payload.tx_id ||
+            (payload.session_id !== undefined
+              ? String(payload.session_id)
+              : ctx.providerSessionId!),
+          paidAmount: Money.toDbString(preFeeAmount),
+          paidCurrency,
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      if (rawStatus === 'expired') {
+        return {
+          status: 'EXPIRED',
+          failureCode: 'SESSION_EXPIRED',
+          failureReason: 'انتهت صلاحية جلسة الدفع في DPay',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      if (rawStatus === 'failed' || rawStatus === 'cancelled') {
+        return {
+          status: 'FAILED',
+          failureCode: rawStatus.toUpperCase(),
+          failureReason: 'فشل الدفع أو تم إلغاؤه عبر بوابة DPay',
+          sanitizedResponse: sanitizeGatewayPayload(payload),
+        };
+      }
+
+      return {
+        status: 'PENDING',
+        sanitizedResponse: sanitizeGatewayPayload(payload),
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Network error';
+      this.logger.warn(`DPay direct verify failed: ${message}`);
       return { status: 'PENDING' };
     } finally {
       clearTimeout(timer);
@@ -322,7 +742,7 @@ export class DpayProvider implements IPaymentProvider {
 
     const timestampRaw = this.readHeader(ctx.headers, 'x-dpay-timestamp');
     const signatureRaw = this.readHeader(ctx.headers, 'x-dpay-signature');
-    if (!webhookSecret || !timestampRaw || !signatureRaw || !ctx.rawBody) {
+    if (!webhookSecret || !signatureRaw || !ctx.rawBody) {
       return Promise.resolve({
         verified: false,
         isPaid: false,
@@ -331,26 +751,40 @@ export class DpayProvider implements IPaymentProvider {
       });
     }
 
-    const timestampSec = Number(timestampRaw);
-    const nowSec = Math.floor((ctx.now ?? new Date()).getTime() / 1000);
-    if (
-      !Number.isFinite(timestampSec) ||
-      Math.abs(nowSec - timestampSec) > MAX_WEBHOOK_SKEW_SECONDS
-    ) {
-      return Promise.resolve({
-        verified: false,
-        isPaid: false,
-        isFailed: false,
-        failureCode: 'WEBHOOK_TIMESTAMP_EXPIRED',
-        sanitizedPayload,
-      });
+    if (timestampRaw) {
+      const timestampSec = Number(timestampRaw);
+      const nowSec = Math.floor((ctx.now ?? new Date()).getTime() / 1000);
+      if (
+        !Number.isFinite(timestampSec) ||
+        Math.abs(nowSec - timestampSec) > MAX_WEBHOOK_SKEW_SECONDS
+      ) {
+        return Promise.resolve({
+          verified: false,
+          isPaid: false,
+          isFailed: false,
+          failureCode: 'WEBHOOK_TIMESTAMP_EXPIRED',
+          sanitizedPayload,
+        });
+      }
     }
 
-    const expectedSig = createHmac('sha256', webhookSecret)
-      .update(`${timestampRaw}.${ctx.rawBody}`)
-      .digest('hex');
     const normalizedSig = signatureRaw.replace(/^sha256=/i, '').trim();
-    if (!this.safeEqualHex(normalizedSig, expectedSig)) {
+    const sigCandidates: string[] = [];
+    if (timestampRaw) {
+      sigCandidates.push(
+        createHmac('sha256', webhookSecret)
+          .update(`${timestampRaw}.${ctx.rawBody}`)
+          .digest('hex'),
+      );
+    }
+    sigCandidates.push(
+      createHmac('sha256', webhookSecret).update(ctx.rawBody).digest('hex'),
+    );
+
+    const sigMatched = sigCandidates.some((expectedSig) =>
+      this.safeEqualHex(normalizedSig, expectedSig),
+    );
+    if (!sigMatched) {
       return Promise.resolve({
         verified: false,
         isPaid: false,
@@ -372,9 +806,9 @@ export class DpayProvider implements IPaymentProvider {
       });
     }
 
-    const isLivePayload =
-      parsed.live === undefined ? undefined : Boolean(parsed.live);
-    if (ctx.mode === PaymentGatewayMode.LIVE && isLivePayload === false) {
+    const isSandboxFlag =
+      parsed.live === false || parsed.sandbox === true ? true : undefined;
+    if (ctx.mode === PaymentGatewayMode.LIVE && isSandboxFlag) {
       return Promise.resolve({
         verified: false,
         isPaid: false,
@@ -409,6 +843,7 @@ export class DpayProvider implements IPaymentProvider {
       eventType === 'payment.paid' ||
       eventType === 'payment.succeeded' ||
       dataStatus === 'paid' ||
+      dataStatus === 'completed' ||
       dataStatus === 'succeeded';
     const isFailed =
       !isPaid &&
@@ -461,7 +896,7 @@ export class DpayProvider implements IPaymentProvider {
         nestedData?.currency ||
         'LYD'
       ).toUpperCase(),
-      live: isLivePayload,
+      live: parsed.live === undefined ? undefined : Boolean(parsed.live),
       failureCode: isFailed
         ? (dataStatus || eventType || 'DPAY_FAILED').toUpperCase()
         : undefined,
@@ -488,7 +923,12 @@ export class DpayProvider implements IPaymentProvider {
   }
 
   private extractApiErrorMessage(
-    payload: DpayApiResponse,
+    payload: {
+      errors?: Record<string, string[] | string>;
+      detail?: string;
+      message?: string;
+      title?: string;
+    },
     fallback: string,
   ): string {
     if (payload.errors && typeof payload.errors === 'object') {
@@ -512,8 +952,33 @@ export class DpayProvider implements IPaymentProvider {
     return creds;
   }
 
-  private resolveBaseUrl(creds: DpayCredentials): string {
-    return (creds.baseUrl?.trim() || DEFAULT_DPAY_BASE_URL).replace(/\/+$/, '');
+  private resolveOrigin(creds: DpayCredentials): string {
+    const raw = (creds.baseUrl?.trim() || DEFAULT_DPAY_ORIGIN).replace(
+      /\/+$/,
+      '',
+    );
+    return raw
+      .replace(/\/api\/v2$/i, '')
+      .replace(/\/api\/sandbox$/i, '')
+      .replace(/\/api$/i, '');
+  }
+
+  private resolveV2BaseUrl(creds: DpayCredentials): string {
+    const raw = creds.baseUrl?.trim().replace(/\/+$/, '');
+    if (raw && /\/api\/v2$/i.test(raw)) {
+      return raw;
+    }
+    return `${this.resolveOrigin(creds)}/api/v2`;
+  }
+
+  private resolveDirectBaseUrl(
+    creds: DpayCredentials,
+    mode: PaymentGatewayMode,
+  ): string {
+    const isSandbox =
+      mode === PaymentGatewayMode.SANDBOX ||
+      creds.apiToken.trim().startsWith('sb_');
+    return `${this.resolveOrigin(creds)}${isSandbox ? '/api/sandbox' : '/api'}`;
   }
 
   private readHeader(
