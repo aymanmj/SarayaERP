@@ -484,4 +484,44 @@ describe('PaymentGatewayService', () => {
       }),
     ).rejects.toThrow(UnauthorizedException);
   });
+
+  it('derives HTTPS webhookUrl from SARAYA_DOMAIN when PUBLIC_API_URL and APP_PUBLIC_URL are unset', async () => {
+    const domainOnlyConfig = {
+      get: jest.fn((key: string) =>
+        key === 'SARAYA_DOMAIN' ? 'demo.alsarayatech.ly' : undefined,
+      ),
+    };
+    const domainService = new PaymentGatewayService(
+      prismaMock as unknown as PrismaService,
+      encryptionMock as unknown as EncryptionService,
+      accountingMock as unknown as AccountingService,
+      domainOnlyConfig as unknown as ConfigService,
+      mockSandboxProvider,
+      plutuProvider,
+      dpayProvider,
+      eventEmitterMock as unknown as EventEmitter2,
+    );
+
+    prismaMock.tenantPaymentConfig.findMany.mockResolvedValueOnce([
+      {
+        id: 1,
+        hospitalId: 1,
+        provider: PaymentGatewayProvider.PLUTU,
+        mode: PaymentGatewayMode.SANDBOX,
+        isActive: true,
+        credentialsMask: '********1234',
+        enabledMethods: ['SADAD'],
+        settlementBankAccountId: null,
+        settlementBankAccount: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+    prismaMock.bankAccount.findMany.mockResolvedValueOnce([]);
+
+    const listed = await domainService.listConfigs(1);
+    expect(listed.configs[0]?.webhookUrl).toBe(
+      'https://demo.alsarayatech.ly/api/webhooks/payments/plutu/1',
+    );
+  });
 });

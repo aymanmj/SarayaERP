@@ -181,7 +181,10 @@ function ProviderConfigCard({
                 {provider}
               </span>
               {existing?.credentialsMask && (
-                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300 font-mono text-[11px]">
+                <span
+                  dir="ltr"
+                  className="px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300 font-mono text-[11px]"
+                >
                   {existing.credentialsMask}
                 </span>
               )}

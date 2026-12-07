@@ -89,11 +89,20 @@ export class PaymentGatewayService {
   }
 
   private getPublicBaseUrl(): string {
-    return (
-      this.configService.get<string>('PUBLIC_API_URL') ||
-      this.configService.get<string>('APP_PUBLIC_URL') ||
-      'http://localhost:3000'
-    ).replace(/\/+$/, '');
+    const explicit =
+      this.configService.get<string>('PUBLIC_API_URL')?.trim() ||
+      this.configService.get<string>('APP_PUBLIC_URL')?.trim();
+    if (explicit) {
+      return explicit.replace(/\/+$/, '');
+    }
+    const domain = this.configService.get<string>('SARAYA_DOMAIN')?.trim();
+    if (domain) {
+      const normalized = /^https?:\/\//i.test(domain)
+        ? domain
+        : `https://${domain}`;
+      return normalized.replace(/\/+$/, '');
+    }
+    return 'http://localhost:3000';
   }
 
   private buildWebhookUrl(

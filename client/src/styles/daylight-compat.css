@@ -17,7 +17,7 @@
 
 /* Convert text-white used for headings/cards on dark surfaces into high-contrast ink */
 :is(html[data-theme="clinical-light"], html[data-theme="clinical-emerald"])
-  .text-white:not(.saraya-exec-sidebar):not(.saraya-exec-sidebar *):not(.saraya-login-showcase):not(.saraya-login-showcase *):not(.saraya-solid-bg):not(.saraya-solid-bg *) {
+  .text-white:where(:not(.saraya-exec-sidebar):not(.saraya-exec-sidebar *):not(.saraya-login-showcase):not(.saraya-login-showcase *):not(.saraya-solid-bg):not(.saraya-solid-bg *)) {
   color: var(--saraya-text);
 }
 
