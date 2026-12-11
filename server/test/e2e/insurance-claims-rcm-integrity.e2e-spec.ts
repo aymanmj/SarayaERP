@@ -4100,7 +4100,77 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
   it('enforces Layer 5 Payer FHIR R4 bundle export, HMAC-SHA256 signed ClaimResponse webhooks, mTLS subject DN binding, replay protection, cross-payer Zero-Trust isolation, and webhook log immutability', () =>
     verifySettlement(false));
 
-  async function verifySettlement(correcting: boolean) {
+  it('reverses a posted match, voids an erroneous note and offsets opposite operator balances', async () => {
+    const credit = await verifySettlement(true, 'CREDIT_NOTE');
+    const debit = await verifySettlement(true, 'DEBIT_NOTE', true);
+    if (!credit || !debit)
+      throw new Error('Operator offset fixtures were not created');
+    const { url, token, approvalToken } = debit;
+    const requestId = randomUUID();
+    const proposal = await request(app.getHttpServer())
+      .post(`${url}/operations`)
+      .auth(token, { type: 'bearer' })
+      .send({
+        kind: 'OFFSET',
+        requestId,
+        counterpartId: credit.id,
+        confirmed: true,
+        reason: 'Offset opposite fee balances',
+        evidenceRef: 'OFFSET-STATEMENT-1',
+      })
+      .expect(201);
+    const approved = responseBody<{ id: number }>(proposal);
+    const approve = (bearer: string, approvalRequestId: string) =>
+      request(app.getHttpServer())
+        .post(`${url}/operations/${approved.id}/approve`)
+        .auth(bearer, { type: 'bearer' })
+        .send({ requestId: approvalRequestId, confirmed: true });
+    await approve(token, randomUUID()).expect(403);
+    const approvalId = randomUUID();
+    const [applied, replay] = await Promise.all([
+      approve(approvalToken, approvalId).expect(201),
+      approve(approvalToken, approvalId).expect(201),
+    ]);
+    const outcome = responseBody<{ id: number; postingEntryId: number }>(
+      applied,
+    );
+    expect(
+      responseBody<{ postingEntryId: number }>(replay).postingEntryId,
+    ).toBe(outcome.postingEntryId);
+    const notes = await db.operatorFeeNote.findMany({
+      where: { id: { in: [credit.id, debit.id] } },
+      include: { bankLine: true },
+    });
+    expect(notes).toHaveLength(2);
+    for (const note of notes)
+      expect(note).toMatchObject({
+        resolution: 'OFFSET',
+        resolutionId: outcome.id,
+        bankLine: null,
+      });
+    const journal = await db.accountingEntry.findUniqueOrThrow({
+      where: { id: outcome.postingEntryId },
+      include: { lines: { include: { account: true } } },
+    });
+    expect(
+      journal.lines
+        .map((line) => [
+          line.account.code,
+          line.debit.toFixed(3),
+          line.credit.toFixed(3),
+        ])
+        .sort(),
+    ).toEqual([
+      ['200700', '0.000', '0.015'],
+      ['200700', '0.015', '0.000'],
+    ]);
+  });
+
+  async function verifySettlement(
+    correcting: boolean,
+    prepareOffset?: 'CREDIT_NOTE' | 'DEBIT_NOTE',
+    reuseBanks = false,
+  ) {
     const uniqueSuffix = Date.now() + 900;
 
     // Create two distinct payers in the same hospital to verify Cross-Payer Isolation
@@ -4589,7 +4659,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       ).rejects.toThrow();
     }
     const reviewer = await auth.createTestUser(
-      'national-reviewer',
+      `national-reviewer-${uniqueSuffix}`,
       'synthetic',
       { hospitalId, permissions: ['insurance:manage'] },
     );
@@ -4651,7 +4721,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           confirmed: true,
         });
     await accrue('1.126').expect(409);
-    await seedBanks();
+    if (!reuseBanks) await seedBanks();
     const imported = await request(app.getHttpServer())
       .post('/rcm/claims/bank-statements/import')
       .auth(adminToken, { type: 'bearer' })
@@ -4778,12 +4848,12 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     ).toEqual([['120900', '140.000']]);
     if (correcting) {
       const accountant = await auth.createTestUser(
-        'settlement-accountant',
+        `settlement-accountant-${uniqueSuffix}`,
         'synthetic',
         { hospitalId, permissions: ['accounting:manage'] },
       );
       const noteReviewer = await auth.createTestUser(
-        'operator-note-reviewer',
+        `operator-note-reviewer-${uniqueSuffix}`,
         'synthetic',
         {
           hospitalId,
@@ -5024,6 +5094,102 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
             requestId: randomUUID(),
             reference: 'EXTRA-DOC',
           }).expect(409);
+        if (prepareOffset && prepareOffset === note.kind) {
+          const lifecycleReviewer = await auth.createTestUser(
+            `lifecycle-reviewer-${uniqueSuffix}`,
+            'synthetic',
+            {
+              hospitalId,
+              permissions: ['accounting:manage'],
+            },
+          );
+          const invokeOperation = async (
+            id: number,
+            kind: 'VOID' | 'REVERSE',
+          ) => {
+            const url = `${noteUrl}/${id}/operations`;
+            const submitted = await request(app.getHttpServer())
+              .post(url)
+              .auth(accountant.accessToken, { type: 'bearer' })
+              .send({
+                kind,
+                confirmed: true,
+                requestId: randomUUID(),
+                reason: 'Correct invalid note allocation',
+                evidenceRef: 'VERIFIED-EVIDENCE',
+              })
+              .expect(201);
+            const operation = responseBody<{ id: number }>(submitted);
+            const requestId = randomUUID();
+            const approve = (token: string) =>
+              request(app.getHttpServer())
+                .post(`${url}/${operation.id}/approve`)
+                .auth(token, { type: 'bearer' })
+                .send({ requestId, confirmed: true });
+            await approve(accountant.accessToken).expect(403);
+            if (kind === 'REVERSE')
+              await approve(noteReviewer.accessToken).expect(403);
+            return responseBody<{ id: number; postingEntryId: number | null }>(
+              await approve(lifecycleReviewer.accessToken).expect(201),
+            );
+          };
+          const reversal = await invokeOperation(doc.id, 'REVERSE');
+          expect(
+            await db.bankStatementLine.findUnique({
+              where: { id: movement[0].id },
+            }),
+          ).toMatchObject({ status: 'UNMATCHED', matchedOperatorNoteId: null });
+          const reversed = await db.accountingEntry.findUniqueOrThrow({
+            where: { id: reversal.postingEntryId! },
+            include: { lines: true },
+          });
+          expect(
+            reversed.lines
+              .map((l) => [
+                l.accountId,
+                l.debit.toFixed(3),
+                l.credit.toFixed(3),
+              ])
+              .sort(),
+          ).toEqual(
+            bankPosting.lines
+              .map((l) => [
+                l.accountId,
+                l.credit.toFixed(3),
+                l.debit.toFixed(3),
+              ])
+              .sort(),
+          );
+          await matchNote(noteReviewer.accessToken).expect(409);
+
+          const nonCash = {
+            bankReference: null,
+            amount: '0.015',
+            requestId: randomUUID(),
+          };
+          const erroneous = responseBody<{ id: number }>(
+            await createNote(accountant.accessToken, nonCash).expect(201),
+          );
+          const voided = await invokeOperation(erroneous.id, 'VOID');
+          expect(voided.postingEntryId).toBeNull();
+          expect(
+            await db.operatorFeeNote.findUnique({
+              where: { id: erroneous.id },
+            }),
+          ).toMatchObject({ resolution: 'VOID' });
+          const replacement = responseBody<{ id: number }>(
+            await createNote(accountant.accessToken, {
+              ...nonCash,
+              requestId: randomUUID(),
+            }).expect(201),
+          );
+          return {
+            id: replacement.id,
+            url: `${noteUrl}/${replacement.id}`,
+            token: accountant.accessToken,
+            approvalToken: lifecycleReviewer.accessToken,
+          };
+        }
         previousCorrectionNumber = updated.correctionNumber;
         previousId = recorded.id;
       }

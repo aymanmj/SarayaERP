@@ -138,8 +138,26 @@ class RecordOperatorFeeNoteDto {
   @IsInt() @Min(1) reviewId!: number;
   @IsIn(['DEBIT_NOTE', 'CREDIT_NOTE']) kind!: 'DEBIT_NOTE' | 'CREDIT_NOTE';
   @IsString() @MinLength(3) @MaxLength(100) reference!: string;
-  @IsString() @MinLength(5) @MaxLength(120) bankReference!: string;
+  @IsOptional()
+  @IsString()
+  @MinLength(5)
+  @MaxLength(120)
+  bankReference?: string;
   @IsString() @Matches(MONEY_INPUT_PATTERN) amount!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
+class RequestOperatorOperationDto {
+  @IsUUID('4') requestId!: string;
+  @IsIn(['OFFSET', 'VOID', 'REVERSE']) kind!: 'OFFSET' | 'VOID' | 'REVERSE';
+  @IsOptional() @IsInt() @Min(1) counterpartId?: number;
+  @IsString() @MinLength(10) @MaxLength(500) reason!: string;
+  @IsString() @MinLength(3) @MaxLength(120) evidenceRef!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
+class ApproveOperatorOperationDto {
+  @IsUUID('4') requestId!: string;
   @Equals(true) confirmed!: boolean;
 }
 
@@ -756,6 +774,44 @@ export class ClaimController {
       user.hospitalId,
       user.sub,
       id,
+      input,
+    );
+  }
+
+  @Post('batches/:id/operator-fee-notes/:noteId/operations')
+  @Permissions('accounting:manage')
+  requestOperatorOperation(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) noteId: number,
+    @Body() input: RequestOperatorOperationDto,
+  ) {
+    return this.batchService.requestOperatorOperation(
+      user.hospitalId,
+      user.sub,
+      id,
+      noteId,
+      input,
+    );
+  }
+
+  @Post(
+    'batches/:id/operator-fee-notes/:noteId/operations/:operationId/approve',
+  )
+  @Permissions('accounting:manage')
+  approveOperatorOperation(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) noteId: number,
+    @Param('operationId', ParseIntPipe) operationId: number,
+    @Body() input: ApproveOperatorOperationDto,
+  ) {
+    return this.batchService.approveOperatorOperation(
+      user.hospitalId,
+      user.sub,
+      id,
+      noteId,
+      operationId,
       input,
     );
   }

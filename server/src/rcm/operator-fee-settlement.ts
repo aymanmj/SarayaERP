@@ -18,7 +18,7 @@ export type OperatorFeeNoteInput = {
   reviewId: number;
   kind: 'DEBIT_NOTE' | 'CREDIT_NOTE';
   reference: string;
-  bankReference: string;
+  bankReference?: string;
   amount: string;
   confirmed: boolean;
 };
@@ -29,7 +29,7 @@ export type OperatorFeeMatchInput = {
   confirmed: boolean;
 };
 
-async function lockBatch(
+export async function lockBatch(
   tx: Prisma.TransactionClient,
   hospitalId: number,
   actorId: number,
@@ -46,7 +46,7 @@ async function lockBatch(
     throw new NotFoundException('الدفعة أو المستخدم غير متاح ضمن المنشأة');
 }
 
-async function requireOutstanding(
+export async function requireOutstanding(
   tx: Prisma.TransactionClient,
   hospitalId: number,
   batchId: number,
@@ -54,7 +54,7 @@ async function requireOutstanding(
     reviewId: number;
     kind: string;
     amount: string | Prisma.Decimal;
-    bankReference: string;
+    bankReference: string | null;
   },
 ) {
   const receipt = await tx.nationalSettlementReceipt.findFirst({
@@ -75,7 +75,12 @@ async function requireOutstanding(
         include: { correction: true },
       },
       operatorFeeNotes: {
-        where: { postingEntryId: { not: null } },
+        where: {
+          OR: [
+            { postingEntryId: { not: null }, resolution: null },
+            { resolution: 'OFFSET' },
+          ],
+        },
         select: { kind: true, amount: true },
       },
     },
@@ -122,7 +127,7 @@ export async function recordOperatorFeeNote(
 ) {
   const { kind, reviewId } = input;
   const reference = input.reference.trim().toUpperCase();
-  const bankReference = input.bankReference.trim().toUpperCase();
+  const bankReference = input.bankReference?.trim().toUpperCase() ?? null;
   if (
     input.confirmed !== true ||
     !isUUID(input.requestId, '4') ||
@@ -130,8 +135,8 @@ export async function recordOperatorFeeNote(
     !MONEY_INPUT_PATTERN.test(input.amount) ||
     reference.length < 3 ||
     reference.length > 100 ||
-    bankReference.length < 5 ||
-    bankReference.length > 120
+    (bankReference !== null &&
+      (bankReference.length < 5 || bankReference.length > 120))
   )
     throw new BadRequestException('بيانات إشعار المشغّل غير صالحة');
   const amount = Money.toDbString(input.amount);
@@ -225,6 +230,8 @@ export async function matchOperatorFeeNote(
           postingEntryId: note.postingEntryId,
         };
       }
+      if (note.resolution || !note.bankReference)
+        throw new ConflictException('الإشعار غير متاح للمطابقة المصرفية');
       const receipt = await requireOutstanding(tx, hospitalId, batchId, note);
       await tx.$queryRaw`SELECT id FROM "BankStatementLine" WHERE id=${input.bankLineId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
       const line = await tx.bankStatementLine.findFirst({

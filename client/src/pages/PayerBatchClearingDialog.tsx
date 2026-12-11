@@ -27,15 +27,28 @@ type GatewayFeeSummary = {
   settlementBankReference?: string | null;
 };
 
+type OperatorOperationKind = "VOID" | "OFFSET" | "REVERSE";
+type OperatorOperation = {
+  id: number;
+  kind: OperatorOperationKind;
+  counterpartId: number | null;
+  reason: string;
+  evidenceRef: string;
+  requestedById: number;
+};
+
 type OperatorNote = {
   id: number;
   reviewId: number;
   kind: "DEBIT_NOTE" | "CREDIT_NOTE";
   reference: string;
-  bankReference: string;
+  bankReference: string | null;
   amount: string;
   recordedById: number;
   postingEntryId: number | null;
+  resolution?: OperatorOperationKind | null;
+  resolutionOperation?: { id: number; postingEntryId: number | null; bankLineId: number | null; reason: string; evidenceRef: string };
+  operations?: OperatorOperation[];
   bankLine?: { id: number } | null;
 };
 
@@ -450,6 +463,104 @@ function OperatorNoteMatch({ note, baseUrl, lines, busy, onRun }: {
   </div>;
 }
 
+function OperatorOperationApproval({ operation, baseUrl, busy, onRun }: {
+  operation: OperatorOperation;
+  baseUrl: string;
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { user } = useAuth();
+  const prefix = "insuranceClaims.clearinghouse.";
+  const url = `${baseUrl}/${operation.id}/approve`;
+  const post = useIdempotentPost(url);
+  const [confirmed, setConfirmed] = useState(false);
+  return <div className="space-y-1 border-t border-slate-700 py-2">
+    <p>{t(prefix + "operation_" + operation.kind)} <bdi>#{operation.id}</bdi>
+      {operation.counterpartId && <> · {t(prefix + "counterpartNote")} <bdi>#{operation.counterpartId}</bdi></>}
+    </p>
+    <p className="break-words"><bdi>{operation.reason}</bdi> · <bdi>{operation.evidenceRef}</bdi></p>
+    {operation.requestedById === user?.id ? <p>{t(prefix + "reviewIndependent")}</p> : (
+      <div className="flex flex-wrap items-center gap-2">
+        <label><input type="checkbox" checked={confirmed} disabled={busy || !!post.pending}
+          onChange={event => setConfirmed(event.target.checked)} /> {t(prefix + "confirmOperatorDecision")}</label>
+        <button type="button" disabled={busy || post.busy || (!confirmed && !post.pending)}
+          className="rounded bg-sky-800 px-2 py-1 disabled:opacity-50"
+          onClick={() => void onRun(() => post.submit(url, {confirmed: true}), t(prefix + "operatorOperationApproved"))}>
+          {t(prefix + "approveOperatorOperation")}
+        </button>
+      </div>
+    )}
+  </div>;
+}
+
+function OperatorOperationForm({ note, baseUrl, canOffset, busy, onRun }: {
+  note: OperatorNote;
+  baseUrl: string;
+  canOffset: boolean;
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const prefix = "insuranceClaims.clearinghouse.";
+  const url = `${baseUrl}/${note.id}/operations`;
+  const post = useIdempotentPost(url);
+  const [selected, setSelected] = useState<OperatorOperationKind | "">("");
+  const [counterpart, setCounterpart] = useState("");
+  const [reason, setReason] = useState("");
+  const [evidenceRef, setEvidenceRef] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const counterpartId = Number(counterpart);
+  const valid = selected && reason.trim().length >= 10 && evidenceRef.trim().length >= 3 &&
+    (selected !== "OFFSET" || (canOffset && Number.isSafeInteger(counterpartId) && counterpartId > 0 && counterpartId !== note.id)) &&
+    confirmed;
+  return <div className="mt-2 space-y-2">
+    {note.operations?.map(operation =>
+      <OperatorOperationApproval key={operation.id} operation={operation} baseUrl={url} busy={busy} onRun={onRun} />
+    )}
+    <details>
+      <summary className="cursor-pointer text-sky-300">{t(prefix + "operatorOperations")}</summary>
+      <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (valid || post.pending) void onRun(async () => {
+          await post.submit(url, {kind: selected, ...(selected === "OFFSET" && {counterpartId}),
+            reason: reason.trim(), evidenceRef: evidenceRef.trim(), confirmed: true});
+          setSelected(""); setCounterpart(""); setReason(""); setEvidenceRef(""); setConfirmed(false);
+        }, t(prefix + "operatorOperationRequested"));
+      }}>
+        <fieldset disabled={busy || post.busy || !!post.pending} className="flex flex-wrap gap-2">
+          <label>{t(prefix + "operatorOperationType")}
+            <select className="block rounded bg-slate-800 p-1" value={selected} onChange={event => {
+              setSelected(event.target.value as OperatorOperationKind | ""); setConfirmed(false);
+            }}>
+              <option value="">{t(prefix + "chooseOperatorOperation")}</option>
+              {(note.postingEntryId ? ["REVERSE"] : canOffset ? ["VOID", "OFFSET"] : ["VOID"]).map(kind =>
+                <option key={kind} value={kind}>{t(prefix + "operation_" + kind)}</option>
+              )}
+            </select>
+          </label>
+          {selected === "OFFSET" && <label>{t(prefix + "counterpartNote")}
+            <input className="block rounded bg-slate-800 p-1" inputMode="numeric" value={counterpart}
+              onChange={event => setCounterpart(event.target.value)} />
+          </label>}
+          <label>{t(prefix + "operatorDecisionReason")}
+            <input className="block rounded bg-slate-800 p-1" maxLength={500} value={reason}
+              onChange={event => setReason(event.target.value)} />
+          </label>
+          <label>{t(prefix + "operatorDecisionEvidence")}
+            <input className="block rounded bg-slate-800 p-1" maxLength={120} value={evidenceRef}
+              onChange={event => setEvidenceRef(event.target.value)} />
+          </label>
+          <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+            {t(prefix + "confirmOperatorDecision")}</label>
+        </fieldset>
+        <button type="submit" disabled={busy || post.busy || (!valid && !post.pending)}
+          className="rounded bg-sky-800 px-2 py-1 disabled:opacity-50">{t(prefix + "requestOperatorOperation")}</button>
+      </form>
+    </details>
+  </div>;
+}
+
 function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }: {
   batch: ClaimBatchItem;
   reviewId: number;
@@ -466,14 +577,15 @@ function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }:
   const post = useIdempotentPost(url);
   const [reference, setReference] = useState("");
   const [bankReference, setBankReference] = useState("");
+  const [nonCash, setNonCash] = useState(false);
   const [amount, setAmount] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const canManage = hasPermission("accounting:manage") && receipt.status === "LINKED";
+  const canManage = hasPermission("accounting:manage");
   const kind = outstanding.gt(0) ? "DEBIT_NOTE" : "CREDIT_NOTE";
-  const live = canManage && !outstanding.isZero();
+  const live = canManage && receipt.status === "LINKED" && !outstanding.isZero();
   const disabled = busy || post.busy || !!post.pending;
-  const valid = confirmed && reference.trim().length >= 3 && bankReference.trim().length >= 5 &&
-    bankReference.trim().toUpperCase() !== receipt.bankReference &&
+  const valid = confirmed && reference.trim().length >= 3 &&
+    (nonCash || (bankReference.trim().length >= 5 && bankReference.trim().toUpperCase() !== receipt.bankReference)) &&
     MONEY_RE.test(amount.trim()) && Money.decimal(amount.trim()).gt(0) && Money.decimal(amount.trim()).lte(outstanding.abs());
   const notes = receipt.operatorFeeNotes ?? [];
   if (!live && !notes.length) return null;
@@ -483,9 +595,9 @@ function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }:
       <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
         event.preventDefault();
         if (valid || post.pending) void onRun(async () => {
-          await post.submit(url, {reviewId, kind, reference: reference.trim(), bankReference: bankReference.trim(),
+          await post.submit(url, {reviewId, kind, reference: reference.trim(), ...(!nonCash && {bankReference: bankReference.trim()}),
             amount: amount.trim(), confirmed: true});
-          setReference(""); setBankReference(""); setAmount(""); setConfirmed(false);
+          setReference(""); setBankReference(""); setNonCash(false); setAmount(""); setConfirmed(false);
         }, t(prefix + "operatorNoteSaved"));
       }}>
         <fieldset disabled={disabled} className="flex flex-wrap gap-2">
@@ -493,9 +605,12 @@ function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }:
           <label>{t(prefix + "operatorDocumentReference")}
             <input className="block rounded bg-slate-800 p-1" maxLength={100} value={reference} onChange={e => setReference(e.target.value)} />
           </label>
-          <label>{t(prefix + "operatorBankReference")}
+          <label><input type="checkbox" checked={nonCash} onChange={event => {
+            setNonCash(event.target.checked); setConfirmed(false);
+          }} /> {t(prefix + "nonCashOperatorNote")}</label>
+          {!nonCash && <label>{t(prefix + "operatorBankReference")}
             <input className="block rounded bg-slate-800 p-1" maxLength={120} value={bankReference} onChange={e => setBankReference(e.target.value)} />
-          </label>
+          </label>}
           <label>{t(prefix + "operatorNoteAmount")}
             <input className="block rounded bg-slate-800 p-1" dir="ltr" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />
           </label>
@@ -510,11 +625,18 @@ function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }:
       const candidates = bankLines.filter(line => line.status === "UNMATCHED" && line.bankReference === note.bankReference &&
         line.direction === (note.kind === "DEBIT_NOTE" ? "DEBIT" : "CREDIT") && Money.decimal(line.amount).eq(note.amount));
       return <div key={note.id} className="rounded border border-slate-700 p-2">
-        <p>{t(prefix + note.kind)} <bdi>{note.reference} · {note.bankReference} · {Money.toFixed(note.amount)} LYD</bdi></p>
-        {note.postingEntryId ? <p>{t(prefix + "operatorPosted")} <bdi>#{note.postingEntryId} · #{note.bankLine?.id}</bdi></p> :
-          eligible && user?.id !== note.recordedById ?
+        <p>{t(prefix + note.kind)} <bdi>#{note.id} · {note.reference} · {Money.toFixed(note.amount)} LYD</bdi></p>
+        <p>{note.bankReference ? <bdi>{note.bankReference}</bdi> : t(prefix + "nonCashOperatorNote")}</p>
+        {note.resolution ? <p>
+          {t(prefix + "resolved_" + note.resolution)} <bdi>#{note.resolutionOperation?.id}</bdi>
+          {note.resolutionOperation?.postingEntryId && <> · {t(prefix + "operationJournal")} <bdi>#{note.resolutionOperation.postingEntryId}</bdi></>}
+          {" · "}<bdi>{note.resolutionOperation?.reason} · {note.resolutionOperation?.evidenceRef}</bdi>
+        </p> : note.postingEntryId ? <p>{t(prefix + "operatorPosted")} <bdi>#{note.postingEntryId} · #{note.bankLine?.id}</bdi></p> :
+          eligible && note.bankReference && user?.id !== note.recordedById ?
             <OperatorNoteMatch note={note} lines={candidates} busy={busy} onRun={onRun} baseUrl={url} /> :
-            <p>{t(prefix + (eligible ? "reviewIndependent" : "operatorNotePending"))}</p>}
+            <p>{t(prefix + (eligible && note.bankReference ? "reviewIndependent" : "operatorNotePending"))}</p>}
+        {canManage && !note.resolution && <OperatorOperationForm note={note} baseUrl={url}
+          canOffset={eligible && !note.bankReference} busy={busy} onRun={onRun} />}
       </div>;
     })}
   </div>;
@@ -584,7 +706,7 @@ function BatchCard({
     notice => notice.reviews?.[0]?.action === "POST_CLOSING",
   );
   const applied = Money.sumDecimal(...(batch.nationalSettlement?.operatorFeeNotes ?? [])
-    .filter(note => note.postingEntryId)
+    .filter(note => (!note.resolution && note.postingEntryId) || note.resolution === "OFFSET")
     .map(note => note.kind === "DEBIT_NOTE" ? Money.decimal(note.amount) : Money.decimal(note.amount).negated()));
   const approvedReviewId = approvedFee?.reviews?.[0]?.id;
   const outstanding = approvedFee && batch.nationalSettlement

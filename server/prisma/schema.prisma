@@ -3464,6 +3464,7 @@ model Account {
 }
 
 model AccountingEntry {
+  operatorFeeOperation OperatorFeeOperation?
   operatorFeeNote OperatorFeeNote?
   feeReversal NationalSettlementReview? @relation("FeeReversal")
   feeReplacement NationalSettlementReview? @relation("FeeReplacement")
@@ -6824,13 +6825,18 @@ model NationalSettlementCorrection {
 }
 
 model OperatorFeeNote {
+  resolution String?
+  resolutionId Int?
+  resolutionOperation OperatorFeeOperation? @relation("OperatorResolution",fields:[resolutionId],references:[id],onDelete:Restrict)
+  operations OperatorFeeOperation[] @relation("OperatorOperationSubject")
+  counterpartOperations OperatorFeeOperation[] @relation("OperatorOperationCounterpart")
   id Int @id @default(autoincrement())
   hospitalId Int
   batchId Int
   reviewId Int
   kind String
   reference String
-  bankReference String
+  bankReference String?
   amount Decimal @db.Decimal(18,3)
   requestId String
   recordedById Int
@@ -6843,9 +6849,35 @@ model OperatorFeeNote {
   receipt NationalSettlementReceipt @relation(fields:[batchId],references:[batchId],onDelete:Restrict)
   review NationalSettlementReview @relation(fields:[reviewId],references:[id],onDelete:Restrict)
 
-  @@unique([hospitalId,kind,reference])
   @@unique([batchId,requestId])
   @@index([batchId,id])
+}
+
+model OperatorFeeOperation {
+  id Int @id @default(autoincrement())
+  noteId Int
+  counterpartId Int?
+  kind String
+  reason String
+  evidenceRef String
+  requestId String
+  requestedById Int
+  createdAt DateTime @default(now())
+  approvedById Int?
+  approvedAt DateTime?
+  approvalRequestId String?
+  postingEntryId Int? @unique
+  bankLineId Int?
+  originalMatchedById Int?
+  originalMatchedAt DateTime?
+  originalMatchKey String?
+  note OperatorFeeNote @relation("OperatorOperationSubject",fields:[noteId],references:[id],onDelete:Restrict)
+  counterpart OperatorFeeNote? @relation("OperatorOperationCounterpart",fields:[counterpartId],references:[id],onDelete:Restrict)
+  resolvedNotes OperatorFeeNote[] @relation("OperatorResolution")
+  postingEntry AccountingEntry? @relation(fields:[postingEntryId],references:[id],onDelete:Restrict)
+  bankLine BankStatementLine? @relation(fields:[bankLineId],references:[id],onDelete:Restrict)
+  @@unique([noteId,requestId])
+  @@index([counterpartId])
 }
 
 model SettlementResultDelivery {
@@ -7875,6 +7907,7 @@ model GatewayClearingFeeEntry {
 }
 
 model BankStatementLine {
+  operatorFeeOperations OperatorFeeOperation[]
   matchedOperatorNoteId Int? @unique
   matchedOperatorNote OperatorFeeNote? @relation(fields:[matchedOperatorNoteId],references:[id],onDelete:Restrict)
   bankAccountId Int

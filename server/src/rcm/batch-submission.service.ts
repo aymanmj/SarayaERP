@@ -20,6 +20,12 @@ import {
   type OperatorFeeNoteInput,
   type OperatorFeeMatchInput,
 } from './operator-fee-settlement';
+import {
+  approveOperatorOperation,
+  requestOperatorOperation,
+  type OperatorOperationInput,
+  type ApproveOperatorOperationInput,
+} from './operator-fee-operations';
 import { linkNationalSettlement } from './national-settlement';
 
 const UUID_V4_PATTERN =
@@ -70,6 +76,30 @@ const BATCH_INCLUDE = {
           amount: true,
           recordedById: true,
           postingEntryId: true,
+          resolution: true,
+          resolutionOperation: {
+            select: {
+              id: true,
+              postingEntryId: true,
+              bankLineId: true,
+              reason: true,
+              evidenceRef: true,
+              approvedAt: true,
+            },
+          },
+          operations: {
+            where: { approvedAt: null },
+            orderBy: { id: 'desc' },
+            take: 5,
+            select: {
+              id: true,
+              kind: true,
+              reason: true,
+              evidenceRef: true,
+              requestedById: true,
+              counterpartId: true,
+            },
+          },
           bankLine: { select: { id: true, matchedAt: true } },
         },
       },
@@ -156,6 +186,42 @@ export class BatchSubmissionService {
     @Optional() private nphiesClaimService?: NphiesClaimService,
     @Optional() private cls?: ClsService,
   ) {}
+
+  requestOperatorOperation(
+    hospitalId: number,
+    actorId: number,
+    batchId: number,
+    noteId: number,
+    input: OperatorOperationInput,
+  ) {
+    return requestOperatorOperation(
+      this.prisma,
+      hospitalId,
+      actorId,
+      batchId,
+      noteId,
+      input,
+    );
+  }
+
+  approveOperatorOperation(
+    hospitalId: number,
+    actorId: number,
+    batchId: number,
+    noteId: number,
+    operationId: number,
+    input: ApproveOperatorOperationInput,
+  ) {
+    return approveOperatorOperation(
+      this.prisma,
+      hospitalId,
+      actorId,
+      batchId,
+      noteId,
+      operationId,
+      input,
+    );
+  }
 
   recordOperatorFeeNote(
     hospitalId: number,

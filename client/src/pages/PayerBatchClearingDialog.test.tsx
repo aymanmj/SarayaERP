@@ -215,6 +215,17 @@ it("uses posted notes to calculate the balance and matches only a compatible ban
   fireEvent.click(screen.getByText(prefix + "matchOperatorMovement"));
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/operator-fee-notes/2/match",
     expect.objectContaining({ bankLineId: 90, confirmed: true })));
+
+  const nonCash = screen.getByLabelText(prefix + "nonCashOperatorNote");
+  await waitFor(() => expect(nonCash).toBeEnabled());
+  fireEvent.click(nonCash);
+  expect(screen.queryByLabelText(prefix + "operatorBankReference")).toBeNull();
+  fireEvent.change(screen.getByLabelText(prefix + "operatorDocumentReference"), { target: { value: "OFFSET-NOTE" } });
+  fireEvent.change(screen.getByLabelText(prefix + "operatorNoteAmount"), { target: { value: "0.003" } });
+  fireEvent.click(screen.getByLabelText(prefix + "confirmOperatorDocument"));
+  fireEvent.click(screen.getByText(prefix + "recordOperatorNote"));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/operator-fee-notes",
+    expect.objectContaining({ kind: "DEBIT_NOTE", amount: "0.003", reference: "OFFSET-NOTE" })));
 });
 
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
