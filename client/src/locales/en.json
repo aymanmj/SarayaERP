@@ -6787,6 +6787,8 @@
       "applySaved": "Unallocated balance applied successfully."
     },
     "refund": {
+      "batchDebit": "Batch receipt. Before approval, import a separate bank debit matching the refund amount and reference. Approval matches the debit and leaves clearing fees unchanged.",
+      "debitHint": "For a batch claim refund, approve the debit in the insurance refund dialog. The field below is for operator fees.",
       "title": "Insurer receipt refunds",
       "partial": "Partially paid",
       "grossAmount": "Gross collections",

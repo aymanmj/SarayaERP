@@ -17,6 +17,7 @@ type Refund = {
   bankReference: string | null;
 };
 type Ledger = {
+  batchId?: number | null;
   grossAmount: string;
   refundedAmount: string;
   netAmount: string;
@@ -106,6 +107,11 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
       </header>
       {loadFailed ? <p role="alert">{t("insuranceClaims.toast.loadFailed")}</p> : ledger ? (
         <>
+          {ledger.batchId != null && (
+            <p className="rounded-lg border border-sky-800 bg-sky-950/40 p-3 text-sm text-sky-100">
+              <bdi>#{ledger.batchId}</bdi>{" "}{t("insuranceClaims.refund.batchDebit")}
+            </p>
+          )}
           <dl className="grid grid-cols-3 gap-2 rounded-lg bg-slate-950 p-3 text-sm">
             {(["grossAmount", "refundedAmount", "netAmount"] as const).map((key) => (
               <div key={key}><dt>{t(`insuranceClaims.refund.${key}`)}</dt><dd dir="ltr">{ledger[key]}</dd></div>

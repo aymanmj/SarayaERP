@@ -1196,7 +1196,7 @@ export default function InsuranceClaimsPage() {
                         )}
                       </div>
                     ))}
-                    {c.claims?.length === 1 && c.claims[0].batchId == null && !!c.claims[0]._count?.receipts && (
+                    {c.claims?.length === 1 && !!c.claims[0]._count?.receipts && (
                       <button className="mt-1 block text-xs text-sky-300 underline" onClick={() => setRefundInvoice(c.id)}>
                         {t("insuranceClaims.refund.title")}
                       </button>

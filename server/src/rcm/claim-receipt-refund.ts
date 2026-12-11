@@ -52,14 +52,13 @@ async function lockRefundContext(
   const claim = claims[0];
   if (
     claims.length !== 1 ||
-    claim.batchId != null ||
     !Money.eq(
       claim.claimedAmount,
       await initialTrackedInsuranceShare(tx, invoice),
     ) ||
     !Money.isZero(claim.adjustmentAmount)
   )
-    throw new BadRequestException('يلزم أصل مطالبة فردية متطابقة مع الفاتورة');
+    throw new BadRequestException('يلزم أصل مطالبة واحدة متطابقة مع الفاتورة');
   return { invoice, claim };
 }
 
@@ -96,8 +95,8 @@ export async function listClaimReceiptRefunds(
     select: { id: true, batchId: true, status: true },
     take: 2,
   });
-  if (claims.length !== 1 || claims[0].batchId != null)
-    throw new NotFoundException('المطالبة الفردية غير موجودة');
+  if (claims.length !== 1)
+    throw new NotFoundException('يلزم وجود مطالبة واحدة للفاتورة');
   const claim = claims[0];
   const receipts = await db.claimReceipt.findMany({
     where: { hospitalId, claimId: claim.id },
@@ -117,6 +116,7 @@ export async function listClaimReceiptRefunds(
       .map((refund) => refund.amount),
   );
   return {
+    batchId: claim.batchId,
     grossAmount: Money.toDbString(gross),
     refundedAmount: Money.toDbString(refunded),
     netAmount: Money.toDbString(gross.minus(refunded)),
@@ -142,8 +142,9 @@ async function originalReceiptJournal(
   tx: Prisma.TransactionClient,
   hospitalId: number,
   receiptId: number,
-  claimId: number,
+  { claim, invoice }: Awaited<ReturnType<typeof lockRefundContext>>,
 ) {
+  const claimId = claim.id;
   const receipt = await tx.claimReceipt.findFirst({
     where: { id: receiptId, hospitalId, claimId },
   });
@@ -186,11 +187,139 @@ async function originalReceiptJournal(
     throw new BadRequestException(
       'قيد الإيصال الأصلي يحتاج إلى مطابقة قبل الرد',
     );
+  let bankId = bank.accountId;
+  if (claim.batchId !== null) {
+    bankId = await batchRefundBank(tx, {
+      hospitalId,
+      batchId: claim.batchId,
+      providerId: invoice.insuranceProviderId!,
+      claimId,
+      receiptId,
+      amount: receipt.amount,
+      debitId: bank.accountId,
+      receivableId: receivable.accountId,
+    });
+  }
   return {
     receipt,
-    bankId: bank.accountId,
+    bankId,
     receivableId: receivable.accountId,
   };
+}
+
+// The receipt debits the clearing account when fees were withheld. The actual
+// bank is the asset debited in the settlement journal, not today's mapping.
+async function batchRefundBank(
+  tx: Prisma.TransactionClient,
+  input: {
+    hospitalId: number;
+    batchId: number;
+    providerId: number;
+    claimId: number;
+    receiptId: number;
+    amount: Prisma.Decimal;
+    debitId: number;
+    receivableId: number;
+  },
+) {
+  const { hospitalId, batchId, providerId, claimId, receiptId, debitId } =
+    input;
+  await tx.$queryRaw`SELECT id FROM "ClaimBatch" WHERE id = ${batchId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+  const batch = await tx.claimBatch.findFirst({
+    where: { id: batchId, hospitalId, providerId, status: 'CLOSED' },
+    select: {
+      nationalSettlement: true,
+      eraTransaction: {
+        select: {
+          id: true,
+          status: true,
+          hospitalId: true,
+          insuranceProviderId: true,
+          totalPaid: true,
+          bankReference: true,
+          lineItems: {
+            where: { receiptId, claimId },
+            select: { paidAmount: true },
+          },
+        },
+      },
+      gatewayFeeEntry: {
+        include: {
+          settlementEntry: {
+            include: { lines: { include: { account: true } } },
+          },
+        },
+      },
+    },
+  });
+  const era = batch?.eraTransaction;
+  const transfer = batch?.nationalSettlement;
+  if (
+    !era ||
+    era.hospitalId !== hospitalId ||
+    era.insuranceProviderId !== providerId ||
+    era.status !== 'RECONCILED' ||
+    !era.bankReference ||
+    era.lineItems.length !== 1 ||
+    !Money.eq(era.lineItems[0].paidAmount, input.amount) ||
+    (transfer &&
+      (transfer.status !== 'LINKED' ||
+        transfer.bankReference !== era.bankReference ||
+        !Money.eq(transfer.grossAmount, era.totalPaid)))
+  ) {
+    throw new ConflictException(
+      'يلزم إيصال مطابق لبند تسوية مقفلة دون فروق معلّقة',
+    );
+  }
+  if (!transfer || !Money.isPositive(transfer.feeAmount)) return debitId;
+  const fee = batch?.gatewayFeeEntry;
+  const journal = fee?.settlementEntry;
+  const bank = journal?.lines.find(
+    (l) => l.account.type === 'ASSET' && Money.isPositive(l.debit),
+  );
+  if (
+    !fee ||
+    fee.hospitalId !== hospitalId ||
+    fee.eraTransactionId !== era.id ||
+    fee.status !== 'SETTLED' ||
+    fee.settlementBankReference !== transfer.bankReference ||
+    !Money.eq(fee.totalFeeAmount, transfer.feeAmount) ||
+    !journal ||
+    journal.hospitalId !== hospitalId ||
+    journal.postingKey !==
+      `gateway-clearing-fee-settlement:${hospitalId}:${fee.id}` ||
+    journal.lines.length !== 3 ||
+    !bank ||
+    !bank.account.isActive ||
+    bank.account.hospitalId !== hospitalId ||
+    bank.accountId === debitId ||
+    bank.accountId === input.receivableId ||
+    !Money.eq(bank.debit, transfer.netAmount) ||
+    !Money.isZero(bank.credit) ||
+    !journal.lines.some(
+      (l) =>
+        l.accountId === debitId &&
+        Money.eq(l.credit, transfer.grossAmount) &&
+        Money.isZero(l.debit),
+    ) ||
+    !journal.lines.some(
+      (l) =>
+        l.accountId === fee.payableAccountId &&
+        Money.eq(l.debit, transfer.feeAmount) &&
+        Money.isZero(l.credit),
+    ) ||
+    (await tx.accountingEntry.count({
+      where: {
+        hospitalId,
+        sourceModule: 'JOURNAL_REVERSAL',
+        sourceId: journal.id,
+      },
+    }))
+  )
+    throw new ConflictException(
+      'تعذر التحقق من حساب البنك الأصلي لتسوية المقاصة',
+    );
+  return bank.accountId;
 }
 
 export async function requestClaimReceiptRefund(
@@ -231,7 +360,7 @@ export async function requestClaimReceiptRefund(
     tx,
     hospitalId,
     input.receiptId,
-    claim.id,
+    locked,
   );
   const { net } = await claimCollectionBalance(tx, hospitalId, claim.id);
   const reserved = await tx.claimReceiptRefund.aggregate({
@@ -269,7 +398,13 @@ export async function requestClaimReceiptRefund(
     entity: 'ClaimReceiptRefund',
     entityId: refund.id,
     action: 'REQUEST_CLAIM_RECEIPT_REFUND',
-    details: { invoiceId, receiptId: receipt.id, amount: input.amount, reason },
+    details: {
+      invoiceId,
+      batchId: claim.batchId,
+      receiptId: receipt.id,
+      amount: input.amount,
+      reason,
+    },
   });
   return refund;
 }
@@ -281,6 +416,9 @@ export async function reviewClaimReceiptRefund(
   input: RefundReview,
 ) {
   const { hospitalId, invoiceId, userId } = context;
+  // Acquire the bank reconciliation lock before the claims lock, like ERA posting.
+  if (input.decision === 'POST')
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(27010, ${hospitalId}::integer)`;
   const locked = await lockRefundContext(tx, context);
   const { claim } = locked;
   const refund = await tx.claimReceiptRefund.findFirst({
@@ -295,7 +433,12 @@ export async function reviewClaimReceiptRefund(
     throw new ForbiddenException('مراجعة الرد تتطلب موظفًا آخر');
   const note = input.note.trim();
   const post = input.decision === 'POST';
-  const reference = post ? (input.bankReference?.trim() ?? '') : null;
+  const rawReference = input.bankReference?.trim() ?? '';
+  const reference = post
+    ? claim.batchId === null
+      ? rawReference
+      : rawReference.toUpperCase()
+    : null;
   if (
     !['POST', 'REJECT'].includes(input.decision) ||
     note.length < 5 ||
@@ -321,6 +464,7 @@ export async function reviewClaimReceiptRefund(
   }
   const reviewedAt = new Date();
   let postingEntryId: number | undefined;
+  let debitLineId: number | undefined;
   let nextNet: Prisma.Decimal | undefined;
   if (post) {
     await ensureRefundable(tx, locked);
@@ -339,8 +483,30 @@ export async function reviewClaimReceiptRefund(
       tx,
       hospitalId,
       refund.receiptId,
-      claim.id,
+      locked,
     );
+    if (claim.batchId !== null) {
+      const debit = await tx.bankStatementLine.findFirst({
+        where: {
+          hospitalId,
+          bankReference: reference!,
+          direction: 'DEBIT',
+          status: 'UNMATCHED',
+          amount: refund.amount,
+        },
+        select: { id: true },
+      });
+      if (
+        !debit ||
+        (await tx.gatewayClearingFeeEntry.count({
+          where: { hospitalId, settlementBankReference: reference! },
+        }))
+      )
+        throw new ConflictException(
+          'يلزم خصم مصرفي غير مستخدم يطابق مرجع الرد ومبلغه',
+        );
+      debitLineId = debit.id;
+    }
     const { financialYear, period } = await financialPeriod(
       tx,
       hospitalId,
@@ -378,8 +544,27 @@ export async function reviewClaimReceiptRefund(
       postingEntryId,
     },
   });
+  if (debitLineId !== undefined) {
+    await tx.bankStatementLine.update({
+      where: { id: debitLineId, hospitalId, status: 'UNMATCHED' },
+      data: {
+        status: 'MATCHED',
+        matchedRefundId: refund.id,
+        matchedById: userId,
+        matchedAt: reviewedAt,
+        matchRequestKey: `batch-refund:${hospitalId}:${refund.id}`,
+      },
+    });
+  }
   if (nextNet !== undefined) {
-    const claimStatus = nextNet.isZero() ? 'SUBMITTED' : 'PARTIALLY_PAID';
+    // Restore the adjudicated claim without undoing the batch decision.
+    const invoiceClaimStatus = nextNet.isZero()
+      ? 'SUBMITTED'
+      : 'PARTIALLY_PAID';
+    const claimStatus =
+      nextNet.isZero() && claim.batchId !== null
+        ? 'ACCEPTED'
+        : invoiceClaimStatus;
     await tx.claim.update({
       where: { id: claim.id },
       data: {
@@ -390,7 +575,7 @@ export async function reviewClaimReceiptRefund(
     });
     await tx.invoice.update({
       where: { id: invoiceId },
-      data: { claimStatus, status: 'PARTIALLY_PAID' },
+      data: { claimStatus: invoiceClaimStatus, status: 'PARTIALLY_PAID' },
     });
     await tx.claimHistory.create({
       data: {
@@ -411,6 +596,8 @@ export async function reviewClaimReceiptRefund(
     details: {
       invoiceId,
       postingEntryId,
+      batchId: claim.batchId,
+      debitLineId,
       receiptId: refund.receiptId,
       reference,
       note,

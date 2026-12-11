@@ -490,9 +490,19 @@ export class GatewayClearingLedgerService {
         },
         select: { id: true },
       });
-      if (duplicateBankRef) {
+      if (
+        duplicateBankRef ||
+        (await tx.bankStatementLine.count({
+          where: {
+            hospitalId,
+            bankReference,
+            direction: 'DEBIT',
+            matchedRefundId: { not: null },
+          },
+        }))
+      ) {
         throw new ConflictException(
-          'المرجع البنكي مستخدم مسبقًا لسداد فاتورة رسوم أخرى',
+          'المرجع البنكي مستخدم مسبقًا لسداد رسوم أو رد تحصيل',
         );
       }
 

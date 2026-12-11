@@ -67,6 +67,7 @@ type BankStatementLineItem = {
   status: "UNMATCHED" | "MATCHED";
   matchedEra?: { id: number; eraNumber: string } | null;
   matchedFeeEntry?: { id: number; b2bInvoiceNumber: string } | null;
+  matchedRefundId?: number | null;
 };
 
 type ClearinghouseConnectorStatus = {
@@ -118,6 +119,12 @@ function BankLineCard({
         </span>
       </div>
 
+      {line.matchedRefundId != null && (
+        <p>{t("insuranceClaims.refund.title")} <bdi>#{line.matchedRefundId}</bdi></p>
+      )}
+      {line.status === "UNMATCHED" && line.direction === "DEBIT" && (
+        <p className="text-sky-200">{t("insuranceClaims.refund.debitHint")}</p>
+      )}
       {line.status === "UNMATCHED" && (
         <form
           className="flex flex-wrap items-end gap-2 pt-1"

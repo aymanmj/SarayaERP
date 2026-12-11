@@ -7597,6 +7597,7 @@ model ClaimReceipt {
 }
 
 model ClaimReceiptRefund {
+  matchedBankLine BankStatementLine?
   id Int @id @default(autoincrement())
   hospitalId Int
   receiptId Int
@@ -7816,6 +7817,8 @@ model BankStatementLine {
   matchRequestKey   String?                  @unique
   matchedEraId      Int?                     @unique
   matchedFeeEntryId Int?                     @unique
+  matchedRefundId   Int?                     @unique
+  matchedRefund     ClaimReceiptRefund? @relation(fields: [matchedRefundId], references: [id], onDelete: Restrict)
   importedById      Int
   matchedById       Int?
   importedAt        DateTime                 @default(now())

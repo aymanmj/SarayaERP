@@ -3180,6 +3180,43 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(updatedClaim1.status).toBe('PARTIALLY_PAID');
     expect(Money.toDbString(updatedClaim1.paidAmount)).toBe('90.000');
 
+    const directReceipt = await db.claimReceipt.findFirstOrThrow({
+      where: { hospitalId, claimId: claim1.id },
+    });
+    const refundPath = `/insurance/claims/${updatedClaim1.invoiceId}/receipt-refunds`;
+    const pendingRefund = await request(app.getHttpServer())
+      .post(refundPath)
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        receiptId: directReceipt.id,
+        amount: '90.000',
+        reason: 'Review full direct collection',
+      })
+      .expect(201);
+    const refundReviewer = await auth.createTestUser(
+      'direct-refund-reviewer',
+      'synthetic',
+      {
+        hospitalId,
+        permissions: ['insurance:manage'],
+      },
+    );
+    const pendingId = responseBody<{ id: number }>(pendingRefund).id;
+    await request(app.getHttpServer())
+      .post(`${refundPath}/${pendingId}/review`)
+      .auth(refundReviewer.accessToken, { type: 'bearer' })
+      .send({ decision: 'REJECT', note: 'No evidence for refund' })
+      .expect(201);
+    const releasedLedger = await request(app.getHttpServer())
+      .get(refundPath)
+      .auth(adminToken, { type: 'bearer' })
+      .expect(200);
+    expect(releasedLedger.body).toMatchObject({
+      netAmount: '90.000',
+      receipts: [{ id: directReceipt.id, availableAmount: '90.000' }],
+    });
+
     const gatewayAudits = await db.auditLog.findMany({
       where: { hospitalId },
       select: { action: true },
@@ -4270,6 +4307,129 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         .filter((l) => l.debit.gt(0))
         .map((l) => [l.account.code, l.debit.toFixed(3)]),
     ).toEqual([['120900', '140.000']]);
+    const refundsUrl = `/insurance/claims/${invoice.id}/receipt-refunds`;
+    const ask = (amount: string, requestId = randomUUID()) =>
+      request(app.getHttpServer())
+        .post(refundsUrl)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          receiptId: collected[0].id,
+          requestId,
+          amount,
+          reason: 'Documented correction to batch payment',
+        });
+    await request(app.getHttpServer())
+      .get(refundsUrl)
+      .auth(otherToken, { type: 'bearer' })
+      .expect(404);
+    const refundKey = randomUUID();
+    const requests = await Promise.all([
+      ask('1.125', refundKey).expect(201),
+      ask('1.125', refundKey).expect(201),
+    ]);
+    const refundId = responseBody<{ id: number }>(requests[0]).id;
+    expect(responseBody<{ id: number }>(requests[1]).id).toBe(refundId);
+    await ask('138.876').expect(400);
+    const debitRef = 'REFUND-' + randomUUID();
+    const wrongRef = 'WRONG-' + randomUUID();
+    const finalRef = 'FINAL-' + randomUUID();
+    const postRefund = (token: string, bankReference: string, id = refundId) =>
+      request(app.getHttpServer())
+        .post(`${refundsUrl}/${id}/review`)
+        .auth(token, { type: 'bearer' })
+        .send({
+          decision: 'POST',
+          note: 'Confirmed outgoing bank debit',
+          confirmed: true,
+          bankReference,
+        });
+    await postRefund(adminToken, debitRef).expect(403);
+    await postRefund(reviewer.accessToken, debitRef).expect(409);
+    await request(app.getHttpServer())
+      .post('/rcm/claims/bank-statements/import')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        bankName: 'National bank',
+        lines: [
+          { bankReference: debitRef, direction: 'DEBIT', amount: '1.125' },
+          { bankReference: wrongRef, direction: 'DEBIT', amount: '1.124' },
+          { bankReference: finalRef, direction: 'DEBIT', amount: '138.875' },
+        ],
+      })
+      .expect(201);
+    await postRefund(reviewer.accessToken, wrongRef).expect(409);
+    expect(
+      await db.claimReceiptRefund.findUniqueOrThrow({
+        where: { id: refundId },
+      }),
+    ).toMatchObject({ status: 'PENDING', postingEntryId: null });
+    await Promise.all([
+      postRefund(reviewer.accessToken, debitRef).expect(201),
+      postRefund(reviewer.accessToken, debitRef.toUpperCase()).expect(201),
+    ]);
+    const postedRefund = await db.claimReceiptRefund.findUniqueOrThrow({
+      where: { id: refundId },
+      include: {
+        matchedBankLine: true,
+        postingEntry: { include: { lines: { include: { account: true } } } },
+      },
+    });
+    expect(postedRefund.matchedBankLine).toMatchObject({
+      bankReference: debitRef.toUpperCase(),
+      status: 'MATCHED',
+      direction: 'DEBIT',
+    });
+    expect(
+      postedRefund.postingEntry?.lines
+        .map((l) => [l.account.code, l.debit.toFixed(3), l.credit.toFixed(3)])
+        .sort(),
+    ).toEqual([
+      ['101100', '0.000', '1.125'],
+      ['120200', '1.125', '0.000'],
+    ]);
+    const ledger = await request(app.getHttpServer())
+      .get(refundsUrl)
+      .auth(adminToken, { type: 'bearer' })
+      .expect(200);
+    expect(ledger.body).toMatchObject({
+      batchId: batch.id,
+      grossAmount: '140.000',
+      refundedAmount: '1.125',
+      netAmount: '138.875',
+    });
+    const remaining = responseBody<{ id: number }>(
+      await ask('138.875').expect(201),
+    );
+    await postRefund(reviewer.accessToken, debitRef, remaining.id).expect(409);
+    await postRefund(reviewer.accessToken, finalRef, remaining.id).expect(201);
+    const restored = await db.claim.findUniqueOrThrow({
+      where: { id: claim.id },
+    });
+    expect(restored.status).toBe('ACCEPTED');
+    expect(restored.paidAmount?.toFixed(3)).toBe('0.000');
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: settledBatch.eraTransactionId! },
+      }),
+    ).toMatchObject({
+      status: 'RECONCILED',
+      bankReference: netTransfer.bankTransferRef.toUpperCase(),
+    });
+    await ask('0.001').expect(400);
+    expect(
+      await db.gatewayClearingFeeEntry.findUniqueOrThrow({
+        where: { id: fee.id },
+      }),
+    ).toEqual(paidFee);
+    await expect(
+      accountingService.reverseEntry(
+        hospitalId,
+        postedRefund.postingEntryId!,
+        adminUserId,
+        'Invalid manual reversal',
+      ),
+    ).rejects.toThrow('محمي');
     // PostgreSQL trigger blocks mutating or deleting PayerWebhookEvent
     await expect(
       db.payerWebhookEvent.delete({ where: { id: outboundEvent.id } }),

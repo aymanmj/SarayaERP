@@ -67,17 +67,17 @@ it("records a withdrawal only after the insurer confirmation is checked", async 
   ));
 });
 
-it("opens a partial claim refund and requires bank confirmation for independent posting", async () => {
+it.each([null, 42])("requires independent refund confirmation for batch %s", async (batchId) => {
   const invoice = {
     id: 19, claimStatus: "PARTIALLY_PAID", createdAt: "2026-11-16T08:00:00Z",
     insuranceShare: "2.666", patientShare: "0.667", patient: { fullName: "Synthetic patient" },
     insuranceProvider: { name: "Synthetic insurer" },
-    claims: [{ status: "PARTIALLY_PAID", batchId: null, paidAmount: "0.666", _count: { receipts: 1 } }],
+    claims: [{ status: "PARTIALLY_PAID", batchId, paidAmount: "0.666", _count: { receipts: 1 } }],
   };
   const url = "/insurance/claims/19/receipt-refunds";
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => ({
     data: path === url ? {
-      grossAmount: "0.666", refundedAmount: "0.000", netAmount: "0.666",
+      batchId, grossAmount: "0.666", refundedAmount: "0.000", netAmount: "0.666",
       receipts: [{ id: 5, amount: "0.666", availableAmount: "0.000" }],
       refunds: [
         { id: 10, receiptId: 5, amount: "0.166", status: "PENDING", reason: "Own request", requestedById: 20 },
@@ -96,6 +96,7 @@ it("opens a partial claim refund and requires bank confirmation for independent 
     fireEvent.click(await screen.findByRole("button", { name: "insuranceClaims.refund.title" }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "insuranceClaims.refund.review" }));
+    expect(screen.queryByText(/insuranceClaims.refund.batchDebit/) !== null).toBe(batchId !== null);
     fireEvent.change(screen.getByLabelText("insuranceClaims.refund.reviewNote"), { target: { value: "Verified external bank transfer" } });
     fireEvent.change(screen.getByLabelText("insuranceClaims.refund.bankReference"), { target: { value: "BANK-0019" } });
     const post = screen.getByRole("button", { name: "insuranceClaims.refund.post" });
