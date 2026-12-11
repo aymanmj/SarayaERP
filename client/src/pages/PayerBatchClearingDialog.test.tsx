@@ -50,6 +50,39 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("posts a full debit only for distinct receipts of one insurer", async () => {
+  const row = { providerName: "A", providerId: 7, reason: "Refund evidence" };
+  vi.mocked(apiClient.get).mockImplementation(async (path) => ({
+    data: path === "/rcm/claims/bank-statements" ? [{
+      id: 83, bankName: "Bank A", bankReference: "REF-83", direction: "DEBIT", amount: "20.000", status: "UNMATCHED",
+    }] : path === "/insurance/refund-debits/83/candidates" ? [
+      { ...row, id: 1, receiptId: 10, claimNumber: "CL-1", amount: "12.125" },
+      { ...row, id: 2, receiptId: 11, claimNumber: "CL-2", amount: "7.875" },
+      { ...row, id: 3, receiptId: 10, claimNumber: "CL-3", amount: "7.875" },
+      { ...row, id: 4, receiptId: 13, claimNumber: "CL-4", amount: "7.875", providerId: 8 },
+    ] : [],
+  }));
+  vi.mocked(apiClient.post).mockResolvedValue({ data: {} });
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.bankStatementToggle"));
+  fireEvent.click(await screen.findByText("insuranceClaims.refund.distribute"));
+  fireEvent.click(await screen.findByRole("checkbox", { name: /CL-1/ }));
+  expect(screen.getByRole("checkbox", { name: /CL-3/ })).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: /CL-4/ })).toBeDisabled();
+  const submit = screen.getByText("insuranceClaims.refund.postSplit");
+  expect(submit).toBeDisabled();
+  expect(screen.getByText("7.875 LYD")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: /CL-2/ }));
+  expect(screen.getByText("0.000 LYD")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("insuranceClaims.refund.reviewNote"), { target: { value: "Checked evidence" } });
+  expect(submit).toBeDisabled();
+  fireEvent.click(screen.getByLabelText("insuranceClaims.refund.confirmSplit"));
+  fireEvent.click(submit);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/insurance/refund-debits/83/allocate", {
+    requestId: expect.any(String), refundIds: [1, 2], note: "Checked evidence", confirmed: true,
+  }));
+});
+
 it("requires a registered account and submits its ID with the exact amount", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({
     data: path === "/rcm/claims/clearing-bank-accounts"

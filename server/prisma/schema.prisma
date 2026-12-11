@@ -7597,7 +7597,8 @@ model ClaimReceipt {
 }
 
 model ClaimReceiptRefund {
-  matchedBankLine BankStatementLine?
+  bankLineId Int?
+  matchedBankLine BankStatementLine? @relation(fields: [bankLineId], references: [id], onDelete: Restrict)
   id Int @id @default(autoincrement())
   hospitalId Int
   receiptId Int
@@ -7618,7 +7619,8 @@ model ClaimReceiptRefund {
   reviewedBy User? @relation("ClaimReceiptRefundReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
   postingEntry AccountingEntry? @relation(fields: [postingEntryId], references: [id], onDelete: Restrict)
 
-  @@unique([hospitalId, bankReference])
+  @@unique([bankLineId, receiptId])
+  @@index([hospitalId, bankReference])
   @@index([receiptId, status])
 }
 
@@ -7820,8 +7822,7 @@ model BankStatementLine {
   matchRequestKey   String?                  @unique
   matchedEraId      Int?                     @unique
   matchedFeeEntryId Int?                     @unique
-  matchedRefundId   Int?                     @unique
-  matchedRefund     ClaimReceiptRefund? @relation(fields: [matchedRefundId], references: [id], onDelete: Restrict)
+  matchedRefunds    ClaimReceiptRefund[]
   importedById      Int
   matchedById       Int?
   importedAt        DateTime                 @default(now())

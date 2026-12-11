@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  allocateRefundDebit,
+  allocationCandidates,
+  type AllocationInput,
+} from '../rcm/refund-debit-allocation';
+import {
   Injectable,
   BadRequestException,
   NotFoundException,
@@ -713,6 +718,19 @@ export class InsuranceService {
       (tx) => recordClaimWithdrawal(tx, hospitalId, invoiceId, userId, input),
       { maxWait: 10000, timeout: 20000 },
     );
+  }
+
+  refundCandidates(hospitalId: number, userId: number, lineId: number) {
+    return allocationCandidates(this.prisma, hospitalId, userId, lineId);
+  }
+
+  allocateDebit(
+    hospitalId: number,
+    userId: number,
+    lineId: number,
+    input: AllocationInput,
+  ) {
+    return allocateRefundDebit(this.prisma, hospitalId, userId, lineId, input);
   }
 
   listClaimReceiptRefunds(hospitalId: number, invoiceId: number) {

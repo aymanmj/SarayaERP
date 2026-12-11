@@ -75,7 +75,7 @@ type BankStatementLineItem = {
   status: "UNMATCHED" | "MATCHED";
   matchedEra?: { id: number; eraNumber: string } | null;
   matchedFeeEntry?: { id: number; b2bInvoiceNumber: string } | null;
-  matchedRefundId?: number | null;
+  matchedRefunds?: { id: number; receiptId: number; amount: string }[];
 };
 
 type ClearinghouseConnectorStatus = {
@@ -87,6 +87,113 @@ type ClearinghouseConnectorStatus = {
   mtlsSubjectDn: string | null;
   webhookPath: string;
 };
+
+type RefundCandidate = {
+  id: number;
+  receiptId: number;
+  claimNumber: string;
+  providerId: number;
+  providerName: string;
+  amount: string;
+  reason: string;
+};
+
+function RefundAllocation({ line, busy, onRun }: {
+  line: BankStatementLineItem;
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { hasPermission } = useAuth();
+  const base = `/insurance/refund-debits/${line.id}`;
+  const post = useIdempotentPost(base);
+  const [rows, setRows] = useState<RefundCandidate[]>();
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [ids, setIds] = useState<number[]>([]);
+  const [note, setNote] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  if (!hasPermission("insurance:manage")) return null;
+
+  async function load() {
+    setFailed(false);
+    setLoading(true);
+    setRows(undefined);
+    setIds([]);
+    setConfirmed(false);
+    setNote("");
+    try {
+      const response = await apiClient.get<RefundCandidate[]>(base + "/candidates");
+      setRows(response.data);
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const selected = rows?.filter(row => ids.includes(row.id)) ?? [];
+  const sum = Money.sumDecimal(...selected.map(row => row.amount));
+  const remaining = Money.decimal(line.amount).minus(sum);
+  const valid = selected.length >= 2 && selected.length <= 50 &&
+    remaining.isZero() && note.trim().length >= 5 && confirmed;
+  const locked = busy || post.busy || !!post.pending;
+  return (
+    <section className="space-y-2 rounded border border-slate-700 p-2">
+      <button type="button" disabled={loading || locked} onClick={() => void load()}
+        className="font-semibold text-sky-300 underline disabled:opacity-50">
+        {t(rows ? "insuranceClaims.refund.refresh" : "insuranceClaims.refund.distribute")}
+      </button>
+      {failed && <p role="alert">{t("insuranceClaims.toast.loadFailed")}</p>}
+      {rows?.length === 0 && <p>{t("insuranceClaims.refund.noCandidates")}</p>}
+      {!!rows?.length && <>
+        <p>{t("insuranceClaims.refund.rules")}</p>
+        <div className="max-h-60 space-y-1 overflow-y-auto">
+          {rows.map(row => {
+            const checked = ids.includes(row.id);
+            const incompatible = !checked && (ids.length >= 50 ||
+              selected.some(s => s.providerId !== row.providerId || s.receiptId === row.receiptId));
+            return (
+              <label key={row.id} className="flex items-start gap-2 rounded bg-slate-900 p-2">
+                <input type="checkbox" checked={checked} disabled={locked || incompatible}
+                  onChange={() => {
+                    setConfirmed(false);
+                    setIds(checked ? ids.filter(id => id !== row.id) : [...ids, row.id]);
+                  }} />
+                <span className="flex-1">
+                  <bdi>{row.providerName}</bdi> · <bdi>{row.claimNumber}</bdi> · {t("insuranceClaims.refund.receipt")} <bdi>#{row.receiptId}</bdi>
+                  <span className="block text-slate-300"><bdi>#{row.id}</bdi> · {row.reason}</span>
+                </span>
+                <bdi>{Money.toFixed(row.amount)}</bdi>
+              </label>
+            );
+          })}
+        </div>
+        <p aria-live="polite" className={remaining.isZero() ? "text-emerald-300" : "text-amber-300"}>
+          {t("insuranceClaims.refund.selectedTotal")} <bdi>{Money.toFixed(sum)}</bdi>
+          {" · "}{t("insuranceClaims.refund.remaining")} <bdi>{Money.toFixed(remaining)} LYD</bdi>
+        </p>
+        <label className="block">{t("insuranceClaims.refund.reviewNote")}
+          <textarea value={note} maxLength={1000} disabled={locked}
+            onChange={e => { setNote(e.target.value); setConfirmed(false); }}
+            className="block w-full rounded bg-slate-900 p-2" />
+        </label>
+        <label className="flex gap-2">
+          <input type="checkbox" checked={confirmed} disabled={locked || !remaining.isZero() || selected.length < 2}
+            onChange={e => setConfirmed(e.target.checked)} />
+          {t("insuranceClaims.refund.confirmSplit")}
+        </label>
+        <button type="button" className="rounded bg-emerald-700 px-3 py-2 font-semibold disabled:opacity-50"
+          disabled={busy || post.busy || (!valid && !post.pending)}
+          onClick={() => void onRun(() => post.submit(base + "/allocate", {
+            refundIds: ids, note: note.trim(), confirmed,
+          }), t("insuranceClaims.refund.saved"))}>
+          {t(post.pending ? "insuranceClaims.refund.retry" : "insuranceClaims.refund.postSplit")}
+        </button>
+      </>}
+    </section>
+  );
+}
 
 function BankLineCard({
   line,
@@ -127,11 +234,16 @@ function BankLineCard({
         </span>
       </div>
 
-      {line.matchedRefundId != null && (
-        <p>{t("insuranceClaims.refund.title")} <bdi>#{line.matchedRefundId}</bdi></p>
-      )}
+      {line.matchedRefunds?.map(refund => (
+        <p key={refund.id}>{t("insuranceClaims.refund.title")} <bdi>#{refund.id}</bdi>
+          {" · "}{t("insuranceClaims.refund.receipt")} <bdi>#{refund.receiptId}</bdi>
+          {" · "}<bdi>{Money.toFixed(refund.amount)} LYD</bdi></p>
+      ))}
       {line.status === "UNMATCHED" && line.direction === "DEBIT" && (
-        <p className="text-sky-200">{t("insuranceClaims.refund.debitHint")}</p>
+        <>
+          <RefundAllocation line={line} busy={busy} onRun={onRun} />
+          <p className="text-sky-200">{t("insuranceClaims.refund.debitHint")}</p>
+        </>
       )}
       {line.status === "UNMATCHED" && (
         <form

@@ -109,6 +109,19 @@ class ClaimWithdrawalDto {
   @Equals(true) confirmed!: boolean;
 }
 
+class AllocateRefundDebitDto {
+  @IsUUID('4') requestId!: string;
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(50)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  refundIds!: number[];
+  @IsString() @MinLength(5) @MaxLength(1000) note!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
 class ClaimReceiptRefundDto {
   @IsInt() @Min(1) receiptId!: number;
   @IsUUID('4') requestId!: string;
@@ -428,6 +441,34 @@ export class InsuranceController {
   }
 
   // Claims
+  @Get('refund-debits/:lineId/candidates')
+  @Permissions('insurance:manage')
+  refundCandidates(
+    @Req() req: { user: JwtPayload },
+    @Param('lineId', ParseIntPipe) lineId: number,
+  ) {
+    return this.insuranceService.refundCandidates(
+      req.user.hospitalId,
+      req.user.sub,
+      lineId,
+    );
+  }
+
+  @Post('refund-debits/:lineId/allocate')
+  @Permissions('insurance:manage')
+  allocateDebit(
+    @Req() req: { user: JwtPayload },
+    @Param('lineId', ParseIntPipe) lineId: number,
+    @Body() body: AllocateRefundDebitDto,
+  ) {
+    return this.insuranceService.allocateDebit(
+      req.user.hospitalId,
+      req.user.sub,
+      lineId,
+      body,
+    );
+  }
+
   @Get('claims/:invoiceId/receipt-refunds')
   @Permissions('insurance:manage')
   listReceiptRefunds(

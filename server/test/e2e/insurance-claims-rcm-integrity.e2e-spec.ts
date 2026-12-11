@@ -3758,6 +3758,181 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(settledFee.status).toBe('SETTLED');
     expect(settledFee.settlementBankReference).toBe(debitBankRef);
     expect(settledFee.settlementEntryId).not.toBeNull();
+    const refundReviewer = await auth.createTestUser(
+      'split-refund-reviewer',
+      'synthetic',
+      {
+        hospitalId,
+        permissions: ['insurance:manage'],
+      },
+    );
+    const askRefund = async (claimId: number, amount: string) => {
+      const receipt = await db.claimReceipt.findFirstOrThrow({
+        where: { hospitalId, claimId },
+        include: { claim: true },
+      });
+      const result = await request(app.getHttpServer())
+        .post(`/insurance/claims/${receipt.claim.invoiceId}/receipt-refunds`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          receiptId: receipt.id,
+          amount,
+          reason: 'Documented refund allocation',
+          requestId: randomUUID(),
+        })
+        .expect(201);
+      return responseBody<{ id: number }>(result).id;
+    };
+    const firstRefund = await askRefund(claimA.id, '12.125');
+    const secondRefund = await askRefund(claimB.id, '7.875');
+    const duplicateReceipt = await askRefund(claimA.id, '7.875');
+    const importDebits = await request(app.getHttpServer())
+      .post('/rcm/claims/bank-statements/import')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        bankAccountId,
+        lines: [
+          {
+            direction: 'DEBIT',
+            bankReference: 'MULTI-' + randomUUID(),
+            amount: '20.000',
+          },
+          {
+            direction: 'DEBIT',
+            bankReference: 'SHORT-' + randomUUID(),
+            amount: '19.999',
+          },
+        ],
+      })
+      .expect(201);
+    const [split, short] = responseBody<Array<{ id: number }>>(importDebits);
+    const refundPath = `/insurance/refund-debits/${split.id}`;
+    const candidates = await request(app.getHttpServer())
+      .get(refundPath + '/candidates')
+      .auth(refundReviewer.accessToken, { type: 'bearer' })
+      .expect(200);
+    expect(
+      responseBody<Array<{ id: number }>>(candidates).map((f) => f.id),
+    ).toEqual([firstRefund, secondRefund, duplicateReceipt]);
+    const splitKey = randomUUID();
+    const allocate = (
+      refundIds: number[],
+      token = refundReviewer.accessToken,
+      lineId = split.id,
+      key = splitKey,
+    ) =>
+      request(app.getHttpServer())
+        .post(`/insurance/refund-debits/${lineId}/allocate`)
+        .auth(token, { type: 'bearer' })
+        .send({
+          refundIds,
+          requestId: key,
+          note: 'Verified two receipts and debit',
+          confirmed: true,
+        });
+    const pair = [firstRefund, secondRefund];
+    await allocate(pair, otherToken).expect(404);
+    await allocate(pair, adminToken).expect(403);
+    await allocate([firstRefund, firstRefund]).expect(400);
+    await allocate([firstRefund, duplicateReceipt]).expect(409);
+    await allocate(pair, refundReviewer.accessToken, short.id).expect(400);
+    // Fail at the last write, after both journals and the bank match.
+    await db.$executeRawUnsafe(`
+      CREATE OR REPLACE FUNCTION fail_insurance_claim_audit() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.action = 'ALLOCATE_REFUND_DEBIT' THEN
+          RAISE EXCEPTION 'Simulated refund allocation audit failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql;
+    `);
+    try {
+      await db.$executeRawUnsafe(`
+        CREATE TRIGGER trg_fail_insurance_claim_audit BEFORE INSERT ON "AuditLog"
+        FOR EACH ROW EXECUTE FUNCTION fail_insurance_claim_audit();
+      `);
+      await allocate(pair).expect(500);
+    } finally {
+      await db.$executeRawUnsafe(
+        `DROP TRIGGER IF EXISTS trg_fail_insurance_claim_audit ON "AuditLog"`,
+      );
+      await db.$executeRawUnsafe(
+        `DROP FUNCTION IF EXISTS fail_insurance_claim_audit()`,
+      );
+    }
+    expect(
+      await db.bankStatementLine.findUniqueOrThrow({ where: { id: split.id } }),
+    ).toMatchObject({ status: 'UNMATCHED', matchRequestKey: null });
+    expect(
+      await db.accountingEntry.count({
+        where: {
+          hospitalId,
+          postingKey: {
+            in: pair.map((id) => `claim-refund:${hospitalId}:${id}`),
+          },
+        },
+      }),
+    ).toBe(0);
+    expect(
+      (
+        await db.claim.findUniqueOrThrow({ where: { id: claimA.id } })
+      ).paidAmount?.toFixed(3),
+    ).toBe('110.000');
+    expect(
+      await db.claimReceiptRefund.count({
+        where: { id: { in: pair }, status: 'PENDING' },
+      }),
+    ).toBe(2);
+    const pairResults = await Promise.all([
+      allocate(pair).expect(201),
+      allocate([...pair].reverse()).expect(201),
+    ]);
+    expect(pairResults[0].body).toEqual(pairResults[1].body);
+    await allocate([firstRefund, duplicateReceipt]).expect(409);
+    await allocate(
+      pair,
+      refundReviewer.accessToken,
+      split.id,
+      randomUUID(),
+    ).expect(409);
+    const matched = await db.bankStatementLine.findUniqueOrThrow({
+      where: { id: split.id },
+      include: { matchedRefunds: { orderBy: { id: 'asc' } } },
+    });
+    expect(matched.status).toBe('MATCHED');
+    expect(
+      matched.matchedRefunds.map((f) => [f.id, f.status, f.amount.toFixed(3)]),
+    ).toEqual([
+      [firstRefund, 'POSTED', '12.125'],
+      [secondRefund, 'POSTED', '7.875'],
+    ]);
+    expect(
+      await db.accountingEntry.count({
+        where: {
+          hospitalId,
+          postingKey: {
+            in: pair.map((id) => `claim-refund:${hospitalId}:${id}`),
+          },
+        },
+      }),
+    ).toBe(2);
+    expect(
+      await db.auditLog.count({
+        where: { hospitalId, action: 'ALLOCATE_REFUND_DEBIT' },
+      }),
+    ).toBe(1);
+    expect(
+      (
+        await db.claim.findUniqueOrThrow({ where: { id: claimA.id } })
+      ).paidAmount?.toFixed(3),
+    ).toBe('97.875');
+    expect(
+      (
+        await db.claim.findUniqueOrThrow({ where: { id: claimB.id } })
+      ).paidAmount?.toFixed(3),
+    ).toBe('62.125');
     const closedBatch = await db.claimBatch.findUniqueOrThrow({
       where: { id: batch.id },
     });

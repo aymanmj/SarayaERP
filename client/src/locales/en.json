@@ -6787,8 +6787,16 @@
       "applySaved": "Unallocated balance applied successfully."
     },
     "refund": {
-      "batchDebit": "Batch receipt. Before approval, import a separate bank debit matching the refund amount and reference. Approval matches the debit and leaves clearing fees unchanged.",
-      "debitHint": "For a batch claim refund, approve the debit in the insurance refund dialog. The field below is for operator fees.",
+      "batchDebit": "Batch receipt. For a single refund, import a matching debit. For multiple receipts, submit the requests first, then allocate the debit in the bank statement. Clearing fees stay unchanged.",
+      "debitHint": "For a single receipt use the insurance refund dialog. The field below is for operator fees.",
+      "distribute": "Allocate debit across receipts",
+      "refresh": "Refresh requests and reset selection",
+      "noCandidates": "No pending refunds from another requester match this account with an amount below the debit.",
+      "rules": "Select 2 to 50 requests for one insurer, one per receipt. The total must equal the full debit.",
+      "selectedTotal": "Selected total",
+      "remaining": "Remaining difference",
+      "confirmSplit": "I verified the transfer evidence and confirm this allocation.",
+      "postSplit": "Approve allocation and post refunds",
       "title": "Insurer receipt refunds",
       "partial": "Partially paid",
       "grossAmount": "Gross collections",

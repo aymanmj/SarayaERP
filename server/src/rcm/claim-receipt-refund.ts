@@ -415,6 +415,7 @@ export async function reviewClaimReceiptRefund(
   context: Context,
   refundId: number,
   input: RefundReview,
+  allocation?: { lineId: number; ledgerAccountId: number; providerId: number },
 ) {
   const { hospitalId, invoiceId, userId } = context;
   // Acquire the bank reconciliation lock before the claims lock, like ERA posting.
@@ -469,7 +470,8 @@ export async function reviewClaimReceiptRefund(
   let nextNet: Prisma.Decimal | undefined;
   if (post) {
     await ensureRefundable(tx, locked);
-    await ensureUnusedRefundBankReference(tx, hospitalId, reference!);
+    if (!allocation)
+      await ensureUnusedRefundBankReference(tx, hospitalId, reference!);
     const { net } = await claimCollectionBalance(tx, hospitalId, claim.id);
     if (
       !Money.eq(net, claim.paidAmount) ||
@@ -486,7 +488,18 @@ export async function reviewClaimReceiptRefund(
       refund.receiptId,
       locked,
     );
-    if (claim.batchId !== null) {
+    if (allocation) {
+      if (
+        claim.batchId === null ||
+        locked.invoice.insuranceProviderId !== allocation.providerId ||
+        bankId !== allocation.ledgerAccountId
+      ) {
+        throw new ConflictException(
+          'يجب أن تتبع الإيصالات الضامن وحساب البنك نفسيهما',
+        );
+      }
+      debitLineId = allocation.lineId;
+    } else if (claim.batchId !== null) {
       const debit = await tx.bankStatementLine.findFirst({
         where: {
           hospitalId,
@@ -549,15 +562,15 @@ export async function reviewClaimReceiptRefund(
       reviewedAt,
       reviewNote: note,
       bankReference: reference,
+      bankLineId: debitLineId,
       postingEntryId,
     },
   });
-  if (debitLineId !== undefined) {
+  if (!allocation && debitLineId !== undefined) {
     await tx.bankStatementLine.update({
       where: { id: debitLineId, hospitalId, status: 'UNMATCHED' },
       data: {
         status: 'MATCHED',
-        matchedRefundId: refund.id,
         matchedById: userId,
         matchedAt: reviewedAt,
         matchRequestKey: `batch-refund:${hospitalId}:${refund.id}`,

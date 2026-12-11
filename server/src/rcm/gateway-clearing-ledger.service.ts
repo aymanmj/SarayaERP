@@ -80,6 +80,10 @@ const FEE_ENTRY_INCLUDE = {
 } satisfies Prisma.GatewayClearingFeeEntryInclude;
 
 const BANK_LINE_INCLUDE = {
+  matchedRefunds: {
+    select: { id: true, receiptId: true, amount: true },
+    orderBy: { id: 'asc' },
+  },
   matchedEra: {
     select: { id: true, eraNumber: true, status: true, totalPaid: true },
   },
@@ -501,7 +505,7 @@ export class GatewayClearingLedgerService {
             hospitalId,
             bankReference,
             direction: 'DEBIT',
-            matchedRefundId: { not: null },
+            matchedRefunds: { some: {} },
           },
         }))
       ) {
