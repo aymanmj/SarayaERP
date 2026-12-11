@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { ClsService } from 'nestjs-cls';
@@ -11,6 +12,7 @@ import { ClaimStatus, Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { Money } from '../common/utils/money.util';
 import { lockFinancialInvoice } from '../accounting/financial-posting';
+import { AccountingService } from '../accounting/accounting.service';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { collectClaim } from './claim-receipt';
 import { claimCollectionBalance } from './claim-collection-balance';
@@ -84,6 +86,7 @@ export class EraProcessingService {
   constructor(
     private prisma: PrismaService,
     private cls: ClsService,
+    @Optional() private readonly accounting?: AccountingService,
   ) {}
 
   /**
@@ -451,6 +454,15 @@ export class EraProcessingService {
         }
 
         if (Money.isPositive(line.paidAmount)) {
+          if (this.accounting) {
+            await lockFinancialInvoice(tx, hospitalId, claimRecord.invoiceId);
+            await this.accounting.recordInvoiceEntry({
+              invoiceId: claimRecord.invoiceId,
+              hospitalId,
+              userId,
+              prisma: tx,
+            });
+          }
           const lineRequestId = deterministicUuidV4(
             `era-line:${hospitalId}:${era.id}:${line.id}:${input.requestId.toLowerCase()}`,
           );

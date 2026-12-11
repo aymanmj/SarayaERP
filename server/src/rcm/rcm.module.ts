@@ -13,6 +13,7 @@ import { NationalClearinghouseConnectorService } from './national-clearinghouse-
 import { ClearinghouseHmacGuard } from './clearinghouse-hmac.guard';
 import { ClearinghouseWebhookController } from './clearinghouse-webhook.controller';
 import { NphiesModule } from '../integration/nphies/nphies.module';
+import { AccountingModule } from '../accounting/accounting.module';
 
 /**
  * وحدة إدارة دورة الإيرادات (Revenue Cycle Management)
@@ -26,7 +27,7 @@ import { NphiesModule } from '../integration/nphies/nphies.module';
  * - تجميع وإرسال الدفعات (Batch Submission)
  */
 @Module({
-  imports: [NphiesModule],
+  imports: [NphiesModule, AccountingModule],
   controllers: [ClaimController, ClearinghouseWebhookController],
   providers: [
     ClaimService,

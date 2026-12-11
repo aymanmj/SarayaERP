@@ -83,7 +83,10 @@ describe('PaymentGatewayService', () => {
     };
   };
   let encryptionMock: { encrypt: jest.Mock; decrypt: jest.Mock };
-  let accountingMock: { recordPaymentEntry: jest.Mock };
+  let accountingMock: {
+    recordInvoiceEntry: jest.Mock;
+    recordPaymentEntry: jest.Mock;
+  };
   let eventEmitterMock: { emit: jest.Mock };
   let mockSandboxProvider: MockSandboxProvider;
   let plutuProvider: PlutuProvider;
@@ -159,6 +162,7 @@ describe('PaymentGatewayService', () => {
     };
 
     accountingMock = {
+      recordInvoiceEntry: jest.fn().mockResolvedValue(undefined),
       recordPaymentEntry: jest.fn().mockResolvedValue(undefined),
     };
 
@@ -400,6 +404,13 @@ describe('PaymentGatewayService', () => {
       sessionId: null,
       method: PaymentMethod.CARD,
     });
+    expect(accountingMock.recordInvoiceEntry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        invoiceId: 100,
+        hospitalId: 1,
+        userId: 9,
+      }),
+    );
     const entryCalls = accountingMock.recordPaymentEntry.mock.calls as Array<
       [
         {

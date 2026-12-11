@@ -1151,4 +1151,191 @@ describe('NationalClearinghouseConnectorService', () => {
       }),
     ).rejects.toThrow(/missing-client\.pem/);
   });
+
+  it('transitions OPEN ClaimBatch, claims, and invoices to SUBMITTED when dispatching to NCHIC', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-123';
+    delete process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN;
+
+    const txMock = {
+      claimBatch: { update: jest.fn().mockResolvedValue({ id: 10 }) },
+      claim: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      invoice: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      payerIntegrationProfile: { findFirst: jest.fn().mockResolvedValue(null) },
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+    };
+
+    const prismaMock = {
+      claimBatch: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 10,
+          hospitalId: 1,
+          providerId: 2,
+          batchNumber: 'BATCH-1-2-100',
+          status: 'OPEN',
+          hospital: { id: 1, name: 'Al-Saraya', code: 'HOSP-SARAYA-01' },
+          provider: { id: 2, name: 'Libya Ins', code: 'LY-LIBYA-INS' },
+          claims: [
+            {
+              id: 55,
+              claimNumber: 'CLM-202612-00001',
+              claimedAmount: '324.000',
+              createdAt: new Date('2026-12-11T08:00:00Z'),
+              invoice: {
+                id: 7,
+                currency: 'LYD',
+                patient: {
+                  id: 14,
+                  mrn: 'MRN-7',
+                  fullName: 'Khaled',
+                  globalPatientId: 'GPI-7',
+                  insuranceMemberId: 'LIC-774501',
+                  insurancePolicy: {
+                    id: 3,
+                    policyNumber: 'POL-GOLD',
+                    name: 'Gold',
+                  },
+                },
+                coveragePolicy: null,
+                charges: [],
+                encounter: { id: 4, encounterDiagnoses: [] },
+              },
+            },
+          ],
+        }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ access_token: 'tok-open' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({ batchNumber: 'CLH-2026-10' }),
+      } as Response);
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const res = await service.submitBatchToClearinghouse(1, 5, 10, {
+      payerCode: 'LY-LIBYA-INS',
+      requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+
+    expect(res.success).toBe(true);
+    expect(txMock.claimBatch.update).toHaveBeenCalledWith({
+      where: { id: 10 },
+      data: expect.objectContaining({
+        status: 'SUBMITTED',
+        clearingChannel: 'LOCAL_CLEARINGHOUSE',
+      }) as unknown,
+    });
+    expect(txMock.claim.updateMany).toHaveBeenCalledTimes(1);
+    expect(txMock.invoice.updateMany).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        id: { in: [7] },
+        claimStatus: { notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'] },
+      },
+      data: { claimStatus: 'SUBMITTED' },
+    });
+  });
+
+  it('auto-promotes a stale OPEN batch to SUBMITTED before adjudicating inbound CLAIM_BATCH_ADJUDICATED webhook', async () => {
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'shared-hmac-secret';
+    const adjudicateMock = jest
+      .fn()
+      .mockResolvedValue({ success: true, batchId: 10 });
+
+    const txMock = {
+      claimBatch: { update: jest.fn().mockResolvedValue({ id: 10 }) },
+      claim: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 2 }),
+      },
+    };
+
+    const prismaMock = {
+      claimBatch: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 10,
+            hospitalId: 1,
+            batchNumber: 'BATCH-OPEN-10',
+            status: 'OPEN',
+            claims: [
+              {
+                id: 55,
+                claimNumber: 'CLM-202612-00001',
+                claimedAmount: '324.000',
+              },
+            ],
+          },
+        ]),
+      },
+      user: {
+        findFirst: jest.fn().mockResolvedValue({ id: 9 }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    const service = new NationalClearinghouseConnectorService(prismaMock, {
+      adjudicateBatchInClearinghouse: adjudicateMock,
+    } as unknown as BatchSubmissionService);
+
+    const deliveryId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const timestamp = new Date().toISOString();
+    const res = await service.ingestMachineWebhookEvent(
+      'CLAIM_BATCH_ADJUDICATED',
+      {
+        deliveryId,
+        timestamp,
+        signature: `sha256=${'a'.repeat(64)}`,
+      },
+      {
+        externalBatchId: 'BATCH-OPEN-10',
+        decisions: [
+          {
+            externalClaimId: 'CLM-202612-00001',
+            status: 'APPROVED',
+            approvedAmount: '324.000',
+          },
+        ],
+      },
+    );
+
+    expect(res).toMatchObject({ ok: true, verified: true });
+    expect(txMock.claimBatch.update).toHaveBeenCalledWith({
+      where: { id: 10 },
+      data: expect.objectContaining({ status: 'SUBMITTED' }) as unknown,
+    });
+    expect(adjudicateMock).toHaveBeenCalledTimes(1);
+  });
 });

@@ -5,7 +5,7 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { ClaimStatus, Prisma } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -1103,6 +1103,48 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     >;
 
     await this.prisma.$transaction(async (tx) => {
+      if (batch.status === 'OPEN') {
+        const submittedAt = new Date();
+        await tx.claimBatch.update({
+          where: { id: batch.id },
+          data: {
+            status: 'SUBMITTED',
+            submittedAt,
+            clearingChannel: 'LOCAL_CLEARINGHOUSE',
+          },
+        });
+        await tx.claim.updateMany({
+          where: {
+            hospitalId,
+            batchId: batch.id,
+            status: { in: [ClaimStatus.SCRUBBED, ClaimStatus.DRAFT] },
+          },
+          data: {
+            status: ClaimStatus.SUBMITTED,
+            submittedAt,
+          },
+        });
+        const invoiceIds = Array.from(
+          new Set(
+            batch.claims
+              .map(
+                (c) => c.invoice?.id ?? (c as { invoiceId?: number }).invoiceId,
+              )
+              .filter((id): id is number => typeof id === 'number' && id > 0),
+          ),
+        );
+        if (invoiceIds.length > 0) {
+          await tx.invoice.updateMany({
+            where: {
+              hospitalId,
+              id: { in: invoiceIds },
+              claimStatus: { notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'] },
+            },
+            data: { claimStatus: 'SUBMITTED' },
+          });
+        }
+      }
+
       const profile = await tx.payerIntegrationProfile.findFirst({
         where: { hospitalId, providerId: batch.providerId, isActive: true },
         select: { id: true },
@@ -1178,6 +1220,31 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         batchNumber: batch.batchNumber,
         deliveryId: headers.deliveryId,
       };
+    }
+
+    if (batch.status === 'OPEN') {
+      const promotedAt = new Date();
+      await this.prisma.$transaction(async (tx) => {
+        await tx.claimBatch.update({
+          where: { id: batch.id },
+          data: {
+            status: 'SUBMITTED',
+            submittedAt: promotedAt,
+            clearingChannel: 'LOCAL_CLEARINGHOUSE',
+          },
+        });
+        await tx.claim.updateMany({
+          where: {
+            hospitalId,
+            batchId: batch.id,
+            status: { in: [ClaimStatus.SCRUBBED, ClaimStatus.DRAFT] },
+          },
+          data: {
+            status: ClaimStatus.SUBMITTED,
+            submittedAt: promotedAt,
+          },
+        });
+      });
     }
 
     const claimDecisions = payload.decisions.map((dec) => {

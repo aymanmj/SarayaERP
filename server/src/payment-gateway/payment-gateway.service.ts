@@ -1363,6 +1363,13 @@ export class PaymentGatewayService {
             ? txRecord.config.settlementBankAccount.accountId
             : null;
 
+        await this.accounting.recordInvoiceEntry({
+          invoiceId: invoice.id,
+          hospitalId: params.hospitalId,
+          userId: params.actorUserId ?? txRecord.initiatedByUserId ?? undefined,
+          prisma: tx,
+        });
+
         await this.accounting.recordPaymentEntry({
           paymentId: payment.id,
           hospitalId: params.hospitalId,
