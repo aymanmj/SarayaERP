@@ -806,6 +806,10 @@ export class InsuranceService {
             paidAmount: true,
             appealNotes: true,
             _count: { select: { receipts: true } },
+            scrubResults: {
+              where: { severity: 'ERROR' },
+              select: { ruleCode: true, message: true, field: true },
+            },
           },
         },
         claimWithdrawal: {

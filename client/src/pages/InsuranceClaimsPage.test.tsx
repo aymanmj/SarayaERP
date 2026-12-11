@@ -882,3 +882,63 @@ it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCH
     restoreDialog();
   }
 });
+
+it("displays SCRUB_FAILED diagnostics with encounter diagnosis link, allows re-scrubbing, and blocks premature local SUBMITTED update", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
+    if (path === "/insurance/claims" && (config?.params as { status?: string } | undefined)?.status === "PENDING") {
+      return {
+        data: [{
+          id: 7,
+          encounterId: 44,
+          claimStatus: "PENDING",
+          createdAt: "2026-12-11T08:00:00Z",
+          insuranceShare: "324.000",
+          patientShare: "36.000",
+          insuranceProviderId: 3,
+          insuranceProvider: { name: "شركة ليبيا للتأمين" },
+          patient: { fullName: "خالد الغرياني", mrn: "MRN-7", insuranceMemberId: "LIC-774501" },
+          claims: [{
+            id: 702,
+            claimNumber: "CLM-202612-00001",
+            status: "SCRUB_FAILED",
+            batchId: null,
+            paidAmount: "0.000",
+            scrubResults: [{
+              ruleCode: "CODING",
+              message: "الزيارة لا تحتوي على تشخيص — مطلوب رمز ICD-10 واحد على الأقل",
+              field: "encounter.diagnoses",
+            }],
+          }],
+        }],
+      };
+    }
+    return { data: [] };
+  });
+
+  vi.mocked(apiClient.post).mockClear().mockResolvedValue({
+    data: { passed: true, scrubResults: [] },
+  });
+
+  render(<InsuranceClaimsPage />);
+
+  expect(
+    await screen.findByText(/الزيارة لا تحتوي على تشخيص — مطلوب رمز ICD-10 واحد على الأقل/),
+  ).toBeInTheDocument();
+
+  const encounterLink = screen.getByRole("link", { name: "فتح الزيارة لإضافة التشخيص" });
+  expect(encounterLink).toHaveAttribute("href", "/encounters/44");
+
+  // Select invoice #7 and verify premature local SUBMITTED shortcut is blocked while SCRUB_FAILED
+  fireEvent.click(screen.getByRole("checkbox", { name: "insuranceClaims.settlement.selectInvoice" }));
+  fireEvent.click(screen.getByRole("button", { name: "إرسال المطالبة للشركة" }));
+  expect(apiClient.post).not.toHaveBeenCalledWith(
+    "/insurance/claims/update-status",
+    expect.anything(),
+  );
+
+  // Re-scrub must remain available on SCRUB_FAILED
+  fireEvent.click(screen.getByRole("button", { name: "إعادة التدقيق (Scrub)" }));
+  await waitFor(() =>
+    expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/claims/702/scrub"),
+  );
+});

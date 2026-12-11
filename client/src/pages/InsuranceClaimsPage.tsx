@@ -37,6 +37,7 @@ type InsuranceProvider = {
 type ClaimInvoice = {
   id: number;
   invoiceNumber: string | null;
+  encounterId?: number | null;
   createdAt: string;
   totalAmount: number | string;
   insuranceShare: number | string;
@@ -54,6 +55,11 @@ type ClaimInvoice = {
     paidAmount: number | string | null;
     appealNotes?: string | null;
     _count?: { receipts: number };
+    scrubResults?: {
+      ruleCode: string;
+      message: string;
+      field?: string | null;
+    }[];
   }[];
   claimWithdrawal?: { payerReference: string; reason: string; createdAt: string } | null;
   settlementOutstanding?: string | null;
@@ -436,6 +442,23 @@ export default function InsuranceClaimsPage() {
   // Actions
   const handleUpdateStatus = async (newStatus: "SUBMITTED" | "PENDING") => {
     if (selectedIds.length === 0) return;
+    if (newStatus === "SUBMITTED") {
+      const selectedInvoices = claims.filter((c) => selectedIds.includes(c.id));
+      const blockedByRcm = selectedInvoices.find((inv) =>
+        (inv.claims ?? []).some((rcm) =>
+          ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION", "SCRUB_FAILED"].includes(rcm.status),
+        ),
+      );
+      if (blockedByRcm) {
+        toast.warning(
+          t(
+            "insuranceClaims.rcm.localSubmitBlocked",
+            "هذه الفاتورة مرتبطة بمطالبة RCM لم تجتز التدقيق (Scrub) بعد. أصلح الملاحظات وأعد التدقيق، ثم أرسلها عبر «غرفة المقاصة الوطنية وبوابة التأمين».",
+          ),
+        );
+        return;
+      }
+    }
     const actionName = newStatus === "SUBMITTED" ? t("insuranceClaims.action.submitBtn", "إرسال المطالبة") : t("insuranceClaims.action.resubmitBtn", "إعادة تقديم المطالبة");
     if (!confirm(t("insuranceClaims.confirmBatchAction", { action: actionName, count: selectedIds.length, defaultValue: `هل أنت متأكد من ${actionName} لعدد ${selectedIds.length} فاتورة؟` }))) return;
 
@@ -1092,21 +1115,68 @@ export default function InsuranceClaimsPage() {
                         </button>
                       )}
                     {(c.claims ?? []).map((rcmClaim, idx) => (
-                      <div key={rcmClaim.id ?? idx} className="mt-1 space-y-1 text-[11px]">
+                      <div key={rcmClaim.id ?? idx} className="mt-1.5 space-y-1 text-[11px]">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-indigo-300 border border-indigo-500/30">
+                          <span
+                            className={`rounded px-1.5 py-0.5 font-mono border ${
+                              rcmClaim.status === "SCRUB_FAILED"
+                                ? "bg-rose-950/60 text-rose-300 border-rose-500/40"
+                                : rcmClaim.status === "SCRUBBED"
+                                  ? "bg-emerald-950/60 text-emerald-300 border-emerald-500/40"
+                                  : "bg-slate-950 text-indigo-300 border-indigo-500/30"
+                            }`}
+                          >
                             {rcmClaim.claimNumber ?? `CLM-${rcmClaim.id ?? idx + 1}`} · {rcmClaim.status}
                           </span>
                           {rcmClaim.id != null &&
-                            ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION"].includes(rcmClaim.status) && (
+                            ["DRAFT", "PENDING_REVIEW", "NEEDS_CORRECTION", "SCRUB_FAILED"].includes(rcmClaim.status) && (
                               <button
                                 type="button"
                                 className="text-xs text-emerald-300 underline"
                                 onClick={() => handleScrubRcmClaim(rcmClaim.id!)}
                               >
-                                {t("insuranceClaims.rcm.scrubBtn", "تدقيق (Scrub)")}
+                                {rcmClaim.status === "SCRUB_FAILED"
+                                  ? t("insuranceClaims.rcm.rescrubBtn", "إعادة التدقيق (Scrub)")
+                                  : t("insuranceClaims.rcm.scrubBtn", "تدقيق (Scrub)")}
                               </button>
                             )}
+                          {rcmClaim.status === "SCRUBBED" && rcmClaim.batchId == null && (
+                            <button
+                              type="button"
+                              className="text-xs text-sky-300 underline font-semibold"
+                              onClick={() => setShowClearinghouseDialog(true)}
+                            >
+                              {t("insuranceClaims.rcm.dispatchNchicBtn", "إرسال عبر المقاصة الوطنية (NCHIC)")}
+                            </button>
+                          )}
+                        </div>
+                        {rcmClaim.status === "SCRUB_FAILED" && (
+                          <div className="rounded-lg border border-rose-500/30 bg-rose-950/30 p-2 space-y-1 text-[11px] text-rose-200 max-w-xs">
+                            {(rcmClaim.scrubResults ?? []).length > 0 ? (
+                              <ul className="list-disc list-inside space-y-0.5">
+                                {rcmClaim.scrubResults!.map((sr, srIdx) => (
+                                  <li key={`${sr.ruleCode}-${srIdx}`}>{sr.message}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p>
+                                {t(
+                                  "insuranceClaims.rcm.scrubFailedHint",
+                                  "تأكد من إضافة تشخيص ICD-10 واحد على الأقل للزيارة ثم أعد التدقيق.",
+                                )}
+                              </p>
+                            )}
+                            {c.encounterId && (
+                              <a
+                                href={`/encounters/${c.encounterId}`}
+                                className="inline-block text-sky-300 hover:text-sky-200 underline font-semibold pt-0.5"
+                              >
+                                {t("insuranceClaims.rcm.openEncounterDiagnosis", "فتح الزيارة لإضافة التشخيص")}
+                              </a>
+                            )}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5">
                           {rcmClaim.id != null &&
                             ["REJECTED", "PARTIALLY_PAID"].includes(rcmClaim.status) && (
                               <button

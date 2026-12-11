@@ -6879,6 +6879,13 @@
       "failed": "Failed to dispatch claim appeal to NCHIC",
       "statusNote": "National Appeal Note"
     },
+    "rcm": {
+      "rescrubBtn": "Re-run Scrub",
+      "dispatchNchicBtn": "Dispatch via NCHIC Clearinghouse",
+      "scrubFailedHint": "Add at least one ICD-10 diagnosis to the encounter, then re-run Scrub.",
+      "openEncounterDiagnosis": "Open Encounter to Add Diagnosis",
+      "localSubmitBlocked": "This invoice has an RCM claim that has not passed scrubbing yet. Fix validation issues and re-scrub, then dispatch via National Clearinghouse."
+    },
     "clearinghouse": {
       "open": "National Clearinghouse & Payer Portal",
       "title": "Claim Batches & Libya National Clearinghouse",
