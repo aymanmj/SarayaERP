@@ -170,6 +170,15 @@ describe('PaymentGateway Isolated Integration (PostgreSQL + Redis)', () => {
     });
     receivableAccountId = arAcc.id;
 
+    const revOutpatientAcc = await prisma.account.create({
+      data: {
+        hospitalId: hospitalAId,
+        code: '401100',
+        name: 'إيرادات العيادات الخارجية',
+        type: AccountType.REVENUE,
+      },
+    });
+
     await prisma.systemAccountMapping.createMany({
       data: [
         {
@@ -188,6 +197,12 @@ describe('PaymentGateway Isolated Integration (PostgreSQL + Redis)', () => {
           hospitalId: hospitalAId,
           key: SystemAccountKey.RECEIVABLE_PATIENTS,
           accountId: arAcc.id,
+          isActive: true,
+        },
+        {
+          hospitalId: hospitalAId,
+          key: SystemAccountKey.REVENUE_OUTPATIENT,
+          accountId: revOutpatientAcc.id,
           isActive: true,
         },
       ],
@@ -382,6 +397,12 @@ describe('PaymentGateway Isolated Integration (PostgreSQL + Redis)', () => {
     });
     expect(payments).toHaveLength(1);
     expect(payments[0].sessionId).toBeNull();
+
+    const invoiceEntry = await prisma.accountingEntry.findFirstOrThrow({
+      where: { postingKey: `invoice:${hospitalAId}:${invoiceOneId}` },
+      include: { lines: true },
+    });
+    expect(invoiceEntry.lines.length).toBeGreaterThanOrEqual(2);
 
     const entry = await prisma.accountingEntry.findFirstOrThrow({
       where: { postingKey: `payment:${hospitalAId}:${payments[0].id}` },
