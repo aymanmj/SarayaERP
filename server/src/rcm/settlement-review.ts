@@ -8,6 +8,8 @@ import { isUUID } from 'class-validator';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { mappedAccount } from '../purchases/purchase-return-posting';
+import { requireStatementAccount } from './clearing-bank';
 
 export type ReviewInput = {
   action: 'ESCALATE' | 'RETURN' | 'LINK_REFERENCE';
@@ -115,9 +117,11 @@ export function reviewSettlement(
             'التصحيح متاح لاختلاف المرجع البنكي وحده قبل الترحيل',
           );
         }
+        const bank = await mappedAccount(tx, hospitalId, 'BANK_MAIN');
         const line = await tx.bankStatementLine.findFirst({
           where: {
             hospitalId,
+            ledgerAccountId: bank.id,
             direction: 'CREDIT',
             status: 'UNMATCHED',
             bankReference: receipt.bankReference,
@@ -138,6 +142,7 @@ export function reviewSettlement(
           throw new ConflictException(
             'يلزم إيداع مطابق غير مستخدم في كشف البنك',
           );
+        await requireStatementAccount(tx, hospitalId, bank.id, line);
         bankLineId = line.id;
       }
       const decision = await tx.nationalSettlementReview.create({

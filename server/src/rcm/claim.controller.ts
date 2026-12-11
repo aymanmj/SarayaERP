@@ -21,6 +21,7 @@ import {
 } from './era-processing.service';
 import { BatchSubmissionService } from './batch-submission.service';
 import { GatewayClearingLedgerService } from './gateway-clearing-ledger.service';
+import { maskedAccountNumber } from './clearing-bank';
 import { PayerFhirGatewayService } from './payer-fhir-gateway.service';
 import {
   type ClearinghouseAdjudicationCallbackPayload,
@@ -200,8 +201,7 @@ class BankStatementLineInputDto {
 
 class ImportBankStatementDto {
   @IsUUID('4') requestId!: string;
-  @IsString() @MinLength(3) @MaxLength(100) bankName!: string;
-  @IsOptional() @IsString() @MaxLength(100) accountNumber?: string;
+  @IsInt() @Min(1) bankAccountId!: number;
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(200)
@@ -852,18 +852,31 @@ export class ClaimController {
     );
   }
 
+  @Get('clearing-bank-accounts')
+  @Permissions('claims:read')
+  clearingBanks(@CurrentUser() user: JwtPayload) {
+    return this.gatewayLedgerService.listClearingBanks(user.hospitalId);
+  }
+
   @ApiOperation({ summary: 'List imported bank statement lines' })
   @Get('bank-statements')
   @Permissions('claims:read')
-  listBankStatementLines(
+  async listBankStatementLines(
     @CurrentUser() user: JwtPayload,
     @Query('direction') direction?: string,
     @Query('status') status?: string,
   ) {
-    return this.gatewayLedgerService.listBankStatementLines(user.hospitalId, {
-      direction: direction || undefined,
-      status: status || undefined,
-    });
+    const lines = await this.gatewayLedgerService.listBankStatementLines(
+      user.hospitalId,
+      {
+        direction: direction || undefined,
+        status: status || undefined,
+      },
+    );
+    return lines.map((line) => ({
+      ...line,
+      accountNumber: maskedAccountNumber(line.accountNumber),
+    }));
   }
 
   @ApiOperation({
@@ -871,15 +884,19 @@ export class ClaimController {
   })
   @Post('bank-statements/import')
   @Permissions('claims:update')
-  importBankStatementLines(
+  async importBankStatementLines(
     @CurrentUser() user: JwtPayload,
     @Body() data: ImportBankStatementDto,
   ) {
-    return this.gatewayLedgerService.importBankStatementLines(
+    const lines = await this.gatewayLedgerService.importBankStatementLines(
       user.hospitalId,
       user.sub,
       data,
     );
+    return lines.map((line) => ({
+      ...line,
+      accountNumber: maskedAccountNumber(line.accountNumber),
+    }));
   }
 
   @ApiOperation({
@@ -888,17 +905,18 @@ export class ClaimController {
   })
   @Post('bank-statements/:id/reconcile')
   @Permissions('claims:update')
-  reconcileBankStatementLine(
+  async reconcileBankStatementLine(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
     @Body() data: ReconcileBankStatementDto,
   ) {
-    return this.gatewayLedgerService.reconcileBankStatementLine(
+    const line = await this.gatewayLedgerService.reconcileBankStatementLine(
       user.hospitalId,
       user.sub,
       id,
       data,
     );
+    return { ...line, accountNumber: maskedAccountNumber(line.accountNumber) };
   }
 
   // ============================================

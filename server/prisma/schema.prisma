@@ -7802,6 +7802,9 @@ model GatewayClearingFeeEntry {
 }
 
 model BankStatementLine {
+  bankAccountId Int
+  ledgerAccountId Int
+  bankAccount BankAccount @relation(fields: [hospitalId, bankAccountId, ledgerAccountId], references: [hospitalId, id, accountId], onDelete: Restrict, onUpdate: Restrict)
   settlementReviews NationalSettlementReview[]
   id                Int                      @id @default(autoincrement())
   hospitalId        Int
@@ -7830,7 +7833,8 @@ model BankStatementLine {
   importedBy      User                     @relation("BankStatementImportedBy", fields: [importedById], references: [id], onDelete: Restrict)
   matchedBy       User?                    @relation("BankStatementMatchedBy", fields: [matchedById], references: [id], onDelete: Restrict)
 
-  @@unique([hospitalId, direction, bankReference])
+  @@unique([bankAccountId, direction, bankReference])
+  @@index([hospitalId, importRequestKey])
   @@index([hospitalId, status, transactionDate])
 }
 
@@ -7940,6 +7944,8 @@ model ExchangeRate {
 }
 
 model BankAccount {
+  clearingStatementLines BankStatementLine[]
+  @@unique([hospitalId, id, accountId])
   id            Int      @id @default(autoincrement())
   hospitalId    Int
   accountId     Int      @unique

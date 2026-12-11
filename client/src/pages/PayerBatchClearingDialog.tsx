@@ -58,9 +58,17 @@ type ClaimBatchItem = {
   claims: BatchClaim[];
 };
 
+type ClearingBank = {
+  id: number;
+  bankName: string;
+  accountNumber: string;
+  ledgerCode: string;
+};
+
 type BankStatementLineItem = {
   id: number;
   bankName: string;
+  accountNumber: string;
   bankReference: string;
   direction: "CREDIT" | "DEBIT";
   amount: string | number;
@@ -110,7 +118,7 @@ function BankLineCard({
           <bdi className="font-mono font-bold text-slate-200">
             {line.bankReference}
           </bdi>{" "}
-          · {line.bankName} ·{" "}
+          · {line.bankName} <bdi>{line.accountNumber}</bdi> ·{" "}
           <bdi className="font-bold">{Money.toFixed(line.amount)}</bdi> (
           {line.direction})
         </div>
@@ -779,7 +787,9 @@ export function PayerBatchClearingDialog({
 
   const importBankUrl = "/rcm/claims/bank-statements/import";
   const importBankHook = useIdempotentPost(importBankUrl);
-  const [bankName, setBankName] = useState("مصرف الجمهورية");
+  const [banks, setBanks] = useState<ClearingBank[]>([]);
+  const [bankId, setBankId] = useState("");
+  const [bankLoad, setBankLoad] = useState<"loading" | "ready" | "failed">("loading");
   const [bankReference, setBankReference] = useState("");
   const [bankDirection, setBankDirection] = useState<"CREDIT" | "DEBIT">(
     "CREDIT",
@@ -860,8 +870,22 @@ export function PayerBatchClearingDialog({
     }
   };
 
+  useEffect(() => {
+    if (!showBankPanel) return;
+    const abort = new AbortController();
+    void apiClient.get<ClearingBank[]>("/rcm/claims/clearing-bank-accounts", { signal: abort.signal })
+      .then(({ data }) => {
+        if (abort.signal.aborted) return;
+        setBanks(Array.isArray(data) ? data : []);
+        setBankLoad("ready");
+      })
+      .catch(() => { if (!abort.signal.aborted) setBankLoad("failed"); });
+    return () => abort.abort();
+  }, [showBankPanel]);
+
+  const selectedBank = banks.find(bank => String(bank.id) === bankId);
   const canImportBankLine =
-    bankName.trim().length >= 3 &&
+    bankLoad === "ready" && !!selectedBank &&
     bankReference.trim().length >= 5 &&
     MONEY_RE.test(bankAmount.trim()) &&
     Money.decimal(bankAmount.trim()).gt(0);
@@ -897,6 +921,9 @@ export function PayerBatchClearingDialog({
               const next = !showBankPanel;
               setShowBankPanel(next);
               if (next) {
+                setBankLoad("loading");
+                setBanks([]);
+                if (!importBankHook.pending) setBankId("");
                 void apiClient
                   .get<BankStatementLineItem[]>("/rcm/claims/bank-statements")
                   .then((res) =>
@@ -996,11 +1023,15 @@ export function PayerBatchClearingDialog({
             className="grid gap-2 md:grid-cols-5"
             onSubmit={(e) => {
               e.preventDefault();
-              if (!canImportBankLine || importBankHook.pending) return;
+              if (importBankHook.pending) {
+                void handleRun(importBankHook.retry, t("insuranceClaims.clearinghouse.bankImportedMsg"));
+                return;
+              }
+              if (!canImportBankLine || !selectedBank) return;
               void handleRun(
                 () =>
                   importBankHook.submit(importBankUrl, {
-                    bankName: bankName.trim(),
+                    bankAccountId: selectedBank.id,
                     lines: [
                       {
                         bankReference: bankReference.trim(),
@@ -1014,26 +1045,34 @@ export function PayerBatchClearingDialog({
             }}
           >
             <label className="flex flex-col gap-1">
-              {t("insuranceClaims.clearinghouse.bankNameLabel")}
-              <input
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
+              {t("insuranceClaims.clearinghouse.bankAccountLabel")}
+              <select
+                value={bankId}
+                disabled={busy || !!importBankHook.pending || bankLoad !== "ready" || !banks.length}
+                onChange={(e) => setBankId(e.target.value)}
                 className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
-              />
+              >
+                <option value="">{t("insuranceClaims.clearinghouse.chooseBank")}</option>
+                {banks.map(bank => (
+                  <option key={bank.id} value={bank.id}>{bank.bankName} · {bank.accountNumber} · {bank.ledgerCode}</option>
+                ))}
+              </select>
             </label>
             <label className="flex flex-col gap-1">
               {t("insuranceClaims.era.bankReference")}
               <input
                 dir="ltr"
                 value={bankReference}
+                disabled={busy || !!importBankHook.pending}
                 onChange={(e) => setBankReference(e.target.value)}
                 className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
               />
             </label>
             <label className="flex flex-col gap-1">
-              Direction
+              {t("insuranceClaims.clearinghouse.bankDirection")}
               <select
                 value={bankDirection}
+                disabled={busy || !!importBankHook.pending}
                 onChange={(e) =>
                   setBankDirection(e.target.value as "CREDIT" | "DEBIT")
                 }
@@ -1052,20 +1091,23 @@ export function PayerBatchClearingDialog({
               <input
                 dir="ltr"
                 value={bankAmount}
+                disabled={busy || !!importBankHook.pending}
                 onChange={(e) => setBankAmount(e.target.value)}
                 className="rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
               />
             </label>
             <div className="flex items-end">
               <button
-                disabled={busy || !canImportBankLine}
+                disabled={busy || (!importBankHook.pending && !canImportBankLine)}
                 className="w-full rounded bg-sky-700 px-3 py-1.5 font-bold text-white disabled:opacity-50"
               >
-                {t("insuranceClaims.clearinghouse.importBankBtn")}
+                {t(importBankHook.pending ? "insuranceClaims.refund.retry" : "insuranceClaims.clearinghouse.importBankBtn")}
               </button>
             </div>
           </form>
 
+          {bankLoad === "failed" && <p role="alert">{t("insuranceClaims.toast.loadFailed")}</p>}
+          {bankLoad === "ready" && !banks.length && <p role="status">{t("insuranceClaims.clearinghouse.noBanks")}</p>}
           {bankLines.length > 0 && (
             <div className="space-y-2">
               {bankLines.map((line) => (

@@ -17,6 +17,7 @@ import {
   trackedInsuranceShare,
 } from '../insurance/insurance-settlement-balance';
 import { claimCollectionBalance } from './claim-collection-balance';
+import { requireStatementAccount } from './clearing-bank';
 
 export type RefundRequest = {
   receiptId: number;
@@ -490,11 +491,17 @@ export async function reviewClaimReceiptRefund(
         where: {
           hospitalId,
           bankReference: reference!,
+          ledgerAccountId: bankId,
           direction: 'DEBIT',
           status: 'UNMATCHED',
           amount: refund.amount,
         },
-        select: { id: true },
+        select: {
+          id: true,
+          bankAccountId: true,
+          ledgerAccountId: true,
+          accountNumber: true,
+        },
       });
       if (
         !debit ||
@@ -505,6 +512,7 @@ export async function reviewClaimReceiptRefund(
         throw new ConflictException(
           'يلزم خصم مصرفي غير مستخدم يطابق مرجع الرد ومبلغه',
         );
+      await requireStatementAccount(tx, hospitalId, bankId, debit);
       debitLineId = debit.id;
     }
     const { financialYear, period } = await financialPeriod(

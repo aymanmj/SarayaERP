@@ -44,6 +44,39 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
   let adminUserId: number;
   let adminToken: string;
   let otherToken: string;
+  let bankAccountId: number;
+  let secondBankId: number;
+  const seedBanks = async () => {
+    const currency = await db.currency.create({
+      data: {
+        hospitalId,
+        code: 'LYD',
+        nameAr: 'دينار',
+        nameEn: 'Dinar',
+        symbol: 'LYD',
+        decimalPlaces: 3,
+        isBase: true,
+        createdById: adminUserId,
+      },
+    });
+    const createBank = async (code: string, accountNumber: string) => {
+      const account = await db.account.findFirstOrThrow({
+        where: { hospitalId, code },
+      });
+      return db.bankAccount.create({
+        data: {
+          hospitalId,
+          bankName: 'National bank',
+          accountNumber,
+          accountId: account.id,
+          currencyId: currency.id,
+          createdById: adminUserId,
+        },
+      });
+    };
+    bankAccountId = (await createBank('101100', 'LY88-001-2026')).id;
+    secondBankId = (await createBank('101200', 'LY88-002-2027')).id;
+  };
   let attachmentRoot = '';
 
   beforeAll(async () => {
@@ -3475,11 +3508,11 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     // 2. Import Bank Statement Lines (CREDIT for ERA 180.000, DEBIT for B2B Fee 5.900)
     const creditBankRef = `CBL-CR-ERA-${uniqueSuffix}`;
     const debitBankRef = `CBL-DR-FEE-${uniqueSuffix}`;
+    await seedBanks();
     const importReqId = randomUUID();
     const importPayload = {
       requestId: importReqId,
-      bankName: 'مصرف الجمهورية',
-      accountNumber: 'LY88-001-2026',
+      bankAccountId,
       lines: [
         {
           bankReference: creditBankRef,
@@ -3513,6 +3546,93 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         Array<{ id: number; direction: string; bankReference: string }>
       >(impA);
     expect(importedLines).toHaveLength(2);
+    expect(impA.body).toContainEqual(
+      expect.objectContaining({ bankAccountId, accountNumber: '••••2026' }),
+    );
+    const banks = await request(app.getHttpServer())
+      .get('/rcm/claims/clearing-bank-accounts')
+      .auth(adminToken, { type: 'bearer' })
+      .expect(200);
+    expect(banks.body).toContainEqual(
+      expect.objectContaining({
+        id: bankAccountId,
+        accountNumber: '••••2026',
+        ledgerCode: '101100',
+      }),
+    );
+    const sendImport = (token: string, payload: object) =>
+      request(app.getHttpServer())
+        .post('/rcm/claims/bank-statements/import')
+        .auth(token, { type: 'bearer' })
+        .send(payload);
+    await sendImport(otherToken, importPayload).expect(404);
+    await sendImport(adminToken, {
+      ...importPayload,
+      bankAccountId: undefined,
+      bankName: 'National bank',
+    }).expect(400);
+    await sendImport(adminToken, {
+      ...importPayload,
+      bankAccountId: secondBankId,
+    }).expect(409);
+    await sendImport(adminToken, {
+      ...importPayload,
+      lines: importPayload.lines.slice(0, 1),
+    }).expect(409);
+    const alternate = {
+      ...importPayload,
+      bankAccountId: secondBankId,
+      requestId: randomUUID(),
+    };
+    const secondary = await db.bankAccount.findUniqueOrThrow({
+      where: { id: secondBankId },
+    });
+    const foreignCurrency = await db.currency.create({
+      data: {
+        hospitalId,
+        code: 'USD',
+        nameAr: 'دولار',
+        nameEn: 'Dollar',
+        symbol: 'USD',
+        decimalPlaces: 2,
+        createdById: adminUserId,
+      },
+    });
+    await db.bankAccount.update({
+      where: { id: secondBankId },
+      data: { currencyId: foreignCurrency.id },
+    });
+    await sendImport(adminToken, alternate).expect(404);
+    await db.bankAccount.update({
+      where: { id: secondBankId },
+      data: { isActive: false, currencyId: secondary.currencyId },
+    });
+    await sendImport(adminToken, alternate).expect(404);
+    await db.bankAccount.update({
+      where: { id: secondBankId },
+      data: { isActive: true },
+    });
+    const wrongLines = responseBody<Array<{ id: number; direction: string }>>(
+      await sendImport(adminToken, alternate).expect(201),
+    );
+    for (const wrong of wrongLines) {
+      const credit = wrong.direction === 'CREDIT';
+      await request(app.getHttpServer())
+        .post(`/rcm/claims/bank-statements/${wrong.id}/reconcile`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          confirmed: true,
+          targetType: credit ? 'ERA' : 'GATEWAY_FEE',
+          targetId: credit ? adjBody.eraTransaction.id : feeEntry.id,
+        })
+        .expect(409);
+      expect(
+        await db.bankStatementLine.findUniqueOrThrow({
+          where: { id: wrong.id },
+        }),
+      ).toMatchObject({ status: 'UNMATCHED' });
+    }
     const creditLine = importedLines.find((l) => l.direction === 'CREDIT')!;
     const debitLine = importedLines.find((l) => l.direction === 'DEBIT')!;
 
@@ -3522,7 +3642,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .auth(adminToken, { type: 'bearer' })
       .send({
         requestId: randomUUID(),
-        bankName: 'مصرف الجمهورية',
+        bankAccountId,
         lines: [
           {
             bankReference: creditBankRef,
@@ -3595,6 +3715,19 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     });
     expect(reconciledEra.status).toBe('RECONCILED');
     expect(reconciledEra.bankReference).toBe(creditBankRef);
+    // Bypass the service guard: the database must still check the actual posted account.
+    await expect(
+      db.bankStatementLine.update({
+        where: { id: wrongLines.find((l) => l.direction === 'CREDIT')!.id },
+        data: {
+          status: 'MATCHED',
+          matchedAt: new Date(),
+          matchedEraId: reconciledEra.id,
+          matchedById: adminUserId,
+          matchRequestKey: randomUUID(),
+        },
+      }),
+    ).rejects.toThrow('Bank match differs from posted ledger balance');
     // 4. Reconcile DEBIT bank line with GatewayClearingFeeEntry -> atomically settles B2B fee (Dr 200700 / Cr 101100)
     const matchFeeReqId = randomUUID();
     const [recFeeA, recFeeB] = await Promise.all([
@@ -4197,12 +4330,13 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           confirmed: true,
         });
     await accrue('1.126').expect(409);
+    await seedBanks();
     const imported = await request(app.getHttpServer())
       .post('/rcm/claims/bank-statements/import')
       .auth(adminToken, { type: 'bearer' })
       .send({
         requestId: randomUUID(),
-        bankName: 'National bank',
+        bankAccountId,
         lines: [
           {
             bankReference: netTransfer.bankTransferRef,
@@ -4344,13 +4478,31 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           bankReference,
         });
     await postRefund(adminToken, debitRef).expect(403);
+    const replacement = await db.bankAccount.findUniqueOrThrow({
+      where: { id: secondBankId },
+    });
+    await db.systemAccountMapping.update({
+      where: { hospitalId_key: { hospitalId, key: 'BANK_MAIN' } },
+      data: { accountId: replacement.accountId },
+    });
+    await request(app.getHttpServer())
+      .post('/rcm/claims/bank-statements/import')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        bankAccountId: secondBankId,
+        lines: [
+          { bankReference: debitRef, direction: 'DEBIT', amount: '1.125' },
+        ],
+      })
+      .expect(201);
     await postRefund(reviewer.accessToken, debitRef).expect(409);
     await request(app.getHttpServer())
       .post('/rcm/claims/bank-statements/import')
       .auth(adminToken, { type: 'bearer' })
       .send({
         requestId: randomUUID(),
-        bankName: 'National bank',
+        bankAccountId,
         lines: [
           { bankReference: debitRef, direction: 'DEBIT', amount: '1.125' },
           { bankReference: wrongRef, direction: 'DEBIT', amount: '1.124' },
@@ -4376,6 +4528,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       },
     });
     expect(postedRefund.matchedBankLine).toMatchObject({
+      bankAccountId,
       bankReference: debitRef.toUpperCase(),
       status: 'MATCHED',
       direction: 'DEBIT',

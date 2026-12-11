@@ -50,6 +50,36 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("requires a registered account and submits its ID with the exact amount", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path) => ({
+    data: path === "/rcm/claims/clearing-bank-accounts"
+      ? [{ id: 61, bankName: "Bank A", accountNumber: "••••2026", ledgerCode: "101100" }]
+      : [],
+  }));
+  vi.mocked(apiClient.post).mockResolvedValue({ data: [] });
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.bankStatementToggle"));
+  const account = (await screen.findByRole("option", { name: /Bank A.*2026.*101100/ })).parentElement!;
+  fireEvent.change(screen.getByLabelText("insuranceClaims.era.bankReference"), { target: { value: "BANK-0123" } });
+  fireEvent.change(screen.getByLabelText("insuranceClaims.clearinghouse.bankAmountLabel"), { target: { value: "138.875" } });
+  const submit = screen.getByText("insuranceClaims.clearinghouse.importBankBtn");
+  expect(submit).toBeDisabled();
+  fireEvent.change(account, { target: { value: "61" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/bank-statements/import", {
+    bankAccountId: 61, requestId: expect.any(String),
+    lines: [{ bankReference: "BANK-0123", amount: "138.875", direction: "CREDIT" }],
+  }));
+});
+
+it("blocks statement import when no eligible bank is registered", async () => {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: [] });
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.bankStatementToggle"));
+  await screen.findByText("insuranceClaims.clearinghouse.noBanks");
+  expect(screen.getByText("insuranceClaims.clearinghouse.importBankBtn")).toBeDisabled();
+});
+
 it("directs withheld fees to bank reconciliation and hides separate payment", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({
     data: path === "/rcm/claims/batches" ? [{

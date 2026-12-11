@@ -11,6 +11,11 @@ import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { mappedAccount } from '../purchases/purchase-return-posting';
 import {
+  clearingBankScope,
+  maskedAccountNumber,
+  requireStatementAccount,
+} from './clearing-bank';
+import {
   EraProcessingService,
   MONEY_INPUT_PATTERN,
 } from './era-processing.service';
@@ -45,8 +50,7 @@ export type ImportBankStatementLineInput = {
 
 export type ImportBankStatementInput = {
   requestId: string;
-  bankName: string;
-  accountNumber?: string;
+  bankAccountId: number;
   lines: ImportBankStatementLineInput[];
 };
 
@@ -615,6 +619,25 @@ export class GatewayClearingLedgerService {
     }
   }
 
+  async listClearingBanks(hospitalId: number) {
+    const banks = await this.prisma.bankAccount.findMany({
+      where: clearingBankScope(hospitalId),
+      select: {
+        id: true,
+        bankName: true,
+        accountNumber: true,
+        account: { select: { code: true } },
+      },
+      orderBy: { id: 'asc' },
+    });
+    return banks.map((b) => ({
+      id: b.id,
+      bankName: b.bankName,
+      accountNumber: maskedAccountNumber(b.accountNumber),
+      ledgerCode: b.account.code,
+    }));
+  }
+
   listBankStatementLines(
     hospitalId: number,
     filters?: { direction?: string; status?: string },
@@ -636,13 +659,9 @@ export class GatewayClearingLedgerService {
     input: ImportBankStatementInput,
   ) {
     assertUuidV4(input.requestId, 'يلزم معرف طلب بصيغة UUID v4 صالحة');
-    const bankName = (input.bankName ?? '').trim();
-    if (bankName.length < 3 || bankName.length > 100) {
-      throw new BadRequestException('اسم المصرف مطلوب (3 إلى 100 حرف)');
-    }
-    const accountNumber = input.accountNumber?.trim() || null;
-    if (accountNumber && accountNumber.length > 100) {
-      throw new BadRequestException('رقم الحساب يتجاوز الطول المسموح');
+    const { bankAccountId } = input;
+    if (!Number.isSafeInteger(bankAccountId) || bankAccountId < 1) {
+      throw new BadRequestException('يلزم اختيار حساب مصرفي مسجل للمنشأة');
     }
     if (
       !Array.isArray(input.lines) ||
@@ -708,6 +727,43 @@ export class GatewayClearingLedgerService {
             throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
           }
 
+          const bank = await tx.bankAccount.findFirst({
+            where: { ...clearingBankScope(hospitalId), id: bankAccountId },
+            select: { bankName: true, accountNumber: true, accountId: true },
+          });
+          if (!bank)
+            throw new NotFoundException(
+              'حساب مصرفي نشط بالدينار الليبي غير متاح للمنشأة',
+            );
+          const { bankName, accountNumber, accountId: ledgerAccountId } = bank;
+          const previous = await tx.bankStatementLine.findMany({
+            where: { hospitalId, importRequestKey },
+            orderBy: { id: 'asc' },
+            include: BANK_LINE_INCLUDE,
+          });
+          if (previous.length) {
+            if (
+              previous.length !== parsedLines.length ||
+              previous.some((row, i) => {
+                const item = parsedLines[i];
+                return (
+                  row.bankAccountId !== bankAccountId ||
+                  row.ledgerAccountId !== ledgerAccountId ||
+                  row.direction !== item.direction ||
+                  row.bankReference !== item.bankReference ||
+                  !Money.eq(row.amount, item.amountStr) ||
+                  row.description !== item.description ||
+                  (input.lines[i].transactionDate &&
+                    row.transactionDate.getTime() !==
+                      item.transactionDate.getTime())
+                );
+              })
+            )
+              throw new ConflictException(
+                'معرّف الاستيراد مستخدم لكشف أو حساب مختلف',
+              );
+            return previous;
+          }
           const results: Array<
             Prisma.BankStatementLineGetPayload<{
               include: typeof BANK_LINE_INCLUDE;
@@ -718,8 +774,8 @@ export class GatewayClearingLedgerService {
           for (const line of parsedLines) {
             const existing = await tx.bankStatementLine.findUnique({
               where: {
-                hospitalId_direction_bankReference: {
-                  hospitalId,
+                bankAccountId_direction_bankReference: {
+                  bankAccountId,
                   direction: line.direction,
                   bankReference: line.bankReference,
                 },
@@ -728,14 +784,6 @@ export class GatewayClearingLedgerService {
             });
 
             if (existing) {
-              if (
-                existing.importRequestKey === importRequestKey &&
-                Money.eq(existing.amount, line.amountStr) &&
-                existing.bankName === bankName
-              ) {
-                results.push(existing);
-                continue;
-              }
               throw new ConflictException(
                 `الحركة البنكية (${line.direction} / ${line.bankReference}) مستوردة مسبقًا ببيانات أو طلب مختلف`,
               );
@@ -745,6 +793,8 @@ export class GatewayClearingLedgerService {
               data: {
                 hospitalId,
                 importRequestKey,
+                bankAccountId,
+                ledgerAccountId,
                 bankName,
                 accountNumber,
                 bankReference: line.bankReference,
@@ -770,6 +820,8 @@ export class GatewayClearingLedgerService {
               action: 'IMPORT_BANK_STATEMENT_LINES',
               details: {
                 bankName,
+                bankAccountId,
+                ledgerAccountId,
                 importRequestKey,
                 importedCount: createdCount,
                 references: parsedLines.map((l) => l.bankReference),
@@ -858,6 +910,8 @@ export class GatewayClearingLedgerService {
             );
           }
 
+          const bank = await mappedAccount(tx, hospitalId, 'BANK_MAIN');
+          await requireStatementAccount(tx, hospitalId, bank.id, line);
           const matchedAt = new Date();
           let updatedLine: Prisma.BankStatementLineGetPayload<{
             include: typeof BANK_LINE_INCLUDE;
