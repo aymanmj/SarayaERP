@@ -772,6 +772,9 @@ describe('NationalClearinghouseConnectorService', () => {
       claim: { update: jest.fn().mockResolvedValue({ id: 77 }) },
       claimHistory: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       $queryRaw: jest.fn(),
+      gatewayClearingFeeEntry: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       nationalSettlementReceipt: {
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         findUnique: jest.fn(),
@@ -957,6 +960,21 @@ describe('NationalClearinghouseConnectorService', () => {
     expect(eraUpdateCall[0].where).toEqual({ id: 19 });
     expect(eraUpdateCall[0].data.bankReference).toBe('RTGS-LY-2026-991');
     expect(eraUpdateCall[0].data.checkNumber).toBe('STL-LY-77');
+
+    for (const fee of [
+      { status: 'SETTLED', totalFeeAmount: '15.000' },
+      { status: 'ACCRUED', totalFeeAmount: '15.001' },
+    ]) {
+      txMock.$queryRaw.mockResolvedValueOnce([
+        { id: 10, hospitalId: 4, providerId: 1, eraTransactionId: 19 },
+      ]);
+      txMock.gatewayClearingFeeEntry.findUnique.mockResolvedValueOnce(fee);
+      await expect(deliver()).resolves.toMatchObject({
+        status: 'DISCREPANCY',
+        eraUpdated: false,
+      });
+    }
+    expect(txMock.eRATransaction.update).toHaveBeenCalledTimes(1);
 
     const expiredRes = await service.ingestMachineWebhookEvent(
       'PREAUTH_EXPIRED',

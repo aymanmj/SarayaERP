@@ -3,6 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { apiClient } from "../api/apiClient";
 import { PayerBatchClearingDialog } from "./PayerBatchClearingDialog";
 
+vi.mock("../hooks/useAuth", () => ({
+  useAuth: () => ({ user: { id: 77 }, hasPermission: () => true }),
+}));
+
 vi.mock("../api/apiClient", () => ({
   apiClient: { get: vi.fn(), post: vi.fn() },
 }));
@@ -46,6 +50,24 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("directs withheld fees to bank reconciliation and hides separate payment", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path) => ({
+    data: path === "/rcm/claims/batches" ? [{
+      id: 44, batchNumber: "BTH-044", status: "CLOSED", totalClaims: 1,
+      totalAmount: "140.000", claims: [],
+      nationalSettlement: {
+        status: "LINKED", bankReference: "BANK-044",
+        grossAmount: "140.000", feeAmount: "1.125", netAmount: "138.875",
+      },
+      gatewayFeeEntry: { id: 1, status: "ACCRUED", totalFeeAmount: "1.125", b2bInvoiceNumber: "FEE-044" },
+    }] : [],
+  }));
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  await screen.findByText("insuranceClaims.clearinghouse.transferFeeReview");
+  expect(screen.getByText("FEE-044")).toBeTruthy();
+  expect(screen.queryByText("insuranceClaims.clearinghouse.settleFeeBtn")).toBeNull();
+});
+
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({
     data: path === "/rcm/claims/batches" ? [{
@@ -61,6 +83,16 @@ it("shows settlement discrepancies with the bank reference and exact net transfe
   const warning = await screen.findByText("insuranceClaims.clearinghouse.transfer_DISCREPANCY");
   expect(warning.closest('[role="alert"]')).toHaveTextContent("BANK-043");
   expect(screen.getByText("99.875 LYD")).toBeTruthy();
+  const refer = screen.getByText("insuranceClaims.clearinghouse.review_ESCALATE");
+  expect(refer).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("insuranceClaims.clearinghouse.reviewNote"), {target:{value:"Evidence transfer 043"}});
+  fireEvent.click(screen.getByLabelText("insuranceClaims.clearinghouse.reviewConfirm"));
+  vi.mocked(apiClient.post).mockResolvedValue({data:{}});
+  fireEvent.click(refer);
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(
+    "/rcm/claims/batches/43/settlement-review",
+    expect.objectContaining({action:"ESCALATE",previousId:0,confirmed:true,note:"Evidence transfer 043"}),
+  ));
 });
 
 it("displays NCHIC connection status banner and dispatches a claim batch idempotently", async () => {

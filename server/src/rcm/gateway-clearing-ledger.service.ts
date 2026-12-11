@@ -239,6 +239,7 @@ export class GatewayClearingLedgerService {
           const batch = await tx.claimBatch.findFirstOrThrow({
             where: { id: batchId, hospitalId },
             include: {
+              nationalSettlement: true,
               gatewayFeeEntry: { include: FEE_ENTRY_INCLUDE },
               eraTransaction: { select: { id: true, eraNumber: true } },
             },
@@ -284,6 +285,16 @@ export class GatewayClearingLedgerService {
             Money.addDecimal(flatFeeTotalStr, percentageFeeTotalStr),
           );
 
+          if (
+            batch.nationalSettlement &&
+            Money.isPositive(batch.nationalSettlement.feeAmount) &&
+            (batch.nationalSettlement.status !== 'LINKED' ||
+              !Money.eq(batch.nationalSettlement.feeAmount, totalFeeAmountStr))
+          ) {
+            throw new ConflictException(
+              'رسوم الدفعة لا تطابق الرسوم المحتجزة في الحوالة الوطنية',
+            );
+          }
           if (!Money.isPositive(totalFeeAmountStr)) {
             throw new BadRequestException(
               'إجمالي رسوم المشغّل الوطني يجب أن يكون أكبر من صفر',
@@ -458,6 +469,16 @@ export class GatewayClearingLedgerService {
         }
         throw new ConflictException(
           'تم سداد فاتورة رسوم المشغّل مسبقًا بمعرف أو مرجع بنكي مختلف',
+        );
+      }
+
+      await tx.$queryRaw`SELECT id FROM "ClaimBatch" WHERE id = ${entry.claimBatchId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+      const transfer = await tx.nationalSettlementReceipt.findUnique({
+        where: { batchId: entry.claimBatchId },
+      });
+      if (transfer && Money.isPositive(transfer.feeAmount)) {
+        throw new ConflictException(
+          'رسوم محجوزة في الحوالة الوطنية، لا يجوز سدادها منفصلة',
         );
       }
 
@@ -850,11 +871,32 @@ export class GatewayClearingLedgerService {
 
             const era = await tx.eRATransaction.findFirstOrThrow({
               where: { id: input.targetId, hospitalId },
-              select: { id: true, eraNumber: true, totalPaid: true },
+              select: {
+                id: true,
+                totalPaid: true,
+                claimBatch: { select: { nationalSettlement: true } },
+              },
             });
-            if (!Money.eq(line.amount, era.totalPaid)) {
+            const reservation = await tx.nationalSettlementReview.findFirst({
+              where: { bankLineId: line.id },
+              select: {
+                receipt: {
+                  select: { batch: { select: { eraTransactionId: true } } },
+                },
+              },
+            });
+            if (
+              reservation &&
+              reservation.receipt.batch.eraTransactionId !== era.id
+            )
+              throw new ConflictException(
+                'حركة البنك مرتبطة بمراجعة دفعة أخرى',
+              );
+            const expected =
+              era.claimBatch?.nationalSettlement?.netAmount ?? era.totalPaid;
+            if (!Money.eq(line.amount, expected)) {
               throw new BadRequestException(
-                'مبلغ الحركة البنكية لا يطابق إجمالي مدفوعات ملف ERA',
+                'مبلغ الحركة البنكية لا يطابق صافي التحويل المتوقع لملف ERA',
               );
             }
 
@@ -868,6 +910,7 @@ export class GatewayClearingLedgerService {
                 confirmed: true,
               },
               tx,
+              line.id,
             );
 
             updatedLine = await tx.bankStatementLine.update({

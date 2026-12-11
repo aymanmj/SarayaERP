@@ -123,6 +123,16 @@ interface DpayDirectGetSessionResponse {
   } | null;
 }
 
+export function dpayAmount(value: string): string {
+  const amount = Money.decimal(value);
+  if (amount.lt('0.01') || amount.decimalPlaces() > 2) {
+    throw new BadRequestException(
+      'بوابة DPay تقبل مبالغ بحد أقصى منزلتين عشريتين فقط (0.01 د.ل) دون تقريب تلقائي',
+    );
+  }
+  return amount.toFixed(2);
+}
+
 @Injectable()
 export class DpayProvider implements IPaymentProvider {
   readonly provider = PaymentGatewayProvider.DPAY;
@@ -182,12 +192,7 @@ export class DpayProvider implements IPaymentProvider {
   async initiate(ctx: InitiatePaymentContext): Promise<InitiatePaymentResult> {
     const creds = this.extractCreds(ctx.credentials);
 
-    const amountTwoDp = Money.decimal(ctx.amount).toFixed(2);
-    if (!Money.eq(amountTwoDp, ctx.amount)) {
-      throw new BadRequestException(
-        'بوابة DPay تقبل مبالغ بحد أقصى منزلتين عشريتين فقط (0.01 د.ل) دون تقريب تلقائي',
-      );
-    }
+    const amountTwoDp = dpayAmount(ctx.amount);
 
     const idempotencyKey = this.resolveIdempotencyKey(ctx.idempotencyKey);
     const methodCode = ctx.methodCode.trim().toUpperCase();
@@ -252,7 +257,7 @@ export class DpayProvider implements IPaymentProvider {
 
     const requestBody: Record<string, unknown> = {
       pay_method: payMethod,
-      amount: Number(amountTwoDp),
+      amount: Money.toNumber(amountTwoDp),
       ...(normalizedPhone ? { customer_mobile: normalizedPhone } : {}),
       ...(methodCode === 'SADAD' ? { birth_year: Number(birthYear) } : {}),
       return_url: ctx.returnUrl,

@@ -50,7 +50,7 @@ import {
   maskSecretValue,
   sanitizeGatewayPayload,
 } from './payment-gateway.types';
-import { DpayProvider } from './providers/dpay.provider';
+import { dpayAmount, DpayProvider } from './providers/dpay.provider';
 import { MockSandboxProvider } from './providers/mock-sandbox.provider';
 import { PlutuProvider } from './providers/plutu.provider';
 
@@ -606,10 +606,13 @@ export class PaymentGatewayService {
         if (
           existing.hospitalId !== hospitalId ||
           existing.invoiceId !== invoiceId ||
-          existing.provider !== provider
+          existing.provider !== provider ||
+          existing.methodCode !== methodCode ||
+          (params.requestedAmount !== undefined &&
+            !Money.eq(existing.amount, params.requestedAmount))
         ) {
           throw new BadRequestException(
-            'مفتاح منع التكرار مستخدم لعملية أو فاتورة أخرى',
+            'مفتاح منع التكرار مستخدم لطلب دفع مختلف',
           );
         }
         return this.serializeTransaction(existing);
@@ -670,6 +673,9 @@ export class PaymentGatewayService {
         throw new BadRequestException('لا يوجد رصيد متبقٍ مستحق على الفاتورة');
       }
 
+      if (provider === PaymentGatewayProvider.DPAY) {
+        dpayAmount(Money.decimal(params.requestedAmount ?? balance).toString());
+      }
       const txAmount =
         params.requestedAmount !== undefined
           ? Money.roundDecimal(params.requestedAmount)

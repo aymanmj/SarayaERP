@@ -14,6 +14,7 @@ import { Money } from '../common/utils/money.util';
 import { lockFinancialInvoice } from '../accounting/financial-posting';
 import { AccountingService } from '../accounting/accounting.service';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
+import { postWithheldFee } from './withheld-clearing-fee';
 import { collectClaim } from './claim-receipt';
 import { claimCollectionBalance } from './claim-collection-balance';
 
@@ -326,6 +327,7 @@ export class EraProcessingService {
     eraId: number,
     input: PostEraFinancialInput,
     txParam?: Prisma.TransactionClient,
+    bankLineId?: number,
   ) {
     const bankReference = input.bankReference?.trim().toUpperCase() ?? '';
     if (
@@ -358,7 +360,19 @@ export class EraProcessingService {
         where: { id: eraId, hospitalId },
         include: {
           lineItems: { orderBy: { id: 'asc' } },
-          claimBatch: { select: { id: true, nationalSettlement: true } },
+          claimBatch: {
+            select: {
+              id: true,
+              nationalSettlement: {
+                include: {
+                  reviews: {
+                    where: { action: 'LINK_REFERENCE' },
+                    select: { bankLineId: true },
+                  },
+                },
+              },
+            },
+          },
         },
       });
       if (!era) {
@@ -399,9 +413,24 @@ export class EraProcessingService {
           'يلزم مطابقة الحوالة الوطنية والمرجع البنكي قبل الترحيل',
         );
       }
-      if (receipt && !Money.eq(receipt.netAmount, era.totalPaid)) {
+      const reservedLine = receipt?.reviews[0]?.bankLineId;
+      if (reservedLine && reservedLine !== bankLineId)
         throw new ConflictException(
-          'الحوالة صافية بعد خصم الرسوم. يلزم فصل الرسوم عن التحصيل المصرفي قبل ترحيل الإجمالي.',
+          'يلزم استخدام حركة كشف البنك المعتمدة في مراجعة الفرق',
+        );
+      const withheld = receipt && Money.isPositive(receipt.feeAmount);
+      if (withheld) {
+        if (!txParam || !bankLineId)
+          throw new ConflictException(
+            'يلزم مطابقة الحوالة الصافية من كشف البنك بعد استحقاق الرسوم',
+          );
+        await postWithheldFee(
+          tx,
+          hospitalId,
+          userId,
+          era.id,
+          bankLineId,
+          receipt,
         );
       }
       if (
@@ -481,11 +510,18 @@ export class EraProcessingService {
             `era-line:${hospitalId}:${era.id}:${line.id}:${input.requestId.toLowerCase()}`,
           );
           const adjTag = line.adjustmentCode ? ` · ${line.adjustmentCode}` : '';
-          await collectClaim(tx, hospitalId, userId, claimId, {
-            requestId: lineRequestId,
-            paidAmount: Money.toDbString(line.paidAmount),
-            adjustmentReason: `ERA ${era.eraNumber} (${bankReference})${adjTag}`,
-          });
+          await collectClaim(
+            tx,
+            hospitalId,
+            userId,
+            claimId,
+            {
+              requestId: lineRequestId,
+              paidAmount: Money.toDbString(line.paidAmount),
+              adjustmentReason: `ERA ${era.eraNumber} (${bankReference})${adjTag}`,
+            },
+            withheld ? 'NATIONAL_CLEARING_RECEIVABLE' : 'BANK_MAIN',
+          );
 
           const receiptKey = `claim-receipt:${hospitalId}:${lineRequestId}`;
           const receipt = await tx.claimReceipt.findUniqueOrThrow({

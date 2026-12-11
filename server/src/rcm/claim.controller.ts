@@ -119,6 +119,17 @@ class PostEraFinancialDto {
   @Equals(true) confirmed!: boolean;
 }
 
+class SettlementReviewDto {
+  @IsUUID('4') requestId!: string;
+  @IsInt() @Min(0) previousId!: number;
+  @IsIn(['ESCALATE', 'RETURN', 'LINK_REFERENCE']) action!:
+    | 'ESCALATE'
+    | 'RETURN'
+    | 'LINK_REFERENCE';
+  @IsString() @MinLength(10) @MaxLength(500) note!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
 class CreateClaimBatchDto {
   @IsInt() @Min(1) providerId!: number;
   @IsOptional() @IsInt() @Min(1) @Max(200) maxClaims?: number;
@@ -705,6 +716,21 @@ export class ClaimController {
       providerId: parsedProviderId,
       status: status || undefined,
     });
+  }
+
+  @Post('batches/:id/settlement-review')
+  @Permissions('insurance:manage')
+  reviewSettlement(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() input: SettlementReviewDto,
+  ) {
+    return this.batchService.reviewSettlement(
+      user.hospitalId,
+      user.sub,
+      id,
+      input,
+    );
   }
 
   @ApiOperation({ summary: 'Get clearinghouse claim batch by ID' })

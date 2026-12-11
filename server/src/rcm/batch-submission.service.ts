@@ -13,6 +13,7 @@ import { Money } from '../common/utils/money.util';
 import { NphiesClaimService } from '../integration/nphies/nphies-claim.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
+import { reviewSettlement, type ReviewInput } from './settlement-review';
 import { linkNationalSettlement } from './national-settlement';
 
 const UUID_V4_PATTERN =
@@ -50,11 +51,32 @@ function parseNonNegativeMoney(
 }
 
 const BATCH_INCLUDE = {
-  nationalSettlement: true,
+  nationalSettlement: {
+    include: {
+      reviews: {
+        orderBy: { id: 'desc' },
+        take: 1,
+        select: {
+          id: true,
+          action: true,
+          actorId: true,
+          note: true,
+          createdAt: true,
+        },
+      },
+    },
+  },
   provider: { select: { id: true, name: true, code: true } },
   adjudicatedBy: { select: { id: true, fullName: true, username: true } },
   eraTransaction: {
-    select: { id: true, eraNumber: true, status: true, totalPaid: true },
+    select: {
+      id: true,
+      eraNumber: true,
+      status: true,
+      totalPaid: true,
+      bankReference: true,
+      checkNumber: true,
+    },
   },
   gatewayFeeEntry: {
     select: {
@@ -96,6 +118,15 @@ export class BatchSubmissionService {
     @Optional() private nphiesClaimService?: NphiesClaimService,
     @Optional() private cls?: ClsService,
   ) {}
+
+  reviewSettlement(
+    hospitalId: number,
+    userId: number,
+    batchId: number,
+    input: ReviewInput,
+  ) {
+    return reviewSettlement(this.prisma, hospitalId, userId, batchId, input);
+  }
 
   listBatches(
     hospitalId: number,

@@ -274,8 +274,56 @@ describe('PaymentGatewayService', () => {
     });
 
     expect(res.id).toBe(77);
+    await expect(
+      service.initiateStaffPayment(1, 9, {
+        invoiceId: 100,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        methodCode: 'SANDBOX_OTP',
+        idempotencyKey: 'idem_fixed_1',
+        amount: 12.345,
+      }),
+    ).rejects.toThrow('طلب دفع مختلف');
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 12.345, 12.3401])(
+    'blocks DPay precision loss before inserting a transaction (%s)',
+    async (amount) => {
+      prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue({
+        id: 1,
+        hospitalId: 1,
+        provider: PaymentGatewayProvider.DPAY,
+        mode: PaymentGatewayMode.SANDBOX,
+        isActive: true,
+        enabledMethods: [],
+        encryptedCredentials: 'enc:v2:k1:iv:tag:{}',
+      });
+      const invoice = {
+        id: 100,
+        hospitalId: 1,
+        patientId: 55,
+        encounterId: 88,
+        type: 'INVOICE',
+        status: InvoiceStatus.PARTIALLY_PAID,
+        patientShare: new Prisma.Decimal('100.875'),
+        paidAmount: new Prisma.Decimal('60.000'),
+        currency: 'LYD',
+        encounter: { hospitalId: 1, patientId: 55 },
+        prepaidPrescription: null,
+      };
+      mockTx.invoice.findFirst.mockResolvedValue(invoice);
+      mockTx.invoice.findFirstOrThrow.mockResolvedValue(invoice);
+      await expect(
+        service.initiateStaffPayment(1, 9, {
+          invoiceId: 100,
+          provider: PaymentGatewayProvider.DPAY,
+          methodCode: 'CHECKOUT',
+          amount,
+        }),
+      ).rejects.toThrow('منزلتين');
+      expect(mockTx.paymentTransaction.create).not.toHaveBeenCalled();
+    },
+  );
 
   it('blocks initiation when requested amount exceeds patient remaining share', async () => {
     prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue({

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { apiClient } from "../api/apiClient";
 import { useIdempotentPost } from "../hooks/useIdempotentPost";
+import { useAuth } from "../hooks/useAuth";
 import { Money } from "../utils/money";
 
 const MONEY_RE = /^(0|[1-9]\d{0,14})(\.\d{1,3})?$/;
@@ -39,6 +40,8 @@ type ClaimBatchItem = {
   eraTransaction?: {
     id: number;
     eraNumber: string;
+    bankReference?: string | null;
+    checkNumber?: string | null;
     status: string;
     totalPaid: string | number;
   } | null;
@@ -49,6 +52,8 @@ type ClaimBatchItem = {
     grossAmount: string;
     feeAmount: string;
     netAmount: string;
+    disbursementNumber?: string;
+    reviews?: { id: number; actorId: number; action: "ESCALATE" | "RETURN" | "LINK_REFERENCE"; note: string }[];
   } | null;
   claims: BatchClaim[];
 };
@@ -161,6 +166,66 @@ function BankLineCard({
   );
 }
 
+function SettlementReview({ batch, busy, onRun }: {
+  batch: ClaimBatchItem;
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { user, hasPermission } = useAuth();
+  const url = `/rcm/claims/batches/${batch.id}/settlement-review`;
+  const review = useIdempotentPost(url);
+  const [note, setNote] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const transfer = batch.nationalSettlement;
+  const era = batch.eraTransaction;
+  if (!transfer || !hasPermission("insurance:manage")) return null;
+  const last = transfer.reviews?.[0];
+  const waiting = last?.action === "ESCALATE";
+  const isAuthor = waiting && last.actorId === user?.id;
+  const fee = batch.gatewayFeeEntry;
+  const canCorrect = era?.status === "PROCESSING" && !!era.bankReference &&
+    era.bankReference.toUpperCase() !== transfer.bankReference &&
+    (!era.checkNumber || era.checkNumber === transfer.disbursementNumber) &&
+    Money.decimal(era.totalPaid).eq(transfer.grossAmount) &&
+    Money.decimal(transfer.netAmount).gt(0) &&
+    (!fee || Money.decimal(transfer.feeAmount).isZero() ||
+      (fee.status === "ACCRUED" && Money.decimal(fee.totalFeeAmount).eq(transfer.feeAmount)));
+  const prefix = "insuranceClaims.clearinghouse.";
+  const button = (action: "ESCALATE" | "RETURN" | "LINK_REFERENCE") => (
+    <button type="button" className="rounded bg-sky-800 px-3 py-2 disabled:opacity-50"
+      disabled={busy || review.busy || !confirmed || note.trim().length < 10 ||
+        (!!review.pending && review.pending.body.action !== action)}
+      onClick={() => void onRun(() => review.submit(url, {
+        previousId: last?.id ?? 0, action, confirmed, note: note.trim(),
+      }), t(prefix + "reviewSaved"))}>
+      {t(prefix + "review_" + action)}
+    </button>
+  );
+  return (
+    <div className="mt-3 space-y-2 border-t border-amber-800 pt-2">
+      <p>{t(prefix + "reviewEraRef")} <bdi>{era?.bankReference || "—"}</bdi></p>
+      {last && <p>{t(prefix + "reviewLatest")} <bdi>{last.note}</bdi></p>}
+      {isAuthor ? <p>{t(prefix + "reviewIndependent")}</p> : (
+        <>
+          <label className="block">{t(prefix + "reviewNote")}
+            <textarea className="block w-full rounded bg-slate-900 p-2" maxLength={500}
+              disabled={!!review.pending || busy} value={note} onChange={e => setNote(e.target.value)} />
+          </label>
+          <label className="flex gap-2">
+            <input type="checkbox" checked={confirmed} disabled={!!review.pending || busy}
+              onChange={e => setConfirmed(e.target.checked)} />
+            {t(prefix + "reviewConfirm")}
+          </label>
+          <div className="flex flex-wrap gap-2">
+            {waiting ? <>{button("RETURN")}{canCorrect && button("LINK_REFERENCE")}</> : button("ESCALATE")}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function BatchCard({
   batch,
   busy,
@@ -216,7 +281,10 @@ function BatchCard({
     return true;
   });
 
+  const hasWithheldFee = !!batch.nationalSettlement &&
+    Money.decimal(batch.nationalSettlement.feeAmount).gt(0);
   const canAccrueFee =
+    (!hasWithheldFee || batch.nationalSettlement?.status === "LINKED") &&
     batch.status === "CLOSED" &&
     !batch.gatewayFeeEntry &&
     MONEY_RE.test(flatFeePerClaim.trim()) &&
@@ -225,6 +293,7 @@ function BatchCard({
     feeConfirmed;
 
   const canSettleFee =
+    !hasWithheldFee &&
     batch.gatewayFeeEntry?.status === "ACCRUED" &&
     feeBankRef.trim().length >= 5 &&
     feeSettleConfirmed;
@@ -275,9 +344,13 @@ function BatchCard({
             {" · "}{t("insuranceClaims.clearinghouse.transferNet")}{" "}
             <bdi>{Money.toFixed(batch.nationalSettlement.netAmount)} LYD</bdi>
           </p>
+          {batch.nationalSettlement.status === "DISCREPANCY" && (
+            <SettlementReview key={batch.nationalSettlement.reviews?.[0]?.id ?? 0}
+              batch={batch} busy={busy} onRun={onRun} />
+          )}
           {batch.nationalSettlement.status === "LINKED" &&
             batch.eraTransaction?.status !== "RECONCILED" &&
-            Money.decimal(batch.nationalSettlement.feeAmount).gt(0) && (
+            hasWithheldFee && (
               <p className="font-semibold text-amber-300">
                 {t("insuranceClaims.clearinghouse.transferFeeReview")}
               </p>
@@ -615,7 +688,7 @@ function BatchCard({
             </span>
           </div>
 
-          {batch.gatewayFeeEntry.status === "ACCRUED" && (
+          {!hasWithheldFee && batch.gatewayFeeEntry.status === "ACCRUED" && (
             <form
               className="space-y-2"
               onSubmit={(event) => {

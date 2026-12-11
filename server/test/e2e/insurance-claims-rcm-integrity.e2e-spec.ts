@@ -3558,27 +3558,6 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     });
     expect(reconciledEra.status).toBe('RECONCILED');
     expect(reconciledEra.bankReference).toBe(creditBankRef);
-    const closedBatch = await db.claimBatch.findUniqueOrThrow({
-      where: { id: batch.id },
-    });
-    await expect(
-      receiveNationalSettlement(db, randomUUID(), {
-        externalBatchId: closedBatch.batchNumber,
-        disbursementNumber: reconciledEra.checkNumber || `STL-${randomUUID()}`,
-        bankTransferRef: creditBankRef,
-        valueDate: new Date().toISOString(),
-        grossApprovedAmount: '180.000',
-        clearingFeeAmount: '1.000',
-        netPayableAmount: '179.000',
-        currency: 'LYD',
-      }),
-    ).resolves.toMatchObject({ status: 'DISCREPANCY', eraUpdated: false });
-    expect(
-      await db.eRATransaction.findUniqueOrThrow({
-        where: { id: reconciledEra.id },
-      }),
-    ).toEqual(reconciledEra);
-
     // 4. Reconcile DEBIT bank line with GatewayClearingFeeEntry -> atomically settles B2B fee (Dr 200700 / Cr 101100)
     const matchFeeReqId = randomUUID();
     const [recFeeA, recFeeB] = await Promise.all([
@@ -3609,6 +3588,57 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(settledFee.status).toBe('SETTLED');
     expect(settledFee.settlementBankReference).toBe(debitBankRef);
     expect(settledFee.settlementEntryId).not.toBeNull();
+    const closedBatch = await db.claimBatch.findUniqueOrThrow({
+      where: { id: batch.id },
+    });
+    await expect(
+      receiveNationalSettlement(db, randomUUID(), {
+        externalBatchId: closedBatch.batchNumber,
+        disbursementNumber: reconciledEra.checkNumber || `STL-${randomUUID()}`,
+        bankTransferRef: creditBankRef,
+        valueDate: new Date().toISOString(),
+        grossApprovedAmount: '180.000',
+        clearingFeeAmount: '1.000',
+        netPayableAmount: '179.000',
+        currency: 'LYD',
+      }),
+    ).resolves.toMatchObject({ status: 'DISCREPANCY', eraUpdated: false });
+    const lateReviewUrl = `/rcm/claims/batches/${batch.id}/settlement-review`;
+    const lateReview = await request(app.getHttpServer())
+      .post(lateReviewUrl)
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        previousId: 0,
+        action: 'ESCALATE',
+        confirmed: true,
+        note: 'Net amount differs after closing',
+      })
+      .expect(201);
+    const independent = await auth.createTestUser(
+      'late-reviewer',
+      'synthetic',
+      {
+        hospitalId,
+        permissions: ['insurance:manage'],
+      },
+    );
+    await request(app.getHttpServer())
+      .post(lateReviewUrl)
+      .auth(independent.accessToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        previousId: responseBody<{ id: number }>(lateReview).id,
+        action: 'LINK_REFERENCE',
+        confirmed: true,
+        note: 'Attempt to override closed settlement',
+      })
+      .expect(409);
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: reconciledEra.id },
+      }),
+    ).toEqual(reconciledEra);
 
     const settlementJournal = await db.accountingEntry.findUniqueOrThrow({
       where: { id: settledFee.settlementEntryId! },
@@ -4059,9 +4089,51 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       netPayableAmount: '138.875',
       currency: 'LYD',
     };
+    await db.eRATransaction.update({
+      where: { id: settledBatch.eraTransactionId! },
+      data: { bankReference: 'ERRONEOUS-REF' },
+    });
     await expect(
       receiveNationalSettlement(db, randomUUID(), netTransfer),
-    ).resolves.toMatchObject({ status: 'LINKED' });
+    ).resolves.toMatchObject({ status: 'DISCREPANCY' });
+    const reviewer = await auth.createTestUser(
+      'national-reviewer',
+      'synthetic',
+      { hospitalId, permissions: ['insurance:manage'] },
+    );
+    const review = (
+      token: string,
+      action: string,
+      previousId: number,
+      requestId = randomUUID(),
+    ) =>
+      request(app.getHttpServer())
+        .post(`/rcm/claims/batches/${batch.id}/settlement-review`)
+        .auth(token, { type: 'bearer' })
+        .send({
+          action,
+          previousId,
+          requestId,
+          note: 'Verified transfer evidence',
+          confirmed: true,
+        });
+    await review(otherToken, 'ESCALATE', 0).expect(404);
+    const escalationId = randomUUID();
+    const escalated = responseBody<{ id: number }>(
+      await review(adminToken, 'ESCALATE', 0, escalationId).expect(201),
+    );
+    await review(adminToken, 'ESCALATE', 0, escalationId).expect(201);
+    await review(adminToken, 'ESCALATE', 0).expect(409);
+    await review(adminToken, 'LINK_REFERENCE', escalated.id).expect(403);
+    await review(reviewer.accessToken, 'LINK_REFERENCE', escalated.id).expect(
+      409,
+    );
+    const returned = responseBody<{ id: number }>(
+      await review(reviewer.accessToken, 'RETURN', escalated.id).expect(201),
+    );
+    const reopened = responseBody<{ id: number }>(
+      await review(adminToken, 'ESCALATE', returned.id).expect(201),
+    );
     await request(app.getHttpServer())
       .post(`/rcm/claims/era/${settledBatch.eraTransactionId}/post`)
       .auth(adminToken, { type: 'bearer' })
@@ -4077,6 +4149,127 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       }),
     ).toMatchObject({ status: 'PROCESSING', postingRequestKey: null });
 
+    const accrue = (flatFeePerClaim: string) =>
+      request(app.getHttpServer())
+        .post(`/rcm/claims/batches/${batch.id}/gateway-fee`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          flatFeePerClaim,
+          feeRate: '0',
+          confirmed: true,
+        });
+    await accrue('1.126').expect(409);
+    const imported = await request(app.getHttpServer())
+      .post('/rcm/claims/bank-statements/import')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        bankName: 'National bank',
+        lines: [
+          {
+            bankReference: netTransfer.bankTransferRef,
+            direction: 'CREDIT',
+            amount: '138.875',
+          },
+          {
+            bankReference: 'GROSS-' + randomUUID(),
+            direction: 'CREDIT',
+            amount: '140.000',
+          },
+        ],
+      })
+      .expect(201);
+    const lines =
+      responseBody<Array<{ id: number; bankReference: string }>>(imported);
+    const line = lines.find(
+      (l) => l.bankReference === netTransfer.bankTransferRef.toUpperCase(),
+    )!;
+    const approvalId = randomUUID();
+    const approve = () =>
+      review(
+        reviewer.accessToken,
+        'LINK_REFERENCE',
+        reopened.id,
+        approvalId,
+      ).expect(201);
+    const [first, second] = await Promise.all([approve(), approve()]);
+    expect(first.body).toEqual(second.body);
+    expect(
+      await db.nationalSettlementReview.count({ where: { batchId: batch.id } }),
+    ).toBe(4);
+    await expect(
+      db.nationalSettlementReview.delete({ where: { id: reopened.id } }),
+    ).rejects.toThrow();
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: settledBatch.eraTransactionId! },
+      }),
+    ).toMatchObject({
+      bankReference: netTransfer.bankTransferRef.toUpperCase(),
+      status: 'PROCESSING',
+    });
+    await accrue('1.126').expect(409);
+    const matchKey = randomUUID();
+    const match = (id: number) =>
+      request(app.getHttpServer())
+        .post(`/rcm/claims/bank-statements/${id}/reconcile`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          requestId: matchKey,
+          confirmed: true,
+          targetType: 'ERA',
+          targetId: settledBatch.eraTransactionId,
+        });
+    await match(lines.find((l) => l.id !== line.id)!.id).expect(400);
+    await match(line.id).expect(409);
+    const fee = responseBody<{ id: number }>(await accrue('1.125').expect(201));
+    const separate = () =>
+      request(app.getHttpServer())
+        .post(`/rcm/claims/gateway-fees/${fee.id}/settle`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          bankReference: 'OTHER-' + randomUUID(),
+          confirmed: true,
+        });
+    await separate().expect(409);
+    const matches = await Promise.all([match(line.id), match(line.id)]);
+    for (const result of matches) {
+      expect(result.status).toBe(201);
+      expect(responseBody<{ status: string }>(result).status).toBe('MATCHED');
+    }
+    await separate().expect(409);
+    const paidFee = await db.gatewayClearingFeeEntry.findUniqueOrThrow({
+      where: { id: fee.id },
+    });
+    expect(paidFee.status).toBe('SETTLED');
+    const journal = await db.accountingEntry.findUniqueOrThrow({
+      where: { id: paidFee.settlementEntryId! },
+      include: { lines: { include: { account: true } } },
+    });
+    expect(
+      journal.lines
+        .map((l) => [l.account.code, l.debit.toFixed(3), l.credit.toFixed(3)])
+        .sort(),
+    ).toEqual([
+      ['101100', '138.875', '0.000'],
+      ['120900', '0.000', '140.000'],
+      ['200700', '1.125', '0.000'],
+    ]);
+    const collected = await db.claimReceipt.findMany({
+      where: { hospitalId, claimId: claim.id },
+    });
+    expect(collected).toHaveLength(1);
+    const collection = await db.accountingEntry.findUniqueOrThrow({
+      where: { postingKey: `claim-receipt:${hospitalId}:${collected[0].id}` },
+      include: { lines: { include: { account: true } } },
+    });
+    expect(
+      collection.lines
+        .filter((l) => l.debit.gt(0))
+        .map((l) => [l.account.code, l.debit.toFixed(3)]),
+    ).toEqual([['120900', '140.000']]);
     // PostgreSQL trigger blocks mutating or deleting PayerWebhookEvent
     await expect(
       db.payerWebhookEvent.delete({ where: { id: outboundEvent.id } }),

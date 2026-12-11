@@ -38,7 +38,17 @@ export async function linkNationalSettlement(
   receipt: NationalSettlementReceipt,
   era: ERATransaction,
 ) {
+  const fee = Money.isPositive(receipt.feeAmount)
+    ? await tx.gatewayClearingFeeEntry.findUnique({
+        where: { claimBatchId: receipt.batchId },
+        select: { status: true, totalFeeAmount: true },
+      })
+    : null;
   const conflict =
+    !Money.isPositive(receipt.netAmount) ||
+    (fee &&
+      (fee.status !== 'ACCRUED' ||
+        !Money.eq(fee.totalFeeAmount, receipt.feeAmount))) ||
     !Money.eq(receipt.grossAmount, era.totalPaid) ||
     (era.status === 'RECONCILED' &&
       !Money.eq(receipt.netAmount, era.totalPaid)) ||

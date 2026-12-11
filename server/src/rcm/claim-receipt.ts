@@ -34,6 +34,7 @@ export async function collectClaim(
   userId: number,
   claimId: number,
   input: ClaimReceiptInput,
+  destination: 'BANK_MAIN' | 'NATIONAL_CLEARING_RECEIVABLE' = 'BANK_MAIN',
 ) {
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -148,10 +149,10 @@ export async function collectClaim(
     throw new BadRequestException('مبلغ التحصيل يتجاوز متبقي المطالبة');
   const now = new Date();
   const { financialYear, period } = await financialPeriod(tx, hospitalId, now);
-  const bank = await mappedAccount(tx, hospitalId, 'BANK_MAIN');
+  const debitAccount = await mappedAccount(tx, hospitalId, destination);
   const { receivable } = await originalInsuranceReceivable(tx, invoice);
-  if (bank.type !== 'ASSET' || bank.id === receivable.accountId)
-    throw new BadRequestException('يلزم حساب بنك مستقل عن ذمة التأمين');
+  if (debitAccount.type !== 'ASSET' || debitAccount.id === receivable.accountId)
+    throw new BadRequestException('يلزم حساب تحصيل مستقل عن ذمة التأمين');
   await assertClaimReceivableJournals(
     tx,
     hospitalId,
@@ -220,7 +221,7 @@ export async function collectClaim(
       lines: {
         create: [
           {
-            accountId: bank.id,
+            accountId: debitAccount.id,
             debit: Money.toDbString(amount),
             credit: '0.000',
           },

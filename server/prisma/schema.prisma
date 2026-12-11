@@ -605,6 +605,7 @@ model Payment {
 }
 
 model User {
+  settlementReviews NationalSettlementReview[]
   budgetLinesCreated            BudgetLine[]            @relation("BudgetLineCreator")
   surgicalPackagesCreated       SurgicalPackage[]       @relation("SurgicalPackageCreator")
   packageEnrollmentsCreated     EncounterPackageEnrollment[] @relation("PackageEnrolledBy")
@@ -5069,6 +5070,7 @@ enum SystemAccountKey {
   INSURANCE_BAD_DEBT_EXPENSE
   GATEWAY_CLEARING_FEE_EXPENSE
   GATEWAY_CLEARING_FEE_PAYABLE
+  NATIONAL_CLEARING_RECEIVABLE
   FX_GAIN_LOSS
   BANK_CHARGES_EXPENSE
   EMPLOYEE_ADVANCES
@@ -6787,7 +6789,29 @@ model NationalSettlementReceipt {
   receivedAt         DateTime @default(now())
   batch              ClaimBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
+  reviews NationalSettlementReview[]
+
   @@index([status, receivedAt])
+}
+
+model NationalSettlementReview {
+  id              Int @id @default(autoincrement())
+  batchId         Int
+  requestId       String
+  previousId      Int
+  actorId         Int
+  action          String
+  note            String
+  eraReference    String?
+  bankLineId      Int?
+  createdAt       DateTime @default(now())
+  receipt         NationalSettlementReceipt @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  actor           User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  bankLine        BankStatementLine? @relation(fields: [bankLineId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, requestId])
+  @@unique([batchId, previousId])
+  @@index([batchId, id])
 }
 
 model ClaimScrubResult {
@@ -7777,6 +7801,7 @@ model GatewayClearingFeeEntry {
 }
 
 model BankStatementLine {
+  settlementReviews NationalSettlementReview[]
   id                Int                      @id @default(autoincrement())
   hospitalId        Int
   importRequestKey  String

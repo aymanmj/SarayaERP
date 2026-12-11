@@ -54,6 +54,7 @@ import {
 export const ACCOUNT_CODES = {
   CASH_MAIN: '100100', // صندوق الكاشير
   BANK_MAIN: '101100', // حساب بنك رئيسي
+  NATIONAL_CLEARING_RECEIVABLE: '120900',
   AR_PATIENTS: '120100', // ذمم المرضى
   AR_INSURANCE: '120200', // ذمم شركات التأمين
   REVENUE_MEDICAL: '400100', // إيرادات خدمات طبية
@@ -136,6 +137,12 @@ const SAMPLE_COA: SampleAccountDef[] = [
     name: 'الذمم المدينة',
     type: 'ASSET',
     parentCode: '100000',
+  },
+  {
+    code: ACCOUNT_CODES.NATIONAL_CLEARING_RECEIVABLE,
+    name: 'حوالات المقاصة الوطنية قيد التحصيل',
+    type: 'ASSET',
+    parentCode: '120000',
   },
   {
     code: ACCOUNT_CODES.AR_PATIENTS,
@@ -570,6 +577,10 @@ export class AccountingService {
       // 🔹 بعد ما تأكدنا من دليل الحسابات، نضبط المابات النظامية الأساسية
       const systemMappings: { key: SystemAccountKey; code: string }[] = [
         { key: SystemAccountKey.CASH_MAIN, code: ACCOUNT_CODES.CASH_MAIN },
+        {
+          key: SystemAccountKey.NATIONAL_CLEARING_RECEIVABLE,
+          code: ACCOUNT_CODES.NATIONAL_CLEARING_RECEIVABLE,
+        },
         { key: SystemAccountKey.BANK_MAIN, code: ACCOUNT_CODES.BANK_MAIN },
         {
           key: SystemAccountKey.RECEIVABLE_INSURANCE,
