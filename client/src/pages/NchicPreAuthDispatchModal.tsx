@@ -327,7 +327,7 @@ export function NchicPreAuthDispatchModal({
     for (const svc of services) {
       const code = svc.code.trim();
       const name = svc.name.trim();
-      const qty = Math.trunc(Number(svc.quantity));
+      const qty = svc.quantity;
       if (!code || !name) {
         setDispatchError(
           t(
@@ -337,16 +337,17 @@ export function NchicPreAuthDispatchModal({
         );
         return;
       }
-      if (!Number.isInteger(qty) || qty < 1) {
+      if (!Number.isInteger(qty) || qty < 1 || qty > 999) {
         setDispatchError(
-          t("preAuth.nchic.quantityPositive", "الكمية يجب أن تكون رقمًا صحيحًا موجباً."),
+          t("preAuth.nchic.quantityPositive", "أدخل كمية صحيحة من 1 إلى 999."),
         );
         return;
       }
       let unitPriceDb: string;
       try {
         const unitDec = Money.decimal(svc.unitPrice || "0");
-        if (unitDec.lte(0)) {
+        const line = Money.postedUnitLine(unitDec, qty);
+        if (Money.decimal(line.totalPriceDb).lte(0)) {
           setDispatchError(
             t(
               "preAuth.nchic.unitPricePositive",
@@ -355,7 +356,7 @@ export function NchicPreAuthDispatchModal({
           );
           return;
         }
-        unitPriceDb = Money.toDbString(unitDec);
+        unitPriceDb = line.unitPriceDb;
       } catch {
         setDispatchError(
           t("preAuth.nchic.unitPriceInvalid", "صيغة سعر الوحدة غير صالحة."),
@@ -758,13 +759,14 @@ export function NchicPreAuthDispatchModal({
                     dir="ltr"
                     type="number"
                     min={1}
+                    max={999}
                     aria-label={t("preAuth.nchic.qtyCol", "الكمية")}
-                    value={svc.quantity}
+                    value={svc.quantity || ""}
                     onChange={(e) => {
                       const next = [...services];
                       next[idx] = {
                         ...next[idx],
-                        quantity: Number(e.target.value) || 1,
+                        quantity: Number(e.target.value),
                       };
                       setServices(next);
                     }}
@@ -776,8 +778,8 @@ export function NchicPreAuthDispatchModal({
                   <input
                     dir="ltr"
                     type="number"
-                    step="0.001"
-                    min="0.001"
+                    step="0.0001"
+                    min="0.0001"
                     aria-label={t("preAuth.nchic.unitPriceCol", "سعر الوحدة")}
                     value={svc.unitPrice}
                     onChange={(e) => {

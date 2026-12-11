@@ -319,145 +319,185 @@ describe('PaymentGatewayService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
-  it('settles succeeded payment atomically onto configured BankAccount GL with sessionId=null and preserves idempotency', async () => {
-    const configWithBank = {
-      id: 3,
-      hospitalId: 1,
-      provider: PaymentGatewayProvider.SANDBOX_MOCK,
-      mode: PaymentGatewayMode.SANDBOX,
-      isActive: true,
-      settlementBankAccount: {
-        accountId: 405,
+  it.each([
+    {
+      patientShare: '75',
+      total: '75',
+      release: true,
+      status: InvoiceStatus.PAID,
+    },
+    {
+      patientShare: '75',
+      total: '100',
+      release: true,
+      status: InvoiceStatus.PARTIALLY_PAID,
+    },
+    {
+      patientShare: '90',
+      total: '100',
+      release: false,
+      status: InvoiceStatus.PARTIALLY_PAID,
+    },
+  ])(
+    'settles 75 against patient share $patientShare of $total with idempotent bank posting',
+    async ({ patientShare, total, release, status }) => {
+      const configWithBank = {
+        id: 3,
         hospitalId: 1,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        mode: PaymentGatewayMode.SANDBOX,
         isActive: true,
-      },
-    };
-
-    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
-      id: 88,
-      hospitalId: 1,
-      invoiceId: 100,
-      paymentId: null,
-      configId: 3,
-      provider: PaymentGatewayProvider.SANDBOX_MOCK,
-      methodCode: 'LOCAL_CARD',
-      flowType: PaymentFlowType.REDIRECT,
-      amount: new Prisma.Decimal('75.000'),
-      currency: 'LYD',
-      status: PaymentTransactionStatus.PROCESSING,
-      idempotencyKey: 'gw_88',
-      initiatedByUserId: 9,
-      config: configWithBank,
-    });
-    mockTx.invoice.findFirst.mockResolvedValue({
-      id: 100,
-      hospitalId: 1,
-      patientId: 55,
-      encounterId: 88,
-    });
-    mockTx.invoice.findFirstOrThrow.mockResolvedValue({
-      id: 100,
-      hospitalId: 1,
-      patientId: 55,
-      encounterId: 88,
-      patientShare: new Prisma.Decimal('75.000'),
-      paidAmount: new Prisma.Decimal('0.000'),
-      encounter: { hospitalId: 1, patientId: 55 },
-      prepaidPrescription: null,
-    });
-    mockTx.payment.create.mockResolvedValue({
-      id: 501,
-      hospitalId: 1,
-      invoiceId: 100,
-      amount: new Prisma.Decimal('75.000'),
-      method: PaymentMethod.CARD,
-      sessionId: null,
-    });
-    mockTx.paymentTransaction.update.mockResolvedValue({
-      id: 88,
-      hospitalId: 1,
-      invoiceId: 100,
-      paymentId: 501,
-      provider: PaymentGatewayProvider.SANDBOX_MOCK,
-      methodCode: 'LOCAL_CARD',
-      flowType: PaymentFlowType.REDIRECT,
-      amount: new Prisma.Decimal('75.000'),
-      currency: 'LYD',
-      status: PaymentTransactionStatus.SUCCEEDED,
-    });
-
-    const settled = await service.settleSucceededTransaction({
-      hospitalId: 1,
-      txId: 88,
-      gatewayReference: 'CARD-REF-88',
-      actorUserId: 9,
-    });
-
-    expect(settled.idempotent).toBe(false);
-    expect(settled.paymentId).toBe(501);
-    const createCalls = mockTx.payment.create.mock.calls as Array<
-      [{ data: { requestKey: string; sessionId: null; method: PaymentMethod } }]
-    >;
-    const paymentCreateCall = createCalls[0]?.[0];
-    expect(paymentCreateCall?.data).toMatchObject({
-      requestKey: 'gateway:88',
-      sessionId: null,
-      method: PaymentMethod.CARD,
-    });
-    expect(accountingMock.recordInvoiceEntry).toHaveBeenCalledWith(
-      expect.objectContaining({
-        invoiceId: 100,
-        hospitalId: 1,
-        userId: 9,
-      }),
-    );
-    const entryCalls = accountingMock.recordPaymentEntry.mock.calls as Array<
-      [
-        {
-          paymentId: number;
-          hospitalId: number;
-          overrideDebitAccountId: number;
+        settlementBankAccount: {
+          accountId: 405,
+          hospitalId: 1,
+          isActive: true,
         },
-      ]
-    >;
-    const entryCall = entryCalls[0]?.[0];
-    expect(entryCall).toMatchObject({
-      paymentId: 501,
-      hospitalId: 1,
-      overrideDebitAccountId: 405,
-    });
-    expect(eventEmitterMock.emit).toHaveBeenCalledWith(
-      'payment.gateway_succeeded',
-      {
+      };
+
+      mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
+        id: 88,
         hospitalId: 1,
         invoiceId: 100,
-        transactionId: 88,
+        paymentId: null,
+        configId: 3,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        methodCode: 'LOCAL_CARD',
+        flowType: PaymentFlowType.REDIRECT,
+        amount: new Prisma.Decimal('75.000'),
+        currency: 'LYD',
+        status: PaymentTransactionStatus.PROCESSING,
+        idempotencyKey: 'gw_88',
+        initiatedByUserId: 9,
+        config: configWithBank,
+      });
+      mockTx.invoice.findFirst.mockResolvedValue({
+        id: 100,
+        hospitalId: 1,
+        patientId: 55,
+        encounterId: 88,
+      });
+      mockTx.invoice.findFirstOrThrow.mockResolvedValue({
+        id: 100,
+        hospitalId: 1,
+        patientId: 55,
+        encounterId: 88,
+        patientShare: new Prisma.Decimal(patientShare),
+        totalAmount: new Prisma.Decimal(total),
+        discountAmount: new Prisma.Decimal(0),
+        paidAmount: new Prisma.Decimal('0.000'),
+        encounter: { hospitalId: 1, patientId: 55 },
+        prepaidPrescription: null,
+      });
+      mockTx.payment.create.mockResolvedValue({
+        id: 501,
+        hospitalId: 1,
+        invoiceId: 100,
+        amount: new Prisma.Decimal('75.000'),
+        method: PaymentMethod.CARD,
+        sessionId: null,
+      });
+      mockTx.paymentTransaction.update.mockResolvedValue({
+        id: 88,
+        hospitalId: 1,
+        invoiceId: 100,
         paymentId: 501,
         provider: PaymentGatewayProvider.SANDBOX_MOCK,
         methodCode: 'LOCAL_CARD',
-        amount: '75.000',
-      },
-    );
+        flowType: PaymentFlowType.REDIRECT,
+        amount: new Prisma.Decimal('75.000'),
+        currency: 'LYD',
+        status: PaymentTransactionStatus.SUCCEEDED,
+      });
 
-    // Second invocation (e.g. concurrent Webhook + Verify) must be an Idempotent No-Op
-    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
-      id: 88,
-      hospitalId: 1,
-      invoiceId: 100,
-      paymentId: 501,
-      status: PaymentTransactionStatus.SUCCEEDED,
-      amount: new Prisma.Decimal('75.000'),
-      config: configWithBank,
-    });
-    const duplicate = await service.settleSucceededTransaction({
-      hospitalId: 1,
-      txId: 88,
-      gatewayReference: 'CARD-REF-88',
-      actorUserId: null,
-    });
-    expect(duplicate.idempotent).toBe(true);
-    expect(mockTx.payment.create).toHaveBeenCalledTimes(1);
-  });
+      const settled = await service.settleSucceededTransaction({
+        hospitalId: 1,
+        txId: 88,
+        gatewayReference: 'CARD-REF-88',
+        actorUserId: 9,
+      });
+
+      expect(settled.idempotent).toBe(false);
+      expect(settled.paymentId).toBe(501);
+      expect(mockTx.invoice.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status }) as unknown,
+        }),
+      );
+      expect(mockTx.encounterCharge.findMany).toHaveBeenCalledTimes(
+        release ? 1 : 0,
+      );
+      const createCalls = mockTx.payment.create.mock.calls as Array<
+        [
+          {
+            data: {
+              requestKey: string;
+              sessionId: null;
+              method: PaymentMethod;
+            };
+          },
+        ]
+      >;
+      const paymentCreateCall = createCalls[0]?.[0];
+      expect(paymentCreateCall?.data).toMatchObject({
+        requestKey: 'gateway:88',
+        sessionId: null,
+        method: PaymentMethod.CARD,
+      });
+      expect(accountingMock.recordInvoiceEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          invoiceId: 100,
+          hospitalId: 1,
+          userId: 9,
+        }),
+      );
+      const entryCalls = accountingMock.recordPaymentEntry.mock.calls as Array<
+        [
+          {
+            paymentId: number;
+            hospitalId: number;
+            overrideDebitAccountId: number;
+          },
+        ]
+      >;
+      const entryCall = entryCalls[0]?.[0];
+      expect(entryCall).toMatchObject({
+        paymentId: 501,
+        hospitalId: 1,
+        overrideDebitAccountId: 405,
+      });
+      expect(eventEmitterMock.emit).toHaveBeenCalledWith(
+        'payment.gateway_succeeded',
+        {
+          hospitalId: 1,
+          invoiceId: 100,
+          transactionId: 88,
+          paymentId: 501,
+          provider: PaymentGatewayProvider.SANDBOX_MOCK,
+          methodCode: 'LOCAL_CARD',
+          amount: '75.000',
+        },
+      );
+
+      // Second invocation (e.g. concurrent Webhook + Verify) must be an Idempotent No-Op
+      mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
+        id: 88,
+        hospitalId: 1,
+        invoiceId: 100,
+        paymentId: 501,
+        status: PaymentTransactionStatus.SUCCEEDED,
+        amount: new Prisma.Decimal('75.000'),
+        config: configWithBank,
+      });
+      const duplicate = await service.settleSucceededTransaction({
+        hospitalId: 1,
+        txId: 88,
+        gatewayReference: 'CARD-REF-88',
+        actorUserId: null,
+      });
+      expect(duplicate.idempotent).toBe(true);
+      expect(mockTx.payment.create).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('rejects webhooks with invalid HMAC signature or inactive tenant config', async () => {
     prismaMock.tenantPaymentConfig.findUnique.mockResolvedValueOnce(null);

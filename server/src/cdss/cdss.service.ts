@@ -4,7 +4,7 @@
 // محرك الفحص والتنبيهات الذكي
 // =====================================================================
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { TerminologyService } from '../terminology/terminology.service';
 import {
@@ -314,15 +314,50 @@ export class CDSSService {
   async checkLabCriticalValue(
     input: LabValueCheck,
   ): Promise<CDSSAlertResult | null> {
-    const rule = await this.prisma.labCriticalValue.findFirst({
-      where: {
-        labTestCode: input.testCode,
-        isActive: true,
-        // TODO: إضافة فلترة حسب العمر والجنس
-      },
+    const rules = await this.prisma.labCriticalValue.findMany({
+      where: { labTestCode: input.testCode, isActive: true },
     });
-
-    if (!rule) return null;
+    if (!rules.length) return null;
+    const ageGroup =
+      input.patientAge == null || input.patientAge < 0
+        ? undefined
+        : input.patientAge >= 18
+          ? 'ADULT'
+          : 'CHILD';
+    const unit = input.unit.trim();
+    const applicable = rules.filter(
+      (rule) =>
+        unit &&
+        rule.unit.trim() === unit &&
+        (rule.ageGroup === null || rule.ageGroup === ageGroup) &&
+        (rule.gender === null || rule.gender === input.gender),
+    );
+    // A rule is more specific only if it covers every dimension of the other.
+    const candidates = applicable.filter(
+      (rule) =>
+        !applicable.some(
+          (other) =>
+            (rule.ageGroup === null || other.ageGroup === rule.ageGroup) &&
+            (rule.gender === null || other.gender === rule.gender) &&
+            (rule.ageGroup !== other.ageGroup || rule.gender !== other.gender),
+        ),
+    );
+    if (candidates.length !== 1) {
+      return {
+        type: CDSSAlertType.LAB_CRITICAL,
+        severity: CDSSAlertSeverity.HIGH,
+        message: `Manual review required for ${input.testCode}: no unique applicable lab rule`,
+        messageAr: `يلزم مراجعة نتيجة ${input.testCode} يدويًا لتعذر تحديد قاعدة مطابقة للوحدة وبيانات المريض`,
+        context: {
+          testCode: input.testCode,
+          unit,
+          value: input.value,
+          reason: candidates.length ? 'AMBIGUOUS_RULE' : 'NO_MATCHING_RULE',
+        },
+        requiresOverride: false,
+      };
+    }
+    const [rule] = candidates;
 
     let severity: CDSSAlertSeverity = CDSSAlertSeverity.INFO;
     let message = '';
@@ -332,21 +367,21 @@ export class CDSSService {
     const value = input.value;
 
     // فحص القيم الحرجة
-    if (rule.panicLow && value < Number(rule.panicLow)) {
+    if (rule.panicLow != null && value < Number(rule.panicLow)) {
       severity = CDSSAlertSeverity.CRITICAL;
       message = `PANIC LOW: ${rule.labTestName} = ${value} ${rule.unit} (Critical < ${rule.panicLow})`;
       messageAr = `قيمة حرجة منخفضة جداً: ${rule.labTestName} = ${value} ${rule.unit}`;
       isPanic = true;
-    } else if (rule.panicHigh && value > Number(rule.panicHigh)) {
+    } else if (rule.panicHigh != null && value > Number(rule.panicHigh)) {
       severity = CDSSAlertSeverity.CRITICAL;
       message = `PANIC HIGH: ${rule.labTestName} = ${value} ${rule.unit} (Critical > ${rule.panicHigh})`;
       messageAr = `قيمة حرجة مرتفعة جداً: ${rule.labTestName} = ${value} ${rule.unit}`;
       isPanic = true;
-    } else if (rule.criticalLow && value < Number(rule.criticalLow)) {
+    } else if (rule.criticalLow != null && value < Number(rule.criticalLow)) {
       severity = CDSSAlertSeverity.HIGH;
       message = `Critical LOW: ${rule.labTestName} = ${value} ${rule.unit}`;
       messageAr = `قيمة منخفضة حرجة: ${rule.labTestName} = ${value} ${rule.unit}`;
-    } else if (rule.criticalHigh && value > Number(rule.criticalHigh)) {
+    } else if (rule.criticalHigh != null && value > Number(rule.criticalHigh)) {
       severity = CDSSAlertSeverity.HIGH;
       message = `Critical HIGH: ${rule.labTestName} = ${value} ${rule.unit}`;
       messageAr = `قيمة مرتفعة حرجة: ${rule.labTestName} = ${value} ${rule.unit}`;
@@ -362,6 +397,7 @@ export class CDSSService {
       context: {
         testCode: input.testCode,
         testName: rule.labTestName,
+        ruleId: rule.id,
         value,
         unit: rule.unit,
         isPanic,
@@ -1323,13 +1359,28 @@ export class CDSSService {
     patientAge?: number;
     gender?: Gender;
   }): Promise<{ alert: CDSSAlertResult | null; saved: boolean }> {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: input.patientId, hospitalId: input.hospitalId },
+      select: { dateOfBirth: true, gender: true },
+    });
+    if (!patient) throw new NotFoundException('المريض غير موجود في المنشأة');
+    const birth = patient.dateOfBirth;
+    const today = new Date();
+    let patientAge: number | undefined;
+    if (birth && birth <= today) {
+      patientAge = today.getUTCFullYear() - birth.getUTCFullYear();
+      const birthday = new Date(birth);
+      birthday.setUTCFullYear(today.getUTCFullYear());
+      birthday.setUTCHours(0, 0, 0, 0);
+      if (today < birthday) patientAge--;
+    }
     const alert = await this.checkLabCriticalValue({
       testCode: input.testCode,
       value: input.value,
       unit: input.unit,
       patientId: input.patientId,
-      patientAge: input.patientAge,
-      gender: input.gender,
+      patientAge,
+      gender: patient.gender ?? undefined,
     });
 
     if (alert) {

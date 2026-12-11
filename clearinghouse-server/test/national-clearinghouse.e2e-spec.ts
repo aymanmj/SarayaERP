@@ -616,6 +616,45 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       .set('Authorization', `Bearer ${operatorToken}`)
       .expect(201);
     expect(replayRes.body.replayed.status).toBe(OutboxStatus.DELIVERED);
+    await request(app.getHttpServer())
+      .post(`/api/v1/operator/outbox/${dlqTarget.id}/replay`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(409);
+
+    // Simulate a worker stopping after it acquired a lease, before sending.
+    const interrupted = await prisma.outboxDelivery.create({
+      data: {
+        deliveryId: '99999999-9999-4999-8999-999999999998',
+        targetActorType: ActorType.PROVIDER,
+        targetOrgId: sarayaOrgId,
+        eventType: 'PING_HEALTHCHECK',
+        entityType: 'ProviderOrganization',
+        entityId: sarayaOrgId,
+        targetUrl: `${webhookBaseUrl}/provider/saraya`,
+        hmacSignature: dlqTarget.hmacSignature,
+        payloadSha256: sha256Hex('{}'),
+        payload: {},
+        status: OutboxStatus.PROCESSING,
+        nextAttemptAt: new Date(Date.now() + 60_000),
+      },
+    });
+    const attempts = () => capturedWebhooks.filter(
+      (hook) => hook.headers['x-saraya-delivery-id'] === interrupted.deliveryId,
+    );
+    await outboxService.dispatchDueDeliveries();
+    expect(attempts()).toHaveLength(0);
+    await prisma.outboxDelivery.update({
+      where: { id: interrupted.id },
+      data: { nextAttemptAt: new Date(Date.now() - 1000) },
+    });
+    await Promise.all([
+      outboxService.dispatchDueDeliveries(),
+      outboxService.dispatchDueDeliveries(),
+    ]);
+    expect(attempts()).toHaveLength(1);
+    expect(await prisma.outboxDelivery.findUniqueOrThrow({
+      where: { id: interrupted.id },
+    })).toMatchObject({ status: OutboxStatus.DELIVERED, attemptCount: 1 });
 
     // LISA Supervisory Regulator Read-Only Governance & Strict Write Rejection
     const overviewRes = await request(app.getHttpServer())

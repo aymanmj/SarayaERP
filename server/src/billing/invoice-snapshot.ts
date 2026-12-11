@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { Prisma, SystemAccountKey } from '@prisma/client';
+import { InvoiceStatus, Prisma, SystemAccountKey } from '@prisma/client';
 import { Money, type MoneyValue } from '../common/utils/money.util';
 import { invoicePostingKey } from '../accounting/financial-posting';
 
@@ -158,6 +158,24 @@ export function netPaidAmount(invoice: {
   return Money.decimal(invoice.paidAmount).minus(
     Money.sumDecimal(...(invoice.refunds ?? []).map((item) => item.amount)),
   );
+}
+
+export function patientPaymentOutcome(
+  invoiceTotalAfterDiscount: MoneyValue,
+  adjusted: Awaited<ReturnType<typeof adjustmentBalance>>,
+  amount: MoneyValue,
+) {
+  const netPaid = Money.sumDecimal(adjusted.netPaid, amount);
+  const adjustedTotal = Money.sumDecimal(
+    invoiceTotalAfterDiscount,
+    adjusted.totalDelta,
+  );
+  return {
+    status: Money.eq(netPaid, adjustedTotal)
+      ? InvoiceStatus.PAID
+      : InvoiceStatus.PARTIALLY_PAID,
+    patientSettled: Money.gte(netPaid, adjusted.liability),
+  };
 }
 
 export async function adjustmentBalance(

@@ -259,7 +259,7 @@ class DispatchPreAuthServiceItemDto {
   @Type(() => Number) @IsInt() @Min(1) @Max(999) quantity!: number;
   @Transform(coerceMoneyInput)
   @IsString()
-  @Matches(MONEY_INPUT_PATTERN)
+  @Matches(/^(0|[1-9]\d{0,14})(\.\d{1,4})?$/)
   unitPrice!: string;
 }
 

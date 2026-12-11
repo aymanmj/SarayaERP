@@ -21,7 +21,9 @@ describe('CDSSService', () => {
   const mockPrismaService = {
     patient: {
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
     },
+    labCriticalValue: { findMany: jest.fn() },
     labOrderResult: {
       findFirst: jest.fn(),
     },
@@ -70,6 +72,75 @@ describe('CDSSService', () => {
       findMany: jest.fn(),
     },
   };
+
+  describe('lab rule selection', () => {
+    const input = {
+      patientId: 1,
+      hospitalId: 4,
+      testCode: 'TEST',
+      value: 10,
+      unit: 'U',
+    };
+    const general = {
+      id: 1,
+      criticalHigh: 20,
+      unit: 'U',
+      ageGroup: null,
+      gender: null,
+    };
+    const child = { ...general, id: 2, ageGroup: 'CHILD', criticalHigh: 9 };
+
+    it('uses the hospital record and selects the most specific rule', async () => {
+      mockPrismaService.patient.findFirst.mockResolvedValue({
+        dateOfBirth: new Date(),
+        gender: 'FEMALE',
+      });
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        general,
+        child,
+        { ...child, id: 3, gender: 'FEMALE' },
+      ]);
+      const result = await cdssService.checkLabResultAndAlert({
+        ...input,
+        patientAge: 42,
+        gender: 'MALE',
+      });
+      expect(result).toMatchObject({
+        saved: true,
+        alert: { context: { ruleId: 3 } },
+      });
+      expect(mockPrismaService.patient.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1, hospitalId: 4 } }),
+      );
+    });
+
+    it('falls back to a general rule at the adult boundary and with missing age', async () => {
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        child,
+        general,
+      ]);
+      expect(await cdssService.checkLabCriticalValue(input)).toBeNull();
+      expect(
+        await cdssService.checkLabCriticalValue({ ...input, patientAge: 18 }),
+      ).toBeNull();
+      expect(
+        await cdssService.checkLabCriticalValue({ ...input, patientAge: 17 }),
+      ).toMatchObject({ context: { ruleId: 2 } });
+    });
+
+    it('flags a unit mismatch or ambiguous rules for manual review', async () => {
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        general,
+        general,
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({ ...input, unit: 'mU' }),
+      ).toMatchObject({ context: { reason: 'NO_MATCHING_RULE' } });
+      expect(await cdssService.checkLabCriticalValue(input)).toMatchObject({
+        context: { reason: 'AMBIGUOUS_RULE' },
+      });
+    });
+  });
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({

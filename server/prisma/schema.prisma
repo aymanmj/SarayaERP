@@ -6766,10 +6766,28 @@ model ClaimBatch {
   provider       InsuranceProvider @relation(fields: [providerId], references: [id])
   adjudicatedBy   User?                     @relation("ClaimBatchAdjudicator", fields: [adjudicatedById], references: [id])
   eraTransaction  ERATransaction?           @relation(fields: [eraTransactionId], references: [id])
+  nationalSettlement NationalSettlementReceipt?
   gatewayFeeEntry GatewayClearingFeeEntry?
   claims          Claim[]
 
   @@index([hospitalId, status])
+}
+
+model NationalSettlementReceipt {
+  batchId            Int      @id
+  deliveryId         String   @unique
+  disbursementNumber String   @unique
+  bankReference      String
+  paymentChannel     String
+  valueDate          DateTime
+  grossAmount        Decimal  @db.Decimal(18, 3)
+  feeAmount          Decimal  @db.Decimal(18, 3)
+  netAmount          Decimal  @db.Decimal(18, 3)
+  status             String   @default("PENDING_ERA")
+  receivedAt         DateTime @default(now())
+  batch              ClaimBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([status, receivedAt])
 }
 
 model ClaimScrubResult {

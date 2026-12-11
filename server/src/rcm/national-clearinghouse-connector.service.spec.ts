@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ExecutionContext,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -770,7 +771,21 @@ describe('NationalClearinghouseConnectorService', () => {
       $executeRaw: jest.fn().mockResolvedValue(1),
       claim: { update: jest.fn().mockResolvedValue({ id: 77 }) },
       claimHistory: { create: jest.fn().mockResolvedValue({ id: 1 }) },
-      eRATransaction: { update: jest.fn().mockResolvedValue({ id: 19 }) },
+      $queryRaw: jest.fn(),
+      nationalSettlementReceipt: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+      eRATransaction: {
+        findFirstOrThrow: jest.fn().mockResolvedValue({
+          id: 19,
+          hospitalId: 4,
+          totalPaid: '1000.000',
+          status: 'PROCESSING',
+        }),
+        update: jest.fn().mockResolvedValue({ id: 19 }),
+      },
       preAuthorization: { update: jest.fn().mockResolvedValue({ id: 31 }) },
       auditLog: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -787,18 +802,6 @@ describe('NationalClearinghouseConnectorService', () => {
       paidAmount: '0.000',
       appealNotes: null as string | null,
       batch: { id: 10, batchNumber: 'CLH-2026-010' },
-    };
-
-    const batchRecord = {
-      id: 10,
-      hospitalId: 4,
-      batchNumber: 'CLH-2026-010',
-      eraTransaction: {
-        id: 19,
-        bankReference: null as string | null,
-        checkNumber: null as string | null,
-        notes: 'Initial ERA post',
-      },
     };
 
     const preAuthRecord = {
@@ -819,9 +822,6 @@ describe('NationalClearinghouseConnectorService', () => {
             appealNotes: 'Dispute justification [NCHIC:APL-LY-1]',
           },
         ]),
-      },
-      claimBatch: {
-        findMany: jest.fn().mockResolvedValue([batchRecord]),
       },
       preAuthorization: {
         findMany: jest.fn().mockResolvedValue([preAuthRecord]),
@@ -904,18 +904,43 @@ describe('NationalClearinghouseConnectorService', () => {
       status: 'APPEAL_ACCEPTED',
     });
 
-    const settledRes = await service.ingestMachineWebhookEvent(
-      'CLAIM_BATCH_SETTLED',
-      headers,
-      {
-        externalBatchId: 'CLH-2026-010',
-        disbursementNumber: 'STL-LY-77',
-        bankTransferRef: 'RTGS-LY-2026-991',
-        paymentChannel: 'RTGS',
-        netPayableAmount: '985.000',
-        valueDate: '2026-12-03T00:00:00.000Z',
-      },
-    );
+    const settlement = {
+      externalBatchId: 'CLH-2026-010',
+      disbursementNumber: 'STL-LY-77',
+      bankTransferRef: 'RTGS-LY-2026-991',
+      paymentChannel: 'RTGS',
+      grossApprovedAmount: '1000.000',
+      clearingFeeAmount: '15.000',
+      netPayableAmount: '985.000',
+      valueDate: '2026-12-03T00:00:00.000Z',
+    };
+    txMock.$queryRaw
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 10, hospitalId: 4, providerId: 1, eraTransactionId: 19 },
+      ]);
+    txMock.nationalSettlementReceipt.findUnique.mockResolvedValue({
+      batchId: 10,
+      deliveryId: headers.deliveryId,
+      status: 'PENDING_ERA',
+      disbursementNumber: settlement.disbursementNumber,
+      paymentChannel: 'RTGS',
+      bankReference: settlement.bankTransferRef,
+      valueDate: new Date(settlement.valueDate),
+      grossAmount: settlement.grossApprovedAmount,
+      feeAmount: settlement.clearingFeeAmount,
+      netAmount: settlement.netPayableAmount,
+      receivedAt: new Date(),
+    });
+    const deliver = () =>
+      service.ingestMachineWebhookEvent(
+        'CLAIM_BATCH_SETTLED',
+        headers,
+        settlement,
+      );
+    await expect(deliver()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(txMock.eRATransaction.update).not.toHaveBeenCalled();
+    const settledRes = await deliver();
     expect(settledRes).toMatchObject({
       ok: true,
       matched: true,
@@ -1057,8 +1082,8 @@ describe('NationalClearinghouseConnectorService', () => {
         {
           code: '80053',
           name: 'لوحة وظائف الأعضاء CMP',
-          quantity: 1,
-          unitPrice: '233.000',
+          quantity: 300,
+          unitPrice: '0.4167',
         },
       ],
       diagnoses: [
@@ -1096,7 +1121,7 @@ describe('NationalClearinghouseConnectorService', () => {
       };
     };
 
-    expect(sentBody.requestedAmount).toBe('324.000');
+    expect(sentBody.requestedAmount).toBe('216.010');
     expect(sentBody.icd10Code).toBe('E11.9');
     expect(sentBody.priority).toBe('stat');
     expect(sentBody.fhirClaim.resourceType).toBe('Claim');
@@ -1110,8 +1135,15 @@ describe('NationalClearinghouseConnectorService', () => {
     ).toBe('J06.9');
     expect(sentBody.fhirClaim.item).toHaveLength(2);
     expect(sentBody.fhirClaim.item[0].net.value).toBe(91);
-    expect(sentBody.fhirClaim.item[1].net.value).toBe(233);
-    expect(sentBody.fhirClaim.total).toEqual({ value: 324, currency: 'LYD' });
+    expect(sentBody.fhirClaim.item[1]).toMatchObject({
+      quantity: { value: 300 },
+      unitPrice: { value: 0.4167 },
+      net: { value: 125.01 },
+    });
+    expect(sentBody.fhirClaim.total).toEqual({
+      value: 216.01,
+      currency: 'LYD',
+    });
   });
 
   it('throws a clear localized diagnostic BadRequestException when mTLS cert files are missing and reports mtlsFilesPresent=false', async () => {
@@ -1256,7 +1288,10 @@ describe('NationalClearinghouseConnectorService', () => {
       where: {
         hospitalId: 1,
         id: { in: [7] },
-        claimStatus: { notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'] },
+        OR: [
+          { claimStatus: null },
+          { claimStatus: { notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'] } },
+        ],
       },
       data: { claimStatus: 'SUBMITTED' },
     });

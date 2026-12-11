@@ -1,11 +1,12 @@
 import {
+  ConflictException,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { ActorType, DeliveryMode, OutboxStatus, Prisma } from '@prisma/client';
+import { ActorType, DeliveryMode, OutboxDelivery, OutboxStatus, Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { AuditChainService } from '../audit/audit-chain.service';
 import { computeHmacSignature, sha256Hex } from '../common/utils/crypto.util';
@@ -140,48 +141,40 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     const baseRetryDelayMs = options?.baseRetryDelayMs ?? 2000;
     const timeoutMs = options?.timeoutMs ?? 8000;
 
-    const claimedIds = await this.prisma.$transaction(async (tx) => {
-      const due = await tx.$queryRaw<Array<{ id: number }>>`
-        SELECT id
-        FROM "OutboxDelivery"
-        WHERE "targetUrl" IS NOT NULL
-          AND status IN ('PENDING'::"OutboxStatus", 'RETRY_SCHEDULED'::"OutboxStatus")
-          AND "nextAttemptAt" <= NOW()
-        ORDER BY "nextAttemptAt" ASC, id ASC
-        LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
-      `;
-      if (!due.length) return [];
-      const ids = due.map((row) => row.id);
-      await tx.outboxDelivery.updateMany({
-        where: { id: { in: ids } },
-        data: { status: OutboxStatus.PROCESSING },
-      });
-      return ids;
-    });
-
-    if (!claimedIds.length) {
-      return {
-        processed: 0,
-        delivered: 0,
-        retryScheduled: 0,
-        deadLettered: 0,
-      };
-    }
-
-    const deliveries = await this.prisma.outboxDelivery.findMany({
-      where: { id: { in: claimedIds } },
-      orderBy: { id: 'asc' },
-    });
-
+    // Claim one row just before sending. Queued rows cannot expire while a
+    // previous webhook waits for a slow partner. PostgreSQL owns the clock.
+    const leaseMs = timeoutMs + 30_000;
+    const attemptedIds: number[] = [];
     let delivered = 0;
     let retryScheduled = 0;
     let deadLettered = 0;
 
-    for (const item of deliveries) {
-      if (!item.targetUrl) {
-        continue;
-      }
+    while (attemptedIds.length < limit) {
+      const [item] = await this.prisma.$queryRaw<OutboxDelivery[]>`
+        UPDATE "OutboxDelivery"
+        SET status = 'PROCESSING',
+            "nextAttemptAt" = (CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + ${leaseMs} * INTERVAL '1 millisecond',
+            "updatedAt" = CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+        WHERE id = (
+          SELECT id FROM "OutboxDelivery"
+          WHERE "targetUrl" IS NOT NULL
+            AND "deliveryMode" = 'WEBHOOK'
+            AND status IN ('PENDING', 'RETRY_SCHEDULED', 'PROCESSING')
+            AND "nextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+            AND id <> ALL(${attemptedIds}::int[])
+          ORDER BY "nextAttemptAt", id
+          LIMIT 1 FOR UPDATE SKIP LOCKED
+        )
+        RETURNING *
+      `;
+      if (!item?.targetUrl) break;
+      attemptedIds.push(item.id);
+      // A late response must never overwrite an ACK or a newer worker's lease.
+      const ownedLease = {
+        id: item.id,
+        status: OutboxStatus.PROCESSING,
+        nextAttemptAt: item.nextAttemptAt,
+      };
       const payloadObj = item.payload as Record<string, unknown>;
       const meta = (payloadObj._deliveryMeta ?? {}) as Record<string, unknown>;
       const rawBodyObj = { ...payloadObj };
@@ -246,8 +239,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
       }
 
       if (ok) {
-        await this.prisma.outboxDelivery.update({
-          where: { id: item.id },
+        const result = await this.prisma.outboxDelivery.updateMany({
+          where: ownedLease,
           data: {
             status: OutboxStatus.DELIVERED,
             attemptCount: item.attemptCount + 1,
@@ -258,14 +251,14 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
             deliveredAt: new Date(),
           },
         });
-        delivered++;
+        delivered += result.count;
       } else {
         const nextAttemptCount = item.attemptCount + 1;
         const exhausted = nextAttemptCount >= item.maxAttempts;
         const delayMs =
           baseRetryDelayMs * Math.pow(2, Math.max(0, nextAttemptCount - 1));
-        await this.prisma.outboxDelivery.update({
-          where: { id: item.id },
+        const result = await this.prisma.outboxDelivery.updateMany({
+          where: ownedLease,
           data: {
             status: exhausted
               ? OutboxStatus.DEAD_LETTER
@@ -276,6 +269,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
             nextAttemptAt: new Date(Date.now() + delayMs),
           },
         });
+        if (!result.count) continue;
         if (exhausted) {
           deadLettered++;
         } else {
@@ -285,7 +279,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     }
 
     return {
-      processed: deliveries.length,
+      processed: attemptedIds.length,
       delivered,
       retryScheduled,
       deadLettered,
@@ -301,8 +295,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     }
 
     const reset = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.outboxDelivery.update({
-        where: { id },
+      const [updated] = await tx.outboxDelivery.updateManyAndReturn({
+        where: { id, status: OutboxStatus.DEAD_LETTER },
         data: {
           status: OutboxStatus.PENDING,
           attemptCount: 0,
@@ -310,6 +304,9 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
           lastError: null,
         },
       });
+      if (!updated) {
+        throw new ConflictException('إعادة الإرسال متاحة فقط للرسائل المتعثرة نهائيًا');
+      }
       await this.audit.appendInTransaction(tx, {
         actorType: ActorType.CLEARINGHOUSE_OPERATOR,
         actorUserId: operatorUserId,

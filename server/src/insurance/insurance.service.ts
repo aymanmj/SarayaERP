@@ -1108,6 +1108,20 @@ export class InsuranceService {
         );
 
       if (
+        status === 'SUBMITTED' &&
+        (await tx.claim.count({
+          where: {
+            hospitalId,
+            invoiceId: { in: uniqueInvoiceIds },
+            status: { in: [ClaimStatus.DRAFT, ClaimStatus.SCRUB_FAILED] },
+          },
+        }))
+      ) {
+        throw new BadRequestException(
+          'توجد مطالبة لم تجتز التدقيق. صحح الملاحظات وأعد التدقيق قبل الإرسال.',
+        );
+      }
+      if (
         await tx.claimReceipt.count({
           where: { hospitalId, claim: { invoiceId: { in: uniqueInvoiceIds } } },
         })

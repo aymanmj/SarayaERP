@@ -26,7 +26,10 @@ import {
   sanitizeAuditData,
 } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
-import { adjustmentBalance } from '../billing/invoice-snapshot';
+import {
+  adjustmentBalance,
+  patientPaymentOutcome,
+} from '../billing/invoice-snapshot';
 import { markRelatedOrdersPaid } from '../billing/order-payment-sync';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { Money } from '../common/utils/money.util';
@@ -1284,7 +1287,7 @@ export class PaymentGatewayService {
         );
         await assertPrescriptionCollectionAvailable(tx, invoice);
 
-        const { balance } = await adjustmentBalance(
+        const adjusted = await adjustmentBalance(
           tx,
           params.hospitalId,
           invoice.id,
@@ -1292,7 +1295,7 @@ export class PaymentGatewayService {
           invoice.paidAmount,
         );
 
-        if (Money.gt(txRecord.amount, balance)) {
+        if (Money.gt(txRecord.amount, adjusted.balance)) {
           await tx.paymentTransaction.update({
             where: { id: txRecord.id },
             data: {
@@ -1336,23 +1339,21 @@ export class PaymentGatewayService {
             invoice.paidAmount,
             txRecord.amount,
           );
-          const remainingAfter = Money.subtractDecimal(
-            balance,
+          const { status, patientSettled } = patientPaymentOutcome(
+            Money.subtractDecimal(invoice.totalAmount, invoice.discountAmount),
+            adjusted,
             txRecord.amount,
           );
-          const newStatus = Money.lte(remainingAfter, 0)
-            ? InvoiceStatus.PAID
-            : InvoiceStatus.PARTIALLY_PAID;
 
           await tx.invoice.update({
             where: { id: invoice.id },
             data: {
               paidAmount: newPaidAmount,
-              status: newStatus,
+              status,
             },
           });
 
-          await markRelatedOrdersPaid(tx, invoice.id);
+          if (patientSettled) await markRelatedOrdersPaid(tx, invoice.id);
         }
 
         const settlementAccountId =

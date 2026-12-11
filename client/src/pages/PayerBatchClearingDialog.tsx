@@ -43,6 +43,13 @@ type ClaimBatchItem = {
     totalPaid: string | number;
   } | null;
   gatewayFeeEntry?: GatewayFeeSummary | null;
+  nationalSettlement?: {
+    status: "PENDING_ERA" | "LINKED" | "DISCREPANCY";
+    bankReference: string;
+    grossAmount: string;
+    feeAmount: string;
+    netAmount: string;
+  } | null;
   claims: BatchClaim[];
 };
 
@@ -249,6 +256,33 @@ function BatchCard({
           <bdi className="font-bold">{batch.eraTransaction.eraNumber}</bdi> (
           <bdi>{Money.toFixed(batch.eraTransaction.totalPaid)}</bdi>)
         </p>
+      )}
+
+      {batch.nationalSettlement && (
+        <div
+          className="rounded border border-slate-700 px-3 py-2 text-sm"
+          role={batch.nationalSettlement.status === "DISCREPANCY" ? "alert" : undefined}
+        >
+          <strong>
+            {t(`insuranceClaims.clearinghouse.transfer_${batch.nationalSettlement.status}`)}
+          </strong>{" "}
+          <bdi>{batch.nationalSettlement.bankReference}</bdi>
+          <p>
+            {t("insuranceClaims.clearinghouse.approvedAmount")}{" "}
+            <bdi>{Money.toFixed(batch.nationalSettlement.grossAmount)}</bdi>
+            {" · "}{t("insuranceClaims.clearinghouse.transferFee")}{" "}
+            <bdi>{Money.toFixed(batch.nationalSettlement.feeAmount)}</bdi>
+            {" · "}{t("insuranceClaims.clearinghouse.transferNet")}{" "}
+            <bdi>{Money.toFixed(batch.nationalSettlement.netAmount)} LYD</bdi>
+          </p>
+          {batch.nationalSettlement.status === "LINKED" &&
+            batch.eraTransaction?.status !== "RECONCILED" &&
+            Money.decimal(batch.nationalSettlement.feeAmount).gt(0) && (
+              <p className="font-semibold text-amber-300">
+                {t("insuranceClaims.clearinghouse.transferFeeReview")}
+              </p>
+            )}
+        </div>
       )}
 
       {(batch.status === "SUBMITTED" || batch.status === "CLOSED") && (

@@ -433,7 +433,10 @@ describe('PreAuthPage', () => {
     const priceInputs = screen.getAllByPlaceholderText('السعر');
     fireEvent.change(codeInputs[1], { target: { value: 'LAB-85025' } });
     fireEvent.change(nameInputs[1], { target: { value: 'تحليل CBC إضافي' } });
-    fireEvent.change(priceInputs[1], { target: { value: '75' } });
+    fireEvent.change(priceInputs[1], { target: { value: '0.4167' } });
+    fireEvent.change(screen.getAllByPlaceholderText('الكمية')[1], {
+      target: { value: '300' },
+    });
 
     fireEvent.click(
       screen.getByRole('button', { name: /إرسال وحجز السقف الوطني/i }),
@@ -448,12 +451,12 @@ describe('PreAuthPage', () => {
           icd10Code: 'E11.9',
           clinicalJustification: 'متابعة سريرية عاجلة لحالة المريض',
           services: [
-            expect.objectContaining({ unitPrice: '500.000', quantity: 1 }),
+            expect.objectContaining({ unitPrice: '500.0000', quantity: 1 }),
             expect.objectContaining({
               code: 'LAB-85025',
               name: 'تحليل CBC إضافي',
-              unitPrice: '75.000',
-              quantity: 1,
+              unitPrice: '0.4167',
+              quantity: 300,
             }),
           ],
           diagnoses: [

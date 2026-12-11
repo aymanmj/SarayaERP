@@ -13,6 +13,7 @@ import { Money } from '../common/utils/money.util';
 import { NphiesClaimService } from '../integration/nphies/nphies-claim.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
+import { linkNationalSettlement } from './national-settlement';
 
 const UUID_V4_PATTERN =
   /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
@@ -49,6 +50,7 @@ function parseNonNegativeMoney(
 }
 
 const BATCH_INCLUDE = {
+  nationalSettlement: true,
   provider: { select: { id: true, name: true, code: true } },
   adjudicatedBy: { select: { id: true, fullName: true, username: true } },
   eraTransaction: {
@@ -442,6 +444,7 @@ export class BatchSubmissionService {
           const batch = await tx.claimBatch.findFirstOrThrow({
             where: { id: batchId, hospitalId },
             include: {
+              nationalSettlement: true,
               eraTransaction: {
                 include: { lineItems: { orderBy: { id: 'asc' } } },
               },
@@ -677,6 +680,9 @@ export class BatchSubmissionService {
             },
           });
 
+          if (batch.nationalSettlement?.status === 'PENDING_ERA') {
+            await linkNationalSettlement(tx, batch.nationalSettlement, era);
+          }
           const adjudicatedAt = new Date();
           await tx.claimBatch.update({
             where: { id: batch.id },

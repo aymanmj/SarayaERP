@@ -358,7 +358,7 @@ export class EraProcessingService {
         where: { id: eraId, hospitalId },
         include: {
           lineItems: { orderBy: { id: 'asc' } },
-          claimBatch: { select: { id: true } },
+          claimBatch: { select: { id: true, nationalSettlement: true } },
         },
       });
       if (!era) {
@@ -390,6 +390,20 @@ export class EraProcessingService {
         );
       }
 
+      const receipt = era.claimBatch?.nationalSettlement;
+      if (
+        receipt &&
+        (receipt.status !== 'LINKED' || receipt.bankReference !== bankReference)
+      ) {
+        throw new ConflictException(
+          'يلزم مطابقة الحوالة الوطنية والمرجع البنكي قبل الترحيل',
+        );
+      }
+      if (receipt && !Money.eq(receipt.netAmount, era.totalPaid)) {
+        throw new ConflictException(
+          'الحوالة صافية بعد خصم الرسوم. يلزم فصل الرسوم عن التحصيل المصرفي قبل ترحيل الإجمالي.',
+        );
+      }
       if (
         !(await tx.insuranceProvider.findFirst({
           where: { id: era.insuranceProviderId, hospitalId, isActive: true },

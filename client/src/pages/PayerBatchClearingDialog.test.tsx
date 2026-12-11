@@ -46,6 +46,23 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async (path) => ({
+    data: path === "/rcm/claims/batches" ? [{
+      id: 43, batchNumber: "BTH-043", status: "CLOSED", totalClaims: 1,
+      totalAmount: "105.000", claims: [],
+      nationalSettlement: {
+        status: "DISCREPANCY", bankReference: "BANK-043",
+        grossAmount: "100.000", feeAmount: "0.125", netAmount: "99.875",
+      },
+    }] : [],
+  }));
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  const warning = await screen.findByText("insuranceClaims.clearinghouse.transfer_DISCREPANCY");
+  expect(warning.closest('[role="alert"]')).toHaveTextContent("BANK-043");
+  expect(screen.getByText("99.875 LYD")).toBeTruthy();
+});
+
 it("displays NCHIC connection status banner and dispatches a claim batch idempotently", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => {
     if (path === "/rcm/claims/clearinghouse/status") {

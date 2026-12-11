@@ -6,6 +6,7 @@ import { markRelatedOrdersPaid } from '../billing/order-payment-sync';
 import { guardCashierMovement, lockCashier } from './cash-control';
 import {
   adjustmentBalance,
+  patientPaymentOutcome,
   effectivePatientShare,
   effectiveInsuranceShare,
   totalInvoiceAdjustment,
@@ -402,10 +403,11 @@ export class CashierService {
           prisma: tx,
         });
         const newPaid = Money.sumDecimal(invoice.paidAmount, amount);
-        const newNetPaid = newPaid.minus(adjusted.refunded);
-        const status = Money.eq(newNetPaid, total.plus(adjusted.delta))
-          ? InvoiceStatus.PAID
-          : InvoiceStatus.PARTIALLY_PAID;
+        const { status, patientSettled } = patientPaymentOutcome(
+          total,
+          adjusted,
+          amount,
+        );
         const payment =
           amount === 0
             ? null
@@ -433,7 +435,7 @@ export class CashierService {
             userId,
             prisma: tx,
           });
-        if (Money.gte(newNetPaid, adjusted.liability))
+        if (patientSettled)
           await this.updateRelatedOrdersPaymentStatus(tx, invoiceId);
         const auditFields = {
           hospitalId,

@@ -14,6 +14,7 @@ import {
   computePayerWebhookHmac,
   sha256Hex,
 } from './payer-fhir-gateway.service';
+import { receiveNationalSettlement } from './national-settlement';
 import { Agent } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
@@ -300,7 +301,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             },
             quantity: { value: ch.quantity },
             unitPrice: {
-              value: Money.toNumber(Money.roundDecimal(ch.unitPrice)),
+              value: Money.toNumber(Money.toUnitDb(ch.unitPrice)),
               currency: claim.invoice.currency || 'LYD',
             },
             net: {
@@ -681,10 +682,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
     const normalizedItems = inputServices.length
       ? inputServices.map((svc, idx) => {
-          const lineNetDec = Money.roundDecimal(
-            Money.multiply(svc.unitPrice, svc.quantity),
-          );
-          if (!Money.isPositive(lineNetDec)) {
+          const line = Money.postedUnitLine(svc.unitPrice, svc.quantity);
+          if (!Money.isPositive(line.totalPrice)) {
             throw new BadRequestException(
               `قيمة الخدمة (${svc.name}) يجب أن تكون موجبة`,
             );
@@ -694,8 +693,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             code: svc.code,
             display: svc.name,
             quantity: svc.quantity,
-            unitPriceDec: Money.roundDecimal(svc.unitPrice),
-            netDec: lineNetDec,
+            unitPriceDec: Money.decimal(line.unitPrice),
+            netDec: Money.decimal(line.totalPrice),
           };
         })
       : [];
@@ -868,7 +867,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             },
             quantity: { value: it.quantity },
             unitPrice: {
-              value: Money.toNumber(Money.roundDecimal(it.unitPriceDec)),
+              value: Money.toNumber(it.unitPriceDec),
               currency: 'LYD',
             },
             net: {
@@ -1138,7 +1137,14 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             where: {
               hospitalId,
               id: { in: invoiceIds },
-              claimStatus: { notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'] },
+              OR: [
+                { claimStatus: null },
+                {
+                  claimStatus: {
+                    notIn: ['PAID', 'PARTIALLY_PAID', 'WITHDRAWN'],
+                  },
+                },
+              ],
             },
             data: { claimStatus: 'SUBMITTED' },
           });
@@ -1775,139 +1781,11 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     if (normalizedEvent === 'CLAIM_BATCH_SETTLED') {
-      const externalBatchId =
-        typeof payload?.externalBatchId === 'string'
-          ? payload.externalBatchId.trim()
-          : '';
-      const disbursementNumber =
-        typeof payload?.disbursementNumber === 'string'
-          ? payload.disbursementNumber.trim()
-          : '';
-      const bankTransferRef =
-        typeof payload?.bankTransferRef === 'string'
-          ? payload.bankTransferRef.trim()
-          : '';
-      if (!externalBatchId || !bankTransferRef) {
-        throw new BadRequestException(
-          'بيانات التسوية البنكية (externalBatchId / bankTransferRef) مفقودة في الإشعار',
-        );
-      }
-
-      const matches = await this.prisma.claimBatch.findMany({
-        where: { batchNumber: externalBatchId },
-        include: { eraTransaction: true },
-        take: 2,
-      });
-      if (matches.length === 0) {
-        return {
-          ok: true,
-          acknowledged: true,
-          matched: false,
-          externalBatchId,
-          eventType: 'CLAIM_BATCH_SETTLED',
-          deliveryId: headers.deliveryId,
-          receivedAt: new Date().toISOString(),
-        };
-      }
-      if (matches.length > 1) {
-        throw new BadRequestException(
-          `تطابقت الدفعة (${externalBatchId}) مع أكثر من منشأة`,
-        );
-      }
-
-      const batch = matches[0];
-      const settlementMarker = `[NCHIC-STL:${disbursementNumber || headers.deliveryId}]`;
-      if (
-        batch.eraTransaction?.bankReference === bankTransferRef &&
-        batch.eraTransaction?.notes?.includes(settlementMarker)
-      ) {
-        return {
-          ok: true,
-          acknowledged: true,
-          matched: true,
-          alreadyProcessed: true,
-          batchId: batch.id,
-          disbursementNumber,
-          bankTransferRef,
-          deliveryId: headers.deliveryId,
-        };
-      }
-
-      const actingUser = await this.prisma.user.findFirst({
-        where: { hospitalId: batch.hospitalId, isActive: true },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!actingUser) {
-        throw new BadRequestException(
-          `لا يوجد مستخدم نشط داخل المنشأة (${batch.hospitalId}) لتقييد التسوية البنكية`,
-        );
-      }
-
-      const parsedValueDate =
-        typeof payload?.valueDate === 'string' &&
-        !Number.isNaN(new Date(payload.valueDate).getTime())
-          ? new Date(payload.valueDate)
-          : new Date();
-      const paymentChannel =
-        typeof payload?.paymentChannel === 'string'
-          ? payload.paymentChannel.trim()
-          : 'BANK_TRANSFER';
-      const netPayableAmount =
-        typeof payload?.netPayableAmount === 'string' ||
-        typeof payload?.netPayableAmount === 'number'
-          ? Money.toDbString(String(payload.netPayableAmount))
-          : null;
-
-      await this.prisma.$transaction(async (tx) => {
-        if (batch.eraTransaction) {
-          const nextNotes = [
-            batch.eraTransaction.notes,
-            `${settlementMarker} ${paymentChannel} Ref=${bankTransferRef}${netPayableAmount ? ` Net=${netPayableAmount}` : ''}`,
-          ]
-            .filter(Boolean)
-            .join(' | ');
-          await tx.eRATransaction.update({
-            where: { id: batch.eraTransaction.id },
-            data: {
-              bankReference: bankTransferRef,
-              checkNumber:
-                disbursementNumber || batch.eraTransaction.checkNumber,
-              paymentDate: parsedValueDate,
-              notes: nextNotes,
-            },
-          });
-        }
-        await appendChainedAuditInTransaction(tx, {
-          hospitalId: batch.hospitalId,
-          userId: actingUser.id,
-          entity: 'ClaimBatch',
-          entityId: batch.id,
-          action: 'INGEST_CLEARINGHOUSE_BATCH_SETTLED_WEBHOOK',
-          details: {
-            batchId: batch.id,
-            batchNumber: batch.batchNumber,
-            disbursementNumber,
-            bankTransferRef,
-            paymentChannel,
-            netPayableAmount,
-            eraUpdated: Boolean(batch.eraTransaction),
-            deliveryId: headers.deliveryId,
-          },
-        });
-      });
-
-      return {
-        ok: true,
-        acknowledged: true,
-        matched: true,
-        batchId: batch.id,
-        eraUpdated: Boolean(batch.eraTransaction),
-        bankTransferRef,
-        disbursementNumber,
-        deliveryId: headers.deliveryId,
-        receivedAt: new Date().toISOString(),
-      };
+      return receiveNationalSettlement(
+        this.prisma,
+        headers.deliveryId,
+        payload,
+      );
     }
 
     if (normalizedEvent === 'PREAUTH_EXPIRED') {

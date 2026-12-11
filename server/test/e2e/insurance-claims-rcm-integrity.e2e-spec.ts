@@ -28,6 +28,7 @@ import { PrismaService } from '../../src/prisma/prisma.service';
 import { AccountingService } from '../../src/accounting/accounting.service';
 import { InsuranceCalculationService } from '../../src/insurance/insurance-calculation.service';
 import { ClaimService } from '../../src/rcm/claim.service';
+import { receiveNationalSettlement } from '../../src/rcm/national-settlement';
 import { Money } from '../../src/common/utils/money.util';
 import { AuthHelper } from '../auth-helper';
 import { resetDatabase } from '../db-reset';
@@ -2006,6 +2007,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     const claimId = createdClaim.id;
     expect(Money.toDbString(createdClaim.claimedAmount)).toBe('320.550');
 
+    await request(app.getHttpServer())
+      .post('/insurance/claims/update-status')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        invoiceIds: [insuredInvoice.id, secondInsuredInvoice.id],
+        status: 'SUBMITTED',
+      })
+      .expect(400);
+    expect(
+      await db.invoice.count({
+        where: {
+          id: { in: [insuredInvoice.id, secondInsuredInvoice.id] },
+          claimStatus: 'PENDING',
+        },
+      }),
+    ).toBe(2);
+
     // 2. Cross-tenant isolation on RCM claim routes must return 404
     await request(app.getHttpServer())
       .get(`/rcm/claims/claims/${claimId}`)
@@ -3018,6 +3036,44 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     ]);
     expect([subA.status, subB.status]).toEqual([201, 201]);
 
+    const settlementDelivery = randomUUID();
+    const earlyTransfer = {
+      externalBatchId: (
+        await db.claimBatch.findUniqueOrThrow({ where: { id: batch.id } })
+      ).batchNumber,
+      disbursementNumber: `STL-${uniqueSuffix}`,
+      bankTransferRef: `BANK-CLH-${uniqueSuffix}`,
+      valueDate: new Date().toISOString(),
+      grossApprovedAmount: '90.000',
+      clearingFeeAmount: '0.000',
+      netPayableAmount: '90.000',
+      currency: 'LYD',
+    };
+    const receiveTransfer = () =>
+      receiveNationalSettlement(db, settlementDelivery, earlyTransfer);
+    const concurrent = await Promise.all([
+      receiveTransfer(),
+      receiveTransfer(),
+    ]);
+    expect(concurrent.filter((result) => result.alreadyProcessed)).toHaveLength(
+      1,
+    );
+    expect(concurrent.every((result) => result.status === 'PENDING_ERA')).toBe(
+      true,
+    );
+    await expect(
+      receiveNationalSettlement(db, settlementDelivery, {
+        ...earlyTransfer,
+        bankTransferRef: 'CONFLICTING-REF',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      receiveNationalSettlement(db, randomUUID(), {
+        ...earlyTransfer,
+        netPayableAmount: '89.999',
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+
     const adjReqId = randomUUID();
     const adjRes = await request(app.getHttpServer())
       .post(`/rcm/claims/batches/${batch.id}/adjudicate`)
@@ -3050,6 +3106,27 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(adjBody.approvedAmount).toBe('90.000');
     expect(adjBody.rejectedClaimsCount).toBe(1);
     expect(adjBody.eraTransaction.eraNumber).toBe(`ERA-CLH-${batch.id}`);
+    await expect(receiveTransfer()).resolves.toMatchObject({
+      status: 'LINKED',
+      alreadyProcessed: true,
+    });
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: adjBody.eraTransaction.id },
+      }),
+    ).toMatchObject({
+      bankReference: earlyTransfer.bankTransferRef.toUpperCase(),
+      checkNumber: earlyTransfer.disbursementNumber,
+    });
+    await request(app.getHttpServer())
+      .post(`/rcm/claims/era/${adjBody.eraTransaction.id}/post`)
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        confirmed: true,
+        bankReference: 'WRONG-BANK-REF',
+      })
+      .expect(409);
 
     // Idempotent replay -> 201; conflicting adjudication -> 409; DB trigger immutability
     await request(app.getHttpServer())
@@ -3481,6 +3558,26 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     });
     expect(reconciledEra.status).toBe('RECONCILED');
     expect(reconciledEra.bankReference).toBe(creditBankRef);
+    const closedBatch = await db.claimBatch.findUniqueOrThrow({
+      where: { id: batch.id },
+    });
+    await expect(
+      receiveNationalSettlement(db, randomUUID(), {
+        externalBatchId: closedBatch.batchNumber,
+        disbursementNumber: reconciledEra.checkNumber || `STL-${randomUUID()}`,
+        bankTransferRef: creditBankRef,
+        valueDate: new Date().toISOString(),
+        grossApprovedAmount: '180.000',
+        clearingFeeAmount: '1.000',
+        netPayableAmount: '179.000',
+        currency: 'LYD',
+      }),
+    ).resolves.toMatchObject({ status: 'DISCREPANCY', eraUpdated: false });
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: reconciledEra.id },
+      }),
+    ).toEqual(reconciledEra);
 
     // 4. Reconcile DEBIT bank line with GatewayClearingFeeEntry -> atomically settles B2B fee (Dr 200700 / Cr 101100)
     const matchFeeReqId = randomUUID();
@@ -3948,6 +4045,37 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(whBody.adjudication.eraTransaction.eraNumber).toBe(
       `ERA-CLH-${batch.id}`,
     );
+
+    const settledBatch = await db.claimBatch.findUniqueOrThrow({
+      where: { id: batch.id },
+    });
+    const netTransfer = {
+      externalBatchId: settledBatch.batchNumber,
+      disbursementNumber: `STL-${randomUUID()}`,
+      bankTransferRef: `REF-${randomUUID()}`,
+      valueDate: new Date().toISOString(),
+      grossApprovedAmount: '140.000',
+      clearingFeeAmount: '1.125',
+      netPayableAmount: '138.875',
+      currency: 'LYD',
+    };
+    await expect(
+      receiveNationalSettlement(db, randomUUID(), netTransfer),
+    ).resolves.toMatchObject({ status: 'LINKED' });
+    await request(app.getHttpServer())
+      .post(`/rcm/claims/era/${settledBatch.eraTransactionId}/post`)
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        requestId: randomUUID(),
+        confirmed: true,
+        bankReference: netTransfer.bankTransferRef,
+      })
+      .expect(409);
+    expect(
+      await db.eRATransaction.findUniqueOrThrow({
+        where: { id: settledBatch.eraTransactionId! },
+      }),
+    ).toMatchObject({ status: 'PROCESSING', postingRequestKey: null });
 
     // PostgreSQL trigger blocks mutating or deleting PayerWebhookEvent
     await expect(
