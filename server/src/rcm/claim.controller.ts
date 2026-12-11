@@ -133,6 +133,22 @@ class SettlementReviewDto {
   @Equals(true) confirmed!: boolean;
 }
 
+class RecordOperatorFeeNoteDto {
+  @IsUUID('4') requestId!: string;
+  @IsInt() @Min(1) reviewId!: number;
+  @IsIn(['DEBIT_NOTE', 'CREDIT_NOTE']) kind!: 'DEBIT_NOTE' | 'CREDIT_NOTE';
+  @IsString() @MinLength(3) @MaxLength(100) reference!: string;
+  @IsString() @MinLength(5) @MaxLength(120) bankReference!: string;
+  @IsString() @Matches(MONEY_INPUT_PATTERN) amount!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
+class MatchOperatorFeeNoteDto {
+  @IsUUID('4') requestId!: string;
+  @IsInt() @Min(1) bankLineId!: number;
+  @Equals(true) confirmed!: boolean;
+}
+
 class ClosedCorrectionDto {
   @IsUUID('4') requestId!: string;
   @IsInt() @Min(1) previousId!: number;
@@ -727,6 +743,38 @@ export class ClaimController {
       providerId: parsedProviderId,
       status: status || undefined,
     });
+  }
+
+  @Post('batches/:id/operator-fee-notes')
+  @Permissions('accounting:manage')
+  recordOperatorFeeNote(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() input: RecordOperatorFeeNoteDto,
+  ) {
+    return this.batchService.recordOperatorFeeNote(
+      user.hospitalId,
+      user.sub,
+      id,
+      input,
+    );
+  }
+
+  @Post('batches/:id/operator-fee-notes/:noteId/match')
+  @Permissions('accounting:manage')
+  matchOperatorFeeNote(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('noteId', ParseIntPipe) noteId: number,
+    @Body() input: MatchOperatorFeeNoteDto,
+  ) {
+    return this.batchService.matchOperatorFeeNote(
+      user.hospitalId,
+      user.sub,
+      id,
+      noteId,
+      input,
+    );
   }
 
   @Post('batches/:id/settlement-review/closed')

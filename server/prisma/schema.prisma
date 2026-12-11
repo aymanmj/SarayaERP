@@ -55,6 +55,7 @@ model OrgSetting {
 // ============================================
 
 model Hospital {
+  operatorFeeNotes OperatorFeeNote[]
   budgetLines                   BudgetLine[]
   surgicalPackages              SurgicalPackage[]
   encounterPackageEnrollments   EncounterPackageEnrollment[]
@@ -605,6 +606,7 @@ model Payment {
 }
 
 model User {
+  recordedOperatorFeeNotes OperatorFeeNote[]
   settlementReviews NationalSettlementReview[]
   budgetLinesCreated            BudgetLine[]            @relation("BudgetLineCreator")
   surgicalPackagesCreated       SurgicalPackage[]       @relation("SurgicalPackageCreator")
@@ -3462,6 +3464,7 @@ model Account {
 }
 
 model AccountingEntry {
+  operatorFeeNote OperatorFeeNote?
   feeReversal NationalSettlementReview? @relation("FeeReversal")
   feeReplacement NationalSettlementReview? @relation("FeeReplacement")
   advanceDisbursement EmployeeAdvance? @relation("AdvanceDisbursementEntry")
@@ -6778,6 +6781,7 @@ model ClaimBatch {
 }
 
 model NationalSettlementReceipt {
+  operatorFeeNotes OperatorFeeNote[]
   batchId            Int      @id
   deliveryId         String   @unique
   disbursementNumber String   @unique
@@ -6819,6 +6823,31 @@ model NationalSettlementCorrection {
   @@unique([batchId, revision])
 }
 
+model OperatorFeeNote {
+  id Int @id @default(autoincrement())
+  hospitalId Int
+  batchId Int
+  reviewId Int
+  kind String
+  reference String
+  bankReference String
+  amount Decimal @db.Decimal(18,3)
+  requestId String
+  recordedById Int
+  createdAt DateTime @default(now())
+  postingEntryId Int? @unique
+  postingEntry AccountingEntry? @relation(fields:[postingEntryId],references:[id],onDelete:Restrict)
+  hospital Hospital @relation(fields:[hospitalId],references:[id],onDelete:NoAction,onUpdate:NoAction)
+  recordedBy User @relation(fields:[recordedById],references:[id],onDelete:NoAction,onUpdate:NoAction)
+  bankLine BankStatementLine?
+  receipt NationalSettlementReceipt @relation(fields:[batchId],references:[batchId],onDelete:Restrict)
+  review NationalSettlementReview @relation(fields:[reviewId],references:[id],onDelete:Restrict)
+
+  @@unique([hospitalId,kind,reference])
+  @@unique([batchId,requestId])
+  @@index([batchId,id])
+}
+
 model SettlementResultDelivery {
   reviewId Int @id
   review NationalSettlementReview @relation(fields: [reviewId], references: [id], onDelete: Restrict)
@@ -6829,6 +6858,7 @@ model SettlementResultDelivery {
 }
 
 model NationalSettlementReview {
+  operatorFeeNotes OperatorFeeNote[]
   resultDelivery SettlementResultDelivery?
   reversalEntryId Int? @unique
   replacementEntryId Int? @unique
@@ -7845,6 +7875,8 @@ model GatewayClearingFeeEntry {
 }
 
 model BankStatementLine {
+  matchedOperatorNoteId Int? @unique
+  matchedOperatorNote OperatorFeeNote? @relation(fields:[matchedOperatorNoteId],references:[id],onDelete:Restrict)
   bankAccountId Int
   ledgerAccountId Int
   bankAccount BankAccount @relation(fields: [hospitalId, bankAccountId, ledgerAccountId], references: [hospitalId, id, accountId], onDelete: Restrict, onUpdate: Restrict)

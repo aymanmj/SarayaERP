@@ -27,10 +27,22 @@ type GatewayFeeSummary = {
   settlementBankReference?: string | null;
 };
 
+type OperatorNote = {
+  id: number;
+  reviewId: number;
+  kind: "DEBIT_NOTE" | "CREDIT_NOTE";
+  reference: string;
+  bankReference: string;
+  amount: string;
+  recordedById: number;
+  postingEntryId: number | null;
+  bankLine?: { id: number } | null;
+};
+
 type Correction = {
   id: number; correctionNumber: string; reason: string; evidenceRef: string;
   revision: number;
-  reviews?: { action: string; reversalEntryId?: number; replacementEntryId?: number; resultDelivery?: { deliveredAt?: string } }[];
+  reviews?: { id?: number; action: string; reversalEntryId?: number; replacementEntryId?: number; resultDelivery?: { deliveredAt?: string } }[];
   originalGross: string; originalFee: string; originalNet: string;
   grossAmount: string; feeAmount: string; netAmount: string;
 };
@@ -62,6 +74,7 @@ type ClaimBatchItem = {
     netAmount: string;
     disbursementNumber?: string;
     corrections?: Correction[];
+    operatorFeeNotes?: OperatorNote[];
     reviews?: { id: number; correctionId?: number | null; actorId: number; action: "ESCALATE" | "RETURN" | "LINK_REFERENCE" | "APPLY_CORRECTION" | "POST_CLOSING"; note: string }[];
   } | null;
   claims: BatchClaim[];
@@ -84,6 +97,7 @@ type BankStatementLineItem = {
   status: "UNMATCHED" | "MATCHED";
   matchedEra?: { id: number; eraNumber: string } | null;
   matchedFeeEntry?: { id: number; b2bInvoiceNumber: string } | null;
+  matchedOperatorNote?: Pick<OperatorNote, "id" | "reference" | "kind"> | null;
   matchedRefunds?: { id: number; receiptId: number; amount: string }[];
 };
 
@@ -243,6 +257,9 @@ function BankLineCard({
         </span>
       </div>
 
+      {line.matchedOperatorNote && (
+        <p>{t("insuranceClaims.clearinghouse." + line.matchedOperatorNote.kind)} <bdi>{line.matchedOperatorNote.reference}</bdi></p>
+      )}
       {line.matchedRefunds?.map(refund => (
         <p key={refund.id}>{t("insuranceClaims.refund.title")} <bdi>#{refund.id}</bdi>
           {" · "}{t("insuranceClaims.refund.receipt")} <bdi>#{refund.receiptId}</bdi>
@@ -401,12 +418,116 @@ function SettlementReview({ batch, busy, onRun }: {
   );
 }
 
+function OperatorNoteMatch({ note, baseUrl, lines, busy, onRun }: {
+  note: OperatorNote;
+  baseUrl: string;
+  lines: BankStatementLineItem[];
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const prefix = "insuranceClaims.clearinghouse.";
+  const url = `${baseUrl}/${note.id}/match`;
+  const post = useIdempotentPost(url);
+  const [selected, setSelected] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const valid = confirmed && lines.some(line => String(line.id) === selected);
+  return <div className="flex flex-wrap items-center gap-2">
+    <label>{t(prefix + "operatorMovement")}
+      <select className="ms-2 rounded bg-slate-800 p-1" value={selected} disabled={busy || !!post.pending}
+        onChange={event => { setSelected(event.target.value); setConfirmed(false); }}>
+        <option value="">{t(prefix + "chooseOperatorMovement")}</option>
+        {lines.map(line => <option key={line.id} value={line.id}>{line.bankName} {line.accountNumber} · #{line.id}</option>)}
+      </select>
+    </label>
+    <label><input type="checkbox" checked={confirmed} disabled={busy || !!post.pending}
+      onChange={event => setConfirmed(event.target.checked)} /> {t(prefix + "confirmOperatorMatch")}</label>
+    <button type="button" className="rounded bg-sky-800 px-2 py-1 disabled:opacity-50"
+      disabled={busy || post.busy || (!valid && !post.pending)}
+      onClick={() => void onRun(() => post.submit(url, {bankLineId: Number(selected), confirmed: true}), t(prefix + "operatorMatchSaved"))}>
+      {t(prefix + "matchOperatorMovement")}
+    </button>
+  </div>;
+}
+
+function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }: {
+  batch: ClaimBatchItem;
+  reviewId: number;
+  outstanding: ReturnType<typeof Money.decimal>;
+  bankLines: BankStatementLineItem[];
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const { user, hasPermission } = useAuth();
+  const prefix = "insuranceClaims.clearinghouse.";
+  const receipt = batch.nationalSettlement!;
+  const url = `/rcm/claims/batches/${batch.id}/operator-fee-notes`;
+  const post = useIdempotentPost(url);
+  const [reference, setReference] = useState("");
+  const [bankReference, setBankReference] = useState("");
+  const [amount, setAmount] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const canManage = hasPermission("accounting:manage") && receipt.status === "LINKED";
+  const kind = outstanding.gt(0) ? "DEBIT_NOTE" : "CREDIT_NOTE";
+  const live = canManage && !outstanding.isZero();
+  const disabled = busy || post.busy || !!post.pending;
+  const valid = confirmed && reference.trim().length >= 3 && bankReference.trim().length >= 5 &&
+    bankReference.trim().toUpperCase() !== receipt.bankReference &&
+    MONEY_RE.test(amount.trim()) && Money.decimal(amount.trim()).gt(0) && Money.decimal(amount.trim()).lte(outstanding.abs());
+  const notes = receipt.operatorFeeNotes ?? [];
+  if (!live && !notes.length) return null;
+  return <div className="mt-3 space-y-2">
+    <strong>{t(prefix + "operatorNotes")}</strong>
+    {live && (
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        if (valid || post.pending) void onRun(async () => {
+          await post.submit(url, {reviewId, kind, reference: reference.trim(), bankReference: bankReference.trim(),
+            amount: amount.trim(), confirmed: true});
+          setReference(""); setBankReference(""); setAmount(""); setConfirmed(false);
+        }, t(prefix + "operatorNoteSaved"));
+      }}>
+        <fieldset disabled={disabled} className="flex flex-wrap gap-2">
+          <legend>{t(prefix + kind)}</legend>
+          <label>{t(prefix + "operatorDocumentReference")}
+            <input className="block rounded bg-slate-800 p-1" maxLength={100} value={reference} onChange={e => setReference(e.target.value)} />
+          </label>
+          <label>{t(prefix + "operatorBankReference")}
+            <input className="block rounded bg-slate-800 p-1" maxLength={120} value={bankReference} onChange={e => setBankReference(e.target.value)} />
+          </label>
+          <label>{t(prefix + "operatorNoteAmount")}
+            <input className="block rounded bg-slate-800 p-1" dir="ltr" inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} />
+          </label>
+          <label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} /> {t(prefix + "confirmOperatorDocument")}</label>
+        </fieldset>
+        <button type="submit" disabled={busy || post.busy || (!valid && !post.pending)}
+          className="rounded bg-sky-800 px-2 py-1 disabled:opacity-50">{t(prefix + "recordOperatorNote")}</button>
+      </form>
+    )}
+    {notes.map(note => {
+      const eligible = live && note.reviewId === reviewId && note.kind === kind && outstanding.abs().gte(note.amount);
+      const candidates = bankLines.filter(line => line.status === "UNMATCHED" && line.bankReference === note.bankReference &&
+        line.direction === (note.kind === "DEBIT_NOTE" ? "DEBIT" : "CREDIT") && Money.decimal(line.amount).eq(note.amount));
+      return <div key={note.id} className="rounded border border-slate-700 p-2">
+        <p>{t(prefix + note.kind)} <bdi>{note.reference} · {note.bankReference} · {Money.toFixed(note.amount)} LYD</bdi></p>
+        {note.postingEntryId ? <p>{t(prefix + "operatorPosted")} <bdi>#{note.postingEntryId} · #{note.bankLine?.id}</bdi></p> :
+          eligible && user?.id !== note.recordedById ?
+            <OperatorNoteMatch note={note} lines={candidates} busy={busy} onRun={onRun} baseUrl={url} /> :
+            <p>{t(prefix + (eligible ? "reviewIndependent" : "operatorNotePending"))}</p>}
+      </div>;
+    })}
+  </div>;
+}
+
 function BatchCard({
   batch,
+  bankLines,
   busy,
   onRun,
 }: {
   batch: ClaimBatchItem;
+  bankLines: BankStatementLineItem[];
   busy: boolean;
   onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
 }) {
@@ -462,8 +583,12 @@ function BatchCard({
   const approvedFee = batch.nationalSettlement?.corrections?.find(
     notice => notice.reviews?.[0]?.action === "POST_CLOSING",
   );
+  const applied = Money.sumDecimal(...(batch.nationalSettlement?.operatorFeeNotes ?? [])
+    .filter(note => note.postingEntryId)
+    .map(note => note.kind === "DEBIT_NOTE" ? Money.decimal(note.amount) : Money.decimal(note.amount).negated()));
+  const approvedReviewId = approvedFee?.reviews?.[0]?.id;
   const outstanding = approvedFee && batch.nationalSettlement
-    ? Money.decimal(approvedFee.feeAmount).minus(batch.nationalSettlement.feeAmount)
+    ? Money.decimal(approvedFee.feeAmount).minus(batch.nationalSettlement.feeAmount).minus(applied)
     : null;
   const canAccrueFee = !disputed &&
     (!hasWithheldFee || batch.nationalSettlement?.status === "LINKED") &&
@@ -533,6 +658,10 @@ function BatchCard({
                 outstanding.gt(0) ? "operatorPayable" : "operatorReceivable"))}
               {!outstanding.isZero() && <> <bdi>{Money.toFixed(outstanding.abs())} LYD</bdi></>}
             </p>
+          )}
+          {approvedReviewId && outstanding && (
+            <OperatorNotes key={approvedReviewId} batch={batch} reviewId={approvedReviewId}
+              outstanding={outstanding} bankLines={bankLines} busy={busy} onRun={onRun} />
           )}
           {batch.nationalSettlement.corrections?.map((notice, index) =>
             index === 0 ? <CorrectionDetails key={notice.id} notice={notice} /> :
@@ -1006,6 +1135,10 @@ export function PayerBatchClearingDialog({
       .catch(() => {
         if (!abort.signal.aborted) setFailed(true);
       });
+    void apiClient.get<BankStatementLineItem[]>("/rcm/claims/bank-statements", { signal: abort.signal })
+      .then(({ data }) => {
+        if (!abort.signal.aborted) setBankLines(Array.isArray(data) ? data : []);
+      }).catch(() => {});
     apiClient
       .get<ClearinghouseConnectorStatus>("/rcm/claims/clearinghouse/status", {
         signal: abort.signal,
@@ -1352,6 +1485,7 @@ export function PayerBatchClearingDialog({
               <BatchCard
                 key={batch.id}
                 batch={batch}
+                bankLines={bankLines}
                 busy={busy}
                 onRun={handleRun}
               />

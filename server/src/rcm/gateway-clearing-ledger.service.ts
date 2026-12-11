@@ -80,6 +80,9 @@ const FEE_ENTRY_INCLUDE = {
 } satisfies Prisma.GatewayClearingFeeEntryInclude;
 
 const BANK_LINE_INCLUDE = {
+  matchedOperatorNote: {
+    select: { id: true, batchId: true, reference: true, kind: true },
+  },
   matchedRefunds: {
     select: { id: true, receiptId: true, amount: true },
     orderBy: { id: 'asc' },

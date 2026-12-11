@@ -4782,6 +4782,14 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         'synthetic',
         { hospitalId, permissions: ['accounting:manage'] },
       );
+      const noteReviewer = await auth.createTestUser(
+        'operator-note-reviewer',
+        'synthetic',
+        {
+          hospitalId,
+          permissions: ['accounting:manage'],
+        },
+      );
       let previousCorrectionNumber: string = notice.correctionNumber;
       let previousId = responseBody<{ id: number }>(first).id;
       for (const [oldFee, newFee, newNet] of [
@@ -4913,6 +4921,109 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
             where: { reviewId: recorded.id, deliveredAt: null },
           }),
         ).toBe(1);
+        const inbound = newFee === '1.100';
+        const amount = inbound ? '0.010' : '0.015';
+        const bankReference = `OPERATOR-${randomUUID()}`.toUpperCase();
+        const noteUrl = `/rcm/claims/batches/${batch.id}/operator-fee-notes`;
+        const note = {
+          requestId: randomUUID(),
+          reviewId: recorded.id,
+          amount,
+          confirmed: true,
+          reference: `NOTE-${randomUUID()}`,
+          bankReference,
+          kind: inbound ? 'CREDIT_NOTE' : 'DEBIT_NOTE',
+        };
+        const createNote = (token: string, override = {}) =>
+          request(app.getHttpServer())
+            .post(noteUrl)
+            .auth(token, { type: 'bearer' })
+            .send({ ...note, ...override });
+        await createNote(reviewer.accessToken).expect(403);
+        await createNote(accountant.accessToken, { amount: '0.026' }).expect(
+          409,
+        );
+        await createNote(accountant.accessToken, {
+          kind: inbound ? 'DEBIT_NOTE' : 'CREDIT_NOTE',
+        }).expect(409);
+        const doc = responseBody<{ id: number }>(
+          await createNote(accountant.accessToken).expect(201),
+        );
+        expect(
+          responseBody<{ id: number }>(
+            await createNote(accountant.accessToken).expect(201),
+          ).id,
+        ).toBe(doc.id);
+        await createNote(accountant.accessToken, {
+          requestId: randomUUID(),
+          bankReference: netTransfer.bankTransferRef,
+        }).expect(409);
+        const movement = responseBody<{ id: number }[]>(
+          await request(app.getHttpServer())
+            .post('/rcm/claims/bank-statements/import')
+            .auth(adminToken, { type: 'bearer' })
+            .send({
+              requestId: randomUUID(),
+              bankAccountId: inbound ? bankAccountId : secondBankId,
+              lines: [
+                {
+                  bankReference,
+                  direction: inbound ? 'CREDIT' : 'DEBIT',
+                  amount,
+                },
+                {
+                  bankReference,
+                  direction: inbound ? 'DEBIT' : 'CREDIT',
+                  amount,
+                },
+              ],
+            })
+            .expect(201),
+        );
+        const matchId = randomUUID();
+        const matchNote = (token: string, bankLineId = movement[0].id) =>
+          request(app.getHttpServer())
+            .post(`${noteUrl}/${doc.id}/match`)
+            .auth(token, { type: 'bearer' })
+            .send({ requestId: matchId, bankLineId, confirmed: true });
+        await matchNote(accountant.accessToken).expect(403);
+        await matchNote(noteReviewer.accessToken, movement[1].id).expect(409);
+        const results = await Promise.all([
+          matchNote(noteReviewer.accessToken).expect(201),
+          matchNote(noteReviewer.accessToken).expect(201),
+        ]);
+        expect(results[0].body).toEqual(results[1].body);
+        const posting = responseBody<{ postingEntryId: number }>(results[0]);
+        const bankPosting = await db.accountingEntry.findUniqueOrThrow({
+          where: { id: posting.postingEntryId },
+          include: { lines: { include: { account: true } } },
+        });
+        expect(
+          bankPosting.lines
+            .map((l) => [
+              l.account.code,
+              l.debit.toFixed(3),
+              l.credit.toFixed(3),
+            ])
+            .sort(),
+        ).toEqual([
+          [
+            inbound ? '101100' : '101200',
+            inbound ? amount : '0.000',
+            inbound ? '0.000' : amount,
+          ],
+          ['200700', inbound ? '0.000' : amount, inbound ? amount : '0.000'],
+        ]);
+        expect(
+          await db.bankStatementLine.findUnique({
+            where: { id: movement[0].id },
+          }),
+        ).toMatchObject({ status: 'MATCHED', matchedOperatorNoteId: doc.id });
+        if (!inbound)
+          await createNote(accountant.accessToken, {
+            requestId: randomUUID(),
+            reference: 'EXTRA-DOC',
+          }).expect(409);
         previousCorrectionNumber = updated.correctionNumber;
         previousId = recorded.id;
       }

@@ -14,6 +14,12 @@ import { NphiesClaimService } from '../integration/nphies/nphies-claim.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
 import { reviewSettlement, type ReviewInput } from './settlement-review';
+import {
+  matchOperatorFeeNote,
+  recordOperatorFeeNote,
+  type OperatorFeeNoteInput,
+  type OperatorFeeMatchInput,
+} from './operator-fee-settlement';
 import { linkNationalSettlement } from './national-settlement';
 
 const UUID_V4_PATTERN =
@@ -53,6 +59,20 @@ function parseNonNegativeMoney(
 const BATCH_INCLUDE = {
   nationalSettlement: {
     include: {
+      operatorFeeNotes: {
+        orderBy: { id: 'desc' },
+        select: {
+          id: true,
+          reviewId: true,
+          kind: true,
+          reference: true,
+          bankReference: true,
+          amount: true,
+          recordedById: true,
+          postingEntryId: true,
+          bankLine: { select: { id: true, matchedAt: true } },
+        },
+      },
       corrections: {
         orderBy: { revision: 'desc' },
         include: {
@@ -61,6 +81,7 @@ const BATCH_INCLUDE = {
             orderBy: { id: 'desc' },
             take: 1,
             select: {
+              id: true,
               action: true,
               reversalEntryId: true,
               replacementEntryId: true,
@@ -135,6 +156,38 @@ export class BatchSubmissionService {
     @Optional() private nphiesClaimService?: NphiesClaimService,
     @Optional() private cls?: ClsService,
   ) {}
+
+  recordOperatorFeeNote(
+    hospitalId: number,
+    actorId: number,
+    batchId: number,
+    input: OperatorFeeNoteInput,
+  ) {
+    return recordOperatorFeeNote(
+      this.prisma,
+      hospitalId,
+      actorId,
+      batchId,
+      input,
+    );
+  }
+
+  matchOperatorFeeNote(
+    hospitalId: number,
+    actorId: number,
+    batchId: number,
+    noteId: number,
+    input: OperatorFeeMatchInput,
+  ) {
+    return matchOperatorFeeNote(
+      this.prisma,
+      hospitalId,
+      actorId,
+      batchId,
+      noteId,
+      input,
+    );
+  }
 
   reviewSettlement(
     hospitalId: number,

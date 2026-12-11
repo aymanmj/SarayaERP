@@ -180,6 +180,43 @@ it("shows cumulative operator exposure against the cash settlement, not the prev
   expect(screen.getByText("57 / 58")).toBeTruthy();
 });
 
+it("uses posted notes to calculate the balance and matches only a compatible bank line", async () => {
+  const prefix = "insuranceClaims.clearinghouse.";
+  const line = { id: 90, bankName: "Selected bank", accountNumber: "••••2026",
+    bankReference: "OP-NEW", direction: "DEBIT", amount: "0.003", status: "UNMATCHED" };
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === "/rcm/claims/bank-statements" ? [line, { ...line, id: 91, direction: "CREDIT" }] :
+      path === "/rcm/claims/batches" ? [{
+        id: 54, batchNumber: "BTH-054", status: "CLOSED", totalClaims: 1, totalAmount: "140", claims: [],
+        nationalSettlement: {
+          status: "LINKED", bankReference: "BANK-054", grossAmount: "140", feeAmount: "1.125", netAmount: "138.875",
+          corrections: [{ revision: 3, id: 22, correctionNumber: "C-22", reason: "Fee correction", evidenceRef: "E-22",
+            originalGross: "140", originalFee: "1.100", originalNet: "138.900",
+            grossAmount: "140", feeAmount: "1.130", netAmount: "138.870",
+            reviews: [{ id: 41, action: "POST_CLOSING" }],
+          }],
+          operatorFeeNotes: [
+            { id: 1, reviewId: 41, kind: "DEBIT_NOTE", reference: "N-OLD", bankReference: "OP-OLD",
+              amount: "0.002", recordedById: 80, postingEntryId: 505, bankLine: { id: 55 } },
+            { id: 2, reviewId: 41, kind: "DEBIT_NOTE", reference: "N-NEW", bankReference: "OP-NEW",
+              amount: "0.003", recordedById: 80, postingEntryId: null },
+          ],
+        },
+      }] : [],
+  }));
+  vi.mocked(apiClient.post).mockResolvedValue({ data: {} });
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  const movement = await screen.findByLabelText(prefix + "operatorMovement");
+  expect((await screen.findByText("0.003 LYD")).parentElement).toHaveTextContent(prefix + "operatorPayable");
+  expect(movement).toHaveTextContent("#90");
+  expect(movement).not.toHaveTextContent("#91");
+  fireEvent.change(movement, { target: { value: "90" } });
+  fireEvent.click(screen.getByLabelText(prefix + "confirmOperatorMatch"));
+  fireEvent.click(screen.getByText(prefix + "matchOperatorMovement"));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/operator-fee-notes/2/match",
+    expect.objectContaining({ bankLineId: 90, confirmed: true })));
+});
+
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({
     data: path === "/rcm/claims/batches" ? [{
