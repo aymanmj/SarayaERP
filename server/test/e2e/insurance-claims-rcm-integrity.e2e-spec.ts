@@ -4100,26 +4100,36 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
   it('enforces Layer 5 Payer FHIR R4 bundle export, HMAC-SHA256 signed ClaimResponse webhooks, mTLS subject DN binding, replay protection, cross-payer Zero-Trust isolation, and webhook log immutability', () =>
     verifySettlement(false));
 
-  it('reverses a posted match, voids an erroneous note and offsets opposite operator balances', async () => {
+  it('reverses a posted match, voids an erroneous note, offsets three documents and reverses their entire journal', async () => {
     const credit = await verifySettlement(true, 'CREDIT_NOTE');
     const debit = await verifySettlement(true, 'DEBIT_NOTE', true);
     if (!credit || !debit)
       throw new Error('Operator offset fixtures were not created');
-    const { url, token, approvalToken } = debit;
+    const { url, token, approvalToken, extraId } = debit;
+    if (!extraId) throw new Error('Second debit note was not created');
     const requestId = randomUUID();
-    const proposal = await request(app.getHttpServer())
-      .post(`${url}/operations`)
-      .auth(token, { type: 'bearer' })
-      .send({
-        kind: 'OFFSET',
-        requestId,
-        counterpartId: credit.id,
-        confirmed: true,
-        reason: 'Offset opposite fee balances',
-        evidenceRef: 'OFFSET-STATEMENT-1',
-      })
-      .expect(201);
-    const approved = responseBody<{ id: number }>(proposal);
+    const propose = (counterpartIds: number[]) =>
+      request(app.getHttpServer())
+        .post(`${url}/operations`)
+        .auth(token, { type: 'bearer' })
+        .send({
+          kind: 'OFFSET',
+          requestId,
+          counterpartIds,
+          confirmed: true,
+          reason: 'Offset opposite fee balances',
+          evidenceRef: 'OFFSET-STATEMENT-1',
+        });
+    await propose([credit.id, credit.id]).expect(400);
+    await propose([credit.id]).expect(409);
+    const approved = responseBody<{ id: number }>(
+      await propose([credit.id, extraId]).expect(201),
+    );
+    expect(
+      responseBody<{ id: number }>(
+        await propose([extraId, credit.id]).expect(201),
+      ).id,
+    ).toBe(approved.id);
     const approve = (bearer: string, approvalRequestId: string) =>
       request(app.getHttpServer())
         .post(`${url}/operations/${approved.id}/approve`)
@@ -4138,10 +4148,10 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       responseBody<{ postingEntryId: number }>(replay).postingEntryId,
     ).toBe(outcome.postingEntryId);
     const notes = await db.operatorFeeNote.findMany({
-      where: { id: { in: [credit.id, debit.id] } },
+      where: { id: { in: [credit.id, debit.id, extraId] } },
       include: { bankLine: true },
     });
-    expect(notes).toHaveLength(2);
+    expect(notes).toHaveLength(3);
     for (const note of notes)
       expect(note).toMatchObject({
         resolution: 'OFFSET',
@@ -4162,8 +4172,126 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         .sort(),
     ).toEqual([
       ['200700', '0.000', '0.015'],
-      ['200700', '0.015', '0.000'],
+      ['200700', '0.005', '0.000'],
+      ['200700', '0.010', '0.000'],
     ]);
+    const reverseUrl = `${credit.url}/operations`;
+    const reversal = responseBody<{ id: number }>(
+      await request(app.getHttpServer())
+        .post(reverseUrl)
+        .auth(credit.token, { type: 'bearer' })
+        .send({
+          kind: 'REVERSE_OFFSET',
+          requestId: randomUUID(),
+          confirmed: true,
+          reason: 'Reverse entire offset journal',
+          evidenceRef: 'OFFSET-REVERSAL-1',
+        })
+        .expect(201),
+    );
+    const reverse = (bearer: string, requestId: string) =>
+      request(app.getHttpServer())
+        .post(`${reverseUrl}/${reversal.id}/approve`)
+        .auth(bearer, { type: 'bearer' })
+        .send({ requestId, confirmed: true });
+    await reverse(approvalToken, randomUUID()).expect(403);
+    const reversalId = randomUUID();
+    const [result, repeated] = await Promise.all([
+      reverse(credit.approvalToken, reversalId).expect(201),
+      reverse(credit.approvalToken, reversalId).expect(201),
+    ]);
+    expect(result.body).toEqual(repeated.body);
+    const reversalResult = responseBody<{ id: number; postingEntryId: number }>(
+      result,
+    );
+    const reversedNotes = await db.operatorFeeNote.findMany({
+      where: { id: { in: [credit.id, debit.id, extraId] } },
+      include: { bankLine: true },
+    });
+    expect(
+      reversedNotes.every(
+        (note) =>
+          note.offsetReversalId === reversalResult.id &&
+          note.resolutionId === outcome.id &&
+          !note.bankLine,
+      ),
+    ).toBe(true);
+    const reversedJournal = await db.accountingEntryLine.findMany({
+      where: { entryId: reversalResult.postingEntryId },
+    });
+    expect(
+      reversedJournal
+        .map((line) => [
+          line.accountId,
+          line.debit.toFixed(3),
+          line.credit.toFixed(3),
+        ])
+        .sort(),
+    ).toEqual(
+      journal.lines
+        .map((line) => [
+          line.accountId,
+          line.credit.toFixed(3),
+          line.debit.toFixed(3),
+        ])
+        .sort(),
+    );
+    await request(app.getHttpServer())
+      .post(reverseUrl)
+      .auth(credit.token, { type: 'bearer' })
+      .send({
+        kind: 'REVERSE_OFFSET',
+        requestId: randomUUID(),
+        confirmed: true,
+        reason: 'Duplicate group reversal',
+        evidenceRef: 'REV-DUPE',
+      })
+      .expect(409);
+    const [creditNote] = reversedNotes.filter((note) => note.id === credit.id);
+    const [debitNote] = reversedNotes.filter((note) => note.id === debit.id);
+    const reissue = (
+      note: typeof creditNote,
+      noteUrl: string,
+      bearer: string,
+    ) =>
+      request(app.getHttpServer())
+        .post(noteUrl.substring(0, noteUrl.lastIndexOf('/')))
+        .auth(bearer, { type: 'bearer' })
+        .send({
+          kind: note.kind,
+          reference: note.reference,
+          amount: '0.015',
+          reviewId: note.reviewId,
+          requestId: randomUUID(),
+          confirmed: true,
+        })
+        .expect(201);
+    const newCredit = responseBody<{ id: number }>(
+      await reissue(creditNote, credit.url, credit.token),
+    );
+    const newDebit = responseBody<{ id: number }>(
+      await reissue(debitNote, debit.url, debit.token),
+    );
+    const pairUrl = `${url.substring(0, url.lastIndexOf('/'))}/${newDebit.id}/operations`;
+    const legacy = responseBody<{ id: number }>(
+      await request(app.getHttpServer())
+        .post(pairUrl)
+        .auth(token, { type: 'bearer' })
+        .send({
+          kind: 'OFFSET',
+          counterpartId: newCredit.id,
+          requestId: randomUUID(),
+          confirmed: true,
+          reason: 'Verify existing pair API',
+          evidenceRef: 'PAIR-1',
+        })
+        .expect(201),
+    );
+    await request(app.getHttpServer())
+      .post(`${pairUrl}/${legacy.id}/approve`)
+      .auth(approvalToken, { type: 'bearer' })
+      .send({ requestId: randomUUID(), confirmed: true })
+      .expect(201);
   });
 
   async function verifySettlement(
@@ -5180,11 +5308,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           const replacement = responseBody<{ id: number }>(
             await createNote(accountant.accessToken, {
               ...nonCash,
+              amount: inbound ? '0.015' : '0.005',
               requestId: randomUUID(),
             }).expect(201),
           );
+          const extra = inbound
+            ? null
+            : responseBody<{ id: number }>(
+                await createNote(accountant.accessToken, {
+                  ...nonCash,
+                  amount: '0.010',
+                  requestId: randomUUID(),
+                  reference: `EXTRA-${randomUUID()}`,
+                }).expect(201),
+              );
           return {
             id: replacement.id,
+            extraId: extra?.id,
             url: `${noteUrl}/${replacement.id}`,
             token: accountant.accessToken,
             approvalToken: lifecycleReviewer.accessToken,

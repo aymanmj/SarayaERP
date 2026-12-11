@@ -27,11 +27,17 @@ type GatewayFeeSummary = {
   settlementBankReference?: string | null;
 };
 
-type OperatorOperationKind = "VOID" | "OFFSET" | "REVERSE";
+type OperatorOperationKind = "VOID" | "OFFSET" | "REVERSE" | "REVERSE_OFFSET";
+type OffsetMember = {
+  noteId: number;
+  note: { batchId: number; reference: string; amount: string; kind: OperatorNote["kind"] };
+};
 type OperatorOperation = {
   id: number;
   kind: OperatorOperationKind;
   counterpartId: number | null;
+  members?: OffsetMember[];
+  sourceOperation?: { id: number; members: OffsetMember[] } | null;
   reason: string;
   evidenceRef: string;
   requestedById: number;
@@ -47,7 +53,9 @@ type OperatorNote = {
   recordedById: number;
   postingEntryId: number | null;
   resolution?: OperatorOperationKind | null;
-  resolutionOperation?: { id: number; postingEntryId: number | null; bankLineId: number | null; reason: string; evidenceRef: string };
+  resolutionOperation?: { id: number; postingEntryId: number | null; bankLineId: number | null; reason: string; evidenceRef: string; members?: OffsetMember[] };
+  offsetReversalId?: number | null;
+  offsetReversal?: { id: number; postingEntryId: number; reason: string; evidenceRef: string } | null;
   operations?: OperatorOperation[];
   bankLine?: { id: number } | null;
 };
@@ -463,6 +471,24 @@ function OperatorNoteMatch({ note, baseUrl, lines, busy, onRun }: {
   </div>;
 }
 
+function OffsetMembers({ members }: { members?: OffsetMember[] }) {
+  const { t } = useTranslation();
+  const prefix = "insuranceClaims.clearinghouse.";
+  if (!members?.length) return null;
+  const debit = Money.sumDecimal(...members.filter(item => item.note.kind === "DEBIT_NOTE").map(item => item.note.amount));
+  const credit = Money.sumDecimal(...members.filter(item => item.note.kind === "CREDIT_NOTE").map(item => item.note.amount));
+  return <div>
+    <p>{t(prefix + "offsetDebitTotal")} <bdi>{Money.toFixed(debit)}</bdi>
+      {" · "}{t(prefix + "offsetCreditTotal")} <bdi>{Money.toFixed(credit)} LYD</bdi></p>
+    <ul className="ms-4 list-disc">
+      {members.map(({noteId, note}) => <li key={noteId}>
+        {t(prefix + note.kind)} <bdi>#{noteId} · {note.reference} · {Money.toFixed(note.amount)} LYD</bdi>
+        {" · "}{t(prefix + "batchNumber")} <bdi>#{note.batchId}</bdi>
+      </li>)}
+    </ul>
+  </div>;
+}
+
 function OperatorOperationApproval({ operation, baseUrl, busy, onRun }: {
   operation: OperatorOperation;
   baseUrl: string;
@@ -477,8 +503,9 @@ function OperatorOperationApproval({ operation, baseUrl, busy, onRun }: {
   const [confirmed, setConfirmed] = useState(false);
   return <div className="space-y-1 border-t border-slate-700 py-2">
     <p>{t(prefix + "operation_" + operation.kind)} <bdi>#{operation.id}</bdi>
-      {operation.counterpartId && <> · {t(prefix + "counterpartNote")} <bdi>#{operation.counterpartId}</bdi></>}
+      {operation.sourceOperation && <> · {t(prefix + "sourceOffset")} <bdi>#{operation.sourceOperation.id}</bdi></>}
     </p>
+    <OffsetMembers members={operation.sourceOperation?.members ?? operation.members} />
     <p className="break-words"><bdi>{operation.reason}</bdi> · <bdi>{operation.evidenceRef}</bdi></p>
     {operation.requestedById === user?.id ? <p>{t(prefix + "reviewIndependent")}</p> : (
       <div className="flex flex-wrap items-center gap-2">
@@ -510,9 +537,16 @@ function OperatorOperationForm({ note, baseUrl, canOffset, busy, onRun }: {
   const [reason, setReason] = useState("");
   const [evidenceRef, setEvidenceRef] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const counterpartId = Number(counterpart);
+  const counterpartParts = counterpart.trim().split(/[\s,،]+/).filter(Boolean);
+  const counterpartIds = counterpartParts.map(Number);
+  const validIds = counterpartIds.length >= 1 && counterpartIds.length <= 49 &&
+    new Set(counterpartIds).size === counterpartIds.length &&
+    counterpartParts.every((part, index) => /^\d+$/.test(part) && Number.isSafeInteger(counterpartIds[index]) &&
+      counterpartIds[index] > 0 && counterpartIds[index] !== note.id);
+  const actionKinds = note.resolution === "OFFSET" ? ["REVERSE_OFFSET"]
+    : note.postingEntryId ? ["REVERSE"] : canOffset ? ["VOID", "OFFSET"] : ["VOID"];
   const valid = selected && reason.trim().length >= 10 && evidenceRef.trim().length >= 3 &&
-    (selected !== "OFFSET" || (canOffset && Number.isSafeInteger(counterpartId) && counterpartId > 0 && counterpartId !== note.id)) &&
+    (selected !== "OFFSET" || (canOffset && validIds)) &&
     confirmed;
   return <div className="mt-2 space-y-2">
     {note.operations?.map(operation =>
@@ -523,7 +557,7 @@ function OperatorOperationForm({ note, baseUrl, canOffset, busy, onRun }: {
       <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event => {
         event.preventDefault();
         if (valid || post.pending) void onRun(async () => {
-          await post.submit(url, {kind: selected, ...(selected === "OFFSET" && {counterpartId}),
+          await post.submit(url, {kind: selected, ...(selected === "OFFSET" && {counterpartIds}),
             reason: reason.trim(), evidenceRef: evidenceRef.trim(), confirmed: true});
           setSelected(""); setCounterpart(""); setReason(""); setEvidenceRef(""); setConfirmed(false);
         }, t(prefix + "operatorOperationRequested"));
@@ -534,13 +568,13 @@ function OperatorOperationForm({ note, baseUrl, canOffset, busy, onRun }: {
               setSelected(event.target.value as OperatorOperationKind | ""); setConfirmed(false);
             }}>
               <option value="">{t(prefix + "chooseOperatorOperation")}</option>
-              {(note.postingEntryId ? ["REVERSE"] : canOffset ? ["VOID", "OFFSET"] : ["VOID"]).map(kind =>
+              {actionKinds.map(kind =>
                 <option key={kind} value={kind}>{t(prefix + "operation_" + kind)}</option>
               )}
             </select>
           </label>
-          {selected === "OFFSET" && <label>{t(prefix + "counterpartNote")}
-            <input className="block rounded bg-slate-800 p-1" inputMode="numeric" value={counterpart}
+          {selected === "OFFSET" && <label>{t(prefix + "counterpartNotes")}
+            <input className="block rounded bg-slate-800 p-1" maxLength={600} value={counterpart}
               onChange={event => setCounterpart(event.target.value)} />
           </label>}
           <label>{t(prefix + "operatorDecisionReason")}
@@ -635,7 +669,14 @@ function OperatorNotes({ batch, reviewId, outstanding, bankLines, busy, onRun }:
           eligible && note.bankReference && user?.id !== note.recordedById ?
             <OperatorNoteMatch note={note} lines={candidates} busy={busy} onRun={onRun} baseUrl={url} /> :
             <p>{t(prefix + (eligible && note.bankReference ? "reviewIndependent" : "operatorNotePending"))}</p>}
-        {canManage && !note.resolution && <OperatorOperationForm note={note} baseUrl={url}
+        {note.resolutionOperation?.members && <OffsetMembers members={note.resolutionOperation.members} />}
+        {note.offsetReversal && <p>
+          {t(prefix + "resolved_REVERSE_OFFSET")} <bdi>#{note.offsetReversal.id}</bdi>
+          {" · "}{t(prefix + "operationJournal")} <bdi>#{note.offsetReversal.postingEntryId}</bdi>
+          {" · "}<bdi>{note.offsetReversal.reason} · {note.offsetReversal.evidenceRef}</bdi>
+        </p>}
+        {canManage && (!note.resolution || (note.resolution === "OFFSET" && !note.offsetReversalId)) &&
+          <OperatorOperationForm note={note} baseUrl={url}
           canOffset={eligible && !note.bankReference} busy={busy} onRun={onRun} />}
       </div>;
     })}
@@ -706,7 +747,7 @@ function BatchCard({
     notice => notice.reviews?.[0]?.action === "POST_CLOSING",
   );
   const applied = Money.sumDecimal(...(batch.nationalSettlement?.operatorFeeNotes ?? [])
-    .filter(note => (!note.resolution && note.postingEntryId) || note.resolution === "OFFSET")
+    .filter(note => (!note.resolution && note.postingEntryId) || (note.resolution === "OFFSET" && !note.offsetReversalId))
     .map(note => note.kind === "DEBIT_NOTE" ? Money.decimal(note.amount) : Money.decimal(note.amount).negated()));
   const approvedReviewId = approvedFee?.reviews?.[0]?.id;
   const outstanding = approvedFee && batch.nationalSettlement

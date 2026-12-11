@@ -78,7 +78,7 @@ export async function requireOutstanding(
         where: {
           OR: [
             { postingEntryId: { not: null }, resolution: null },
-            { resolution: 'OFFSET' },
+            { resolution: 'OFFSET', offsetReversalId: null },
           ],
         },
         select: { kind: true, amount: true },

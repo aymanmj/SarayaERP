@@ -6825,6 +6825,9 @@ model NationalSettlementCorrection {
 }
 
 model OperatorFeeNote {
+  offsetMemberships OperatorFeeOffsetMember[]
+  offsetReversalId Int?
+  offsetReversal OperatorFeeOperation? @relation("OperatorOffsetReversal", fields:[offsetReversalId], references:[id], onDelete:Restrict)
   resolution String?
   resolutionId Int?
   resolutionOperation OperatorFeeOperation? @relation("OperatorResolution",fields:[resolutionId],references:[id],onDelete:Restrict)
@@ -6854,6 +6857,11 @@ model OperatorFeeNote {
 }
 
 model OperatorFeeOperation {
+  members OperatorFeeOffsetMember[]
+  offsetReversedNotes OperatorFeeNote[] @relation("OperatorOffsetReversal")
+  sourceOperationId Int?
+  sourceOperation OperatorFeeOperation? @relation("OperatorOffsetSource", fields:[sourceOperationId], references:[id], onDelete:Restrict)
+  offsetReversals OperatorFeeOperation[] @relation("OperatorOffsetSource")
   id Int @id @default(autoincrement())
   noteId Int
   counterpartId Int?
@@ -6878,6 +6886,15 @@ model OperatorFeeOperation {
   bankLine BankStatementLine? @relation(fields:[bankLineId],references:[id],onDelete:Restrict)
   @@unique([noteId,requestId])
   @@index([counterpartId])
+}
+
+model OperatorFeeOffsetMember {
+  operationId Int
+  noteId Int
+  operation OperatorFeeOperation @relation(fields:[operationId],references:[id],onDelete:Restrict)
+  note OperatorFeeNote @relation(fields:[noteId],references:[id],onDelete:Restrict)
+  @@id([operationId,noteId])
+  @@index([noteId])
 }
 
 model SettlementResultDelivery {

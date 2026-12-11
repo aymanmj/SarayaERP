@@ -62,6 +62,16 @@ function parseNonNegativeMoney(
   return Money.decimal(value);
 }
 
+const OFFSET_MEMBERS = {
+  orderBy: { noteId: 'asc' },
+  select: {
+    noteId: true,
+    note: {
+      select: { batchId: true, reference: true, amount: true, kind: true },
+    },
+  },
+} satisfies Prisma.OperatorFeeOperation$membersArgs;
+
 const BATCH_INCLUDE = {
   nationalSettlement: {
     include: {
@@ -77,6 +87,15 @@ const BATCH_INCLUDE = {
           recordedById: true,
           postingEntryId: true,
           resolution: true,
+          offsetReversalId: true,
+          offsetReversal: {
+            select: {
+              id: true,
+              postingEntryId: true,
+              reason: true,
+              evidenceRef: true,
+            },
+          },
           resolutionOperation: {
             select: {
               id: true,
@@ -85,6 +104,7 @@ const BATCH_INCLUDE = {
               reason: true,
               evidenceRef: true,
               approvedAt: true,
+              members: OFFSET_MEMBERS,
             },
           },
           operations: {
@@ -98,6 +118,10 @@ const BATCH_INCLUDE = {
               evidenceRef: true,
               requestedById: true,
               counterpartId: true,
+              members: OFFSET_MEMBERS,
+              sourceOperation: {
+                select: { id: true, members: OFFSET_MEMBERS },
+              },
             },
           },
           bankLine: { select: { id: true, matchedAt: true } },

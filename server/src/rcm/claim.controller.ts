@@ -39,6 +39,7 @@ import {
   Allow,
   ArrayMaxSize,
   ArrayMinSize,
+  ArrayUnique,
   Equals,
   IsArray,
   IsBoolean,
@@ -149,7 +150,19 @@ class RecordOperatorFeeNoteDto {
 
 class RequestOperatorOperationDto {
   @IsUUID('4') requestId!: string;
-  @IsIn(['OFFSET', 'VOID', 'REVERSE']) kind!: 'OFFSET' | 'VOID' | 'REVERSE';
+  @IsIn(['OFFSET', 'VOID', 'REVERSE', 'REVERSE_OFFSET']) kind!:
+    | 'OFFSET'
+    | 'VOID'
+    | 'REVERSE'
+    | 'REVERSE_OFFSET';
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(49)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  counterpartIds?: number[];
   @IsOptional() @IsInt() @Min(1) counterpartId?: number;
   @IsString() @MinLength(10) @MaxLength(500) reason!: string;
   @IsString() @MinLength(3) @MaxLength(120) evidenceRef!: string;

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { apiClient } from "../api/apiClient";
 import { PayerBatchClearingDialog } from "./PayerBatchClearingDialog";
@@ -200,6 +200,8 @@ it("uses posted notes to calculate the balance and matches only a compatible ban
               amount: "0.002", recordedById: 80, postingEntryId: 505, bankLine: { id: 55 } },
             { id: 2, reviewId: 41, kind: "DEBIT_NOTE", reference: "N-NEW", bankReference: "OP-NEW",
               amount: "0.003", recordedById: 80, postingEntryId: null },
+            { id: 3, reviewId: 41, kind: "DEBIT_NOTE", reference: "N-OFFSET", bankReference: null,
+              amount: "0.003", recordedById: 80, postingEntryId: null },
           ],
         },
       }] : [],
@@ -226,6 +228,17 @@ it("uses posted notes to calculate the balance and matches only a compatible ban
   fireEvent.click(screen.getByText(prefix + "recordOperatorNote"));
   await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/operator-fee-notes",
     expect.objectContaining({ kind: "DEBIT_NOTE", amount: "0.003", reference: "OFFSET-NOTE" })));
+  const card = screen.getByText(/N-OFFSET/).closest("p")!.parentElement!;
+  const form = within(card);
+  await waitFor(() => expect(form.getByLabelText(prefix + "operatorOperationType")).toBeEnabled());
+  fireEvent.change(form.getByLabelText(prefix + "operatorOperationType"), { target: { value: "OFFSET" } });
+  fireEvent.change(form.getByLabelText(prefix + "counterpartNotes"), { target: { value: "41، 42" } });
+  fireEvent.change(form.getByLabelText(prefix + "operatorDecisionReason"), { target: { value: "Verified the statement" } });
+  fireEvent.change(form.getByLabelText(prefix + "operatorDecisionEvidence"), { target: { value: "STATEMENT-3" } });
+  fireEvent.click(form.getByLabelText(prefix + "confirmOperatorDecision"));
+  fireEvent.click(form.getByText(prefix + "requestOperatorOperation"));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/operator-fee-notes/3/operations",
+    expect.objectContaining({ kind: "OFFSET", counterpartIds: [41, 42], confirmed: true })));
 });
 
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
