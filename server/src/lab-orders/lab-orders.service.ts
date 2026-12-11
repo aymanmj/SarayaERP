@@ -240,6 +240,7 @@ export class LabOrdersService {
           );
 
         // إنشاء الفاتورة
+        const hasInsuranceShare = Money.isPositive(insuranceShareDec);
         const invoice = await tx.invoice.create({
           data: {
             hospitalId,
@@ -253,6 +254,10 @@ export class LabOrdersService {
             patientShare: Money.toDb(patientShareDec),
             insuranceShare: Money.toDb(insuranceShareDec),
             insuranceProviderId,
+            coveragePolicyId: hasInsuranceShare
+              ? (patientData?.insurancePolicy?.id ?? null)
+              : null,
+            claimStatus: hasInsuranceShare ? 'PENDING' : null,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
           },

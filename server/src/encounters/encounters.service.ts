@@ -178,6 +178,7 @@ export class EncountersService {
                   new Date(),
                 );
 
+              const hasInsuranceShare = Money.isPositive(insuranceShareDec);
               const invoice = await tx.invoice.create({
                 data: {
                   hospitalId,
@@ -191,6 +192,10 @@ export class EncountersService {
                   patientShare: Money.toDbString(patientShareDec),
                   insuranceShare: Money.toDbString(insuranceShareDec),
                   insuranceProviderId,
+                  coveragePolicyId: hasInsuranceShare
+                    ? (patient.insurancePolicy?.id ?? null)
+                    : null,
+                  claimStatus: hasInsuranceShare ? 'PENDING' : null,
                   financialYearId: financialYear.id,
                   financialPeriodId: period.id,
                 },

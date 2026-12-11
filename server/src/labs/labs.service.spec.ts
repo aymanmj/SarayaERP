@@ -335,6 +335,8 @@ describe('LabService', () => {
           patientShare: 40,
           insuranceShare: 160,
           insuranceProviderId: 8,
+          coveragePolicyId: 50,
+          claimStatus: 'PENDING',
         }) as unknown,
       });
       expect(mockPrismaService.encounterCharge.updateMany).toHaveBeenCalledWith(

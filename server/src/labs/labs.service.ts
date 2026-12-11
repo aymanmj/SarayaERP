@@ -539,6 +539,7 @@ export class LabService {
             new Date(),
           );
 
+        const hasInsuranceShare = Money.isPositive(insuranceShareDec);
         const invoice = await tx.invoice.create({
           data: {
             hospitalId,
@@ -552,6 +553,8 @@ export class LabService {
             patientShare: Money.toDb(patientShareDec),
             insuranceShare: Money.toDb(insuranceShareDec),
             insuranceProviderId,
+            coveragePolicyId: hasInsuranceShare ? (policyId ?? null) : null,
+            claimStatus: hasInsuranceShare ? 'PENDING' : null,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
           },

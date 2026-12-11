@@ -760,20 +760,27 @@ export class InsuranceService {
       toDate?: Date;
     },
   ) {
+    const statusCondition: Prisma.InvoiceWhereInput | undefined =
+      filters.status === 'PENDING'
+        ? { OR: [{ claimStatus: 'PENDING' }, { claimStatus: null }] }
+        : filters.status
+          ? { claimStatus: filters.status as ClaimStatus }
+          : undefined;
+
     const where: Prisma.InvoiceWhereInput = {
       hospitalId,
       insuranceShare: { gt: 0 },
-      ...(filters.status === 'WITHDRAWN'
-        ? { claimWithdrawal: { isNot: null } }
-        : dispensedPrescriptionClaim),
+      status: { not: InvoiceStatus.CANCELLED },
+      AND: [
+        filters.status === 'WITHDRAWN'
+          ? { claimWithdrawal: { isNot: null } }
+          : dispensedPrescriptionClaim,
+        ...(statusCondition ? [statusCondition] : []),
+      ],
     };
 
     if (filters.providerId) {
       where.insuranceProviderId = filters.providerId;
-    }
-
-    if (filters.status) {
-      where.claimStatus = filters.status as ClaimStatus;
     }
 
     if (filters.fromDate || filters.toDate) {
@@ -850,6 +857,7 @@ export class InsuranceService {
             : null;
         return {
           ...invoice,
+          claimStatus: invoice.claimStatus ?? 'PENDING',
           settlementEffectiveShare: Money.toDbString(share),
           settlementEffectivePatientShare: Money.toDbString(
             Money.sumDecimal(
@@ -1190,7 +1198,10 @@ export class InsuranceService {
         insuranceProviderId: id,
         insuranceShare: { gt: 0 },
         status: { not: InvoiceStatus.CANCELLED },
-        claimStatus: { in: ['PENDING', 'SUBMITTED', 'PARTIALLY_PAID'] },
+        OR: [
+          { claimStatus: { in: ['PENDING', 'SUBMITTED', 'PARTIALLY_PAID'] } },
+          { claimStatus: null },
+        ],
       },
     });
     if (pendingClaimsCount > 0) {

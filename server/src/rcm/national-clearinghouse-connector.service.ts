@@ -201,6 +201,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
                     fullName: true,
                     globalPatientId: true,
                     insuranceMemberId: true,
+                    insurancePolicy: {
+                      select: { id: true, policyNumber: true, name: true },
+                    },
                   },
                 },
                 coveragePolicy: {
@@ -254,6 +257,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         patient.insuranceMemberId || patient.mrn || `MEM-${patient.id}`;
       const policyNumber =
         claim.invoice.coveragePolicy?.policyNumber ||
+        patient.insurancePolicy?.policyNumber ||
         `POL-${batch.provider.id}`;
       const globalPatientId = String(patient.globalPatientId ?? patient.mrn);
       const coverageRef = `Coverage/${policyNumber}`;

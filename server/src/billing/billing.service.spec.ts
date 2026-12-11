@@ -370,6 +370,7 @@ describe('BillingService', () => {
             patientShare: 20,
             insuranceShare: 60,
             insuranceProviderId: 77,
+            claimStatus: 'PENDING',
           }) as unknown,
         }),
       );

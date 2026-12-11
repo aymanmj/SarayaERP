@@ -614,6 +614,7 @@ export class AppointmentsService {
             );
 
           // إنشاء الفاتورة
+          const hasInsuranceShare = Money.isPositive(insuranceShareDec);
           const invoice = await tx.invoice.create({
             data: {
               hospitalId,
@@ -627,6 +628,10 @@ export class AppointmentsService {
               patientShare: Money.toDbString(patientShareDec),
               insuranceShare: Money.toDbString(insuranceShareDec),
               insuranceProviderId,
+              coveragePolicyId: hasInsuranceShare
+                ? (patientWithInsurance?.insurancePolicy?.id ?? null)
+                : null,
+              claimStatus: hasInsuranceShare ? 'PENDING' : null,
               financialYearId: financialYear.id,
               financialPeriodId: period.id,
             },
@@ -956,6 +961,7 @@ export class AppointmentsService {
           );
 
         // إنشاء الفاتورة
+        const hasInsuranceShare = Money.isPositive(insuranceShareDec);
         const invoice = await tx.invoice.create({
           data: {
             hospitalId,
@@ -969,6 +975,10 @@ export class AppointmentsService {
             patientShare: Money.toDbString(patientShareDec),
             insuranceShare: Money.toDbString(insuranceShareDec),
             insuranceProviderId,
+            coveragePolicyId: hasInsuranceShare
+              ? (patientData?.insurancePolicy?.id ?? null)
+              : null,
+            claimStatus: hasInsuranceShare ? 'PENDING' : null,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
           },

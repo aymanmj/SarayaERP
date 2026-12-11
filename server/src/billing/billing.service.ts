@@ -299,10 +299,15 @@ export class BillingService {
         ); // الباقي للتأمين لضمان التطابق
 
         // تحديد الشركة فقط إذا كان المبلغ > 0
-        const insuranceProviderId =
-          totalInsuranceShare > 0
-            ? encounter.patient.insurancePolicy?.insuranceProviderId
-            : null;
+        const hasInsuranceShare = totalInsuranceShare > 0;
+        const insuranceProviderId = hasInsuranceShare
+          ? encounter.patient.insurancePolicy?.insuranceProviderId
+          : null;
+        const coveragePolicyId = hasInsuranceShare
+          ? (encounter.patient.insurancePolicy?.id ??
+            encounter.patient.insurancePolicyId ??
+            null)
+          : null;
 
         const issueDate = new Date();
 
@@ -322,6 +327,8 @@ export class BillingService {
             patientShare: totalPatientShare,
             insuranceShare: totalInsuranceShare,
             insuranceProviderId,
+            coveragePolicyId,
+            claimStatus: hasInsuranceShare ? 'PENDING' : null,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
           },

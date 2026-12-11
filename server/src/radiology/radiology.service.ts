@@ -663,6 +663,7 @@ export class RadiologyService {
             new Date(),
           );
 
+        const hasInsuranceShare = Money.isPositive(insuranceShareDec);
         const invoice = await tx.invoice.create({
           data: {
             hospitalId,
@@ -676,6 +677,8 @@ export class RadiologyService {
             patientShare: Money.toDbString(patientShareDec),
             insuranceShare: Money.toDbString(insuranceShareDec),
             insuranceProviderId,
+            coveragePolicyId: hasInsuranceShare ? (policyId ?? null) : null,
+            claimStatus: hasInsuranceShare ? 'PENDING' : null,
             financialYearId: financialYear.id,
             financialPeriodId: period.id,
           },
