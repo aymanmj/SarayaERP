@@ -24,6 +24,20 @@ import type { Server } from 'node:http';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { performance } from 'node:perf_hooks';
+import {
+  approveOperatorOperation,
+  requestOperatorOperation,
+} from '../../src/rcm/operator-fee-operations';
+import {
+  auditRecordHash,
+  drainPendingAuditWrites,
+} from '../../src/audit/audit-chain';
+import {
+  rehearseOffsetUpgrade,
+  writeOffsetEvidence,
+} from '../support/operator-offset-acceptance';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { AccountingService } from '../../src/accounting/accounting.service';
 import { InsuranceCalculationService } from '../../src/insurance/insurance-calculation.service';
@@ -4294,10 +4308,560 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .expect(201);
   });
 
+  async function outstanding(client: PrismaClient, batchIds: number[]) {
+    const result = await client.$queryRaw<
+      { batchId: number; balance: string }[]
+    >`
+      SELECT b.id AS "batchId", (c."feeAmount"-r."feeAmount"-COALESCE((
+        SELECT SUM(CASE WHEN n.kind='DEBIT_NOTE' THEN n.amount ELSE -n.amount END)
+        FROM "OperatorFeeNote" n WHERE n."batchId"=b.id AND
+          ((n."postingEntryId" IS NOT NULL AND n.resolution IS NULL) OR
+           (n.resolution='OFFSET' AND n."offsetReversalId" IS NULL))
+      ),0))::text AS balance
+      FROM "ClaimBatch" b JOIN "NationalSettlementReceipt" r ON r."batchId"=b.id
+      JOIN LATERAL (SELECT "correctionId" FROM "NationalSettlementReview"
+        WHERE "batchId"=b.id AND action='POST_CLOSING' ORDER BY id DESC LIMIT 1) v ON true
+      JOIN "NationalSettlementCorrection" c ON c.id=v."correctionId"
+      WHERE b.id IN (${Prisma.join(batchIds)}) ORDER BY b.id`;
+    return result.map((row) => Money.toDbString(row.balance));
+  }
+
+  type AcceptanceBatch = NonNullable<
+    Awaited<ReturnType<typeof verifySettlement>>
+  >;
+  const acceptanceNoteUrl = (batch: AcceptanceBatch) =>
+    batch.url.substring(0, batch.url.lastIndexOf('/'));
+  const acceptanceRecordNote = async (
+    batch: AcceptanceBatch,
+    kind: string,
+    amount: string,
+    reference: string,
+  ) =>
+    responseBody<{ id: number }>(
+      await request(app.getHttpServer())
+        .post(acceptanceNoteUrl(batch))
+        .auth(batch.token, { type: 'bearer' })
+        .send({
+          kind,
+          amount,
+          reference,
+          reviewId: batch.reviewId,
+          requestId: randomUUID(),
+          confirmed: true,
+        })
+        .expect(201),
+    );
+
+  async function acceptanceAudit(
+    client: PrismaClient,
+    operationIds: number[],
+    targetHospitalId: number,
+  ) {
+    const chain = await client.auditLog.findMany({
+      where: { hospitalId: targetHospitalId, hash: { not: null } },
+      orderBy: { id: 'asc' },
+    });
+    let previousHash = 'GENESIS';
+    for (const { id, hash, ...event } of chain) {
+      expect({ id, previousHash: event.previousHash }).toEqual({
+        id,
+        previousHash,
+      });
+      expect({ id, hash }).toEqual({ id, hash: auditRecordHash(event) });
+      previousHash = hash!;
+    }
+    const approvals = chain.filter(
+      (row) =>
+        row.entity === 'OperatorFeeOperation' &&
+        operationIds.includes(row.entityId ?? 0) &&
+        row.action === 'APPROVE_OPERATOR_FEE_OPERATION',
+    );
+    expect(approvals.map((event) => event.entityId).sort()).toEqual(
+      [...operationIds].sort(),
+    );
+    return { verifiedRows: chain.length, approvalRecords: approvals.length };
+  }
+
+  async function acceptanceJournal(
+    client: PrismaClient,
+    entryId: number,
+    lineCount: number,
+    amount: string,
+  ) {
+    const entry = await client.accountingEntry.findUniqueOrThrow({
+      where: { id: entryId },
+      include: {
+        lines: {
+          orderBy: { id: 'asc' },
+          include: { account: { select: { code: true } } },
+        },
+      },
+    });
+    const period = await client.financialPeriod.findUniqueOrThrow({
+      where: { id: entry.financialPeriodId! },
+    });
+    expect(period.isOpen).toBe(true);
+    expect(entry.lines).toHaveLength(lineCount);
+    expect(entry.lines.every((line) => line.account.code === '200700')).toBe(
+      true,
+    );
+    expect(
+      Money.toDbString(
+        Money.sumDecimal(...entry.lines.map((line) => line.debit)),
+      ),
+    ).toBe(amount);
+    expect(
+      Money.toDbString(
+        Money.sumDecimal(...entry.lines.map((line) => line.credit)),
+      ),
+    ).toBe(amount);
+    return entry.lines.map((line) => ({
+      accountId: line.accountId,
+      debit: line.debit.toFixed(3),
+      credit: line.credit.toFixed(3),
+    }));
+  }
+
+  it('rehearses a populated migration from release 100 and approves and reverses historical offsets', async () => {
+    const credit = await verifySettlement(true, 'CREDIT_NOTE');
+    const debit = await verifySettlement(true, 'DEBIT_NOTE', true);
+    if (!credit || !debit) throw new Error('Missing offset fixtures');
+    const batches = [credit.batchId, debit.batchId];
+    const initial = await outstanding(db, batches);
+    expect(initial).toEqual(['-0.025', '0.015']);
+    const pairs: {
+      id: number;
+      creditId: number;
+      debitId: number;
+      amount: string;
+    }[] = [];
+    for (const [state, amount] of [
+      ['posted', '0.005'],
+      ['pending', '0.010'],
+    ]) {
+      const c = await acceptanceRecordNote(
+        credit,
+        'CREDIT_NOTE',
+        amount,
+        `HIST-C-${state}`,
+      );
+      const d = await acceptanceRecordNote(
+        debit,
+        'DEBIT_NOTE',
+        amount,
+        `HIST-D-${state}`,
+      );
+      const url = `${acceptanceNoteUrl(debit)}/${d.id}/operations`;
+      const proposal = responseBody<{ id: number }>(
+        await request(app.getHttpServer())
+          .post(url)
+          .auth(debit.token, { type: 'bearer' })
+          .send({
+            kind: 'OFFSET',
+            counterpartId: c.id,
+            requestId: randomUUID(),
+            confirmed: true,
+            reason: 'Historical pair fixture',
+            evidenceRef: `HIST-${state}`,
+          })
+          .expect(201),
+      );
+      if (state === 'posted')
+        await request(app.getHttpServer())
+          .post(`${url}/${proposal.id}/approve`)
+          .auth(debit.approvalToken, { type: 'bearer' })
+          .send({ requestId: randomUUID(), confirmed: true })
+          .expect(201);
+      pairs.push({ id: proposal.id, creditId: c.id, debitId: d.id, amount });
+    }
+    const [posted, pending] = pairs;
+    const before = await outstanding(db, batches);
+    expect(before).toEqual(['-0.020', '0.010']);
+    await drainPendingAuditWrites();
+    const upgrade = rehearseOffsetUpgrade();
+    const clone = new PrismaClient({ datasourceUrl: upgrade.url });
+    try {
+      expect(upgrade.after).toEqual(upgrade.before);
+      expect(upgrade.upgradedPairs).toEqual(upgrade.originalPairs);
+      expect(upgrade.originalPairs).toEqual([
+        `${posted.id}|${posted.debitId}|${posted.creditId}|t`,
+        `${pending.id}|${pending.debitId}|${pending.creditId}|f`,
+      ]);
+      expect(upgrade.membershipRows.split(/\r?\n/)).toEqual(
+        pairs.map((pair) => `${pair.id}|{${pair.creditId},${pair.debitId}}`),
+      );
+      expect(await outstanding(clone, batches)).toEqual(before);
+      const historicalJournal =
+        await clone.operatorFeeOperation.findUniqueOrThrow({
+          where: { id: posted.id },
+        });
+      const historicalLines = await acceptanceJournal(
+        clone,
+        historicalJournal.postingEntryId!,
+        2,
+        posted.amount,
+      );
+
+      // Invoke the same transaction services that the authorized HTTP routes use against the upgraded clone.
+      const service = clone as PrismaService;
+      const reverse = await requestOperatorOperation(
+        service,
+        hospitalId,
+        credit.actorId,
+        credit.batchId,
+        posted.creditId,
+        {
+          kind: 'REVERSE_OFFSET',
+          reason: 'Reverse migrated historic pair',
+          evidenceRef: 'HIST-REV',
+          requestId: randomUUID(),
+          confirmed: true,
+        },
+      );
+      const reversed = await approveOperatorOperation(
+        service,
+        hospitalId,
+        credit.reviewerId,
+        credit.batchId,
+        posted.creditId,
+        reverse.id,
+        { requestId: randomUUID(), confirmed: true },
+      );
+      const reversedLines = await acceptanceJournal(
+        clone,
+        reversed.postingEntryId!,
+        2,
+        posted.amount,
+      );
+      expect(
+        reversedLines.map((line) => ({
+          ...line,
+          debit: line.credit,
+          credit: line.debit,
+        })),
+      ).toEqual(historicalLines);
+      expect(await outstanding(clone, batches)).toEqual(initial);
+      const settled = await approveOperatorOperation(
+        service,
+        hospitalId,
+        debit.reviewerId,
+        debit.batchId,
+        pending.debitId,
+        pending.id,
+        { requestId: randomUUID(), confirmed: true },
+      );
+      const pendingLines = await acceptanceJournal(
+        clone,
+        settled.postingEntryId!,
+        2,
+        pending.amount,
+      );
+      const final = await outstanding(clone, batches);
+      expect(final).toEqual(['-0.015', '0.005']);
+      const auditChain = await acceptanceAudit(
+        clone,
+        [reverse.id, pending.id],
+        hospitalId,
+      );
+      writeOffsetEvidence('upgrade', {
+        status: 'PASS',
+        from: upgrade.historicalHead,
+        to: upgrade.upgradedHead,
+        upgradeMs: upgrade.upgradeMs,
+        historicalFixtures: {
+          postedPairs: 1,
+          pendingPairs: 1,
+          source:
+            'synthetic projected fixtures loaded into the true release-100 schema',
+        },
+        controlComparison: {
+          match: true,
+          before: upgrade.before,
+          after: upgrade.after,
+        },
+        balances: {
+          before,
+          afterUpgrade: before,
+          afterReversal: initial,
+          afterPendingApproval: final,
+        },
+        journalLines: {
+          original: historicalLines,
+          reversal: reversedLines,
+          historicalPendingApproval: pendingLines,
+        },
+        auditChain,
+      });
+    } finally {
+      await clone.$disconnect();
+      upgrade.dispose();
+    }
+  }, 180000);
+
+  it('repeats a 50-note offset and reversal under concurrent HTTP approval and checks all balances', async () => {
+    const credit = await verifySettlement(true, 'CREDIT_NOTE');
+    const debit = await verifySettlement(true, 'DEBIT_NOTE', true, true);
+    if (!credit || !debit) throw new Error('Missing load fixtures');
+    const batches = [credit.batchId, debit.batchId];
+    const opening = await outstanding(db, batches);
+    expect(opening).toEqual(['-0.025', '0.025']);
+    const snapshotCash = () =>
+      db.bankStatementLine.findMany({
+        where: { hospitalId },
+        orderBy: { id: 'asc' },
+      });
+    const cash = await snapshotCash();
+    const bankLedger = () => db.$queryRaw<{ code: string; balance: string }[]>`
+      SELECT a.code, COALESCE(SUM(l.debit-l.credit),0)::text AS balance FROM "Account" a
+      LEFT JOIN "AccountingEntryLine" l ON l."accountId"=a.id
+      WHERE a."hospitalId"=${hospitalId} AND a.code IN ('101100','101200') GROUP BY a.code ORDER BY a.code`;
+    const bankBefore = await bankLedger();
+    const approvedOperations: number[] = [];
+    const rounds: {
+      round: number;
+      noteCount: number;
+      requestLimitRejected: number;
+      offsetEntryId: number;
+      reversalEntryId: number;
+      debitTotal: string;
+      creditTotal: string;
+      lineCount: number;
+      offsetStatuses: number[];
+      reversalStatuses: number[];
+      offsetMs: number[];
+      reversalMs: number[];
+    }[] = [];
+    for (let round = 1; round <= 3; round++) {
+      const creditIds: number[] = [];
+      const debitIds: number[] = [];
+      for (let start = 0; start < 25; start += 5) {
+        const indices = Array.from({ length: 5 }, (_, index) => start + index);
+        const entries = await Promise.all(
+          indices.flatMap((index) => [
+            acceptanceRecordNote(
+              credit,
+              'CREDIT_NOTE',
+              '0.001',
+              `LOAD-C-${round}-${index}`,
+            ),
+            acceptanceRecordNote(
+              debit,
+              'DEBIT_NOTE',
+              '0.001',
+              `LOAD-D-${round}-${index}`,
+            ),
+          ]),
+        );
+        for (let i = 0; i < entries.length; i += 2) {
+          creditIds.push(entries[i].id);
+          debitIds.push(entries[i + 1].id);
+        }
+      }
+      const noteIds = [...debitIds, ...creditIds];
+      const [anchor, ...counterpartIds] = noteIds;
+      const url = `${acceptanceNoteUrl(debit)}/${anchor}/operations`;
+      const propose = (ids: number[], requestId: string) =>
+        request(app.getHttpServer())
+          .post(url)
+          .auth(debit.token, { type: 'bearer' })
+          .send({
+            kind: 'OFFSET',
+            counterpartIds: ids,
+            requestId,
+            reason: 'Synthetic 50 note load test',
+            evidenceRef: `LOAD-${round}`,
+            confirmed: true,
+          });
+      const extra = await acceptanceRecordNote(
+        credit,
+        'CREDIT_NOTE',
+        '0.001',
+        `LOAD-LIMIT-${round}`,
+      );
+      await propose([...counterpartIds, extra.id], randomUUID()).expect(400);
+      const [winner, competing] = await Promise.all([
+        propose(counterpartIds, randomUUID()).expect(201),
+        propose(counterpartIds, randomUUID()).expect(201),
+      ]);
+      const first = responseBody<{ id: number }>(winner);
+      const second = responseBody<{ id: number }>(competing);
+      expect(first.id).not.toBe(second.id);
+      const approve = (endpoint: string, bearer: string, requestId: string) =>
+        request(app.getHttpServer())
+          .post(endpoint)
+          .auth(bearer, { type: 'bearer' })
+          .send({ requestId, confirmed: true });
+      const requestId = randomUUID();
+      const measure = async (action: () => PromiseLike<unknown>) => {
+        const start = performance.now();
+        const response = await action();
+        return {
+          response: response as Parameters<typeof responseBody>[0],
+          ms: Math.round(performance.now() - start),
+        };
+      };
+      // Race two different proposals for the same balance, each with four retries of one approval key.
+      const competingId = randomUUID();
+      const responses = await Promise.all(
+        Array.from({ length: 8 }, (_, index) =>
+          measure(() =>
+            approve(
+              `${url}/${index % 2 ? second.id : first.id}/approve`,
+              debit.approvalToken,
+              index % 2 ? competingId : requestId,
+            ),
+          ),
+        ),
+      );
+      const success = responses.filter(
+        (result) => result.response.status === 201,
+      );
+      expect(success).toHaveLength(4);
+      expect(
+        responses.filter((result) => result.response.status === 409),
+      ).toHaveLength(4);
+      const applied = responseBody<{ id: number; postingEntryId: number }>(
+        success[0].response,
+      );
+      for (const result of success)
+        expect(
+          responseBody<{ postingEntryId: number }>(result.response)
+            .postingEntryId,
+        ).toBe(applied.postingEntryId);
+      const original = await acceptanceJournal(
+        db,
+        applied.postingEntryId,
+        50,
+        '0.025',
+      );
+      expect(await outstanding(db, batches)).toEqual(['0.000', '0.000']);
+      expect(
+        await db.operatorFeeNote.count({
+          where: { id: { in: noteIds }, resolutionId: applied.id },
+        }),
+      ).toBe(50);
+      const reverseUrl = `${acceptanceNoteUrl(credit)}/${creditIds[0]}/operations`;
+      const reverseRequest = responseBody<{ id: number }>(
+        await request(app.getHttpServer())
+          .post(reverseUrl)
+          .auth(credit.token, { type: 'bearer' })
+          .send({
+            kind: 'REVERSE_OFFSET',
+            requestId: randomUUID(),
+            reason: 'Reverse entire load round',
+            evidenceRef: `LOAD-REV-${round}`,
+            confirmed: true,
+          })
+          .expect(201),
+      );
+      const reverseId = randomUUID();
+      const reversed = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          measure(() =>
+            approve(
+              `${reverseUrl}/${reverseRequest.id}/approve`,
+              credit.approvalToken,
+              reverseId,
+            ).expect(201),
+          ),
+        ),
+      );
+      const reversedPosting = responseBody<{ postingEntryId: number }>(
+        reversed[0].response,
+      ).postingEntryId;
+      for (const result of reversed)
+        expect(
+          responseBody<{ postingEntryId: number }>(result.response)
+            .postingEntryId,
+        ).toBe(reversedPosting);
+      const flipped = await acceptanceJournal(db, reversedPosting, 50, '0.025');
+      expect(
+        flipped.map((line) => ({
+          ...line,
+          debit: line.credit,
+          credit: line.debit,
+        })),
+      ).toEqual(original);
+      expect(await outstanding(db, batches)).toEqual(opening);
+      expect(
+        await db.operatorFeeNote.count({
+          where: {
+            id: { in: noteIds },
+            resolutionId: applied.id,
+            offsetReversalId: reverseRequest.id,
+          },
+        }),
+      ).toBe(50);
+      expect(
+        await db.accountingEntry.count({
+          where: { id: { in: [applied.postingEntryId, reversedPosting] } },
+        }),
+      ).toBe(2);
+      expect(
+        await db.auditLog.count({
+          where: {
+            entity: 'OperatorFeeOperation',
+            entityId: { in: [applied.id, reverseRequest.id] },
+            action: 'APPROVE_OPERATOR_FEE_OPERATION',
+            hash: { not: null },
+          },
+        }),
+      ).toBe(2);
+      approvedOperations.push(applied.id, reverseRequest.id);
+      rounds.push({
+        round,
+        noteCount: 50,
+        requestLimitRejected: 51,
+        offsetEntryId: applied.postingEntryId,
+        reversalEntryId: reversedPosting,
+        debitTotal: '0.025',
+        creditTotal: '0.025',
+        lineCount: 50,
+        offsetStatuses: responses.map((r) => r.response.status),
+        reversalStatuses: reversed.map((r) => r.response.status),
+        offsetMs: responses.map((r) => r.ms),
+        reversalMs: reversed.map((r) => r.ms),
+      });
+    }
+    expect(await snapshotCash()).toEqual(cash);
+    expect(await bankLedger()).toEqual(bankBefore);
+    const stats = (samples: number[]) => {
+      const sorted = [...samples].sort((a, b) => a - b);
+      return {
+        count: sorted.length,
+        min: sorted[0],
+        p50: sorted[Math.ceil(sorted.length * 0.5) - 1],
+        p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
+        max: sorted[sorted.length - 1],
+      };
+    };
+    writeOffsetEvidence('load', {
+      status: 'PASS',
+      rounds,
+      environment:
+        'loopback PostgreSQL and Redis, in-process Nest HTTP integration',
+      balances: {
+        opening,
+        afterEachOffset: ['0.000', '0.000'],
+        afterEachReversal: opening,
+      },
+      controls: {
+        unchangedBankRows: cash.length,
+        unchangedBankLedger: bankBefore,
+        auditChain: await acceptanceAudit(db, approvedOperations, hospitalId),
+      },
+      timingsMs: {
+        offset: stats(rounds.flatMap((r) => r.offsetMs)),
+        reversal: stats(rounds.flatMap((r) => r.reversalMs)),
+      },
+    });
+  }, 180000);
+
   async function verifySettlement(
     correcting: boolean,
     prepareOffset?: 'CREDIT_NOTE' | 'DEBIT_NOTE',
     reuseBanks = false,
+    loadFixture = false,
   ) {
     const uniqueSuffix = Date.now() + 900;
 
@@ -4992,7 +5556,9 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       let previousId = responseBody<{ id: number }>(first).id;
       for (const [oldFee, newFee, newNet] of [
         ['1.125', '1.100', '138.900'],
-        ['1.100', '1.130', '138.870'],
+        loadFixture
+          ? ['1.100', '1.140', '138.860']
+          : ['1.100', '1.130', '138.870'],
       ]) {
         const updated = {
           ...notice,
@@ -5120,7 +5686,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           }),
         ).toBe(1);
         const inbound = newFee === '1.100';
-        const amount = inbound ? '0.010' : '0.015';
+        const amount = inbound ? '0.010' : loadFixture ? '0.025' : '0.015';
         const bankReference = `OPERATOR-${randomUUID()}`.toUpperCase();
         const noteUrl = `/rcm/claims/batches/${batch.id}/operator-fee-notes`;
         const note = {
@@ -5325,6 +5891,10 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           return {
             id: replacement.id,
             extraId: extra?.id,
+            batchId: batch.id,
+            reviewId: recorded.id,
+            actorId: accountant.user.id,
+            reviewerId: lifecycleReviewer.user.id,
             url: `${noteUrl}/${replacement.id}`,
             token: accountant.accessToken,
             approvalToken: lifecycleReviewer.accessToken,
