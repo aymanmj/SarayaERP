@@ -507,7 +507,16 @@ export class DecideClaimAppealDto {
   decisionReason!: string;
 }
 
+export class SettlementResultDto {
+  @IsUUID('4') correctionNumber!: string;
+  @IsUUID('4') noticeDeliveryId!: string;
+  @IsInt() @Min(1) reviewId!: number;
+  @IsIn(['APPLY_CORRECTION', 'POST_CLOSING', 'RETURN']) decision!: string;
+  @IsUUID('4') requestId!: string;
+}
+
 export class SettlementCorrectionDto {
+  @IsOptional() @IsUUID('4') previousCorrectionNumber?: string;
   @IsUUID('4') correctionNumber!: string;
   @IsString() @MinLength(10) @MaxLength(200) reason!: string;
   @IsString() @MinLength(1) @MaxLength(200) evidenceRef!: string;

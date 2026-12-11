@@ -53,7 +53,22 @@ function parseNonNegativeMoney(
 const BATCH_INCLUDE = {
   nationalSettlement: {
     include: {
-      correction: true,
+      corrections: {
+        orderBy: { revision: 'desc' },
+        include: {
+          reviews: {
+            where: { action: { not: 'ESCALATE' } },
+            orderBy: { id: 'desc' },
+            take: 1,
+            select: {
+              action: true,
+              reversalEntryId: true,
+              replacementEntryId: true,
+              resultDelivery: { select: { deliveredAt: true, attempts: true } },
+            },
+          },
+        },
+      },
       reviews: {
         orderBy: { id: 'desc' },
         take: 1,

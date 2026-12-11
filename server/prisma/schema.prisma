@@ -3462,6 +3462,8 @@ model Account {
 }
 
 model AccountingEntry {
+  feeReversal NationalSettlementReview? @relation("FeeReversal")
+  feeReplacement NationalSettlementReview? @relation("FeeReplacement")
   advanceDisbursement EmployeeAdvance? @relation("AdvanceDisbursementEntry")
   settlementAccrual EmployeeSettlement? @relation("SettlementAccrualEntry")
   settlementPayment EmployeeSettlement? @relation("SettlementPaymentEntry")
@@ -6790,14 +6792,16 @@ model NationalSettlementReceipt {
   batch              ClaimBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   reviews NationalSettlementReview[]
-  correction NationalSettlementCorrection?
+  corrections NationalSettlementCorrection[]
 
   @@index([status, receivedAt])
 }
 
 model NationalSettlementCorrection {
   id Int @id @default(autoincrement())
-  batchId Int @unique
+  batchId Int
+  revision Int @default(1)
+  previousCorrectionNumber String?
   deliveryId String @unique
   correctionNumber String @unique
   reason String
@@ -6812,9 +6816,24 @@ model NationalSettlementCorrection {
   receipt NationalSettlementReceipt @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
   reviews NationalSettlementReview[]
 
+  @@unique([batchId, revision])
+}
+
+model SettlementResultDelivery {
+  reviewId Int @id
+  review NationalSettlementReview @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  deliveredAt DateTime?
+  @@index([deliveredAt, nextAttemptAt])
 }
 
 model NationalSettlementReview {
+  resultDelivery SettlementResultDelivery?
+  reversalEntryId Int? @unique
+  replacementEntryId Int? @unique
+  reversalEntry AccountingEntry? @relation("FeeReversal",fields:[reversalEntryId],references:[id],onDelete:Restrict)
+  replacementEntry AccountingEntry? @relation("FeeReplacement",fields:[replacementEntryId],references:[id],onDelete:Restrict)
   correctionId    Int?
   correction      NationalSettlementCorrection? @relation(fields: [correctionId], references: [id], onDelete: Restrict)
   id              Int @id @default(autoincrement())

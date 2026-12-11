@@ -18,6 +18,7 @@ import {
   receiveNationalSettlement,
   receiveSettlementCorrection,
 } from './national-settlement';
+import { Interval } from '@nestjs/schedule';
 import { Agent } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
@@ -160,6 +161,84 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       hmacSecret: (process.env.CLEARINGHOUSE_HMAC_SECRET || '').trim(),
       mtlsSubjectDn: (process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN || '').trim(),
     };
+  }
+
+  private sendingResults = false;
+
+  @Interval('national-settlement-results', 60000)
+  async deliverSettlementResults() {
+    const cfg = this.getConfig();
+    if (
+      this.sendingResults ||
+      !cfg.hmacSecret ||
+      !cfg.clientSecret ||
+      !cfg.clientId ||
+      !cfg.baseUrl
+    )
+      return;
+    this.sendingResults = true;
+    try {
+      const pending = await this.prisma.settlementResultDelivery.findMany({
+        where: { deliveredAt: null, nextAttemptAt: { lte: new Date() } },
+        orderBy: [{ nextAttemptAt: 'asc' }, { reviewId: 'asc' }],
+        take: 20,
+        include: { review: { include: { correction: true } } },
+      });
+      let token: string | undefined;
+      for (const row of pending) {
+        const { review } = row;
+        if (!review.correction) continue;
+        const lease = await this.prisma.settlementResultDelivery.updateMany({
+          where: {
+            reviewId: review.id,
+            deliveredAt: null,
+            attempts: row.attempts,
+            nextAttemptAt: { lte: new Date() },
+          },
+          data: {
+            attempts: { increment: 1 },
+            nextAttemptAt: new Date(
+              Date.now() + 60000 * 2 ** Math.min(row.attempts, 6),
+            ),
+          },
+        });
+        if (!lease.count) continue;
+        try {
+          token ??= await this.acquireOAuthToken(cfg);
+          const payload = {
+            correctionNumber: review.correction.correctionNumber,
+            noticeDeliveryId: review.correction.deliveryId,
+            reviewId: review.id,
+            decision: review.action,
+            requestId: review.requestId,
+          };
+          const { data } = await this.postSignedProviderJson<{
+            requestId: string;
+            acknowledged: boolean;
+          }>(
+            cfg,
+            token,
+            '/provider/settlement-results',
+            review.requestId,
+            payload,
+          );
+          if (
+            data.acknowledged === true &&
+            data.requestId === review.requestId
+          ) {
+            await this.prisma.settlementResultDelivery.updateMany({
+              where: { reviewId: review.id, deliveredAt: null },
+              data: { deliveredAt: new Date() },
+            });
+          }
+        } catch {
+          // Keep the durable row pending. Avoid repeated token requests during outages.
+          if (!token) break;
+        }
+      }
+    } finally {
+      this.sendingResults = false;
+    }
   }
 
   getConnectorStatus() {

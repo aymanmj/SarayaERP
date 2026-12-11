@@ -262,9 +262,11 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     );
   });
 
-  it("requires a matching net and confirmation before issuing a fee correction", async () => {
+  it.each([false, true])("confirms a matching net for a fee correction, subsequent=%s", async (subsequent) => {
     vi.mocked(clhApi.get).mockImplementation(async url => ({
       data: url === "/payer/claim-batches" ? [{
+        correction: subsequent ? { correctionNumber: "previous", decision: "POST_CLOSING", deliveryStatus: "DELIVERED",
+          history: [{ correctionNumber: "previous", decision: "POST_CLOSING", clearingFeeAmount: "1.798", netPayableAmount: "113.202" }] } : null,
         id: 91, batchNumber: "B-91", status: "SETTLED", claimCount: 0, claims: [],
         totalApprovedAmount: "115.000", totalClaimedAmount: "120.000",
         provider: { code: "H1", nameAr: "المستشفى" },
@@ -290,7 +292,7 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     fireEvent.click(submit);
     await waitFor(() => expect(clhApi.post).toHaveBeenCalledWith(
       "/payer/claim-batches/91/settlement-corrections",
-      expect.objectContaining({ clearingFeeAmount: "1.799", netPayableAmount: "113.201", evidenceRef: "E-91" }),
+      expect.objectContaining({ ...(subsequent && { previousCorrectionNumber: "previous" }), clearingFeeAmount: "1.799", netPayableAmount: "113.201", evidenceRef: "E-91" }),
     ));
   });
 

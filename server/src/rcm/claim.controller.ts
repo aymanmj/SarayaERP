@@ -133,6 +133,15 @@ class SettlementReviewDto {
   @Equals(true) confirmed!: boolean;
 }
 
+class ClosedCorrectionDto {
+  @IsUUID('4') requestId!: string;
+  @IsInt() @Min(1) previousId!: number;
+  @IsInt() @Min(1) correctionId!: number;
+  @Equals('POST_CLOSING') action!: 'POST_CLOSING';
+  @IsString() @MinLength(10) @MaxLength(500) note!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
 class CreateClaimBatchDto {
   @IsInt() @Min(1) providerId!: number;
   @IsOptional() @IsInt() @Min(1) @Max(200) maxClaims?: number;
@@ -718,6 +727,21 @@ export class ClaimController {
       providerId: parsedProviderId,
       status: status || undefined,
     });
+  }
+
+  @Post('batches/:id/settlement-review/closed')
+  @Permissions('accounting:manage')
+  postClosedCorrection(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() input: ClosedCorrectionDto,
+  ) {
+    return this.batchService.reviewSettlement(
+      user.hospitalId,
+      user.sub,
+      id,
+      input,
+    );
   }
 
   @Post('batches/:id/settlement-review')

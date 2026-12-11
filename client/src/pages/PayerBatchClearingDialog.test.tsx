@@ -131,17 +131,18 @@ it("directs withheld fees to bank reconciliation and hides separate payment", as
   expect(screen.queryByText("insuranceClaims.clearinghouse.settleFeeBtn")).toBeNull();
 });
 
-it("compares a one-mill correction and binds approval to the reviewed notice", async () => {
+it.each([false, true])("binds the one-mill adjustment to the reviewed notice, closed=%s", async (closed) => {
   vi.mocked(apiClient.get).mockImplementation(async path => ({
     data: path === "/rcm/claims/batches" ? [{
       id: 45, batchNumber: "BTH-045", status: "CLOSED", totalClaims: 1, totalAmount: "100", claims: [],
-      eraTransaction: { id: 99, status: "PROCESSING", totalPaid: "100", bankReference: "BANK-045" },
+      eraTransaction: { id: 99, status: closed ? "RECONCILED" : "PROCESSING", totalPaid: "100", bankReference: "BANK-045" },
+      gatewayFeeEntry: closed ? {id: 20, status: "SETTLED", totalFeeAmount: "0.125"} : undefined,
       nationalSettlement: {
         status: "DISCREPANCY", bankReference: "BANK-045", grossAmount: "100", feeAmount: "0.125", netAmount: "99.875",
         reviews: [{id: 4, action: "ESCALATE", actorId: 12, correctionId: 9, note: "Evidence checked"}],
-        correction: {id: 9, correctionNumber: "C-09", reason: "Corrected fee", evidenceRef: "E-045",
+        corrections: [{revision: 1, id: 9, correctionNumber: "C-09", reason: "Corrected fee", evidenceRef: "E-045",
           originalGross: "100", originalFee: "0.125", originalNet: "99.875",
-          grossAmount: "100", feeAmount: "0.124", netAmount: "99.876"},
+          grossAmount: "100", feeAmount: "0.124", netAmount: "99.876"}],
       },
     }] : [],
   }));
@@ -150,11 +151,33 @@ it("compares a one-mill correction and binds approval to the reviewed notice", a
   expect(screen.getByText("-0.001")).toBeTruthy();
   expect(screen.queryByText("insuranceClaims.clearinghouse.review_LINK_REFERENCE")).toBeNull();
   fireEvent.change(screen.getByLabelText("insuranceClaims.clearinghouse.reviewNote"), {target:{value:"Checked evidence 045"}});
-  fireEvent.click(screen.getByLabelText("insuranceClaims.clearinghouse.correctionConfirm"));
+  fireEvent.click(screen.getByLabelText(closed ? "insuranceClaims.clearinghouse.closedConfirm" : "insuranceClaims.clearinghouse.correctionConfirm"));
   vi.mocked(apiClient.post).mockResolvedValue({data:{}});
-  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.review_APPLY_CORRECTION"));
-  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/45/settlement-review",
-    expect.objectContaining({action:"APPLY_CORRECTION",previousId:4,correctionId:9})));
+  const action = closed ? "POST_CLOSING" : "APPLY_CORRECTION";
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.review_" + action));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/45/settlement-review" + (closed ? "/closed" : ""),
+    expect.objectContaining({action,previousId:4,correctionId:9})));
+});
+
+it("shows cumulative operator exposure against the cash settlement, not the previous accrual", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === "/rcm/claims/batches" ? [{
+      id: 54, batchNumber: "BTH-054", status: "CLOSED", totalClaims: 1, totalAmount: "140", claims: [],
+      eraTransaction: { id: 90, status: "RECONCILED", totalPaid: "140" },
+      nationalSettlement: {
+        status: "LINKED", bankReference: "BANK-054", grossAmount: "140", feeAmount: "1.125", netAmount: "138.875",
+        corrections: [{ revision: 3, id: 22, correctionNumber: "C-22", reason: "Third fee", evidenceRef: "E-22",
+          originalGross: "140", originalFee: "1.100", originalNet: "138.900",
+          grossAmount: "140", feeAmount: "1.130", netAmount: "138.870",
+          reviews: [{ action: "POST_CLOSING", reversalEntryId: 57, replacementEntryId: 58, resultDelivery: { deliveredAt: "2026-12-11" } }],
+        }],
+      },
+    }] : [],
+  }));
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  expect((await screen.findByText("0.005 LYD")).parentElement).toHaveTextContent("insuranceClaims.clearinghouse.operatorPayable");
+  expect(screen.getByText("138.875 LYD")).toBeTruthy();
+  expect(screen.getByText("57 / 58")).toBeTruthy();
 });
 
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {

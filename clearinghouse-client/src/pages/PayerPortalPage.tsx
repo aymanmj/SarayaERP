@@ -35,6 +35,8 @@ interface PayerBatch {
   provider: { code: string; nameAr: string; hisVendor: string };
   correction?: {
     correctionNumber: string;
+    decision: string | null;
+    history: { correctionNumber: string; clearingFeeAmount: string; netPayableAmount: string; decision: string | null }[];
     deliveryStatus: string;
     clearingFeeAmount: string;
     netPayableAmount: string;
@@ -141,14 +143,23 @@ function CorrectionForm({ batch, reload }: { batch: PayerBatch; reload: () => Pr
   const [requestId] = useState(() => crypto.randomUUID());
   const settlement = batch.settlement;
   if (!settlement) return null;
-  if (batch.correction) return <p className="w-full text-amber-200">
-    إشعار التصحيح <bdi>{batch.correction.correctionNumber}</bdi> · رسوم {Money.formatLyd(batch.correction.clearingFeeAmount)}
-    {" "}· صافٍ {Money.formatLyd(batch.correction.netPayableAmount)} · حالة الإرسال <bdi>{batch.correction.deliveryStatus}</bdi>
-  </p>;
+  const labels: Record<string, string> = {
+    APPLY_CORRECTION: "اعتُمد قبل الترحيل", RETURN: "أُعيد لاستكمال الأدلة",
+    POST_CLOSING: "صُحح الاستحقاق بعد الإقفال دون حركة نقدية",
+  };
+  const history = batch.correction && <div className="w-full space-y-1 text-amber-200">
+    {batch.correction.history.map((item, index) => <p key={item.correctionNumber}>
+      التصحيح <bdi>#{index + 1} · {item.correctionNumber}</bdi> · رسوم {Money.formatLyd(item.clearingFeeAmount)}
+      {" "}· صافٍ {Money.formatLyd(item.netPayableAmount)} · {item.decision ? labels[item.decision] : "بانتظار المراجعة المالية"}
+    </p>)}
+    <p>حالة إرسال آخر إشعار <bdi>{batch.correction.deliveryStatus}</bdi></p>
+  </div>;
+  if (batch.correction && !batch.correction.decision) return history;
+  const approved = batch.correction?.history.slice().reverse().find(item => item.decision && item.decision !== "RETURN");
   const amount = /^(0|[1-9]\d{0,14})(\.\d{1,3})?$/;
   const expected = amount.test(fee) ? Money.decimal(batch.totalApprovedAmount).minus(fee) : null;
   const valid = expected && expected.gt(0) && amount.test(net) && expected.eq(net) &&
-    (!Money.decimal(settlement.clearingFeeAmount).eq(fee) ||
+    (!Money.decimal(approved?.clearingFeeAmount ?? settlement.clearingFeeAmount).eq(fee) ||
       !Money.decimal(settlement.grossApprovedAmount).eq(batch.totalApprovedAmount)) &&
     reason.trim().length >= 10 && evidence.trim();
   const send = async (event: React.FormEvent) => {
@@ -158,6 +169,7 @@ function CorrectionForm({ batch, reload }: { batch: PayerBatch; reload: () => Pr
     setMessage("");
     try {
       await clhApi.post(`/payer/claim-batches/${batch.id}/settlement-corrections`, {
+        ...(batch.correction && { previousCorrectionNumber: batch.correction.correctionNumber }),
         correctionNumber: requestId, reason: reason.trim(), evidenceRef: evidence.trim(),
         clearingFeeAmount: Money.toDbString(fee), netPayableAmount: Money.toDbString(net),
       });
@@ -171,7 +183,7 @@ function CorrectionForm({ batch, reload }: { batch: PayerBatch; reload: () => Pr
     }
   };
   const style = "block w-full rounded border border-slate-600 bg-slate-900 p-2";
-  return <details className="w-full text-sm">
+  return <>{history}<details className="w-full text-sm">
     <summary className="cursor-pointer text-sky-300">إصدار إشعار تصحيح المبالغ</summary>
     <form onSubmit={send} className="mt-2 space-y-2">
       <p>المعتمد {Money.formatLyd(batch.totalApprovedAmount)} · الرسوم الأصلية {Money.formatLyd(settlement.clearingFeeAmount)}</p>
@@ -182,11 +194,11 @@ function CorrectionForm({ batch, reload }: { batch: PayerBatch; reload: () => Pr
         <label>سبب التصحيح دون بيانات مرضى<input className={style} maxLength={200} minLength={10} value={reason} onChange={e => setReason(e.target.value)} /></label>
       </fieldset>
       {expected && <p>الصافي المتوقع {Money.formatLyd(expected)}</p>}
-      <label className="block"><input type="checkbox" key={JSON.stringify([fee, net, reason, evidence])} required /> أؤكد مطابقة المستند. يُسمح بإشعار واحد ولا ينفذ تحويلًا مصرفيًا.</label>
+      <label className="block"><input type="checkbox" key={JSON.stringify([fee, net, reason, evidence])} required /> أؤكد مطابقة المستند. يرتبط الإشعار بآخر إصدار ولا ينفذ تحويلًا مصرفيًا.</label>
       <button disabled={!valid || busy} className="rounded bg-sky-700 px-3 py-2 disabled:opacity-40">إرسال التصحيح للمراجعة</button>
       {message && <p role="status">{message}</p>}
     </form>
-  </details>;
+  </details></>;
 }
 
 export const PayerPortalPage: React.FC = () => {
@@ -864,7 +876,7 @@ export const PayerPortalPage: React.FC = () => {
                     <span className="font-mono">{b.settlement.bankTransferRef}</span> · الصافي:{" "}
                     {Money.formatLyd(b.settlement.netPayableAmount)}
                   </span>
-                  <CorrectionForm batch={b} reload={loadInbox} />
+                  <CorrectionForm key={b.correction?.correctionNumber ?? b.id} batch={b} reload={loadInbox} />
                   {Boolean(b.settlement.fhirPaymentReconciliation) && (
                     <button
                       type="button"

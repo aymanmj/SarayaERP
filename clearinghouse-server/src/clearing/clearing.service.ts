@@ -30,7 +30,7 @@ import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditChainService } from '../audit/audit-chain.service';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
-import { computeHmacSignature, sha256Hex } from '../common/utils/crypto.util';
+import { computeHmacSignature, sha256Hex, verifyHmacSignature } from '../common/utils/crypto.util';
 import { Money } from '../common/utils/money.util';
 import { FhirR4Service } from '../fhir/fhir-r4.service';
 import { OutboxService } from '../outbox/outbox.service';
@@ -53,6 +53,7 @@ import type {
   ReviewSingleClaimDto,
   SettleClaimBatchDto,
   SettlementCorrectionDto,
+  SettlementResultDto,
   SubmitClaimAppealDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
@@ -1503,7 +1504,20 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         targetActorType: ActorType.PROVIDER,
       },
       select: { entityId: true, targetOrgId: true, payload: true, status: true },
+      orderBy: { id: 'asc' },
     });
+    const results = await this.prisma.outboxDelivery.findMany({
+      where: { eventType: 'SETTLEMENT_REVIEW_RESULT', targetActorType: ActorType.PAYER,
+        targetOrgId: payerOrgId, entityId: { in: ids } },
+      select: { payload: true },
+    });
+    const decisions = new Map<string, { reviewId: number; decision: string }>();
+    for (const result of results) {
+      const data = result.payload as { correctionNumber: string; reviewId: number; decision: string };
+      if ((decisions.get(data.correctionNumber)?.reviewId ?? 0) < data.reviewId) {
+        decisions.set(data.correctionNumber, { reviewId: data.reviewId, decision: data.decision });
+      }
+    }
     const bySettlement = new Map(notices.map(n => [n.entityId, n]));
     return batches.map(batch => {
       const notice = batch.settlement && bySettlement.get(batch.settlement.id);
@@ -1513,6 +1527,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         ...batch,
         correction: {
           correctionNumber: payload.correctionNumber,
+          decision: decisions.get(String(payload.correctionNumber))?.decision ?? null,
+          history: notices.filter(n => n.entityId === notice.entityId && n.targetOrgId === batch.providerOrgId).map(n => {
+            const p = n.payload as Record<string, string>;
+            return { correctionNumber: p.correctionNumber, clearingFeeAmount: p.clearingFeeAmount,
+              netPayableAmount: p.netPayableAmount, decision: decisions.get(p.correctionNumber)?.decision ?? null };
+          }),
           clearingFeeAmount: payload.clearingFeeAmount,
           netPayableAmount: payload.netPayableAmount,
           deliveryStatus: notice.status,
@@ -2277,6 +2297,51 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async recordSettlementResult(actor: ClearinghouseJwtPayload, dto: SettlementResultDto,
+    deliveryId: string, signature: string, timestampIso: string) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    if (actor.authKind !== 'OAUTH_CLIENT' || !actor.clientId || deliveryId !== dto.requestId)
+      throw new ForbiddenException('يلزم عميل المنشأة الموقّع');
+    const client = await this.prisma.integrationClient.findFirst({
+      where: { actorType: ActorType.PROVIDER, clientId: actor.clientId, providerOrgId, isActive: true },
+    });
+    const { correctionNumber, noticeDeliveryId, reviewId, decision, requestId } = dto;
+    const payload = { correctionNumber, noticeDeliveryId, reviewId, decision, requestId };
+    if (!client?.hmacSigningSecret || !verifyHmacSignature({ signingSecret: client.hmacSigningSecret,
+      timestampIso, deliveryId, signature, rawPayload: JSON.stringify(payload) }).ok)
+      throw new ForbiddenException('تعذر التحقق من توقيع النتيجة');
+    return this.prisma.$transaction(async tx => {
+      const notice = await tx.outboxDelivery.findFirst({ where: { deliveryId: noticeDeliveryId,
+        targetActorType: ActorType.PROVIDER, targetOrgId: providerOrgId,
+        eventType: 'CLAIM_BATCH_SETTLEMENT_CORRECTED', entityType: 'SettlementDisbursement',
+        payload: { path: ['correctionNumber'], equals: correctionNumber } } });
+      if (!notice) throw new NotFoundException('إشعار التصحيح غير متاح لهذه المنشأة');
+      const source = await tx.settlementDisbursement.findFirstOrThrow({
+        where: { id: notice.entityId, providerOrgId }, include: { payer: true },
+      });
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${source.batchId} FOR UPDATE`;
+      const eventType = 'SETTLEMENT_REVIEW_RESULT';
+      const target = { eventType, targetActorType: ActorType.PAYER, targetOrgId: source.payerOrgId,
+        entityId: source.id, entityType: 'SettlementDisbursement' };
+      const prior = await tx.outboxDelivery.findFirst({ where: { ...target, OR: [
+        { payload: { path: ['requestId'], equals: requestId } },
+        { payload: { path: ['reviewId'], equals: reviewId } },
+      ] } });
+      if (prior) {
+        const saved = prior.payload as Record<string, unknown>;
+        if (Object.entries(payload).some(([key, value]) => saved[key] !== value))
+          throw new ConflictException('نتيجة المراجعة متعارضة');
+        return { acknowledged: true, requestId };
+      }
+      const item = await this.outbox.enqueueInTransaction(tx, { ...target, targetUrl: source.payer.webhookUrl,
+        payload: { ...payload, eventType, disbursementNumber: source.disbursementNumber } });
+      await this.audit.appendInTransaction(tx, { actorType: actor.actorType, actorClientId: actor.clientId,
+        providerOrgId, payerOrgId: source.payerOrgId, entityId: source.id, entityType: target.entityType,
+        action: 'RECORD_SETTLEMENT_RESULT', details: { ...payload, resultDeliveryId: item.deliveryId } });
+      return { acknowledged: true, requestId };
+    });
+  }
+
   async issueCorrection(
     actor: ClearinghouseJwtPayload,
     batchId: number,
@@ -2323,12 +2388,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         !Money.eq(
           Money.subtractDecimal(grossApprovedAmount, clearingFeeAmount),
           netPayableAmount,
-        ) ||
-        (Money.eq(source.clearingFeeAmount, clearingFeeAmount) &&
-          Money.eq(source.grossApprovedAmount, grossApprovedAmount))
+        )
       )
         throw new BadRequestException('لا يوجد فرق صالح يطابق قرار الضامن');
+      const previousCorrectionNumber = dto.previousCorrectionNumber?.toLowerCase();
       const payload: Record<string, string> = {
+        ...(previousCorrectionNumber && { previousCorrectionNumber }),
         eventType,
         correctionNumber,
         reason,
@@ -2343,11 +2408,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         netPayableAmount,
       };
       const previous = await tx.outboxDelivery.findFirst({
-        where: { ...target, eventType },
+        where: { ...target, eventType, payload: { path: ['correctionNumber'], equals: correctionNumber } },
       });
       if (previous) {
         const saved = previous.payload as Record<string, unknown>;
-        if (Object.keys(payload).some((k) => saved[k] !== payload[k]))
+        if (saved.previousCorrectionNumber !== previousCorrectionNumber || Object.keys(payload).some((k) => saved[k] !== payload[k]))
           throw new ConflictException('سبق إصدار إشعار تصحيح مختلف');
         return {
           deliveryId: previous.deliveryId,
@@ -2355,6 +2420,22 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           alreadyProcessed: true,
         };
       }
+      const latest = await tx.outboxDelivery.findFirst({ where: { ...target, eventType }, orderBy: { id: 'desc' } });
+      const last = latest?.payload as Record<string, string> | undefined;
+      if (last?.correctionNumber !== previousCorrectionNumber) throw new ConflictException('تغير آخر إصدار للتصحيح');
+      const decisions = await tx.outboxDelivery.findMany({
+        where: { entityId: source.id, eventType: 'SETTLEMENT_REVIEW_RESULT', targetOrgId: payerOrgId },
+        select: { payload: true },
+      });
+      const approved = decisions.map(row => row.payload as { reviewId: number; noticeDeliveryId: string; decision: string })
+        .filter(row => row.decision !== 'RETURN').sort((a, b) => b.reviewId - a.reviewId)[0];
+      if (latest && !decisions.some(row => (row.payload as Record<string, unknown>).noticeDeliveryId === latest.deliveryId))
+        throw new ConflictException('بانتظار نتيجة مراجعة الإصدار السابق');
+      const active = approved && await tx.outboxDelivery.findUnique({ where: { deliveryId: approved.noticeDeliveryId } });
+      const baseline = active?.payload as Record<string, string> | undefined;
+      if (Money.eq(baseline?.clearingFeeAmount ?? source.clearingFeeAmount, clearingFeeAmount) &&
+          Money.eq(baseline?.grossApprovedAmount ?? source.grossApprovedAmount, grossApprovedAmount))
+        throw new BadRequestException('لا يوجد فرق عن آخر مبلغ معتمد');
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(27011,hashtext(${correctionNumber}))`;
       if (
         await tx.outboxDelivery.findFirst({

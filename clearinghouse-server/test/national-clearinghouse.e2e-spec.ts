@@ -14,7 +14,7 @@ import * as bcrypt from 'bcrypt';
 import * as http from 'node:http';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { sha256Hex, verifyHmacSignature } from '../src/common/utils/crypto.util';
+import { sha256Hex, verifyHmacSignature, computeHmacSignature } from '../src/common/utils/crypto.util';
 import { ClearinghouseRateLimits } from '../src/common/rate-limit';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { Money } from '../src/common/utils/money.util';
@@ -1098,6 +1098,37 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       where: { deliveryId: a.body.deliveryId },
       data: { payload: { netPayableAmount: '113.202' } },
     })).rejects.toThrow();
+
+    const next = { previousCorrectionNumber: correction.correctionNumber,
+      correctionNumber: randomUUID(), clearingFeeAmount: '1.801', netPayableAmount: '113.199' };
+    await issue(phifToken, next).expect(409);
+    const machine = await request(app.getHttpServer()).post('/api/v1/oauth/token')
+      .set('x-ssl-client-verify', 'SUCCESS').set('x-ssl-client-s-dn', sarayaMtlsDn)
+      .send({ client_id: 'saraya-hosp-01-client', client_secret: sarayaClientSecret }).expect(201);
+    const result = { correctionNumber: correction.correctionNumber, noticeDeliveryId: a.body.deliveryId,
+      reviewId: 71, decision: 'POST_CLOSING', requestId: randomUUID() };
+    const sendResult = (token: string, data = result, key = sarayaHmacSecret) => {
+      const stamp = new Date().toISOString();
+      return request(app.getHttpServer()).post('/api/v1/provider/settlement-results')
+        .set('Authorization', `Bearer ${token}`).set('x-saraya-timestamp', stamp)
+        .set('x-saraya-delivery-id', data.requestId)
+        .set('x-saraya-signature', computeHmacSignature(key, stamp, data.requestId, sha256Hex(JSON.stringify(data))))
+        .send(data);
+    };
+    const token = machine.body.access_token;
+    await sendResult(sarayaProvToken).expect(403);
+    await sendResult(token, result, 'invalid').expect(403);
+    await sendResult(token, { ...result, noticeDeliveryId: randomUUID() }).expect(404);
+    await Promise.all([sendResult(token).expect(201), sendResult(token).expect(201)]);
+    await sendResult(token, { ...result, decision: 'RETURN' }).expect(409);
+    expect(await prisma.outboxDelivery.count({ where: { eventType: 'SETTLEMENT_REVIEW_RESULT',
+      targetOrgId: phifOrgId, payload: { path: ['requestId'], equals: result.requestId } } })).toBe(1);
+    await issue(phifToken, next).expect(201);
+    await issue(phifToken, { ...next, correctionNumber: randomUUID() }).expect(409);
+    const revisedInbox = await request(app.getHttpServer()).get('/api/v1/payer/claim-batches')
+      .set('Authorization', `Bearer ${phifToken}`).expect(200);
+    expect(revisedInbox.body.find((item: { id: number }) => item.id === ph2Batch.body.id).correction.history)
+      .toMatchObject([{ decision: 'POST_CLOSING' }, { correctionNumber: next.correctionNumber, decision: null }]);
 
     // Double settlement rejected with 409
     await request(app.getHttpServer())

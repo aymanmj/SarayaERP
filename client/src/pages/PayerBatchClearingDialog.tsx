@@ -29,6 +29,8 @@ type GatewayFeeSummary = {
 
 type Correction = {
   id: number; correctionNumber: string; reason: string; evidenceRef: string;
+  revision: number;
+  reviews?: { action: string; reversalEntryId?: number; replacementEntryId?: number; resultDelivery?: { deliveredAt?: string } }[];
   originalGross: string; originalFee: string; originalNet: string;
   grossAmount: string; feeAmount: string; netAmount: string;
 };
@@ -59,8 +61,8 @@ type ClaimBatchItem = {
     feeAmount: string;
     netAmount: string;
     disbursementNumber?: string;
-    correction?: Correction | null;
-    reviews?: { id: number; correctionId?: number | null; actorId: number; action: "ESCALATE" | "RETURN" | "LINK_REFERENCE" | "APPLY_CORRECTION"; note: string }[];
+    corrections?: Correction[];
+    reviews?: { id: number; correctionId?: number | null; actorId: number; action: "ESCALATE" | "RETURN" | "LINK_REFERENCE" | "APPLY_CORRECTION" | "POST_CLOSING"; note: string }[];
   } | null;
   claims: BatchClaim[];
 };
@@ -303,13 +305,18 @@ function BankLineCard({
 function CorrectionDetails({ notice }: { notice: Correction }) {
   const { t } = useTranslation();
   const prefix = "insuranceClaims.clearinghouse.";
+  const decision = notice.reviews?.[0];
   const rows = [
     ["approvedAmount", notice.originalGross, notice.grossAmount],
     ["transferFee", notice.originalFee, notice.feeAmount],
     ["transferNet", notice.originalNet, notice.netAmount],
   ];
   return <div className="mt-2 space-y-1 overflow-x-auto">
-    <strong>{t(prefix + "correctionNotice")} <bdi>{notice.correctionNumber}</bdi></strong>
+    <strong>{t(prefix + "correctionNotice")} <bdi>#{notice.revision} · {notice.correctionNumber}</bdi></strong>
+    {decision && <p>
+      {t(prefix + "decision_" + decision.action)} · {t(prefix + (decision.resultDelivery?.deliveredAt ? "resultSent" : "resultPending"))}
+      {decision.reversalEntryId && <> · {t(prefix + "adjustmentEntries")} <bdi>{decision.reversalEntryId} / {decision.replacementEntryId}</bdi></>}
+    </p>}
     <p className="break-words"><bdi>{notice.reason}</bdi> · <bdi>{notice.evidenceRef}</bdi></p>
     <table className="w-full text-start tabular-nums">
       <thead><tr>{["LYD", "originalAmount", "noticeAmount", "difference"].map(k =>
@@ -342,7 +349,7 @@ function SettlementReview({ batch, busy, onRun }: {
   const era = batch.eraTransaction;
   if (!transfer || !hasPermission("insurance:manage")) return null;
   const last = transfer.reviews?.[0];
-  const notice = transfer.correction;
+  const notice = transfer.corrections?.[0];
   const amounts = notice ?? transfer;
   const waiting = last?.action === "ESCALATE" && (last.correctionId ?? null) === (notice?.id ?? null);
   const isAuthor = waiting && last.actorId === user?.id;
@@ -356,11 +363,15 @@ function SettlementReview({ batch, busy, onRun }: {
     (!fee || Money.decimal(amounts.feeAmount).isZero() ||
       (fee.status === "ACCRUED" && Money.decimal(fee.totalFeeAmount).eq(amounts.feeAmount)));
   const prefix = "insuranceClaims.clearinghouse.";
-  const button = (action: "ESCALATE" | "RETURN" | "LINK_REFERENCE" | "APPLY_CORRECTION") => (
+  const closed = notice && era?.status === "RECONCILED";
+  const canPost = closed && hasPermission("accounting:manage") && fee?.status === "SETTLED" &&
+    Money.decimal(transfer.feeAmount).gt(0) && Money.decimal(notice.feeAmount).gt(0) &&
+    Money.decimal(era.totalPaid).eq(notice.grossAmount) && era.bankReference === transfer.bankReference;
+  const button = (action: "ESCALATE" | "RETURN" | "LINK_REFERENCE" | "APPLY_CORRECTION" | "POST_CLOSING") => (
     <button type="button" className="rounded bg-sky-800 px-3 py-2 disabled:opacity-50"
       disabled={busy || review.busy || !confirmed || note.trim().length < 10 ||
         (!!review.pending && review.pending.body.action !== action)}
-      onClick={() => void onRun(() => review.submit(url, {
+      onClick={() => void onRun(() => review.submit(action === "POST_CLOSING" ? url + "/closed" : url, {
         previousId: last?.id ?? 0, ...(notice && { correctionId: notice.id }), action, confirmed, note: note.trim(),
       }), t(prefix + "reviewSaved"))}>
       {t(prefix + "review_" + action)}
@@ -379,10 +390,10 @@ function SettlementReview({ batch, busy, onRun }: {
           <label className="flex gap-2">
             <input type="checkbox" checked={confirmed} disabled={!!review.pending || busy}
               onChange={e => setConfirmed(e.target.checked)} />
-            {t(prefix + (notice ? "correctionConfirm" : "reviewConfirm"))}
+            {t(prefix + (closed ? "closedConfirm" : notice ? "correctionConfirm" : "reviewConfirm"))}
           </label>
           <div className="flex flex-wrap gap-2">
-            {waiting ? <>{button("RETURN")}{canCorrect && button(notice ? "APPLY_CORRECTION" : "LINK_REFERENCE")}</> : button("ESCALATE")}
+            {waiting ? <>{button("RETURN")}{canPost && button("POST_CLOSING")}{canCorrect && button(notice ? "APPLY_CORRECTION" : "LINK_REFERENCE")}</> : button("ESCALATE")}
           </div>
         </>
       )}
@@ -448,6 +459,12 @@ function BatchCard({
   const hasWithheldFee = !!batch.nationalSettlement &&
     Money.decimal(batch.nationalSettlement.feeAmount).gt(0);
   const disputed = batch.nationalSettlement?.status === "DISCREPANCY";
+  const approvedFee = batch.nationalSettlement?.corrections?.find(
+    notice => notice.reviews?.[0]?.action === "POST_CLOSING",
+  );
+  const outstanding = approvedFee && batch.nationalSettlement
+    ? Money.decimal(approvedFee.feeAmount).minus(batch.nationalSettlement.feeAmount)
+    : null;
   const canAccrueFee = !disputed &&
     (!hasWithheldFee || batch.nationalSettlement?.status === "LINKED") &&
     batch.status === "CLOSED" &&
@@ -509,9 +526,22 @@ function BatchCard({
             {" · "}{t("insuranceClaims.clearinghouse.transferNet")}{" "}
             <bdi>{Money.toFixed(batch.nationalSettlement.netAmount)} LYD</bdi>
           </p>
-          {batch.nationalSettlement.correction && <CorrectionDetails notice={batch.nationalSettlement.correction} />}
+          {approvedFee && outstanding && (
+            <p className="mt-2 rounded bg-sky-950 p-2 text-sky-100">
+              {t("insuranceClaims.clearinghouse.activeAccrual")} <bdi>{Money.toFixed(approvedFee.feeAmount)} LYD</bdi>
+              {" · "}{t("insuranceClaims.clearinghouse." + (outstanding.isZero() ? "operatorBalanced" :
+                outstanding.gt(0) ? "operatorPayable" : "operatorReceivable"))}
+              {!outstanding.isZero() && <> <bdi>{Money.toFixed(outstanding.abs())} LYD</bdi></>}
+            </p>
+          )}
+          {batch.nationalSettlement.corrections?.map((notice, index) =>
+            index === 0 ? <CorrectionDetails key={notice.id} notice={notice} /> :
+              <details key={notice.id} className="mt-2">
+                <summary>{t("insuranceClaims.clearinghouse.correctionNotice")} #{notice.revision}</summary>
+                <CorrectionDetails notice={notice} />
+              </details>)}
           {disputed && (
-            <SettlementReview key={`${batch.nationalSettlement.correction?.id ?? 0}-${batch.nationalSettlement.reviews?.[0]?.id ?? 0}`}
+            <SettlementReview key={`${batch.nationalSettlement.corrections?.[0]?.id ?? 0}-${batch.nationalSettlement.reviews?.[0]?.id ?? 0}`}
               batch={batch} busy={busy} onRun={onRun} />
           )}
           {batch.nationalSettlement.status === "LINKED" &&

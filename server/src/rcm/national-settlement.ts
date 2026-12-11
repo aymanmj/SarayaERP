@@ -89,6 +89,10 @@ export async function receiveSettlementCorrection(
 ) {
   const externalBatchId = requiredText(payload.externalBatchId);
   const correctionNumber = requiredText(payload.correctionNumber).toLowerCase();
+  const previousCorrectionNumber =
+    payload.previousCorrectionNumber == null
+      ? null
+      : requiredText(payload.previousCorrectionNumber).toLowerCase();
   const reason = requiredText(payload.reason);
   const evidenceRef = requiredText(payload.evidenceRef);
   const original = requiredText(payload.originalDeliveryId);
@@ -118,7 +122,15 @@ export async function receiveSettlementCorrection(
     await tx.$queryRaw`SELECT id FROM "ERATransaction" WHERE id=${batch.eraTransactionId} FOR UPDATE`;
     const receipt = await tx.nationalSettlementReceipt.findUnique({
       where: { batchId },
-      include: { correction: true },
+      include: {
+        corrections: { orderBy: { revision: 'desc' }, take: 1 },
+        reviews: {
+          where: { action: 'POST_CLOSING' },
+          include: { correction: true },
+          orderBy: { id: 'desc' },
+          take: 1,
+        },
+      },
     });
     if (!receipt)
       throw new ServiceUnavailableException('بانتظار الإشعار الأصلي');
@@ -128,9 +140,13 @@ export async function receiveSettlementCorrection(
       receipt.disbursementNumber !== disbursement
     )
       throw new ConflictException('هوية الحوالة لا تطابق الإشعار الأصلي');
-    const prior = receipt.correction;
+    const latest = receipt.corrections[0];
+    const prior = await tx.nationalSettlementCorrection.findFirst({
+      where: { batchId, correctionNumber },
+    });
     if (prior) {
       if (
+        prior.previousCorrectionNumber !== previousCorrectionNumber ||
         prior.deliveryId !== deliveryId ||
         prior.correctionNumber !== correctionNumber ||
         prior.reason !== reason ||
@@ -148,13 +164,27 @@ export async function receiveSettlementCorrection(
         status: receipt.status,
       };
     }
+    if ((latest?.correctionNumber ?? null) !== previousCorrectionNumber) {
+      if (
+        previousCorrectionNumber &&
+        !(await tx.nationalSettlementCorrection.findFirst({
+          where: { batchId, correctionNumber: previousCorrectionNumber },
+        }))
+      )
+        throw new ServiceUnavailableException('الإصدار السابق لم يصل بعد');
+      throw new ConflictException('مرجع الإصدار السابق غير صالح');
+    }
+    const revision = (latest?.revision ?? 0) + 1;
+    const baseline = receipt.reviews[0]?.correction ?? receipt;
     if (
-      Money.eq(receipt.grossAmount, grossAmount) &&
-      Money.eq(receipt.feeAmount, feeAmount)
+      Money.eq(baseline.grossAmount, grossAmount) &&
+      Money.eq(baseline.feeAmount, feeAmount)
     )
       throw new BadRequestException('لا يوجد فرق في المبالغ');
     const data = {
       batchId,
+      revision,
+      previousCorrectionNumber,
       deliveryId,
       correctionNumber,
       reason,
@@ -162,9 +192,9 @@ export async function receiveSettlementCorrection(
       grossAmount,
       feeAmount,
       netAmount,
-      originalGross: receipt.grossAmount,
-      originalFee: receipt.feeAmount,
-      originalNet: receipt.netAmount,
+      originalGross: baseline.grossAmount,
+      originalFee: baseline.feeAmount,
+      originalNet: baseline.netAmount,
     };
     const created = await tx.nationalSettlementCorrection.createMany({
       data: [data],
@@ -172,7 +202,7 @@ export async function receiveSettlementCorrection(
     });
     if (!created.count) throw new ConflictException('معرف التصحيح مستخدم');
     const correction = await tx.nationalSettlementCorrection.findUniqueOrThrow({
-      where: { batchId },
+      where: { correctionNumber },
     });
     await tx.nationalSettlementReceipt.update({
       where: { batchId },
@@ -264,7 +294,7 @@ export async function receiveNationalSettlement(
     });
     const receipt = await tx.nationalSettlementReceipt.findUnique({
       where: { batchId },
-      include: { correction: true },
+      include: { corrections: { orderBy: { revision: 'asc' }, take: 1 } },
     });
     if (
       !receipt ||
@@ -274,14 +304,17 @@ export async function receiveNationalSettlement(
       receipt.paymentChannel !== data.paymentChannel ||
       receipt.valueDate.getTime() !== data.valueDate.getTime() ||
       !Money.eq(
-        receipt.correction?.originalGross ?? receipt.grossAmount,
+        receipt.corrections?.[0]?.originalGross ?? receipt.grossAmount,
         grossAmount,
       ) ||
       !Money.eq(
-        receipt.correction?.originalFee ?? receipt.feeAmount,
+        receipt.corrections?.[0]?.originalFee ?? receipt.feeAmount,
         feeAmount,
       ) ||
-      !Money.eq(receipt.correction?.originalNet ?? receipt.netAmount, netAmount)
+      !Money.eq(
+        receipt.corrections?.[0]?.originalNet ?? receipt.netAmount,
+        netAmount,
+      )
     ) {
       throw new ConflictException('الحوالة تتعارض مع إشعار محفوظ مسبقًا');
     }

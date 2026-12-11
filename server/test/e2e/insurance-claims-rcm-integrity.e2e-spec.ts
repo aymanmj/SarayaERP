@@ -4776,6 +4776,154 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         .filter((l) => l.debit.gt(0))
         .map((l) => [l.account.code, l.debit.toFixed(3)]),
     ).toEqual([['120900', '140.000']]);
+    if (correcting) {
+      const accountant = await auth.createTestUser(
+        'settlement-accountant',
+        'synthetic',
+        { hospitalId, permissions: ['accounting:manage'] },
+      );
+      let previousCorrectionNumber: string = notice.correctionNumber;
+      let previousId = responseBody<{ id: number }>(first).id;
+      for (const [oldFee, newFee, newNet] of [
+        ['1.125', '1.100', '138.900'],
+        ['1.100', '1.130', '138.870'],
+      ]) {
+        const updated = {
+          ...notice,
+          previousCorrectionNumber,
+          correctionNumber: randomUUID(),
+          clearingFeeAmount: newFee,
+          netPayableAmount: newNet,
+        };
+        const noticeId = randomUUID();
+        const revised = await receiveSettlementCorrection(
+          db,
+          noticeId,
+          updated,
+        );
+        await expect(
+          receiveSettlementCorrection(db, randomUUID(), {
+            ...updated,
+            correctionNumber: randomUUID(),
+          }),
+        ).rejects.toThrow();
+        await review(adminToken, 'ESCALATE', previousId).expect(409);
+        correctionId = revised.correctionId;
+        const refer = await review(adminToken, 'ESCALATE', previousId).expect(
+          201,
+        );
+        const requestId = randomUUID();
+        const post = (token: string) =>
+          request(app.getHttpServer())
+            .post(`/rcm/claims/batches/${batch.id}/settlement-review/closed`)
+            .auth(token, { type: 'bearer' })
+            .send({
+              requestId,
+              previousId: responseBody<{ id: number }>(refer).id,
+              correctionId,
+              action: 'POST_CLOSING',
+              confirmed: true,
+              note: 'Approved fee adjustment',
+            });
+        await post(reviewer.accessToken).expect(403);
+        if (oldFee === '1.125') {
+          const periodId = journal.financialPeriodId!;
+          await db.financialPeriod.update({
+            where: { id: periodId },
+            data: { isOpen: false },
+          });
+          try {
+            await post(accountant.accessToken).expect(400);
+          } finally {
+            await db.financialPeriod.update({
+              where: { id: periodId },
+              data: { isOpen: true },
+            });
+          }
+          await db.$executeRawUnsafe(`CREATE FUNCTION fail_result_enqueue() RETURNS trigger AS $$
+            BEGIN RAISE EXCEPTION 'test queue failure'; END $$ LANGUAGE plpgsql`);
+          try {
+            await db.$executeRawUnsafe(
+              'CREATE TRIGGER test_result_enqueue BEFORE INSERT ON "SettlementResultDelivery" FOR EACH ROW EXECUTE FUNCTION fail_result_enqueue()',
+            );
+            await post(accountant.accessToken).expect(500);
+          } finally {
+            await db.$executeRawUnsafe(
+              'DROP TRIGGER IF EXISTS test_result_enqueue ON "SettlementResultDelivery"',
+            );
+            await db.$executeRawUnsafe(
+              'DROP FUNCTION IF EXISTS fail_result_enqueue()',
+            );
+          }
+          expect(
+            await db.accountingEntry.count({
+              where: {
+                postingKey: {
+                  in: [
+                    `gateway-clearing-fee:reverse:${correctionId}`,
+                    `gateway-clearing-fee:replace:${correctionId}`,
+                  ],
+                },
+              },
+            }),
+          ).toBe(0);
+          expect(
+            await db.nationalSettlementReview.count({ where: { requestId } }),
+          ).toBe(0);
+        }
+        const [accepted, again] = await Promise.all([
+          post(accountant.accessToken).expect(201),
+          post(accountant.accessToken).expect(201),
+        ]);
+        expect(accepted.body).toEqual(again.body);
+        const recorded = responseBody<{
+          id: number;
+          reversalEntryId: number;
+          replacementEntryId: number;
+        }>(accepted);
+        const entries = await db.accountingEntry.findMany({
+          where: {
+            id: { in: [recorded.reversalEntryId, recorded.replacementEntryId] },
+          },
+          orderBy: { id: 'asc' },
+          include: { lines: true },
+        });
+        expect(
+          entries.map((e) =>
+            e.lines
+              .map((l) => [
+                l.accountId,
+                l.debit.toFixed(3),
+                l.credit.toFixed(3),
+              ])
+              .sort(),
+          ),
+        ).toEqual([
+          [
+            [paidFee.expenseAccountId, '0.000', oldFee],
+            [paidFee.payableAccountId, oldFee, '0.000'],
+          ].sort(),
+          [
+            [paidFee.expenseAccountId, newFee, '0.000'],
+            [paidFee.payableAccountId, '0.000', newFee],
+          ].sort(),
+        ]);
+        expect(
+          await db.settlementResultDelivery.count({
+            where: { reviewId: recorded.id, deliveredAt: null },
+          }),
+        ).toBe(1);
+        previousCorrectionNumber = updated.correctionNumber;
+        previousId = recorded.id;
+      }
+      await expect(correct()).resolves.toMatchObject({
+        alreadyProcessed: true,
+        status: 'LINKED',
+      });
+      expect(
+        await db.gatewayClearingFeeEntry.findUnique({ where: { id: fee.id } }),
+      ).toEqual(paidFee);
+    }
     const refundsUrl = `/insurance/claims/${invoice.id}/receipt-refunds`;
     const ask = (amount: string, requestId = randomUUID()) =>
       request(app.getHttpServer())

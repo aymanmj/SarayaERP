@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseIntPipe,
   Post,
@@ -19,6 +20,7 @@ import type { ClearinghouseJwtPayload } from '../auth/auth.types';
 import { OutboxService } from '../outbox/outbox.service';
 import {
   CheckEligibilityDto,
+  SettlementResultDto,
   RespondCommunicationDto,
   SubmitClaimAppealDto,
   SubmitClaimBatchDto,
@@ -35,6 +37,17 @@ export class ProviderPortalController {
     private readonly clearingService: ClearingService,
     private readonly outboxService: OutboxService,
   ) {}
+
+  @Post('settlement-results')
+  recordSettlementResult(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: SettlementResultDto,
+    @Headers('x-saraya-delivery-id') deliveryId: string,
+    @Headers('x-saraya-signature') signature: string,
+    @Headers('x-saraya-timestamp') timestamp: string,
+  ) {
+    return this.clearingService.recordSettlementResult(actor, dto, deliveryId, signature, timestamp);
+  }
 
   @Post('eligibility/check')
   checkEligibility(

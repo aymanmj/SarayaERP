@@ -293,6 +293,76 @@ describe('NationalClearinghouseConnectorService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 
+  it('signs minimal settlement results and retries until the platform acknowledges the exact request', async () => {
+    Object.assign(process.env, {
+      CLEARINGHOUSE_BASE_URL: 'https://test.invalid/api/v1',
+      CLEARINGHOUSE_CLIENT_ID: 'client',
+      CLEARINGHOUSE_CLIENT_SECRET: 'secret',
+      CLEARINGHOUSE_HMAC_SECRET: 'test-key',
+    });
+    delete process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN;
+    const review = {
+      id: 91,
+      action: 'POST_CLOSING',
+      requestId: 'a2b34fd7-3c6c-4bf7-8b12-de71fa98a220',
+      note: 'confidential',
+      correction: {
+        deliveryId: 'cd720e32-849b-4e7b-9cab-a863208fdcc6',
+        correctionNumber: '5e2815ef-d478-425a-868a-b5177e59c065',
+      },
+    };
+    const queue = {
+      findMany: jest.fn().mockResolvedValue([{ review, attempts: 0 }]),
+      updateMany: jest
+        .fn<Promise<{ count: number }>, [unknown]>()
+        .mockResolvedValue({ count: 1 }),
+    };
+    const service = new NationalClearinghouseConnectorService(
+      { settlementResultDelivery: queue } as unknown as PrismaService,
+      {} as BatchSubmissionService,
+    );
+    const send = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(Response.json({ access_token: 'test' }))
+      .mockResolvedValueOnce(
+        Response.json({ acknowledged: true, requestId: 'other' }),
+      )
+      .mockResolvedValueOnce(Response.json({ access_token: 'test' }))
+      .mockResolvedValueOnce(
+        Response.json({ acknowledged: true, requestId: review.requestId }),
+      );
+    await service.deliverSettlementResults();
+    expect(queue.updateMany).toHaveBeenCalledTimes(1);
+    await service.deliverSettlementResults();
+    expect(queue.updateMany).toHaveBeenCalledTimes(3);
+    const [url, init] = send.mock.calls[3];
+    expect(url).toBe('https://test.invalid/api/v1/provider/settlement-results');
+    const headers = new Headers(init?.headers);
+    const body = JSON.stringify({
+      correctionNumber: review.correction.correctionNumber,
+      noticeDeliveryId: review.correction.deliveryId,
+      reviewId: review.id,
+      decision: review.action,
+      requestId: review.requestId,
+    });
+    expect(init?.body).toBe(body);
+    expect(headers.get('X-Saraya-Signature')).toBe(
+      computePayerWebhookHmac(
+        'test-key',
+        headers.get('X-Saraya-Timestamp')!,
+        review.requestId,
+        sha256Hex(body),
+      ),
+    );
+    expect(queue.updateMany.mock.calls[2][0]).toHaveProperty(
+      'data.deliveredAt',
+      expect.any(Date),
+    );
+  });
+
   it('reports redacted National Clearinghouse connector status without exposing secrets', () => {
     delete process.env.CLEARINGHOUSE_BASE_URL;
     delete process.env.CLEARINGHOUSE_CLIENT_ID;

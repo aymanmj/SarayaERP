@@ -9,10 +9,16 @@ import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { mappedAccount } from '../purchases/purchase-return-posting';
+import { postClosedFee } from './closed-settlement';
 import { requireStatementAccount } from './clearing-bank';
 
 export type ReviewInput = {
-  action: 'ESCALATE' | 'RETURN' | 'LINK_REFERENCE' | 'APPLY_CORRECTION';
+  action:
+    | 'ESCALATE'
+    | 'RETURN'
+    | 'LINK_REFERENCE'
+    | 'APPLY_CORRECTION'
+    | 'POST_CLOSING';
   correctionId?: number;
   previousId: number;
   requestId: string;
@@ -33,9 +39,13 @@ export function reviewSettlement(
     !isUUID(input.requestId, '4') ||
     !Number.isSafeInteger(input.previousId) ||
     input.previousId < 0 ||
-    !['ESCALATE', 'RETURN', 'LINK_REFERENCE', 'APPLY_CORRECTION'].includes(
-      input.action,
-    ) ||
+    ![
+      'ESCALATE',
+      'RETURN',
+      'LINK_REFERENCE',
+      'APPLY_CORRECTION',
+      'POST_CLOSING',
+    ].includes(input.action) ||
     note.length < 10 ||
     note.length > 500
   ) {
@@ -86,17 +96,18 @@ export function reviewSettlement(
       const receipt = await tx.nationalSettlementReceipt.findUnique({
         where: { batchId },
         include: {
-          correction: true,
+          corrections: { orderBy: { revision: 'desc' }, take: 1 },
           reviews: { orderBy: { id: 'desc' }, take: 1 },
         },
       });
       if (!era || receipt?.status !== 'DISCREPANCY')
         throw new ConflictException('لا يوجد فرق مفتوح لهذه الدفعة');
       const last = receipt.reviews[0];
-      const correction = receipt.correction;
+      const correction = receipt.corrections[0];
       if (
         (correction?.id ?? null) !== correctionId ||
-        (action === 'APPLY_CORRECTION' && !correction) ||
+        ((action === 'APPLY_CORRECTION' || action === 'POST_CLOSING') &&
+          !correction) ||
         (action === 'LINK_REFERENCE' && correction)
       )
         throw new ConflictException('أعد تحميل إشعار التصحيح قبل المراجعة');
@@ -167,10 +178,15 @@ export function reviewSettlement(
         await requireStatementAccount(tx, hospitalId, bank.id, line);
         bankLineId = line.id;
       }
+      const journals =
+        action === 'POST_CLOSING' && correction
+          ? await postClosedFee(tx, actorId, era, receipt, correction)
+          : {};
       const decision = await tx.nationalSettlementReview.create({
         data: {
           batchId,
           actorId,
+          ...journals,
           requestId,
           correctionId,
           previousId,
@@ -180,6 +196,15 @@ export function reviewSettlement(
           bankLineId,
         },
       });
+      if (correction && action !== 'ESCALATE')
+        await tx.settlementResultDelivery.create({
+          data: { reviewId: decision.id },
+        });
+      if (action === 'POST_CLOSING')
+        await tx.nationalSettlementReceipt.update({
+          where: { batchId },
+          data: { status: 'LINKED' },
+        });
       if (approving) {
         await tx.eRATransaction.update({
           where: { id: era.id },
@@ -213,6 +238,7 @@ export function reviewSettlement(
         action: 'REVIEW_NATIONAL_SETTLEMENT',
         details: {
           decisionId: decision.id,
+          ...journals,
           correctionId,
           action,
           previousId,
