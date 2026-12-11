@@ -15,7 +15,7 @@ import {
   sha256Hex,
 } from './payer-fhir-gateway.service';
 import { Agent } from 'undici';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 
 const MAX_CALLBACK_SKEW_MS = 5 * 60 * 1000;
@@ -33,12 +33,28 @@ export type NationalEligibilityInput = {
   nationalId?: string;
 };
 
+export type ClearinghousePreAuthServiceInput = {
+  code: string;
+  name: string;
+  quantity: number;
+  unitPrice: string;
+};
+
+export type ClearinghousePreAuthDiagnosisInput = {
+  code: string;
+  display?: string;
+  isPrimary?: boolean;
+};
+
 export type ClearinghousePreAuthDispatchInput = {
   payerCode: string;
   requestId: string;
   icd10Code?: string;
   serviceCode?: string;
+  priority?: 'stat' | 'normal' | 'deferred';
   clinicalJustification?: string;
+  services?: ClearinghousePreAuthServiceInput[];
+  diagnoses?: ClearinghousePreAuthDiagnosisInput[];
 };
 
 export type ClearinghouseAppealDispatchInput = {
@@ -86,9 +102,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
   }
 
   private request(url: string, init: RequestInit) {
-    const cert = process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
-    const key = process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
-    const ca = process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    const cert = process.env.CLEARINGHOUSE_MTLS_CERT_FILE?.trim();
+    const key = process.env.CLEARINGHOUSE_MTLS_KEY_FILE?.trim();
+    const ca = process.env.CLEARINGHOUSE_MTLS_CA_FILE?.trim();
     const options: RequestInit & { dispatcher?: Agent } = {
       ...init,
       redirect: 'error',
@@ -100,7 +116,17 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN?.trim()
     ) {
       if (!cert || !key || new URL(url).protocol !== 'https:') {
-        throw new Error('ربط mTLS يتطلب عنوان HTTPS وشهادة عميل ومفتاحًا');
+        throw new BadRequestException(
+          'ربط mTLS يتطلب عنوان HTTPS وشهادة عميل ومفتاحًا',
+        );
+      }
+      const missingPaths = [cert, key, ...(ca ? [ca] : [])].filter(
+        (filePath) => !existsSync(filePath),
+      );
+      if (missingPaths.length > 0) {
+        throw new BadRequestException(
+          `ملف شهادة الربط المشفّر (mTLS) مع المنصة الوطنية غير موجود داخل حاوية الخادم (${missingPaths[0]}). تحقّق من ربط مجلد الشهادات (site-mtls) والشبكة المشتركة في ملف Docker Compose الإضافي عند تشغيل أو ترقية الخادم.`,
+        );
       }
       this.tlsAgent ??= new Agent({
         connect: {
@@ -134,6 +160,16 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
   getConnectorStatus() {
     const cfg = this.getConfig();
+    const cert = process.env.CLEARINGHOUSE_MTLS_CERT_FILE?.trim();
+    const key = process.env.CLEARINGHOUSE_MTLS_KEY_FILE?.trim();
+    const ca = process.env.CLEARINGHOUSE_MTLS_CA_FILE?.trim();
+    const mtlsConfigured = Boolean(cert || key || ca || cfg.mtlsSubjectDn);
+    const mtlsFilesPresent =
+      mtlsConfigured &&
+      Boolean(cert && key) &&
+      existsSync(cert!) &&
+      existsSync(key!) &&
+      (!ca || existsSync(ca));
     return {
       configured: Boolean(cfg.baseUrl && cfg.clientId && cfg.clientSecret),
       baseUrl: cfg.baseUrl || null,
@@ -141,6 +177,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       hasClientSecret: Boolean(cfg.clientSecret),
       hasHmacSecret: Boolean(cfg.hmacSecret),
       mtlsSubjectDn: cfg.mtlsSubjectDn || null,
+      mtlsConfigured,
+      mtlsFilesPresent,
       webhookPath: '/api/webhooks/clearinghouse/inbound',
     };
   }
@@ -452,6 +490,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         signal: AbortSignal.timeout(10000),
       });
     } catch (err) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
       throw new BadRequestException(
         `تعذر الوصول إلى خادم المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -510,6 +551,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         signal: AbortSignal.timeout(15000),
       });
     } catch (err) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
       throw new BadRequestException(
         `تعذر التواصل مع المنصة الوطنية (${cfg.baseUrl}${path}): ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -578,11 +622,13 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     const preAuth = await this.prisma.preAuthorization.findFirst({
       where: { id: preAuthId, hospitalId },
       include: {
+        hospital: { select: { id: true, code: true, name: true } },
         patient: {
           select: {
             id: true,
             mrn: true,
             fullName: true,
+            globalPatientId: true,
             insuranceMemberId: true,
           },
         },
@@ -607,17 +653,99 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         'لا يمكن إرسال إلا طلبات الموافقة المسبقة بحالة قيد الانتظار (PENDING)',
       );
     }
-    if (
-      !preAuth.requestedAmount ||
-      !Money.isPositive(preAuth.requestedAmount)
-    ) {
+
+    const inputServices = (input.services ?? [])
+      .map((svc) => ({
+        code: svc.code.trim(),
+        name: svc.name.trim(),
+        quantity: svc.quantity,
+        unitPrice: svc.unitPrice,
+      }))
+      .filter((svc) => svc.code && svc.name);
+
+    const inputDiagnoses = (input.diagnoses ?? [])
+      .map((diag) => ({
+        code: diag.code.trim(),
+        display: diag.display?.trim(),
+        isPrimary: Boolean(diag.isPrimary),
+      }))
+      .filter((diag) => diag.code);
+
+    let totalAmountDec = preAuth.requestedAmount
+      ? Money.roundDecimal(preAuth.requestedAmount)
+      : Money.decimal(0);
+
+    const normalizedItems = inputServices.length
+      ? inputServices.map((svc, idx) => {
+          const lineNetDec = Money.roundDecimal(
+            Money.multiply(svc.unitPrice, svc.quantity),
+          );
+          if (!Money.isPositive(lineNetDec)) {
+            throw new BadRequestException(
+              `قيمة الخدمة (${svc.name}) يجب أن تكون موجبة`,
+            );
+          }
+          return {
+            sequence: idx + 1,
+            code: svc.code,
+            display: svc.name,
+            quantity: svc.quantity,
+            unitPriceDec: Money.roundDecimal(svc.unitPrice),
+            netDec: lineNetDec,
+          };
+        })
+      : [];
+
+    if (normalizedItems.length > 0) {
+      totalAmountDec = normalizedItems.reduce(
+        (acc, item) => Money.addDecimal(acc, item.netDec),
+        Money.decimal(0),
+      );
+    }
+
+    if (!Money.isPositive(totalAmountDec)) {
       throw new BadRequestException(
         'يلزم تحديد مبلغ مطلوب موجب لإرسال الموافقة المسبقة للمنصة الوطنية',
       );
     }
 
+    const orderedDiagnoses = inputDiagnoses.length
+      ? [
+          ...inputDiagnoses.filter((d) => d.isPrimary),
+          ...inputDiagnoses.filter((d) => !d.isPrimary),
+        ]
+      : [
+          {
+            code: input.icd10Code?.trim() || 'R69',
+            display: undefined,
+            isPrimary: true,
+          },
+        ];
+
+    const primaryDiagnosis = orderedDiagnoses[0];
+    const priority = input.priority ?? 'normal';
+    const clinicalJustification =
+      input.clinicalJustification?.trim() ||
+      preAuth.notes?.trim() ||
+      'طلب اعتماد مسبق صادر عن نظام السرايا الطبي';
+
+    const defaultServiceCode =
+      input.serviceCode?.trim() ||
+      preAuth.serviceItem?.cptCode ||
+      preAuth.serviceItem?.code ||
+      'GEN-PROC';
+    const defaultServiceDescription =
+      preAuth.serviceItem?.name ||
+      preAuth.notes ||
+      'خدمة طبية تتطلب موافقة مسبقة';
+
+    const primaryServiceCode = normalizedItems[0]?.code || defaultServiceCode;
+    const primaryServiceDescription =
+      normalizedItems[0]?.display || defaultServiceDescription;
+
     const cfg = this.getConfig();
     const accessToken = await this.acquireOAuthToken(cfg);
+    const payerCode = input.payerCode.trim();
     const policyNumber =
       preAuth.policy.policyNumber?.trim() ||
       `POL-${preAuth.policy.insuranceProviderId}`;
@@ -625,16 +753,131 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       preAuth.patient.insuranceMemberId?.trim() ||
       preAuth.patient.mrn ||
       `MEM-${preAuth.patient.id}`;
-    const serviceCode =
-      input.serviceCode?.trim() ||
-      preAuth.serviceItem?.cptCode ||
-      preAuth.serviceItem?.code ||
-      'GEN-PROC';
-    const serviceDescription =
-      preAuth.serviceItem?.name ||
-      preAuth.notes ||
-      'خدمة طبية تتطلب موافقة مسبقة';
+    const hospitalCode = preAuth.hospital?.code?.trim() || `HOSP-${hospitalId}`;
+    const hospitalName =
+      preAuth.hospital?.name?.trim() || `Hospital #${hospitalId}`;
+    const globalPatientId = String(
+      preAuth.patient.globalPatientId ??
+        preAuth.patient.mrn ??
+        `PAT-${preAuth.patient.id}`,
+    );
     const externalRequestId = `SARAYA-PA-${hospitalId}-${preAuth.id}`;
+
+    const fhirItems = normalizedItems.length
+      ? normalizedItems
+      : [
+          {
+            sequence: 1,
+            code: primaryServiceCode,
+            display: primaryServiceDescription,
+            quantity: 1,
+            unitPriceDec: totalAmountDec,
+            netDec: totalAmountDec,
+          },
+        ];
+
+    const shouldAttachRichFhir = Boolean(
+      input.services?.length || input.diagnoses?.length || input.priority,
+    );
+
+    const fhirClaim = shouldAttachRichFhir
+      ? {
+          resourceType: 'Claim',
+          id: externalRequestId,
+          meta: {
+            profile: [
+              'https://nchic.gov.ly/fhir/StructureDefinition/LibyaNationalClaim',
+            ],
+          },
+          identifier: [
+            {
+              system: 'https://nchic.gov.ly/fhir/claim-id',
+              value: externalRequestId,
+            },
+          ],
+          status: 'active',
+          type: {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/claim-type',
+                code: 'institutional',
+              },
+            ],
+          },
+          use: 'preauthorization',
+          patient: {
+            reference: `Patient/${globalPatientId}`,
+            display: preAuth.patient.fullName,
+            identifier: {
+              system: 'https://nchic.gov.ly/fhir/mpi-global-id',
+              value: globalPatientId,
+            },
+          },
+          created: new Date().toISOString(),
+          insurer: {
+            reference: `Organization/${payerCode}`,
+            display: preAuth.policy.provider?.name || payerCode,
+          },
+          provider: {
+            reference: `Organization/${hospitalCode}`,
+            display: hospitalName,
+          },
+          priority: {
+            coding: [
+              {
+                system: 'http://terminology.hl7.org/CodeSystem/processpriority',
+                code: priority,
+              },
+            ],
+          },
+          insurance: [
+            {
+              sequence: 1,
+              focal: true,
+              coverage: {
+                reference: `Coverage/${policyNumber}`,
+              },
+            },
+          ],
+          diagnosis: orderedDiagnoses.map((diag, idx) => ({
+            sequence: idx + 1,
+            diagnosisCodeableConcept: {
+              coding: [
+                {
+                  system: 'http://hl7.org/fhir/sid/icd-10',
+                  code: diag.code,
+                  ...(diag.display ? { display: diag.display } : {}),
+                },
+              ],
+            },
+          })),
+          item: fhirItems.map((it) => ({
+            sequence: it.sequence,
+            productOrService: {
+              coding: [
+                {
+                  system: 'https://nchic.gov.ly/fhir/service-code',
+                  code: it.code,
+                  display: it.display,
+                },
+              ],
+            },
+            quantity: { value: it.quantity },
+            unitPrice: {
+              value: Money.toNumber(Money.roundDecimal(it.unitPriceDec)),
+              currency: 'LYD',
+            },
+            net: {
+              value: Money.toNumber(Money.roundDecimal(it.netDec)),
+              currency: 'LYD',
+            },
+          })),
+          total: {
+            value: Money.toNumber(Money.roundDecimal(totalAmountDec)),
+            currency: 'LYD',
+          },
+        }
+      : undefined;
 
     const { data: remoteCase } = await this.postSignedProviderJson<{
       id: number;
@@ -642,19 +885,17 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       status: string;
     }>(cfg, accessToken, '/provider/pre-auths', input.requestId, {
       externalRequestId,
-      payerCode: input.payerCode.trim(),
+      payerCode,
       policyNumber,
       memberNumber,
-      serviceCode,
-      serviceDescription,
-      icd10Code: input.icd10Code?.trim() || 'R69',
-      clinicalJustification:
-        input.clinicalJustification?.trim() ||
-        preAuth.notes?.trim() ||
-        'طلب اعتماد مسبق صادر عن نظام السرايا الطبي',
-      requestedAmount: Money.toDbString(preAuth.requestedAmount),
+      serviceCode: primaryServiceCode,
+      serviceDescription: primaryServiceDescription,
+      icd10Code: primaryDiagnosis.code,
+      clinicalJustification,
+      requestedAmount: Money.toDbString(totalAmountDec),
       currency: 'LYD',
-      priority: 'normal',
+      priority,
+      ...(fhirClaim ? { fhirClaim } : {}),
     });
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -672,9 +913,12 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         action: 'DISPATCH_PREAUTH_TO_NATIONAL_CLEARINGHOUSE',
         details: {
           preAuthId: preAuth.id,
-          payerCode: input.payerCode.trim(),
+          payerCode,
           caseNumber: remoteCase.caseNumber,
           externalRequestId,
+          priority,
+          servicesCount: fhirItems.length,
+          diagnosesCount: orderedDiagnoses.length,
         },
       });
       return next;
@@ -834,6 +1078,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         },
       );
     } catch (err) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
       throw new BadRequestException(
         `تعذر إرسال الدفعة إلى المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,
       );

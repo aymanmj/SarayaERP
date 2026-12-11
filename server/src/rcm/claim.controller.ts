@@ -40,6 +40,7 @@ import {
   ArrayMinSize,
   Equals,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -252,12 +253,43 @@ class CheckNationalEligibilityDto {
   @IsOptional() @IsString() @MaxLength(50) nationalId?: string;
 }
 
+class DispatchPreAuthServiceItemDto {
+  @IsString() @MinLength(1) @MaxLength(80) code!: string;
+  @IsString() @MinLength(1) @MaxLength(200) name!: string;
+  @Type(() => Number) @IsInt() @Min(1) @Max(999) quantity!: number;
+  @Transform(coerceMoneyInput)
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  unitPrice!: string;
+}
+
+class DispatchPreAuthDiagnosisItemDto {
+  @IsString() @MinLength(2) @MaxLength(40) code!: string;
+  @IsOptional() @IsString() @MaxLength(200) display?: string;
+  @IsOptional() @IsBoolean() isPrimary?: boolean;
+}
+
 class DispatchPreAuthToClearinghouseDto {
   @IsString() @MinLength(2) @MaxLength(100) payerCode!: string;
   @IsUUID('4') requestId!: string;
   @IsOptional() @IsString() @MaxLength(40) icd10Code?: string;
   @IsOptional() @IsString() @MaxLength(80) serviceCode?: string;
-  @IsOptional() @IsString() @MaxLength(500) clinicalJustification?: string;
+  @IsOptional()
+  @IsIn(['stat', 'normal', 'deferred'])
+  priority?: 'stat' | 'normal' | 'deferred';
+  @IsOptional() @IsString() @MaxLength(1000) clinicalJustification?: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => DispatchPreAuthServiceItemDto)
+  services?: DispatchPreAuthServiceItemDto[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => DispatchPreAuthDiagnosisItemDto)
+  diagnoses?: DispatchPreAuthDiagnosisItemDto[];
 }
 
 class DispatchClaimAppealToClearinghouseDto {

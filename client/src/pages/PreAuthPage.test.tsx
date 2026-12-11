@@ -43,6 +43,10 @@ vi.mock('lucide-react', () => ({
   Upload: () => <span data-testid="icon-upload" />,
   FileCheck: () => <span data-testid="icon-filecheck" />,
   Loader2: () => <span data-testid="icon-loader" />,
+  Plus: () => <span data-testid="icon-plus" />,
+  Trash2: () => <span data-testid="icon-trash" />,
+  X: () => <span data-testid="icon-close" />,
+  AlertCircle: () => <span data-testid="icon-alert" />,
 }));
 
 const { apiClient } = await import('../api/apiClient');
@@ -355,6 +359,106 @@ describe('PreAuthPage', () => {
           payerCode: expect.any(String),
           requestId: expect.any(String),
           icd10Code: 'R69',
+        }),
+      );
+    });
+  });
+
+  it('supports inline ceiling verification and structured multi-service/diagnosis dispatch inside the upgraded NCHIC modal', async () => {
+    vi.mocked(apiClient.get).mockImplementation(async (url) => {
+      if (url === '/insurance/pre-auth/1/attachments') {
+        return {
+          data: [
+            {
+              id: 77,
+              category: 'LAB_RESULT',
+              title: 'تقرير مختبر',
+              originalFileName: 'cbc.pdf',
+              sizeBytes: 20480,
+            },
+          ],
+        };
+      }
+      return { data: mockPreAuths };
+    });
+    vi.mocked(apiClient.post)
+      .mockClear()
+      .mockResolvedValueOnce({
+        data: {
+          eligible: true,
+          payer: { nameAr: 'شركة ليبيا للتأمين' },
+          beneficiary: { beneficiaryName: 'أحمد محمد' },
+          coverage: {
+            annualLimit: '4000.000',
+            usedAmount: '200.000',
+            reservedAmount: '100.000',
+            remainingAmount: '3700.000',
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        data: {
+          success: true,
+          preAuthId: 1,
+          caseNumber: 'PA-LY-STRUCT-888',
+        },
+      });
+
+    render(<PreAuthPage />);
+    fireEvent.click(await screen.findByRole('button', { name: /إرسال لـ NCHIC/i }));
+
+    // Existing attachment rendered inside the modal
+    expect(await screen.findByText('تقرير مختبر')).toBeInTheDocument();
+
+    // Inline eligibility check inside dispatch modal
+    fireEvent.click(
+      screen.getByRole('button', { name: /تحقق فوري من سقف المريض الوطني/i }),
+    );
+    expect(await screen.findByText(/3,700\.000|3700\.000/)).toBeInTheDocument();
+
+    // Update payer quick preset, priority, clinical justification, and add a diagnosis preset
+    fireEvent.click(screen.getByRole('button', { name: /ليبيا للتأمين/i }));
+    fireEvent.change(screen.getByLabelText(/أولوية المعالجة/i), {
+      target: { value: 'stat' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /E11\.9/i }));
+    fireEvent.change(screen.getByLabelText(/المبرر السريري/i), {
+      target: { value: 'متابعة سريرية عاجلة لحالة المريض' },
+    });
+
+    // Add second service line
+    fireEvent.click(screen.getByRole('button', { name: /إضافة خدمة/i }));
+    const codeInputs = screen.getAllByPlaceholderText('رمز الخدمة (CPT)');
+    const nameInputs = screen.getAllByPlaceholderText('اسم ووصف الخدمة الطبية');
+    const priceInputs = screen.getAllByPlaceholderText('السعر');
+    fireEvent.change(codeInputs[1], { target: { value: 'LAB-85025' } });
+    fireEvent.change(nameInputs[1], { target: { value: 'تحليل CBC إضافي' } });
+    fireEvent.change(priceInputs[1], { target: { value: '75' } });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /إرسال وحجز السقف الوطني/i }),
+    );
+
+    await waitFor(() => {
+      expect(apiClient.post).toHaveBeenLastCalledWith(
+        '/rcm/claims/clearinghouse/pre-auths/1/dispatch',
+        expect.objectContaining({
+          payerCode: 'LY-LIBYA-INS',
+          priority: 'stat',
+          icd10Code: 'E11.9',
+          clinicalJustification: 'متابعة سريرية عاجلة لحالة المريض',
+          services: [
+            expect.objectContaining({ unitPrice: '500.000', quantity: 1 }),
+            expect.objectContaining({
+              code: 'LAB-85025',
+              name: 'تحليل CBC إضافي',
+              unitPrice: '75.000',
+              quantity: 1,
+            }),
+          ],
+          diagnoses: [
+            expect.objectContaining({ code: 'E11.9', isPrimary: true }),
+          ],
         }),
       );
     });

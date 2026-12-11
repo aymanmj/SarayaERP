@@ -297,6 +297,10 @@ describe('NationalClearinghouseConnectorService', () => {
     delete process.env.CLEARINGHOUSE_CLIENT_ID;
     delete process.env.CLEARINGHOUSE_CLIENT_SECRET;
     delete process.env.CLEARINGHOUSE_HMAC_SECRET;
+    delete process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN;
 
     const service = new NationalClearinghouseConnectorService(
       {} as PrismaService,
@@ -310,6 +314,8 @@ describe('NationalClearinghouseConnectorService', () => {
       hasClientSecret: false,
       hasHmacSecret: false,
       mtlsSubjectDn: null,
+      mtlsConfigured: false,
+      mtlsFilesPresent: false,
       webhookPath: '/api/webhooks/clearinghouse/inbound',
     });
 
@@ -327,6 +333,8 @@ describe('NationalClearinghouseConnectorService', () => {
       hasClientSecret: true,
       hasHmacSecret: true,
       mtlsSubjectDn: null,
+      mtlsConfigured: false,
+      mtlsFilesPresent: false,
       webhookPath: '/api/webhooks/clearinghouse/inbound',
     });
     expect(JSON.stringify(status)).not.toContain('super-secret-value');
@@ -943,5 +951,204 @@ describe('NationalClearinghouseConnectorService', () => {
     ];
     expect(preAuthExpiredCall[0].where).toEqual({ id: 31 });
     expect(preAuthExpiredCall[0].data.status).toBe('EXPIRED');
+  });
+
+  it('builds rich multi-service & multi-diagnosis FHIR R4 Claim payload for NCHIC pre-auth dispatch using Money precision', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-123';
+    delete process.env.CLEARINGHOUSE_MTLS_CERT_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_KEY_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_CA_FILE;
+    delete process.env.CLEARINGHOUSE_MTLS_SUBJECT_DN;
+
+    const txMock = {
+      preAuthorization: {
+        update: jest.fn().mockResolvedValue({
+          id: 41,
+          authCode: 'PA-LY-RICH-001',
+        }),
+      },
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 10 }),
+      },
+    };
+
+    const prismaMock = {
+      preAuthorization: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 41,
+          hospitalId: 1,
+          status: 'PENDING',
+          requestedAmount: '324.000',
+          notes: 'تحاليل معملية واستشارة باطنية',
+          hospital: { id: 1, code: 'HOSP-SARAYA-01', name: 'Al-Saraya' },
+          patient: {
+            id: 14,
+            mrn: 'MRN-2026-1004',
+            fullName: 'خالد الغرياني',
+            globalPatientId: 'GPI-1004',
+            insuranceMemberId: 'LIC-774501',
+          },
+          policy: {
+            id: 9,
+            policyNumber: 'POL-GOLD-01',
+            insuranceProviderId: 3,
+            provider: {
+              id: 3,
+              code: 'LY-LIBYA-INS',
+              name: 'شركة ليبيا للتأمين',
+            },
+          },
+          serviceItem: {
+            id: 22,
+            code: 'LAB-CBC',
+            cptCode: '85025',
+            name: 'CBC Panel',
+          },
+        }),
+      },
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () => Promise.resolve({ access_token: 'tok-rich' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 201,
+        json: () =>
+          Promise.resolve({
+            id: 950,
+            caseNumber: 'PA-LY-RICH-001',
+            status: 'PENDING',
+          }),
+      } as Response);
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const result = await service.dispatchPreAuthToClearinghouse(1, 5, 41, {
+      payerCode: 'LY-LIBYA-INS',
+      requestId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      priority: 'stat',
+      clinicalJustification:
+        'المريض يعاني من أعراض حادة تستلزم التحاليل المرفقة',
+      services: [
+        {
+          code: '85025',
+          name: 'تحليل دم شامل CBC',
+          quantity: 2,
+          unitPrice: '45.500',
+        },
+        {
+          code: '80053',
+          name: 'لوحة وظائف الأعضاء CMP',
+          quantity: 1,
+          unitPrice: '233.000',
+        },
+      ],
+      diagnoses: [
+        {
+          code: 'J06.9',
+          display: 'Acute upper respiratory infection',
+          isPrimary: false,
+        },
+        { code: 'E11.9', display: 'Type 2 diabetes mellitus', isPrimary: true },
+      ],
+    });
+
+    expect(result.caseNumber).toBe('PA-LY-RICH-001');
+    const dispatchInit = fetchSpy.mock.calls[1][1] as { body: string };
+    const sentBody = JSON.parse(dispatchInit.body) as {
+      payerCode: string;
+      icd10Code: string;
+      serviceCode: string;
+      requestedAmount: string;
+      priority: string;
+      fhirClaim: {
+        resourceType: string;
+        use: string;
+        priority: { coding: Array<{ code: string }> };
+        diagnosis: Array<{
+          sequence: number;
+          diagnosisCodeableConcept: { coding: Array<{ code: string }> };
+        }>;
+        item: Array<{
+          sequence: number;
+          quantity: { value: number };
+          net: { value: number };
+        }>;
+        total: { value: number; currency: string };
+      };
+    };
+
+    expect(sentBody.requestedAmount).toBe('324.000');
+    expect(sentBody.icd10Code).toBe('E11.9');
+    expect(sentBody.priority).toBe('stat');
+    expect(sentBody.fhirClaim.resourceType).toBe('Claim');
+    expect(sentBody.fhirClaim.use).toBe('preauthorization');
+    expect(sentBody.fhirClaim.priority.coding[0].code).toBe('stat');
+    expect(
+      sentBody.fhirClaim.diagnosis[0].diagnosisCodeableConcept.coding[0].code,
+    ).toBe('E11.9');
+    expect(
+      sentBody.fhirClaim.diagnosis[1].diagnosisCodeableConcept.coding[0].code,
+    ).toBe('J06.9');
+    expect(sentBody.fhirClaim.item).toHaveLength(2);
+    expect(sentBody.fhirClaim.item[0].net.value).toBe(91);
+    expect(sentBody.fhirClaim.item[1].net.value).toBe(233);
+    expect(sentBody.fhirClaim.total).toEqual({ value: 324, currency: 'LYD' });
+  });
+
+  it('throws a clear localized diagnostic BadRequestException when mTLS cert files are missing and reports mtlsFilesPresent=false', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL =
+      'https://nchic-partner.demo.internal:8443/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+    process.env.CLEARINGHOUSE_MTLS_CERT_FILE =
+      '/run/saraya-partner-tls/missing-client.pem';
+    process.env.CLEARINGHOUSE_MTLS_KEY_FILE =
+      '/run/saraya-partner-tls/missing-client.key';
+
+    const service = new NationalClearinghouseConnectorService(
+      {} as PrismaService,
+      {} as BatchSubmissionService,
+    );
+
+    expect(service.getConnectorStatus()).toMatchObject({
+      configured: true,
+      mtlsConfigured: true,
+      mtlsFilesPresent: false,
+    });
+
+    await expect(
+      service.checkNationalEligibility(1, 5, {
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-1',
+        memberNumber: 'MEM-1',
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      service.checkNationalEligibility(1, 5, {
+        payerCode: 'LY-PHIF',
+        policyNumber: 'POL-1',
+        memberNumber: 'MEM-1',
+      }),
+    ).rejects.toThrow(/missing-client\.pem/);
   });
 });

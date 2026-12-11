@@ -16,6 +16,7 @@ set -euo pipefail
 TARGET_TAG=""
 ROLLBACK_MODE=false
 COMPOSE_FILE="docker-compose.production.yml"
+EXTRA_COMPOSE_FILES=()
 ENV_FILE=".env.production"
 PROJECT_NAME=""
 SKIP_BACKUP=false
@@ -25,8 +26,8 @@ MIN_FREE_KB=2097152 # 2 GB
 usage() {
   cat <<'EOF'
 Usage:
-  bash scripts/upgrade-release.sh --to <vX.Y.Z|sha-...> [--compose-file ...] [--env-file ...] [--project ...]
-  bash scripts/upgrade-release.sh --rollback [--compose-file ...] [--env-file ...] [--project ...]
+  bash scripts/upgrade-release.sh --to <vX.Y.Z|sha-...> [--compose-file ...] [--extra-compose-file ...] [--env-file ...] [--project ...]
+  bash scripts/upgrade-release.sh --rollback [--compose-file ...] [--extra-compose-file ...] [--env-file ...] [--project ...]
 EOF
 }
 
@@ -42,6 +43,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --compose-file)
       COMPOSE_FILE="${2:-}"
+      shift 2
+      ;;
+    --extra-compose-file)
+      EXTRA_COMPOSE_FILES+=("${2:-}")
       shift 2
       ;;
     --env-file)
@@ -75,6 +80,20 @@ fi
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "[ERROR] Env file not found: $ENV_FILE" >&2
   exit 1
+fi
+
+for extra_file in "${EXTRA_COMPOSE_FILES[@]}"; do
+  if [[ -z "$extra_file" || ! -f "$extra_file" ]]; then
+    echo "[ERROR] Extra compose file not found: $extra_file" >&2
+    exit 1
+  fi
+done
+
+if grep -Eq '^CLEARINGHOUSE_MTLS_CERT_FILE=.+' "$ENV_FILE" && [[ ${#EXTRA_COMPOSE_FILES[@]} -eq 0 ]]; then
+  if ! grep -Eq 'saraya-partner-tls|site-mtls' "$COMPOSE_FILE"; then
+    echo "[WARN] $ENV_FILE defines CLEARINGHOUSE_MTLS_CERT_FILE, but no --extra-compose-file was supplied and $COMPOSE_FILE does not mount site-mtls." >&2
+    echo "[WARN] If a local mTLS/partner-network override file exists, pass it via --extra-compose-file <path> so backend keeps access to /run/saraya-partner-tls." >&2
+  fi
 fi
 
 is_immutable_tag() {
@@ -119,6 +138,9 @@ if [[ -n "$PROJECT_NAME" ]]; then
   compose_cmd+=(-p "$PROJECT_NAME")
 fi
 compose_cmd+=(--env-file "$ENV_FILE" -f "$COMPOSE_FILE")
+for extra_file in "${EXTRA_COMPOSE_FILES[@]}"; do
+  compose_cmd+=(-f "$extra_file")
+done
 
 current_tag=$(grep -E '^IMAGE_TAG=' "$ENV_FILE" | tail -n 1 | cut -d'=' -f2- | tr -d '[:space:]' || true)
 if [[ -n "$current_tag" && "$ROLLBACK_MODE" == "false" && "$current_tag" != "$TARGET_TAG" ]]; then
