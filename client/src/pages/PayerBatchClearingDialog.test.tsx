@@ -131,6 +131,32 @@ it("directs withheld fees to bank reconciliation and hides separate payment", as
   expect(screen.queryByText("insuranceClaims.clearinghouse.settleFeeBtn")).toBeNull();
 });
 
+it("compares a one-mill correction and binds approval to the reviewed notice", async () => {
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === "/rcm/claims/batches" ? [{
+      id: 45, batchNumber: "BTH-045", status: "CLOSED", totalClaims: 1, totalAmount: "100", claims: [],
+      eraTransaction: { id: 99, status: "PROCESSING", totalPaid: "100", bankReference: "BANK-045" },
+      nationalSettlement: {
+        status: "DISCREPANCY", bankReference: "BANK-045", grossAmount: "100", feeAmount: "0.125", netAmount: "99.875",
+        reviews: [{id: 4, action: "ESCALATE", actorId: 12, correctionId: 9, note: "Evidence checked"}],
+        correction: {id: 9, correctionNumber: "C-09", reason: "Corrected fee", evidenceRef: "E-045",
+          originalGross: "100", originalFee: "0.125", originalNet: "99.875",
+          grossAmount: "100", feeAmount: "0.124", netAmount: "99.876"},
+      },
+    }] : [],
+  }));
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  expect(await screen.findByText("+0.001")).toBeTruthy();
+  expect(screen.getByText("-0.001")).toBeTruthy();
+  expect(screen.queryByText("insuranceClaims.clearinghouse.review_LINK_REFERENCE")).toBeNull();
+  fireEvent.change(screen.getByLabelText("insuranceClaims.clearinghouse.reviewNote"), {target:{value:"Checked evidence 045"}});
+  fireEvent.click(screen.getByLabelText("insuranceClaims.clearinghouse.correctionConfirm"));
+  vi.mocked(apiClient.post).mockResolvedValue({data:{}});
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.review_APPLY_CORRECTION"));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/45/settlement-review",
+    expect.objectContaining({action:"APPLY_CORRECTION",previousId:4,correctionId:9})));
+});
+
 it("shows settlement discrepancies with the bank reference and exact net transfer", async () => {
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({
     data: path === "/rcm/claims/batches" ? [{

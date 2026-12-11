@@ -32,6 +32,7 @@ import {
   DecidePreAuthDto,
   ReviewSingleClaimDto,
   SettleClaimBatchDto,
+  SettlementCorrectionDto,
 } from './clearing.dto';
 import { ClearingService } from './clearing.service';
 
@@ -117,6 +118,15 @@ export class PayerPortalController {
     @Body() dto: SettleClaimBatchDto,
   ) {
     return this.clearingService.settleClaimBatch(actor, id, dto);
+  }
+
+  @Post('claim-batches/:id/settlement-corrections')
+  issueCorrection(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SettlementCorrectionDto,
+  ) {
+    return this.clearingService.issueCorrection(actor, id, dto);
   }
 
   @Get('settlements')

@@ -52,6 +52,7 @@ import type {
   RespondCommunicationDto,
   ReviewSingleClaimDto,
   SettleClaimBatchDto,
+  SettlementCorrectionDto,
   SubmitClaimAppealDto,
   SubmitClaimBatchDto,
   SubmitPreAuthDto,
@@ -1478,9 +1479,9 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  listPayerClaimBatches(actor: ClearinghouseJwtPayload) {
+  async listPayerClaimBatches(actor: ClearinghouseJwtPayload) {
     const payerOrgId = this.assertPayerOrg(actor);
-    return this.prisma.claimBatchEnvelope.findMany({
+    const batches = await this.prisma.claimBatchEnvelope.findMany({
       where: { payerOrgId },
       include: {
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
@@ -1491,6 +1492,32 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         settlement: true,
       },
       orderBy: { id: 'desc' },
+    });
+    const ids = batches.flatMap(b => b.settlement ? [b.settlement.id] : []);
+    if (!ids.length) return batches;
+    const notices = await this.prisma.outboxDelivery.findMany({
+      where: {
+        eventType: 'CLAIM_BATCH_SETTLEMENT_CORRECTED',
+        entityType: 'SettlementDisbursement',
+        entityId: { in: ids },
+        targetActorType: ActorType.PROVIDER,
+      },
+      select: { entityId: true, targetOrgId: true, payload: true, status: true },
+    });
+    const bySettlement = new Map(notices.map(n => [n.entityId, n]));
+    return batches.map(batch => {
+      const notice = batch.settlement && bySettlement.get(batch.settlement.id);
+      if (!notice || notice.targetOrgId !== batch.providerOrgId) return batch;
+      const payload = notice.payload as Record<string, unknown>;
+      return {
+        ...batch,
+        correction: {
+          correctionNumber: payload.correctionNumber,
+          clearingFeeAmount: payload.clearingFeeAmount,
+          netPayableAmount: payload.netPayableAmount,
+          deliveryStatus: notice.status,
+        },
+      };
     });
   }
 
@@ -2247,6 +2274,119 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       });
 
       return updatedAppeal;
+    });
+  }
+
+  async issueCorrection(
+    actor: ClearinghouseJwtPayload,
+    batchId: number,
+    dto: SettlementCorrectionDto,
+  ) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    const eventType = 'CLAIM_BATCH_SETTLEMENT_CORRECTED';
+    const correctionNumber = dto.correctionNumber.toLowerCase();
+    const reason = dto.reason.trim();
+    const evidenceRef = dto.evidenceRef.trim();
+    if (reason.length < 10 || !evidenceRef)
+      throw new BadRequestException('يلزم توثيق التصحيح');
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${batchId} FOR UPDATE`;
+      const batch = await tx.claimBatchEnvelope.findUnique({
+        where: { id: batchId },
+        include: { settlement: true, provider: true },
+      });
+      if (!batch) throw new NotFoundException('الدفعة غير موجودة');
+      if (batch.payerOrgId !== payerOrgId)
+        throw new ForbiddenException('الدفعة تخص جهة أخرى');
+      const source = batch.settlement;
+      if (
+        !source ||
+        batch.status !== BatchStatus.SETTLED ||
+        source.currency !== 'LYD'
+      )
+        throw new ConflictException('يلزم وجود تسوية محلية مكتملة');
+      const target = {
+        targetActorType: ActorType.PROVIDER,
+        targetOrgId: batch.providerOrgId,
+        entityType: 'SettlementDisbursement',
+        entityId: source.id,
+      };
+      const original = await tx.outboxDelivery.findFirst({
+        where: { ...target, eventType: 'CLAIM_BATCH_SETTLED' },
+      });
+      if (!original) throw new ConflictException('إشعار التسوية غير موجود');
+      const grossApprovedAmount = Money.toDbString(batch.totalApprovedAmount);
+      const clearingFeeAmount = Money.toDbString(dto.clearingFeeAmount);
+      const netPayableAmount = Money.toDbString(dto.netPayableAmount);
+      if (
+        !Money.isPositive(netPayableAmount) ||
+        !Money.eq(
+          Money.subtractDecimal(grossApprovedAmount, clearingFeeAmount),
+          netPayableAmount,
+        ) ||
+        (Money.eq(source.clearingFeeAmount, clearingFeeAmount) &&
+          Money.eq(source.grossApprovedAmount, grossApprovedAmount))
+      )
+        throw new BadRequestException('لا يوجد فرق صالح يطابق قرار الضامن');
+      const payload: Record<string, string> = {
+        eventType,
+        correctionNumber,
+        reason,
+        evidenceRef,
+        originalDeliveryId: original.deliveryId,
+        externalBatchId: batch.externalBatchId,
+        disbursementNumber: source.disbursementNumber,
+        bankTransferRef: source.bankTransferRef,
+        currency: source.currency,
+        grossApprovedAmount,
+        clearingFeeAmount,
+        netPayableAmount,
+      };
+      const previous = await tx.outboxDelivery.findFirst({
+        where: { ...target, eventType },
+      });
+      if (previous) {
+        const saved = previous.payload as Record<string, unknown>;
+        if (Object.keys(payload).some((k) => saved[k] !== payload[k]))
+          throw new ConflictException('سبق إصدار إشعار تصحيح مختلف');
+        return {
+          deliveryId: previous.deliveryId,
+          correctionNumber,
+          alreadyProcessed: true,
+        };
+      }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27011,hashtext(${correctionNumber}))`;
+      if (
+        await tx.outboxDelivery.findFirst({
+          where: {
+            eventType,
+            payload: { path: ['correctionNumber'], equals: correctionNumber },
+          },
+        })
+      )
+        throw new ConflictException('معرف التصحيح مستخدم');
+      const item = await this.outbox.enqueueInTransaction(tx, {
+        ...target,
+        eventType,
+        targetUrl: batch.provider.webhookUrl,
+        payload,
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType,
+        actorUserId: typeof actor.sub === 'number' ? actor.sub : null,
+        actorClientId: actor.clientId ?? null,
+        providerOrgId: batch.providerOrgId,
+        payerOrgId,
+        action: 'ISSUE_SETTLEMENT_CORRECTION',
+        entityType: target.entityType,
+        entityId: source.id,
+        details: { ...payload, deliveryId: item.deliveryId },
+      });
+      return {
+        deliveryId: item.deliveryId,
+        correctionNumber,
+        alreadyProcessed: false,
+      };
     });
   }
 

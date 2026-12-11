@@ -14,7 +14,10 @@ import {
   computePayerWebhookHmac,
   sha256Hex,
 } from './payer-fhir-gateway.service';
-import { receiveNationalSettlement } from './national-settlement';
+import {
+  receiveNationalSettlement,
+  receiveSettlementCorrection,
+} from './national-settlement';
 import { Agent } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
@@ -1402,6 +1405,21 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           ? payload.eventType
           : '';
     const normalizedEvent = rawEvent.trim().toUpperCase();
+
+    if (
+      payload?.eventType === 'CLAIM_BATCH_SETTLEMENT_CORRECTED' ||
+      normalizedEvent === 'CLAIM_BATCH_SETTLEMENT_CORRECTED'
+    ) {
+      if (payload.eventType !== normalizedEvent)
+        throw new BadRequestException(
+          'نوع إشعار التصحيح لا يطابق المحتوى الموقع',
+        );
+      return receiveSettlementCorrection(
+        this.prisma,
+        headers.deliveryId,
+        payload,
+      );
+    }
 
     if (normalizedEvent === 'PING_HEALTHCHECK') {
       return {

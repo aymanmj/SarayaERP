@@ -1056,6 +1056,49 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       113.2,
     );
 
+    const correction = {
+      correctionNumber: randomUUID(),
+      reason: 'Revised fee advice',
+      evidenceRef: 'RTGS-ADVICE-8899',
+      clearingFeeAmount: '1.799',
+      netPayableAmount: '113.201',
+    };
+    const issue = (token: string, changes = {}) =>
+      request(app.getHttpServer())
+        .post(
+          `/api/v1/payer/claim-batches/${ph2Batch.body.id}/settlement-corrections`,
+        )
+        .set('Authorization', `Bearer ${token}`)
+        .send({ ...correction, ...changes });
+    await issue(libyaToken).expect(403);
+    await issue(phifToken, { netPayableAmount: '113.202' }).expect(400);
+    await issue(phifToken, { netPayableAmount: '113.2011' }).expect(400);
+    const [a, b] = await Promise.all([
+      issue(phifToken).expect(201),
+      issue(phifToken).expect(201),
+    ]);
+    expect(a.body.deliveryId).toBe(b.body.deliveryId);
+    expect([a.body.alreadyProcessed, b.body.alreadyProcessed].sort()).toEqual([
+      false,
+      true,
+    ]);
+    await issue(phifToken, { reason: 'Changed reason for same ID' }).expect(
+      409,
+    );
+
+    const inbox = await request(app.getHttpServer()).get('/api/v1/payer/claim-batches')
+      .set('Authorization', `Bearer ${phifToken}`).expect(200);
+    const notified = inbox.body.find((item: { id: number }) => item.id === ph2Batch.body.id);
+    expect(notified.correction).toMatchObject({
+      correctionNumber: correction.correctionNumber, netPayableAmount: '113.201',
+    });
+    expect(Money.toDbString(notified.settlement.netPayableAmount)).toBe('113.200');
+
+    await expect(prisma.outboxDelivery.update({
+      where: { deliveryId: a.body.deliveryId },
+      data: { payload: { netPayableAmount: '113.202' } },
+    })).rejects.toThrow();
+
     // Double settlement rejected with 409
     await request(app.getHttpServer())
       .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/settle`)
@@ -1125,6 +1168,7 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     for (const evt of [
       'CLAIM_APPEAL_DECIDED',
       'CLAIM_BATCH_SETTLED',
+      'CLAIM_BATCH_SETTLEMENT_CORRECTED',
       'PREAUTH_EXPIRED',
     ]) {
       const hook = capturedWebhooks.find(

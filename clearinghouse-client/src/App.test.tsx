@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthContext } from "./context/AuthContext";
+import { PayerPortalPage } from "./pages/PayerPortalPage";
 import { PortalRouter } from "./App";
 import { clhApi } from "./api/client";
 
@@ -259,6 +260,38 @@ describe("Clearinghouse Isolated Actor Portals", () => {
         }),
       ),
     );
+  });
+
+  it("requires a matching net and confirmation before issuing a fee correction", async () => {
+    vi.mocked(clhApi.get).mockImplementation(async url => ({
+      data: url === "/payer/claim-batches" ? [{
+        id: 91, batchNumber: "B-91", status: "SETTLED", claimCount: 0, claims: [],
+        totalApprovedAmount: "115.000", totalClaimedAmount: "120.000",
+        provider: { code: "H1", nameAr: "المستشفى" },
+        settlement: { disbursementNumber: "D-91", bankTransferRef: "REF-91",
+          grossApprovedAmount: "115.000", clearingFeeAmount: "1.800", netPayableAmount: "113.200" },
+      }] : [],
+    }));
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} });
+    render(<PayerPortalPage />);
+    fireEvent.click(await screen.findByText("إصدار إشعار تصحيح المبالغ"));
+    const submit = screen.getByText("إرسال التصحيح للمراجعة");
+    const enter = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    enter("مرجع المستند", "E-91");
+    enter("سبب التصحيح دون بيانات مرضى", "Revised bank advice");
+    enter("الرسوم المصححة", "1.799");
+    enter("صافي الإيداع من البنك", "113.200");
+    expect(submit).toBeDisabled();
+    enter("صافي الإيداع من البنك", "113.201");
+    fireEvent.click(submit);
+    expect(clhApi.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText(/أؤكد مطابقة المستند/));
+    fireEvent.click(submit);
+    await waitFor(() => expect(clhApi.post).toHaveBeenCalledWith(
+      "/payer/claim-batches/91/settlement-corrections",
+      expect.objectContaining({ clearingFeeAmount: "1.799", netPayableAmount: "113.201", evidenceRef: "E-91" }),
+    ));
   });
 
   it("supports Payer bank settlement dispatch and appeal decision in NCHIC Phase 2", async () => {

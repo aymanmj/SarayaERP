@@ -294,10 +294,14 @@ export class GatewayClearingLedgerService {
           );
 
           if (
-            batch.nationalSettlement &&
-            Money.isPositive(batch.nationalSettlement.feeAmount) &&
-            (batch.nationalSettlement.status !== 'LINKED' ||
-              !Money.eq(batch.nationalSettlement.feeAmount, totalFeeAmountStr))
+            batch.nationalSettlement?.status === 'DISCREPANCY' ||
+            (batch.nationalSettlement &&
+              Money.isPositive(batch.nationalSettlement.feeAmount) &&
+              (batch.nationalSettlement.status !== 'LINKED' ||
+                !Money.eq(
+                  batch.nationalSettlement.feeAmount,
+                  totalFeeAmountStr,
+                )))
           ) {
             throw new ConflictException(
               'رسوم الدفعة لا تطابق الرسوم المحتجزة في الحوالة الوطنية',
@@ -484,7 +488,11 @@ export class GatewayClearingLedgerService {
       const transfer = await tx.nationalSettlementReceipt.findUnique({
         where: { batchId: entry.claimBatchId },
       });
-      if (transfer && Money.isPositive(transfer.feeAmount)) {
+      if (
+        transfer &&
+        (transfer.status === 'DISCREPANCY' ||
+          Money.isPositive(transfer.feeAmount))
+      ) {
         throw new ConflictException(
           'رسوم محجوزة في الحوالة الوطنية، لا يجوز سدادها منفصلة',
         );

@@ -12,7 +12,8 @@ import { mappedAccount } from '../purchases/purchase-return-posting';
 import { requireStatementAccount } from './clearing-bank';
 
 export type ReviewInput = {
-  action: 'ESCALATE' | 'RETURN' | 'LINK_REFERENCE';
+  action: 'ESCALATE' | 'RETURN' | 'LINK_REFERENCE' | 'APPLY_CORRECTION';
+  correctionId?: number;
   previousId: number;
   requestId: string;
   note: string;
@@ -32,13 +33,16 @@ export function reviewSettlement(
     !isUUID(input.requestId, '4') ||
     !Number.isSafeInteger(input.previousId) ||
     input.previousId < 0 ||
-    !['ESCALATE', 'RETURN', 'LINK_REFERENCE'].includes(input.action) ||
+    !['ESCALATE', 'RETURN', 'LINK_REFERENCE', 'APPLY_CORRECTION'].includes(
+      input.action,
+    ) ||
     note.length < 10 ||
     note.length > 500
   ) {
     throw new BadRequestException('يلزم قرار مؤكد وسبب موثق من 10 إلى 500 حرف');
   }
   const { action, previousId } = input;
+  const correctionId = input.correctionId ?? null;
   const requestId = input.requestId.toLowerCase();
   return db.$transaction(
     async (tx) => {
@@ -62,6 +66,7 @@ export function reviewSettlement(
       });
       if (prior) {
         if (
+          prior.correctionId !== correctionId ||
           prior.actorId !== actorId ||
           prior.action !== action ||
           prior.previousId !== previousId ||
@@ -80,21 +85,35 @@ export function reviewSettlement(
       });
       const receipt = await tx.nationalSettlementReceipt.findUnique({
         where: { batchId },
-        include: { reviews: { orderBy: { id: 'desc' }, take: 1 } },
+        include: {
+          correction: true,
+          reviews: { orderBy: { id: 'desc' }, take: 1 },
+        },
       });
       if (!era || receipt?.status !== 'DISCREPANCY')
         throw new ConflictException('لا يوجد فرق مفتوح لهذه الدفعة');
       const last = receipt.reviews[0];
+      const correction = receipt.correction;
+      if (
+        (correction?.id ?? null) !== correctionId ||
+        (action === 'APPLY_CORRECTION' && !correction) ||
+        (action === 'LINK_REFERENCE' && correction)
+      )
+        throw new ConflictException('أعد تحميل إشعار التصحيح قبل المراجعة');
+      const amounts = correction ?? receipt;
+      const approving =
+        action === 'LINK_REFERENCE' || action === 'APPLY_CORRECTION';
       if (
         (last?.id ?? 0) !== previousId ||
-        (action === 'ESCALATE') === (last?.action === 'ESCALATE')
+        (action === 'ESCALATE') ===
+          (last?.action === 'ESCALATE' && last.correctionId === correctionId)
       )
         throw new ConflictException('تغيرت مرحلة المراجعة، أعد تحميل الدفعة');
       if (action !== 'ESCALATE' && last.actorId === actorId)
         throw new ForbiddenException('يلزم موظف آخر لمراجعة الإحالة');
 
       let bankLineId: number | null = null;
-      if (action === 'LINK_REFERENCE') {
+      if (approving) {
         const fee = await tx.gatewayClearingFeeEntry.findUnique({
           where: { claimBatchId: batchId },
         });
@@ -102,19 +121,22 @@ export function reviewSettlement(
           era.status !== 'PROCESSING' ||
           era.postingRequestKey ||
           era.reconciledAt ||
-          !era.bankReference ||
           last.eraReference !== era.bankReference ||
-          era.bankReference.toUpperCase() === receipt.bankReference ||
+          (correction
+            ? !!era.bankReference &&
+              era.bankReference.toUpperCase() !== receipt.bankReference
+            : !era.bankReference ||
+              era.bankReference.toUpperCase() === receipt.bankReference) ||
           (era.checkNumber && era.checkNumber !== receipt.disbursementNumber) ||
-          !Money.eq(era.totalPaid, receipt.grossAmount) ||
-          !Money.isPositive(receipt.netAmount) ||
-          (Money.isPositive(receipt.feeAmount) &&
+          !Money.eq(era.totalPaid, amounts.grossAmount) ||
+          !Money.isPositive(amounts.netAmount) ||
+          (Money.isPositive(amounts.feeAmount) &&
             fee &&
             (fee.status !== 'ACCRUED' ||
-              !Money.eq(fee.totalFeeAmount, receipt.feeAmount)))
+              !Money.eq(fee.totalFeeAmount, amounts.feeAmount)))
         ) {
           throw new ConflictException(
-            'التصحيح متاح لاختلاف المرجع البنكي وحده قبل الترحيل',
+            'يلزم تطابق القرار والرسوم ومرجع التصحيح قبل الترحيل',
           );
         }
         const bank = await mappedAccount(tx, hospitalId, 'BANK_MAIN');
@@ -125,7 +147,7 @@ export function reviewSettlement(
             direction: 'CREDIT',
             status: 'UNMATCHED',
             bankReference: receipt.bankReference,
-            amount: receipt.netAmount,
+            amount: amounts.netAmount,
             settlementReviews: { none: {} },
           },
         });
@@ -150,6 +172,7 @@ export function reviewSettlement(
           batchId,
           actorId,
           requestId,
+          correctionId,
           previousId,
           action,
           note,
@@ -157,14 +180,29 @@ export function reviewSettlement(
           bankLineId,
         },
       });
-      if (action === 'LINK_REFERENCE') {
+      if (approving) {
         await tx.eRATransaction.update({
           where: { id: era.id },
-          data: { bankReference: receipt.bankReference },
+          data: {
+            bankReference: receipt.bankReference,
+            ...(correction && {
+              checkNumber: receipt.disbursementNumber,
+              paymentDate: receipt.valueDate,
+            }),
+          },
         });
         await tx.nationalSettlementReceipt.update({
           where: { batchId },
-          data: { status: 'LINKED' },
+          data: {
+            status: 'LINKED',
+            ...(correction
+              ? {
+                  grossAmount: correction.grossAmount,
+                  feeAmount: correction.feeAmount,
+                  netAmount: correction.netAmount,
+                }
+              : {}),
+          },
         });
       }
       await appendChainedAuditInTransaction(tx, {
@@ -175,6 +213,7 @@ export function reviewSettlement(
         action: 'REVIEW_NATIONAL_SETTLEMENT',
         details: {
           decisionId: decision.id,
+          correctionId,
           action,
           previousId,
           eraId: era.id,

@@ -28,7 +28,10 @@ import { PrismaService } from '../../src/prisma/prisma.service';
 import { AccountingService } from '../../src/accounting/accounting.service';
 import { InsuranceCalculationService } from '../../src/insurance/insurance-calculation.service';
 import { ClaimService } from '../../src/rcm/claim.service';
-import { receiveNationalSettlement } from '../../src/rcm/national-settlement';
+import {
+  receiveNationalSettlement,
+  receiveSettlementCorrection,
+} from '../../src/rcm/national-settlement';
 import { Money } from '../../src/common/utils/money.util';
 import { AuthHelper } from '../auth-helper';
 import { resetDatabase } from '../db-reset';
@@ -3979,6 +3982,55 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         note: 'Attempt to override closed settlement',
       })
       .expect(409);
+    const lateReceipt = await db.nationalSettlementReceipt.findUniqueOrThrow({
+      where: { batchId: batch.id },
+    });
+    const lateNotice = await receiveSettlementCorrection(db, randomUUID(), {
+      externalBatchId: closedBatch.batchNumber,
+      disbursementNumber: lateReceipt.disbursementNumber,
+      originalDeliveryId: lateReceipt.deliveryId,
+      bankTransferRef: creditBankRef,
+      currency: 'LYD',
+      grossApprovedAmount: '180.000',
+      clearingFeeAmount: '0.000',
+      netPayableAmount: '180.000',
+      reason: 'Verified after bank reconciliation',
+      evidenceRef: 'CLOSED-ADVICE',
+      correctionNumber: randomUUID(),
+    });
+    const referLate = (token: string, previousId: number, action: string) =>
+      request(app.getHttpServer())
+        .post(lateReviewUrl)
+        .auth(token, { type: 'bearer' })
+        .send({
+          requestId: randomUUID(),
+          previousId,
+          action,
+          correctionId: lateNotice.correctionId,
+          confirmed: true,
+          note: 'Review of evidence after reconciliation',
+        });
+    const previous = responseBody<{ id: number }>(lateReview).id;
+    await referLate(
+      independent.accessToken,
+      previous,
+      'APPLY_CORRECTION',
+    ).expect(409);
+    const newReferral = await referLate(
+      adminToken,
+      previous,
+      'ESCALATE',
+    ).expect(201);
+    await referLate(
+      independent.accessToken,
+      responseBody<{ id: number }>(newReferral).id,
+      'APPLY_CORRECTION',
+    ).expect(409);
+    expect(
+      await db.nationalSettlementReceipt.findUniqueOrThrow({
+        where: { batchId: batch.id },
+      }),
+    ).toEqual(lateReceipt);
     expect(
       await db.eRATransaction.findUniqueOrThrow({
         where: { id: reconciledEra.id },
@@ -4042,7 +4094,13 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(stageDActions.has('RECONCILE_BANK_STATEMENT_LINE')).toBe(true);
   });
 
-  it('enforces Layer 5 Payer FHIR R4 bundle export, HMAC-SHA256 signed ClaimResponse webhooks, mTLS subject DN binding, replay protection, cross-payer Zero-Trust isolation, and webhook log immutability', async () => {
+  it('applies a signed settlement correction before matching and refunding', () =>
+    verifySettlement(true));
+
+  it('enforces Layer 5 Payer FHIR R4 bundle export, HMAC-SHA256 signed ClaimResponse webhooks, mTLS subject DN binding, replay protection, cross-payer Zero-Trust isolation, and webhook log immutability', () =>
+    verifySettlement(false));
+
+  async function verifySettlement(correcting: boolean) {
     const uniqueSuffix = Date.now() + 900;
 
     // Create two distinct payers in the same hospital to verify Cross-Payer Isolation
@@ -4436,11 +4494,100 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     };
     await db.eRATransaction.update({
       where: { id: settledBatch.eraTransactionId! },
-      data: { bankReference: 'ERRONEOUS-REF' },
+      data: { bankReference: correcting ? null : 'ERRONEOUS-REF' },
     });
-    await expect(
-      receiveNationalSettlement(db, randomUUID(), netTransfer),
-    ).resolves.toMatchObject({ status: 'DISCREPANCY' });
+    const originalDeliveryId = randomUUID();
+    const original = correcting
+      ? {
+          ...netTransfer,
+          grossApprovedAmount: '140.001',
+          clearingFeeAmount: '1.127',
+          netPayableAmount: '138.874',
+        }
+      : netTransfer;
+    const replayOriginal = () =>
+      receiveNationalSettlement(db, originalDeliveryId, original);
+    await expect(replayOriginal()).resolves.toMatchObject({
+      status: 'DISCREPANCY',
+    });
+    const decision = correcting ? 'APPLY_CORRECTION' : 'LINK_REFERENCE';
+    let correctionId: number | undefined;
+    const notice = {
+      ...netTransfer,
+      eventType: 'CLAIM_BATCH_SETTLEMENT_CORRECTED',
+      originalDeliveryId,
+      correctionNumber: randomUUID(),
+      reason: 'Verified fee statement',
+      evidenceRef: 'BANK-ADVICE-1',
+    };
+    const noticeDelivery = randomUUID();
+    const correct = () =>
+      receiveSettlementCorrection(db, noticeDelivery, notice);
+    if (correcting) {
+      await expect(
+        receiveSettlementCorrection(db, noticeDelivery, {
+          ...notice,
+          netPayableAmount: '138.874',
+        }),
+      ).rejects.toThrow();
+      await expect(
+        receiveSettlementCorrection(db, noticeDelivery, {
+          ...notice,
+          originalDeliveryId: randomUUID(),
+        }),
+      ).rejects.toThrow();
+      const previousSecret = process.env.CLEARINGHOUSE_HMAC_SECRET;
+      const secret = randomUUID();
+      const stamp = new Date().toISOString();
+      const sha = createHash('sha256')
+        .update(JSON.stringify(notice))
+        .digest('hex');
+      const signature =
+        'sha256=' +
+        createHmac('sha256', secret)
+          .update([stamp, noticeDelivery, sha].join('.'))
+          .digest('hex');
+      const deliver = (event: string, sig: string) =>
+        request(app.getHttpServer())
+          .post('/webhooks/clearinghouse/inbound')
+          .set('X-Saraya-Delivery-Id', noticeDelivery)
+          .set('X-Saraya-Timestamp', stamp)
+          .set('X-Saraya-Event-Type', event)
+          .set('X-Saraya-Signature', sig)
+          .send(notice);
+      process.env.CLEARINGHOUSE_HMAC_SECRET = secret;
+      let received: Array<{ alreadyProcessed: boolean; correctionId: number }>;
+      try {
+        await deliver(notice.eventType, 'sha256=' + '0'.repeat(64)).expect(401);
+        await deliver('CLAIM_BATCH_SETTLED', signature).expect(400);
+        const send = async () =>
+          responseBody<{ alreadyProcessed: boolean; correctionId: number }>(
+            await deliver(notice.eventType, signature).expect(200),
+          );
+        received = await Promise.all([send(), send()]);
+      } finally {
+        if (previousSecret === undefined)
+          delete process.env.CLEARINGHOUSE_HMAC_SECRET;
+        else process.env.CLEARINGHOUSE_HMAC_SECRET = previousSecret;
+      }
+      expect(received.filter((x) => x.alreadyProcessed)).toHaveLength(1);
+      correctionId = received[0].correctionId;
+      await expect(
+        receiveSettlementCorrection(db, noticeDelivery, {
+          ...notice,
+          evidenceRef: 'CHANGED',
+        }),
+      ).rejects.toThrow();
+      await expect(
+        db.nationalSettlementCorrection.delete({ where: { id: correctionId } }),
+      ).rejects.toThrow();
+      await expect(
+        db.nationalSettlementReceipt.update({
+          where: { batchId: batch.id },
+          data: { status: 'LINKED' },
+        }),
+      ).rejects.toThrow();
+    }
     const reviewer = await auth.createTestUser(
       'national-reviewer',
       'synthetic',
@@ -4457,6 +4604,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         .auth(token, { type: 'bearer' })
         .send({
           action,
+          correctionId,
           previousId,
           requestId,
           note: 'Verified transfer evidence',
@@ -4469,10 +4617,8 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     );
     await review(adminToken, 'ESCALATE', 0, escalationId).expect(201);
     await review(adminToken, 'ESCALATE', 0).expect(409);
-    await review(adminToken, 'LINK_REFERENCE', escalated.id).expect(403);
-    await review(reviewer.accessToken, 'LINK_REFERENCE', escalated.id).expect(
-      409,
-    );
+    await review(adminToken, decision, escalated.id).expect(403);
+    await review(reviewer.accessToken, decision, escalated.id).expect(409);
     const returned = responseBody<{ id: number }>(
       await review(reviewer.accessToken, 'RETURN', escalated.id).expect(201),
     );
@@ -4533,14 +4679,28 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     )!;
     const approvalId = randomUUID();
     const approve = () =>
-      review(
-        reviewer.accessToken,
-        'LINK_REFERENCE',
-        reopened.id,
-        approvalId,
-      ).expect(201);
+      review(reviewer.accessToken, decision, reopened.id, approvalId).expect(
+        201,
+      );
     const [first, second] = await Promise.all([approve(), approve()]);
     expect(first.body).toEqual(second.body);
+    if (correcting) {
+      await expect(replayOriginal()).resolves.toMatchObject({
+        alreadyProcessed: true,
+        status: 'LINKED',
+      });
+      await expect(correct()).resolves.toMatchObject({
+        alreadyProcessed: true,
+        status: 'LINKED',
+      });
+      const active = await db.nationalSettlementReceipt.findUniqueOrThrow({
+        where: { batchId: batch.id },
+      });
+      expect(Money.toDbString(active.netAmount)).toBe('138.875');
+      await expect(
+        receiveNationalSettlement(db, originalDeliveryId, netTransfer),
+      ).rejects.toThrow();
+    }
     expect(
       await db.nationalSettlementReview.count({ where: { batchId: batch.id } }),
     ).toBe(4);
@@ -4779,7 +4939,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     expect(layer5Actions.has('PROCESS_PAYER_FHIR_CLAIM_RESPONSE_WEBHOOK')).toBe(
       true,
     );
-  });
+  }
 
   it('Wave 3 Acceptance: enforces active policy ownership/validity on createPreAuth, requires governed decisionReason on PATCH, and serializes concurrent cross-hospital PreAuth approvals against shared 100 LYD national MPI ceiling', async () => {
     const unique = Date.now();

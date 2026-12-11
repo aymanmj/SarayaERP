@@ -6790,11 +6790,33 @@ model NationalSettlementReceipt {
   batch              ClaimBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
 
   reviews NationalSettlementReview[]
+  correction NationalSettlementCorrection?
 
   @@index([status, receivedAt])
 }
 
+model NationalSettlementCorrection {
+  id Int @id @default(autoincrement())
+  batchId Int @unique
+  deliveryId String @unique
+  correctionNumber String @unique
+  reason String
+  evidenceRef String
+  originalGross Decimal @db.Decimal(18, 3)
+  originalFee Decimal @db.Decimal(18, 3)
+  originalNet Decimal @db.Decimal(18, 3)
+  grossAmount Decimal @db.Decimal(18, 3)
+  feeAmount Decimal @db.Decimal(18, 3)
+  netAmount Decimal @db.Decimal(18, 3)
+  receivedAt DateTime @default(now())
+  receipt NationalSettlementReceipt @relation(fields: [batchId], references: [batchId], onDelete: Restrict)
+  reviews NationalSettlementReview[]
+
+}
+
 model NationalSettlementReview {
+  correctionId    Int?
+  correction      NationalSettlementCorrection? @relation(fields: [correctionId], references: [id], onDelete: Restrict)
   id              Int @id @default(autoincrement())
   batchId         Int
   requestId       String

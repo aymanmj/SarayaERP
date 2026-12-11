@@ -366,7 +366,9 @@ export class EraProcessingService {
               nationalSettlement: {
                 include: {
                   reviews: {
-                    where: { action: 'LINK_REFERENCE' },
+                    where: {
+                      action: { in: ['LINK_REFERENCE', 'APPLY_CORRECTION'] },
+                    },
                     select: { bankLineId: true },
                   },
                 },

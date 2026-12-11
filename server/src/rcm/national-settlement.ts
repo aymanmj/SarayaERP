@@ -8,7 +8,7 @@ import {
   NationalSettlementReceipt,
   Prisma,
 } from '@prisma/client';
-import { isISO8601 } from 'class-validator';
+import { isISO8601, isUUID } from 'class-validator';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -82,6 +82,129 @@ export async function linkNationalSettlement(
   return status;
 }
 
+export async function receiveSettlementCorrection(
+  prisma: PrismaService,
+  deliveryId: string,
+  payload: Record<string, unknown>,
+) {
+  const externalBatchId = requiredText(payload.externalBatchId);
+  const correctionNumber = requiredText(payload.correctionNumber).toLowerCase();
+  const reason = requiredText(payload.reason);
+  const evidenceRef = requiredText(payload.evidenceRef);
+  const original = requiredText(payload.originalDeliveryId);
+  const reference = requiredText(payload.bankTransferRef).toUpperCase();
+  const disbursement = requiredText(payload.disbursementNumber);
+  const grossAmount = amount(requiredText(payload.grossApprovedAmount));
+  const feeAmount = amount(requiredText(payload.clearingFeeAmount));
+  const netAmount = amount(requiredText(payload.netPayableAmount));
+  if (
+    payload.currency !== 'LYD' ||
+    !isUUID(correctionNumber, '4') ||
+    reason.length < 10 ||
+    requiredText(deliveryId) === original ||
+    !Money.isPositive(netAmount) ||
+    !Money.eq(netAmount, Money.subtractDecimal(grossAmount, feeAmount))
+  )
+    throw new BadRequestException('بيانات التصحيح أو معادلة الصافي غير صالحة');
+
+  return prisma.$transaction(async (tx) => {
+    const [batch] = await tx.$queryRaw<
+      Array<{ id: number; hospitalId: number; eraTransactionId: number | null }>
+    >`
+      SELECT id,"hospitalId","eraTransactionId" FROM "ClaimBatch" WHERE "batchNumber"=${externalBatchId} FOR UPDATE`;
+    if (!batch?.eraTransactionId)
+      throw new ServiceUnavailableException('بانتظار قرار الدفعة');
+    const batchId = batch.id;
+    await tx.$queryRaw`SELECT id FROM "ERATransaction" WHERE id=${batch.eraTransactionId} FOR UPDATE`;
+    const receipt = await tx.nationalSettlementReceipt.findUnique({
+      where: { batchId },
+      include: { correction: true },
+    });
+    if (!receipt)
+      throw new ServiceUnavailableException('بانتظار الإشعار الأصلي');
+    if (
+      receipt.deliveryId !== original ||
+      receipt.bankReference !== reference ||
+      receipt.disbursementNumber !== disbursement
+    )
+      throw new ConflictException('هوية الحوالة لا تطابق الإشعار الأصلي');
+    const prior = receipt.correction;
+    if (prior) {
+      if (
+        prior.deliveryId !== deliveryId ||
+        prior.correctionNumber !== correctionNumber ||
+        prior.reason !== reason ||
+        prior.evidenceRef !== evidenceRef ||
+        !Money.eq(prior.grossAmount, grossAmount) ||
+        !Money.eq(prior.feeAmount, feeAmount) ||
+        !Money.eq(prior.netAmount, netAmount)
+      )
+        throw new ConflictException('يوجد إشعار تصحيح مختلف لهذه الحوالة');
+      return {
+        ok: true,
+        acknowledged: true,
+        alreadyProcessed: true,
+        correctionId: prior.id,
+        status: receipt.status,
+      };
+    }
+    if (
+      Money.eq(receipt.grossAmount, grossAmount) &&
+      Money.eq(receipt.feeAmount, feeAmount)
+    )
+      throw new BadRequestException('لا يوجد فرق في المبالغ');
+    const data = {
+      batchId,
+      deliveryId,
+      correctionNumber,
+      reason,
+      evidenceRef,
+      grossAmount,
+      feeAmount,
+      netAmount,
+      originalGross: receipt.grossAmount,
+      originalFee: receipt.feeAmount,
+      originalNet: receipt.netAmount,
+    };
+    const created = await tx.nationalSettlementCorrection.createMany({
+      data: [data],
+      skipDuplicates: true,
+    });
+    if (!created.count) throw new ConflictException('معرف التصحيح مستخدم');
+    const correction = await tx.nationalSettlementCorrection.findUniqueOrThrow({
+      where: { batchId },
+    });
+    await tx.nationalSettlementReceipt.update({
+      where: { batchId },
+      data: { status: 'DISCREPANCY' },
+    });
+    await appendChainedAuditInTransaction(tx, {
+      hospitalId: batch.hospitalId,
+      userId: null,
+      clientName: 'NCHIC',
+      entity: 'ClaimBatch',
+      entityId: batchId,
+      action: 'INGEST_SETTLEMENT_CORRECTION',
+      details: {
+        originalDeliveryId: original,
+        deliveryId,
+        correctionId: correction.id,
+        correctionNumber,
+        grossAmount,
+        feeAmount,
+        netAmount,
+      },
+    });
+    return {
+      ok: true,
+      acknowledged: true,
+      alreadyProcessed: false,
+      correctionId: correction.id,
+      status: 'DISCREPANCY',
+    };
+  });
+}
+
 export async function receiveNationalSettlement(
   prisma: PrismaService,
   deliveryId: string,
@@ -141,6 +264,7 @@ export async function receiveNationalSettlement(
     });
     const receipt = await tx.nationalSettlementReceipt.findUnique({
       where: { batchId },
+      include: { correction: true },
     });
     if (
       !receipt ||
@@ -149,9 +273,15 @@ export async function receiveNationalSettlement(
       receipt.bankReference !== data.bankReference ||
       receipt.paymentChannel !== data.paymentChannel ||
       receipt.valueDate.getTime() !== data.valueDate.getTime() ||
-      !Money.eq(receipt.grossAmount, grossAmount) ||
-      !Money.eq(receipt.feeAmount, feeAmount) ||
-      !Money.eq(receipt.netAmount, netAmount)
+      !Money.eq(
+        receipt.correction?.originalGross ?? receipt.grossAmount,
+        grossAmount,
+      ) ||
+      !Money.eq(
+        receipt.correction?.originalFee ?? receipt.feeAmount,
+        feeAmount,
+      ) ||
+      !Money.eq(receipt.correction?.originalNet ?? receipt.netAmount, netAmount)
     ) {
       throw new ConflictException('الحوالة تتعارض مع إشعار محفوظ مسبقًا');
     }

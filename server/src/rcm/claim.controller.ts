@@ -123,10 +123,12 @@ class PostEraFinancialDto {
 class SettlementReviewDto {
   @IsUUID('4') requestId!: string;
   @IsInt() @Min(0) previousId!: number;
-  @IsIn(['ESCALATE', 'RETURN', 'LINK_REFERENCE']) action!:
+  @IsOptional() @IsInt() @Min(1) correctionId?: number;
+  @IsIn(['ESCALATE', 'RETURN', 'LINK_REFERENCE', 'APPLY_CORRECTION']) action!:
     | 'ESCALATE'
     | 'RETURN'
-    | 'LINK_REFERENCE';
+    | 'LINK_REFERENCE'
+    | 'APPLY_CORRECTION';
   @IsString() @MinLength(10) @MaxLength(500) note!: string;
   @Equals(true) confirmed!: boolean;
 }

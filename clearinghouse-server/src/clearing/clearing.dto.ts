@@ -12,6 +12,8 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
+  MaxLength,
   Matches,
   Max,
   Min,
@@ -503,6 +505,18 @@ export class DecideClaimAppealDto {
   @IsString()
   @MinLength(5)
   decisionReason!: string;
+}
+
+export class SettlementCorrectionDto {
+  @IsUUID('4') correctionNumber!: string;
+  @IsString() @MinLength(10) @MaxLength(200) reason!: string;
+  @IsString() @MinLength(1) @MaxLength(200) evidenceRef!: string;
+  @IsString()
+  @Matches(/^(0|[1-9]\d{0,14})(\.\d{1,3})?$/)
+  clearingFeeAmount!: string;
+  @IsString()
+  @Matches(/^(0|[1-9]\d{0,14})(\.\d{1,3})?$/)
+  netPayableAmount!: string;
 }
 
 export class SettleClaimBatchDto {
