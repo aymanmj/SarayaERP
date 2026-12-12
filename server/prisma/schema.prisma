@@ -4137,6 +4137,7 @@ model CoverageRule {
 }
 
 model PreAuthorization {
+  nationalLines NationalPreAuthLine[]
   isPrescriptionRequest Boolean @default(false)
   decisionReason String?
   prescription Prescription?
@@ -4163,6 +4164,18 @@ model PreAuthorization {
   serviceItem     ServiceItem?                 @relation(fields: [serviceItemId], references: [id])
   reviewedBy      User?                        @relation("PreAuthReviewer", fields: [reviewedById], references: [id])
   attachments     PreAuthorizationAttachment[]
+}
+
+model NationalPreAuthLine {
+  preAuthorizationId Int
+  sequence Int
+  serviceCode String
+  requestedAmount Decimal @db.Decimal(18,3)
+  approvedAmount Decimal? @db.Decimal(18,3)
+  preAuthorization PreAuthorization @relation(fields:[preAuthorizationId],references:[id],onDelete:Restrict)
+
+  @@id([preAuthorizationId,sequence])
+  @@unique([preAuthorizationId,serviceCode])
 }
 
 model PreAuthorizationAttachment {

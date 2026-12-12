@@ -9,6 +9,7 @@ import {
 import { NATIONAL_LEASE_MS, NATIONAL_MAX_ATTEMPTS } from './national-delivery';
 import { ClaimStatus, Prisma, NationalClaimAppeal } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
+import { validateNationalDecision } from './national-preauth-lines';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { BatchSubmissionService } from './batch-submission.service';
@@ -420,12 +421,14 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     const references = new Map<number, string>();
     if (approvals.length) {
       const codes = approvals.map((entry) => entry.caseNumber.trim());
-      if (codes.includes('') || new Set(codes).size !== codes.length)
-        throw new BadRequestException('مرجع الموافقة فارغ أو مكرر');
+      if (codes.includes(''))
+        throw new BadRequestException('مرجع الموافقة فارغ');
+      const proposed = new Map<string, string>();
       const records = await this.prisma.preAuthorization.findMany({
         where: { hospitalId, authCode: { in: codes }, status: 'APPROVED' },
         select: {
           authCode: true,
+          nationalLines: true,
           patientId: true,
           policyId: true,
           serviceItemId: true,
@@ -446,11 +449,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           approval.policyId !==
             (claim.invoice.coveragePolicy?.id ??
               claim.invoice.patient.insurancePolicy?.id) ||
-          !approval.serviceItemId ||
           !claim.invoice.charges.length ||
-          claim.invoice.charges.some(
-            (line) => line.serviceItem.id !== approval.serviceItemId,
-          ) ||
           !approval.approvedAmount ||
           approval.approvedAmount.lt(claim.claimedAmount) ||
           (approval.expiresAt && approval.expiresAt <= new Date())
@@ -458,6 +457,43 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           throw new BadRequestException(
             'الموافقة الوطنية لا تطابق المطالبة أو تجاوزت صلاحيتها أو مبلغها',
           );
+        if (approval.nationalLines?.length) {
+          const services = new Set(
+            claim.invoice.charges.map(
+              ({ serviceItem }) =>
+                serviceItem.cptCode ||
+                serviceItem.code ||
+                `SRV-${serviceItem.id}`,
+            ),
+          );
+          const line = approval.nationalLines.find((l) =>
+            services.has(l.serviceCode),
+          );
+          if (services.size !== 1 || !line?.approvedAmount)
+            throw new BadRequestException(
+              'يلزم ربط كل مطالبة بخدمة واحدة معتمدة',
+            );
+          const key = JSON.stringify([code, line.sequence]);
+          const total = Money.addDecimal(
+            proposed.get(key) ?? '0',
+            claim.claimedAmount,
+          );
+          if (total.gt(line.approvedAmount))
+            throw new BadRequestException(
+              'تجاوز مجموع المطالبات مبلغ الخدمة المعتمد',
+            );
+          proposed.set(key, Money.toDbString(total));
+        } else if (
+          !approval.serviceItemId ||
+          [...references.values()].includes(code) ||
+          claim.invoice.charges.some(
+            (line) => line.serviceItem.id !== approval.serviceItemId,
+          )
+        ) {
+          throw new BadRequestException(
+            'موافقة أحادية الخدمة مكررة أو غير مطابقة',
+          );
+        }
         references.set(claimId, code);
       }
     }
@@ -939,6 +975,15 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       }))
       .filter((svc) => svc.code && svc.name);
 
+    if (
+      inputServices.length !== (input.services?.length ?? 0) ||
+      inputServices.length > 50 ||
+      new Set(inputServices.map((s) => s.code)).size !== inputServices.length
+    )
+      throw new BadRequestException(
+        'أدخل حتى 50 خدمة برموز فريدة واستخدم الكمية للتكرار',
+      );
+
     const inputDiagnoses = (input.diagnoses ?? [])
       .map((diag) => ({
         code: diag.code.trim(),
@@ -1157,6 +1202,11 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       id: number;
       caseNumber: string;
       status: string;
+      serviceLines?: {
+        sequence: number;
+        serviceCode: string;
+        requestedAmount: string;
+      }[];
     }>(cfg, accessToken, '/provider/pre-auths', input.requestId, {
       externalRequestId,
       payerCode,
@@ -1172,10 +1222,46 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       ...(fhirClaim ? { fhirClaim } : {}),
     });
 
+    if (fhirItems.length > 1) {
+      const remoteLines = remoteCase.serviceLines;
+      if (
+        !Array.isArray(remoteLines) ||
+        remoteLines.length !== fhirItems.length ||
+        fhirItems.some((item, idx) => {
+          const row = remoteLines[idx];
+          return (
+            !row ||
+            row.sequence !== item.sequence ||
+            row.serviceCode !== item.code ||
+            typeof row.requestedAmount !== 'string' ||
+            !/^\d+(?:\.\d{1,3})?$/.test(row.requestedAmount) ||
+            !Money.eq(row.requestedAmount, item.netDec)
+          );
+        })
+      )
+        throw new ConflictException(
+          'لم تؤكد المنصة بنود الموافقة. تحقق من إصدار الطرفين وحالة الطلب قبل إعادة الإرسال',
+        );
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const next = await tx.preAuthorization.update({
-        where: { id: preAuth.id },
+        where: { id: preAuth.id, status: 'PENDING' },
         data: {
+          ...(fhirItems.length > 1
+            ? {
+                requestedAmount: Money.toDbString(totalAmountDec),
+                nationalLines: {
+                  createMany: {
+                    skipDuplicates: true,
+                    data: fhirItems.map((item) => ({
+                      sequence: item.sequence,
+                      serviceCode: item.code,
+                      requestedAmount: Money.toDbString(item.netDec),
+                    })),
+                  },
+                },
+              }
+            : {}),
           authCode: remoteCase.caseNumber,
         },
       });
@@ -1683,9 +1769,15 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
       const matches = await this.prisma.preAuthorization.findMany({
         where: { authCode: caseNumber },
+        include: { nationalLines: true },
         take: 2,
       });
       if (matches.length === 0) {
+        if (
+          typeof payload.externalRequestId === 'string' &&
+          /^SARAYA-PA-\d+-\d+$/.test(payload.externalRequestId)
+        )
+          throw new ConflictException('لم يكتمل ربط طلب الموافقة الوطني بعد');
         return {
           ok: true,
           acknowledged: true,
@@ -1719,6 +1811,17 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         );
       }
 
+      const decisions = validateNationalDecision(
+        preAuth.nationalLines ?? [],
+        payload,
+        remoteStatus,
+      );
+      if (
+        decisions.length &&
+        payload.externalRequestId !==
+          `SARAYA-PA-${preAuth.hospitalId}-${preAuth.id}`
+      )
+        throw new BadRequestException('رقم الطلب الوطني غير مطابق');
       if (preAuth.status === nextStatus) {
         return {
           ok: true,
@@ -1766,10 +1869,30 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           ? new Date(payload.expiresAt)
           : null;
 
+      if (
+        preAuth.status !== 'PENDING' ||
+        (decisions.length && nextStatus === 'APPROVED' && !parsedExpiresAt)
+      )
+        throw new ConflictException('قرار متأخر أو صلاحية الموافقة غير محددة');
       await this.prisma.$transaction(async (tx) => {
         await tx.preAuthorization.update({
-          where: { id: preAuth.id },
+          where: { id: preAuth.id, status: 'PENDING', authCode: caseNumber },
           data: {
+            ...(decisions.length
+              ? {
+                  nationalLines: {
+                    update: decisions.map(({ sequence, approvedAmount }) => ({
+                      where: {
+                        preAuthorizationId_sequence: {
+                          preAuthorizationId: preAuth.id,
+                          sequence,
+                        },
+                      },
+                      data: { approvedAmount },
+                    })),
+                  },
+                }
+              : {}),
             status: nextStatus,
             approvedAmount: nextApprovedDb,
             decisionReason,
@@ -1789,6 +1912,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             caseNumber,
             remoteStatus,
             nextStatus,
+            ...(decisions.length ? { serviceDecisions: decisions } : {}),
             approvedAmount: nextApprovedDb,
             deliveryId: headers.deliveryId,
           },

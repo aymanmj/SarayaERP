@@ -5042,6 +5042,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     it.each(['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'] as const)(
       'exchanges a real NCHIC batch (%s), retries lost ACKs and returns the approved correction to the payer',
       async (initialDecision) => {
+        const multi = initialDecision === 'PARTIALLY_APPROVED';
         const { uniqueSuffix, patient, svcItem, policyId, invoice, payerAId } =
           await prepareInsuredInvoice();
         const provider = await db.hospital.findUniqueOrThrow({
@@ -5133,6 +5134,30 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                   payerCode,
                   requestId: randomUUID(),
                   icd10Code: 'I20.9',
+                  ...(multi
+                    ? {
+                        services: [
+                          {
+                            code: svcItem.cptCode || svcItem.code,
+                            name: svcItem.name,
+                            quantity: 1,
+                            unitPrice: '150.000',
+                          },
+                          {
+                            code: 'TEST-B',
+                            name: 'Second',
+                            quantity: 1,
+                            unitPrice: '10.000',
+                          },
+                          {
+                            code: 'TEST-C',
+                            name: 'Third',
+                            quantity: 1,
+                            unitPrice: '25.000',
+                          },
+                        ],
+                      }
+                    : {}),
                 },
               ).expect(201),
             );
@@ -5179,8 +5204,17 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               });
             await submit(sent.caseNumber).expect(400);
             await payerPost('pre-auths/' + sent.remoteCase.id + '/decision', {
-              decision: 'APPROVED',
-              approvedAmount: '150.000',
+              decision: multi ? 'PARTIALLY_APPROVED' : 'APPROVED',
+              approvedAmount: multi ? '155.000' : '150.000',
+              ...(multi
+                ? {
+                    serviceDecisions: [
+                      { sequence: 2, approvedAmount: '5.000' },
+                      { sequence: 1, approvedAmount: '150.000' },
+                      { sequence: 3, approvedAmount: '0.000' },
+                    ],
+                  }
+                : {}),
               decisionReason: 'Approved for isolated test',
             }).expect(201);
             expect(await peer.dispatch()).toMatchObject({
@@ -5189,10 +5223,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
             });
             expect(await eligibility()).toMatchObject({
               coverage: {
-                reservedAmount: '150.000',
-                remainingAmount: '350.000',
+                reservedAmount: multi ? '155.000' : '150.000',
+                remainingAmount: multi ? '345.000' : '350.000',
               },
             });
+            if (multi) {
+              const lines = await db.nationalPreAuthLine.findMany({
+                where: { preAuthorizationId: pa.id },
+                orderBy: { sequence: 'asc' },
+              });
+              expect(
+                lines.map((l) =>
+                  l.approvedAmount == null
+                    ? null
+                    : Money.toDbString(l.approvedAmount),
+                ),
+              ).toEqual(['150.000', '5.000', '0.000']);
+            }
             await submit('UNKNOWN-' + randomUUID()).expect(400);
             const dispatchId = randomUUID();
             const lostBatchId =
@@ -5493,9 +5540,9 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
             }
             expect(await eligibility()).toMatchObject({
               coverage: {
-                reservedAmount: '0.000',
+                reservedAmount: multi ? '5.000' : '0.000',
                 usedAmount: '150.000',
-                remainingAmount: '350.000',
+                remainingAmount: multi ? '345.000' : '350.000',
               },
             });
             const closed = await db.claimBatch.findUniqueOrThrow({

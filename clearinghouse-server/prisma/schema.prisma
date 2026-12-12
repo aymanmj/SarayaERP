@@ -311,6 +311,7 @@ model CoverageReservation {
 }
 
 model PreAuthCase {
+  serviceLines          PreAuthServiceLine[]
   id                    Int           @id @default(autoincrement())
   caseNumber            String        @unique
   externalRequestId     String        @unique
@@ -349,6 +350,19 @@ model PreAuthCase {
 
   @@index([payerOrgId, status])
   @@index([providerOrgId, status])
+}
+
+model PreAuthServiceLine {
+  preAuthCaseId Int
+  sequence Int
+  serviceCode String
+  requestedAmount Decimal @db.Decimal(19,3)
+  approvedAmount Decimal? @db.Decimal(19,3)
+  allocatedAmount Decimal @default(0) @db.Decimal(19,3)
+  preAuthCase PreAuthCase @relation(fields:[preAuthCaseId],references:[id],onDelete:Restrict)
+
+  @@id([preAuthCaseId,sequence])
+  @@unique([preAuthCaseId,serviceCode])
 }
 
 model ClaimBatchEnvelope {
@@ -413,6 +427,7 @@ model ClaimEnvelope {
   communications ClinicalCommunication[]
 
   @@unique([providerOrgId, externalClaimId])
+  @@index([preAuthCaseId])
   @@index([batchId, status])
 }
 

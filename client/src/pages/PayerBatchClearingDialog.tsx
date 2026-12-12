@@ -922,7 +922,7 @@ function BatchCard({
             </div>
           </details>
           {duplicateApproval && (
-            <p role="alert" className="text-red-300">{t("insuranceClaims.clearinghouse.duplicateApproval")}</p>
+            <p role="status" className="text-indigo-200">{t("insuranceClaims.clearinghouse.sharedApproval")}</p>
           )}
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1">
@@ -942,7 +942,6 @@ function BatchCard({
               disabled={
                 busy ||
                 !!dispatchNchicHook.pending ||
-                duplicateApproval ||
                 nchicPayerCode.trim().length < 2
               }
               onClick={() =>

@@ -46,6 +46,8 @@ export type FhirClaimResponseInput = {
   submittedAmount: MoneyValue;
   benefitAmount: MoneyValue;
   copayAmount: MoneyValue;
+  preAuthorization?: boolean;
+  services?: Array<{ sequence: number; requestedAmount: string; approvedAmount: string }>;
   denialCode?: string;
 };
 
@@ -220,7 +222,7 @@ export class FhirR4Service {
           },
         ],
       },
-      use: 'claim',
+      use: input.preAuthorization ? 'preauthorization' : 'claim',
       patient: {
         reference: `Patient/${input.patientId}`,
       },
@@ -234,7 +236,16 @@ export class FhirR4Service {
       },
       outcome: input.outcome,
       disposition: input.disposition,
-      item: [
+      item: input.services?.length ? input.services.map(line => ({
+        itemSequence: line.sequence,
+        adjudication: [
+          { code: 'submitted', value: line.requestedAmount },
+          { code: 'benefit', value: line.approvedAmount },
+        ].map(({ code, value }) => ({
+          category: { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/adjudication', code }] },
+          amount: Money.toFhirMoney(value, currency),
+        })),
+      })) : [
         {
           itemSequence: 1,
           adjudication: [

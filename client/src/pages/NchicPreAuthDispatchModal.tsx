@@ -366,6 +366,11 @@ export function NchicPreAuthDispatchModal({
       sanitizedServices.push({ code, name, quantity: qty, unitPrice: unitPriceDb });
     }
 
+    if (sanitizedServices.length > 50 || new Set(sanitizedServices.map((s) => s.code)).size !== sanitizedServices.length) {
+      setDispatchError(t("preAuth.uniqueServiceCodes"));
+      return;
+    }
+
     const sanitizedDiagnoses = diagnoses
       .map((d) => ({
         code: d.code.trim(),

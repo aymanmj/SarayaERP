@@ -174,7 +174,25 @@ export class SubmitClaimBatchDto {
   fhirBundle?: Record<string, unknown>;
 }
 
+export class PreAuthServiceDecisionDto {
+  @IsInt()
+  @Min(1)
+  sequence!: number;
+
+  @IsString()
+  @Matches(MONEY_INPUT_PATTERN)
+  approvedAmount!: string;
+}
+
 export class DecidePreAuthDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => PreAuthServiceDecisionDto)
+  serviceDecisions?: PreAuthServiceDecisionDto[];
+
   @IsIn(['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'])
   decision!: 'APPROVED' | 'PARTIALLY_APPROVED' | 'REJECTED';
 

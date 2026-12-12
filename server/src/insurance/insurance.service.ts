@@ -576,6 +576,7 @@ export class InsuranceService {
     return this.prisma.preAuthorization.findMany({
       where,
       include: {
+        nationalLines: { orderBy: { sequence: 'asc' } },
         patient: true,
         policy: { include: { provider: true } },
         serviceItem: true,

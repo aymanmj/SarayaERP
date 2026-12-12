@@ -140,6 +140,7 @@ export function rehearseOffsetUpgrade() {
         '_prisma_migrations',
         'OperatorFeeOffsetMember',
         'NationalClaimAppeal',
+        'NationalPreAuthLine',
         ...Object.keys(projected),
       ].map((table) => `--exclude-table-data=public."${table}"`),
     ]);

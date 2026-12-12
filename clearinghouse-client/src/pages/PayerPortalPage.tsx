@@ -4,6 +4,13 @@ import { clhApi } from "../api/client";
 import { Money } from "../utils/money";
 
 interface PayerPreAuth {
+  serviceLines?: Array<{
+    sequence: number;
+    serviceCode: string;
+    requestedAmount: string;
+    approvedAmount: string | null;
+    allocatedAmount: string;
+  }>;
   id: number;
   caseNumber: string;
   serviceCode: string;
@@ -217,6 +224,7 @@ export const PayerPortalPage: React.FC = () => {
   const [decisionReason, setDecisionReason] = useState(
     "مطابق للشروط السريرية والسقف الوطني المتاح",
   );
+  const [serviceAmounts, setServiceAmounts] = useState<Record<string, string>>({});
   const [customAmounts, setCustomAmounts] = useState<Record<number, string>>({});
   const [appealAmounts, setAppealAmounts] = useState<Record<number, string>>({});
   const [appealReason, setAppealReason] = useState(
@@ -334,16 +342,38 @@ export const PayerPortalPage: React.FC = () => {
     };
   };
 
+  const serviceDraft = (pa: PayerPreAuth) => {
+    const rows = (pa.serviceLines ?? []).map((line) => {
+      const key = `${pa.id}-${line.sequence}`;
+      const value = serviceAmounts[key] ?? Money.toDbString(line.requestedAmount);
+      const valid = /^\d+(?:\.\d{1,3})?$/.test(value) && Money.decimal(value).lte(line.requestedAmount);
+      return { ...line, key, value, valid };
+    });
+    const total = rows.every((r) => r.valid) ? Money.sumMoney(...rows.map((r) => r.value)) : null;
+    return { rows, total };
+  };
+
   const handleDecidePreAuth = async (
     pa: PayerPreAuth,
     decision: "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED",
   ) => {
     setError(null);
     setMessage(null);
-    const chosenAmount = customAmounts[pa.id] ?? Money.toDbString(pa.requestedAmount);
+    const { rows, total } = serviceDraft(pa);
+    const chosenAmount = rows.length ? total : customAmounts[pa.id] ?? Money.toDbString(pa.requestedAmount);
+    if (decisionReason.trim().length < 5) return setError("اكتب سبب القرار بخمسة أحرف على الأقل");
+    if (decision !== "REJECTED") {
+      if (!chosenAmount || !/^\d+(?:\.\d{1,3})?$/.test(chosenAmount) ||
+          Money.decimal(chosenAmount).gt(pa.requestedAmount) || Money.decimal(chosenAmount).isZero())
+        return setError("تحقق من مبالغ البنود أو اختر رفض الطلب بالكامل");
+      decision = Money.decimal(chosenAmount).lt(pa.requestedAmount) ? "PARTIALLY_APPROVED" : "APPROVED";
+    }
     try {
       await clhApi.post(`/payer/pre-auths/${pa.id}/decision`, {
         decision,
+        ...(rows.length ? { serviceDecisions: rows.map(({ sequence, value }) => ({
+          sequence, approvedAmount: decision === "REJECTED" ? "0.000" : Money.toDbString(value),
+        })) } : {}),
         ...(decision !== "REJECTED" ? { approvedAmount: chosenAmount } : {}),
         decisionReason,
       });
@@ -592,6 +622,7 @@ export const PayerPortalPage: React.FC = () => {
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {preAuths.map((pa) => {
+                const { rows, total } = serviceDraft(pa);
                 const usedPlusReserved = Money.sumMoney(
                   pa.policy.ledger?.usedAmount ?? 0,
                   pa.policy.ledger?.reservedAmount ?? 0,
@@ -625,7 +656,28 @@ export const PayerPortalPage: React.FC = () => {
                     </td>
                     <td className="py-2">
                       <div>المطلوب: {Money.formatLyd(pa.requestedAmount)}</div>
-                      {pa.status === "PENDING" && (
+                      {rows.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {pa.status === "PENDING" && <p className="text-slate-400">أدخل صفرًا لرفض خدمة</p>}
+                          {rows.map((row) => (
+                            <label key={row.key} className="flex flex-wrap items-center gap-2">
+                              <bdi>{row.serviceCode}</bdi>
+                              <span>{Money.formatLyd(row.requestedAmount)}</span>
+                              {pa.status === "PENDING" ? (
+                                <input aria-label={`المعتمد للخدمة ${row.serviceCode}`} dir="ltr"
+                                  inputMode="decimal" aria-invalid={!row.valid} value={row.value}
+                                  onChange={(e) => setServiceAmounts((prev) => ({ ...prev, [row.key]: e.target.value }))}
+                                  className="w-24 rounded border border-slate-700 bg-slate-950 px-2 py-1 font-mono aria-invalid:border-rose-400" />
+                              ) : (
+                                <span>اعتمد {Money.formatLyd(row.approvedAmount)} · خُصص {Money.formatLyd(row.allocatedAmount)}</span>
+                              )}
+                            </label>
+                          ))}
+                          {pa.status === "PENDING" && <p aria-live="polite">{total === null
+                            ? "راجع الحد الأقصى لكل بند ودقة المبلغ" : `مجموع الاعتماد ${Money.formatLyd(total)}`}</p>}
+                        </div>
+                      )}
+                      {!rows.length && pa.status === "PENDING" && (
                         <input
                           value={customAmounts[pa.id] ?? Money.toDbString(pa.requestedAmount)}
                           onChange={(e) =>
@@ -643,16 +695,17 @@ export const PayerPortalPage: React.FC = () => {
                       {pa.status === "PENDING" ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
+                            disabled={!!rows.length && (!total || Money.decimal(total).isZero())}
                             onClick={() => void handleDecidePreAuth(pa, "APPROVED")}
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1 text-white"
                           >
-                            <Check className="h-3.5 w-3.5" /> اعتماد
+                            <Check className="h-3.5 w-3.5" /> {rows.length ? "اعتماد البنود" : "اعتماد"}
                           </button>
                           <button
                             onClick={() => void handleDecidePreAuth(pa, "REJECTED")}
                             className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-500 px-2.5 py-1 text-white"
                           >
-                            <X className="h-3.5 w-3.5" /> رفض
+                            <X className="h-3.5 w-3.5" /> {rows.length ? "رفض الكل" : "رفض"}
                           </button>
                           <button
                             type="button"

@@ -6560,6 +6560,10 @@
     }
   },
   "preAuth": {
+    "uniqueServiceCodes": "Enter up to 50 unique service codes. Use quantity for repeated services.",
+    "serviceAmounts": "Approved out of requested per service",
+    "partialNational": "Partially approved",
+    "expiredNational": "Expired",
     "coverage": {
       "loadFailed": "Could not read the coverage balance.",
       "reconciliation": "Earlier invoices must be reconciled before the balance can be shown.",
@@ -7039,7 +7043,7 @@
       "nchicPayerCodeLabel": "National Payer Code",
       "nationalApprovals": "Link claims to national prior approvals when applicable",
       "approvalReference": "National approval number for claim",
-      "duplicateApproval": "The same approval cannot be used for more than one claim.",
+      "sharedApproval": "Only multi-service approvals can be shared. Each claim must cover one service code within its approved amount.",
       "nchicDispatchBtn": "Dispatch to National Clearinghouse (NCHIC)",
       "nchicDispatchedMsg": "Batch dispatched to the National Clearinghouse via HL7 FHIR R4.",
       "nchicReceiptLabel": "National Clearinghouse Receipt"

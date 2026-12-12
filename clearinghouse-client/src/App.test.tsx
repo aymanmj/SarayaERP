@@ -719,6 +719,38 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     );
   });
 
+  it("validates service ceilings and submits an exact partial preauthorization", async () => {
+    vi.mocked(clhApi.get).mockImplementation((url: string) => Promise.resolve({
+      data: url === "/payer/pre-auths" ? [{
+        id: 72, caseNumber: "PA-MULTI", status: "PENDING", requestedAmount: "7.016",
+        policy: { annualLimit: "50.000" },
+        serviceLines: [
+          { sequence: 1, serviceCode: "A1", requestedAmount: "2.015" },
+          { sequence: 2, serviceCode: "B1", requestedAmount: "5.001" },
+        ],
+      }] : [],
+    } as any));
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} } as any);
+    render(
+      <AuthContext.Provider value={{ loading: false, login: vi.fn(), logout: vi.fn(),
+        user: { id: 2, username: "review", fullName: "Reviewer", actorType: "PAYER", role: "PAYER_REVIEWER", payerOrgId: 1 },
+      }}>
+        <PortalRouter />
+      </AuthContext.Provider>,
+    );
+    const first = await screen.findByLabelText("المعتمد للخدمة A1");
+    const accept = screen.getByRole("button", { name: "اعتماد البنود" });
+    fireEvent.change(first, { target: { value: "2.016" } });
+    expect(accept.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(first, { target: { value: "0" } });
+    fireEvent.click(accept);
+    await waitFor(() => expect(clhApi.post).toHaveBeenCalledWith("/payer/pre-auths/72/decision",
+      expect.objectContaining({
+        decision: "PARTIALLY_APPROVED", approvedAmount: "5.001",
+        serviceDecisions: [{ sequence: 1, approvedAmount: "0.000" }, { sequence: 2, approvedAmount: "5.001" }],
+      })));
+  });
+
   it("supports Payer requesting clinical clarification and closing communication", async () => {
     vi.mocked(clhApi.get).mockImplementation((url: string) => {
       if (url === "/payer/pre-auths") {

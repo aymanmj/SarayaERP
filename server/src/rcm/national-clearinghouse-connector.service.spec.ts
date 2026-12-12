@@ -840,7 +840,7 @@ describe('NationalClearinghouseConnectorService', () => {
       'https://clh.example.ly/api/v1/provider/pre-auths',
     );
     expect(txMock.preAuthorization.update).toHaveBeenCalledWith({
-      where: { id: 31 },
+      where: { id: 31, status: 'PENDING' },
       data: { authCode: 'PA-NAT-2026-009' },
     });
 
@@ -866,7 +866,11 @@ describe('NationalClearinghouseConnectorService', () => {
     });
     expect(txMock.preAuthorization.update).toHaveBeenCalledTimes(2);
     const secondUpdateArg = txMock.preAuthorization.update.mock.calls[1][0];
-    expect(secondUpdateArg.where).toEqual({ id: 31 });
+    expect(secondUpdateArg.where).toEqual({
+      id: 31,
+      status: 'PENDING',
+      authCode: 'PA-NAT-2026-009',
+    });
     expect(secondUpdateArg.data).toMatchObject({
       status: 'APPROVED',
       approvedAmount: '400.000',
@@ -1299,6 +1303,10 @@ describe('NationalClearinghouseConnectorService', () => {
             id: 950,
             caseNumber: 'PA-LY-RICH-001',
             status: 'PENDING',
+            serviceLines: [
+              { sequence: 1, serviceCode: '85025', requestedAmount: '91' },
+              { sequence: 2, serviceCode: '80053', requestedAmount: '125.01' },
+            ],
           }),
       } as Response);
 
@@ -1374,6 +1382,30 @@ describe('NationalClearinghouseConnectorService', () => {
     expect(
       sentBody.fhirClaim.diagnosis[1].diagnosisCodeableConcept.coding[0].code,
     ).toBe('J06.9');
+    expect(txMock.preAuthorization.update).toHaveBeenCalledWith({
+      where: { id: 41, status: 'PENDING' },
+      data: {
+        authCode: 'PA-LY-RICH-001',
+        requestedAmount: '216.010',
+        nationalLines: {
+          createMany: {
+            skipDuplicates: true,
+            data: [
+              {
+                sequence: 1,
+                serviceCode: '85025',
+                requestedAmount: '91.000',
+              },
+              {
+                sequence: 2,
+                serviceCode: '80053',
+                requestedAmount: '125.010',
+              },
+            ],
+          },
+        },
+      },
+    });
     expect(sentBody.fhirClaim.item).toHaveLength(2);
     expect(sentBody.fhirClaim.item[0].net.value).toBe(91);
     expect(sentBody.fhirClaim.item[1]).toMatchObject({

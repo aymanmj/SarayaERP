@@ -469,6 +469,7 @@ export async function reviewPayerPreAuth(
         const existing = await tx.preAuthorization.findFirstOrThrow({
           where: { id: ctx.preAuthId, hospitalId: ctx.hospitalId },
           include: {
+            nationalLines: { select: { sequence: true }, take: 1 },
             serviceItem: { select: { id: true, type: true } },
             policy: {
               include: { provider: { select: { id: true, name: true } } },
@@ -476,6 +477,10 @@ export async function reviewPayerPreAuth(
           },
         });
 
+        if (existing.nationalLines?.length)
+          throw new ConflictException(
+            'يتطلب هذا الطلب قرار الخدمات من المنصة الوطنية',
+          );
         if (existing.status !== 'PENDING') {
           if (
             existing.reviewRequestKey === requestKey &&

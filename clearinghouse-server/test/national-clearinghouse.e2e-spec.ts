@@ -1730,4 +1730,173 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(page.body.summary.invoiceCount).toBe(101);
     expect(page.body.summary.totalOutstanding).toBe('101.101');
   });
+
+  it('accepts 50 services once, rejects 51, and closes the reservation after all 50 FHIR claims', async () => {
+    const identity = { memberNumber: 'MEM-FIFTY', policyNumber: 'POL-FIFTY' };
+    const policy = await prisma.nationalBeneficiaryPolicy.create({
+      data: {
+        ...identity, payerOrgId: phifOrgId, nationalId: '119900557799',
+        globalPatientId: 'TEST-FIFTY', planCode: 'TEST', beneficiaryName: 'Test',
+        annualLimit: '50.050', ledger: { create: {} },
+        effectiveFrom: new Date('2020-01-01'), effectiveTo: new Date('2099-12-31'),
+      },
+    });
+    const api = request(app.getHttpServer());
+    const post = (route: string, token: string, body: object) =>
+      api.post('/api/v1/' + route).auth(token, { type: 'bearer' }).send(body);
+    const claimBase = {
+      resourceType: 'Claim', status: 'active', priority: { coding: [{ code: 'normal' }] },
+      patient: { identifier: { value: identity.memberNumber } },
+      diagnosis: [{ diagnosisCodeableConcept: { coding: [{ code: 'I20.9' }] } }],
+    };
+    const insurance = { focal: true, coverage: { reference: 'Coverage/' + identity.policyNumber } };
+    const net = Money.toFhirMoney('1.001');
+    const items = Array.from({ length: 51 }, (_, index) => ({
+      sequence: index + 1, productOrService: { coding: [{ code: 'SVC-' + index }] }, net,
+    }));
+    const submit = (externalRequestId: string, count = 50) => {
+      const item = items.slice(0, count);
+      const requestedAmount = Money.sumDecimal(...item.map(() => '1.001'));
+      return post('provider/pre-auths', sarayaProvToken, {
+        ...identity, externalRequestId, payerCode: 'LY-PHIF', requestedAmount: Money.toDbString(requestedAmount),
+        serviceCode: 'SVC-0', serviceDescription: 'Test service', icd10Code: 'I20.9',
+        clinicalJustification: 'Boundary verification',
+        fhirClaim: { ...claimBase, use: 'preauthorization', insurance: [insurance], item,
+          total: Money.toFhirMoney(requestedAmount) },
+      });
+    };
+    const decide = (id: number, body: object) => post('payer/pre-auths/' + id + '/decision',
+      phifToken, { ...body, decisionReason: 'Boundary test decision' });
+    await submit('MAX-OVER', 51).expect(400);
+    const denied = await submit('MAX-DENIED').expect(201);
+    const rejection = await decide(denied.body.id, { decision: 'REJECTED' }).expect(201);
+    expect(rejection.body.serviceLines).toHaveLength(50);
+    expect(await prisma.preAuthServiceLine.count({
+      where: { preAuthCaseId: denied.body.id, approvedAmount: '0' },
+    })).toBe(50);
+    expect(await prisma.coverageReservation.count({ where: { policyId: policy.id } })).toBe(0);
+
+    const [a, b] = await Promise.all([submit('MAX-OK').expect(201), submit('MAX-OK').expect(201)]);
+    const { id, caseNumber } = a.body as { id: number; caseNumber: string };
+    expect(b.body.id).toBe(id);
+    const services = items.slice(0, 50);
+    const serviceDecisions = services.map(({ sequence }) => ({ sequence, approvedAmount: '1.001' }));
+    await decide(id, { decision: 'APPROVED', serviceDecisions: [...serviceDecisions.slice(1), serviceDecisions[1]] }).expect(400);
+    await decide(id, { decision: 'APPROVED', serviceDecisions }).expect(201);
+    const replay = await submit('MAX-OK').expect(201);
+    expect(replay.body).toMatchObject({ id, status: 'APPROVED' });
+    expect(replay.body.serviceLines).toHaveLength(50);
+    const entry = services.map(({ productOrService, sequence }) => ({ resource: {
+      ...claimBase, use: 'claim', identifier: [{ value: 'MAX-CLAIM-' + sequence }],
+      insurance: [{ ...insurance, preAuthRef: [caseNumber] }],
+      item: [{ sequence: 1, productOrService, net }], total: net,
+    } }));
+    const send = () => post('provider/claim-batches', sarayaProvToken, {
+      payerCode: 'LY-PHIF', externalBatchId: 'MAX-BATCH',
+      fhirBundle: { resourceType: 'Bundle', type: 'collection', entry },
+    });
+    const batch = await send().expect(201);
+    expect(batch.body.claims).toHaveLength(50);
+    await post('payer/claim-batches/' + batch.body.id + '/adjudicate', phifToken, {
+      decisions: batch.body.claims.map(({ id: claimId }: { id: number }) => ({
+        claimId, status: 'APPROVED', reason: 'Service approved',
+      })),
+    }).expect(201);
+    expect((await send().expect(201)).body.id).toBe(batch.body.id);
+    const reservation = await prisma.coverageReservation.findUniqueOrThrow({ where: { preAuthCaseId: id } });
+    expect(reservation.status).toBe('CONSUMED');
+    expect(Money.toDbString(reservation.amount)).toBe('0.000');
+    expect(await prisma.preAuthServiceLine.count({ where: { preAuthCaseId: id, allocatedAmount: '1.001' } })).toBe(50);
+    const ledger = await prisma.nationalCoverageLedger.findUniqueOrThrow({ where: { policyId: policy.id } });
+    expect(Money.toDbString(ledger.reservedAmount)).toBe('0.000');
+    expect(Money.toDbString(ledger.usedAmount)).toBe('50.050');
+  });
+
+  it('reserves only approved services, serializes competing allocations and releases only the unused balance', async () => {
+    const identity = { memberNumber: 'MEM-MULTI', policyNumber: 'POL-MULTI' };
+    const policy = await prisma.nationalBeneficiaryPolicy.create({
+      data: {
+        ...identity, payerOrgId: phifOrgId, nationalId: '119900557788',
+        globalPatientId: 'TEST-MULTI', planCode: 'TEST', beneficiaryName: 'Test',
+        annualLimit: '20.000', ledger: { create: {} },
+        effectiveFrom: new Date('2020-01-01'), effectiveTo: new Date('2099-12-31'),
+      },
+    });
+    const api = request(app.getHttpServer());
+    const post = (route: string, token: string, body: object) =>
+      api.post('/api/v1/' + route).auth(token, { type: 'bearer' }).send(body);
+    const items = ['8.111', '7.222', '3.333'].map((amount, index) => ({
+      sequence: index + 1, productOrService: { coding: [{ code: 'LINE-' + index }] },
+      net: Money.toFhirMoney(amount),
+    }));
+    const requestBody = {
+      ...identity, payerCode: 'LY-PHIF', externalRequestId: 'REQ-MULTI',
+      serviceCode: 'LINE-0', serviceDescription: 'Test service', icd10Code: 'I20.9',
+      clinicalJustification: 'Synthetic service test', requestedAmount: '18.666',
+      fhirClaim: {
+        resourceType: 'Claim', status: 'active', use: 'preauthorization',
+        priority: { coding: [{ code: 'normal' }] }, patient: { identifier: { value: identity.memberNumber } },
+        insurance: [{ focal: true, coverage: { reference: 'Coverage/' + identity.policyNumber } }],
+        diagnosis: [{ diagnosisCodeableConcept: { coding: [{ code: 'I20.9' }] } }],
+        item: items, total: Money.toFhirMoney('18.666'),
+      },
+    };
+    const submit = (body: object) => post('provider/pre-auths', sarayaProvToken, body);
+    await submit({ ...requestBody, requestedAmount: '18.665' }).expect(400);
+    const { id } = (await submit(requestBody).expect(201)).body as { id: number };
+    await submit({ ...requestBody, fhirClaim: undefined }).expect(409);
+    const decide = (amounts: string[], total = '13.116') =>
+      post('payer/pre-auths/' + id + '/decision', phifToken, {
+        decision: 'PARTIALLY_APPROVED', decisionReason: 'Synthetic allocation', approvedAmount: total,
+        serviceDecisions: amounts.map((approvedAmount, i) => ({ sequence: i + 1, approvedAmount })),
+      });
+    await decide(['8.111', '5.005']).expect(400);
+    await decide(['8.112', '5.004', '0']).expect(400);
+    await decide(['8.111', '5.005', '0'], '13.115').expect(400);
+    const decision = await decide(['8.111', '5.005', '0']).expect(201);
+    expect(decision.body.fhirResponsePayload.item).toHaveLength(3);
+    const balance = async (reserved: string, used: string) => {
+      const ledger = await prisma.nationalCoverageLedger.findUniqueOrThrow({ where: { policyId: policy.id } });
+      expect(Money.toDbString(ledger.reservedAmount)).toBe(reserved);
+      expect(Money.toDbString(ledger.usedAmount)).toBe(used);
+    };
+    await balance('13.116', '0.000');
+    const batch = (label: string, rows: [number, string][], preview = false) =>
+      post('provider/claim-batches' + (preview ? '/validate' : ''), sarayaProvToken, {
+        externalBatchId: 'MB-' + label, payerCode: 'LY-PHIF',
+        claims: rows.map(([index, claimedAmount], i) => ({
+          ...identity, externalClaimId: 'MC-' + label + i, preAuthCaseId: id,
+          icd10Code: 'I20.9', serviceCodes: ['LINE-' + index], claimedAmount,
+        })),
+      });
+    await batch('denied', [[2, '0.001']]).expect(400);
+    const invalid: [number, string][] = [[0, '5.000'], [0, '3.112']];
+    expect((await batch('over', invalid, true).expect(201)).body.valid).toBe(false);
+    await batch('over', invalid).expect(400);
+    const rows: [number, string][] = [[0, '5.000'], [1, '2.000']];
+    expect((await batch('ok', rows, true).expect(201)).body.valid).toBe(true);
+    const first = (await batch('ok', rows).expect(201)).body;
+    await batch('ok', rows).expect(201);
+    await batch('ok', [[1, '5.000'], [1, '2.000']]).expect(409);
+    const results = await Promise.all(['a', 'b'].map(label => batch(label, [[0, '3.111']])));
+    expect(results.map(r => r.status).sort()).toEqual([201, 400]);
+    const winner = results.find(r => r.status === 201)!.body;
+    const adjudicate = (b: { id: number; claims: { id: number; serviceCodes: string[] }[] }) =>
+      post('payer/claim-batches/' + b.id + '/adjudicate', phifToken, {
+        decisions: b.claims.map(c => c.serviceCodes[0] === 'LINE-1'
+          ? { claimId: c.id, status: 'REJECTED', reason: 'Missing evidence', denialCode: 'MISSING_DOC' }
+          : { claimId: c.id, status: 'APPROVED', reason: 'Service approved' }),
+      }).expect(201);
+    await adjudicate(winner);
+    await balance('10.005', '3.111');
+    await adjudicate(first);
+    await balance('3.005', '8.111');
+    await batch('retry-denied', [[1, '3.006']]).expect(400);
+    await prisma.coverageReservation.update({
+      where: { preAuthCaseId: id }, data: { expiresAt: new Date(Date.now() - 60_000) },
+    });
+    await post('operator/reservations/expire-stale', operatorToken, {}).expect(201);
+    await balance('0.000', '8.111');
+    await batch('expired', [[1, '0.001']]).expect(400);
+  });
 });

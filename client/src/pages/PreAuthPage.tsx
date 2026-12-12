@@ -12,6 +12,12 @@ import { NchicPreAuthDispatchModal } from "./NchicPreAuthDispatchModal";
 import { Money } from "../utils/money";
 
 type PreAuthorization = {
+  nationalLines?: Array<{
+    sequence: number;
+    serviceCode: string;
+    requestedAmount: string;
+    approvedAmount: string | null;
+  }>;
   id: number;
   hospitalId: number;
   patientId: number;
@@ -489,6 +495,16 @@ export default function PreAuthPage() {
                   </td>
                   <td className="px-4 py-3 text-orange-300 font-bold">
                     {auth.requestedAmount ? `${auth.requestedAmount} دينار` : "—"}
+                    {!!auth.nationalLines?.length && (
+                      <div className="mt-1 text-xs font-normal text-slate-300">
+                        {t("preAuth.serviceAmounts", "المعتمد من المطلوب لكل خدمة")}
+                        {auth.nationalLines.map((line) => (
+                          <div key={line.sequence} dir="ltr" className="font-mono">
+                            {line.serviceCode} · {line.approvedAmount == null ? "—" : Money.toFixed(line.approvedAmount)} / {Money.toFixed(line.requestedAmount)}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span
@@ -500,7 +516,11 @@ export default function PreAuthPage() {
                           : "bg-amber-900/40 text-amber-400"
                       }`}
                     >
-                      {auth.status === "PENDING" ? t("preAuth.status.pending", "قيد الانتظار") : auth.status === "APPROVED" ? t("preAuth.status.approved", "موافق عليه") : t("preAuth.status.rejected", "مرفوض")}
+                      {auth.status === "PENDING" ? t("preAuth.status.pending", "قيد الانتظار")
+                        : auth.status === "EXPIRED" ? t("preAuth.expiredNational", "منتهية الصلاحية")
+                        : auth.status !== "APPROVED" ? t("preAuth.status.rejected", "مرفوض")
+                        : auth.nationalLines?.some((l) => l.approvedAmount != null && Money.decimal(l.approvedAmount).lt(l.requestedAmount))
+                          ? t("preAuth.partialNational", "موافقة جزئية") : t("preAuth.status.approved", "موافق عليه")}
                     </span>
                     {auth.decisionReason && <p className="mt-1 text-xs text-slate-400">{auth.decisionReason}</p>}
                     {auth.isPrescriptionRequest && auth.status === "APPROVED" && auth.expiresAt &&
@@ -519,7 +539,7 @@ export default function PreAuthPage() {
                   </td>
                   <td className="px-4 py-3 text-center">
                     <div className="flex items-center justify-center gap-2 flex-wrap">
-                      {(auth.status === "PENDING" || (auth.status === "REJECTED" && auth.prescription?.status === "DRAFT")) && (
+                      {!auth.nationalLines?.length && (auth.status === "PENDING" || (auth.status === "REJECTED" && auth.prescription?.status === "DRAFT")) && (
                         <>
                           <button
                             onClick={() => openActionModal(auth, "APPROVED")}

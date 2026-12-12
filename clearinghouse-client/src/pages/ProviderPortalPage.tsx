@@ -23,6 +23,13 @@ interface EligibilityResult {
 }
 
 interface ProviderPreAuth {
+  serviceLines?: Array<{
+    sequence: number;
+    serviceCode: string;
+    requestedAmount: string;
+    approvedAmount: string | null;
+    allocatedAmount: string;
+  }>;
   id: number;
   caseNumber: string;
   serviceCode: string;
@@ -185,6 +192,9 @@ export const ProviderPortalPage: React.FC = () => {
   const [batchServiceCode, setBatchServiceCode] = useState("MRI-BRAIN");
   const [batchAmount, setBatchAmount] = useState("120.000");
   const [batchPreAuthId, setBatchPreAuthId] = useState("");
+  const selectedApproval = preAuths.find((p) => String(p.id) === batchPreAuthId);
+  const availableServices = selectedApproval?.serviceLines?.filter((line) =>
+    Money.decimal(line.approvedAmount ?? 0).gt(line.allocatedAmount)) ?? [];
   const [scrubResult, setScrubResult] = useState<ScrubResult | null>(null);
 
   const [appealTargetClaimId, setAppealTargetClaimId] = useState<number | null>(null);
@@ -682,6 +692,14 @@ export const ProviderPortalPage: React.FC = () => {
                       <td className="py-2">{pa.payer?.nameAr}</td>
                       <td className="py-2">
                         {pa.serviceCode} ({pa.icd10Code})
+                        {pa.serviceLines?.map((line) => (
+                          <div key={line.sequence} className="mt-1 text-xs text-slate-300">
+                            <bdi>{line.serviceCode}</bdi> · طلب {Money.formatLyd(line.requestedAmount)}
+                            {line.approvedAmount != null && (
+                              <> · اعتمد {Money.formatLyd(line.approvedAmount)} · خُصص {Money.formatLyd(line.allocatedAmount)}</>
+                            )}
+                          </div>
+                        ))}
                       </td>
                       <td className="py-2">{Money.formatLyd(pa.requestedAmount)}</td>
                       <td className="py-2">
@@ -741,12 +759,20 @@ export const ProviderPortalPage: React.FC = () => {
             />
             <select
               value={batchPreAuthId}
-              onChange={(e) => setBatchPreAuthId(e.target.value)}
+              onChange={(e) => {
+                setBatchPreAuthId(e.target.value);
+                const pa = preAuths.find((p) => String(p.id) === e.target.value);
+                if (pa) {
+                  const first = pa.serviceLines?.find((l) => Money.decimal(l.approvedAmount ?? 0).gt(l.allocatedAmount));
+                  setBatchServiceCode(first?.serviceCode ?? pa.serviceCode);
+                }
+              }}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
             >
               <option value="">بدون ربط بموافقة مسبقة (اختياري)</option>
               {preAuths
-                .filter((p) => p.status === "APPROVED" || p.status === "PARTIALLY_APPROVED")
+                .filter((p) => (p.status === "APPROVED" || p.status === "PARTIALLY_APPROVED") &&
+                  (!p.serviceLines?.length || p.serviceLines.some((l) => Money.decimal(l.approvedAmount ?? 0).gt(l.allocatedAmount))))
                 .map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.caseNumber} — {Money.formatLyd(p.approvedAmount)}
@@ -754,12 +780,22 @@ export const ProviderPortalPage: React.FC = () => {
                 ))}
             </select>
             <div className="grid grid-cols-2 gap-2">
-              <input
+              {selectedApproval?.serviceLines?.length ? (
+                <select aria-label="خدمة الموافقة" value={batchServiceCode}
+                  onChange={(e) => setBatchServiceCode(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100">
+                  {availableServices.map((line) => (
+                    <option key={line.sequence} value={line.serviceCode}>
+                      {line.serviceCode} · المتاح {Money.formatLyd(Money.decimal(line.approvedAmount ?? 0).minus(line.allocatedAmount))}
+                    </option>
+                  ))}
+                </select>
+              ) : <input
                 value={batchServiceCode}
                 onChange={(e) => setBatchServiceCode(e.target.value)}
                 placeholder="رمز الخدمة"
                 className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-              />
+              />}
               <input
                 value={batchIcd10}
                 onChange={(e) => setBatchIcd10(e.target.value)}

@@ -107,6 +107,19 @@ describe('PreAuthPage', () => {
     });
   });
 
+  it('shows individual decisions for a partially approved national request', async () => {
+    vi.mocked(apiClient.get).mockResolvedValue({ data: [{
+      ...mockPreAuths[1],
+      nationalLines: [
+        { sequence: 1, serviceCode: 'LAB-A', requestedAmount: '800.000', approvedAmount: '800.000' },
+        { sequence: 2, serviceCode: 'LAB-B', requestedAmount: '200.000', approvedAmount: '0.000' },
+      ],
+    }] });
+    render(<PreAuthPage />);
+    expect(await screen.findByText('موافقة جزئية')).toBeDefined();
+    expect(screen.getByText(/LAB-B · 0\.000 \/ 200\.000/)).toBeDefined();
+  });
+
   it('should show PENDING status badge', async () => {
     render(<PreAuthPage />);
     await waitFor(() => {

@@ -31,10 +31,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AuditChainService } from '../audit/audit-chain.service';
 import type { ClearinghouseJwtPayload } from '../auth/auth.types';
 import { computeHmacSignature, sha256Hex, verifyHmacSignature } from '../common/utils/crypto.util';
+import { adjudicateServices, requestedServices, type PendingAllocations } from './preauth-lines';
 import { Money } from '../common/utils/money.util';
 import { FhirR4Service } from '../fhir/fhir-r4.service';
 import { OutboxService } from '../outbox/outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { MONEY_INPUT_PATTERN } from './clearing.dto';
 import type {
   AdjudicateBatchDto,
   CheckEligibilityDto,
@@ -308,14 +310,29 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       this.fhir.validateFhirClaim(dto.fhirClaim);
     }
 
+    const lines = requestedServices(dto);
     return this.prisma.$transaction(async (tx) => {
+      const externalRequestId = dto.externalRequestId.trim();
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${externalRequestId}, 0))`;
       const existing = await tx.preAuthCase.findUnique({
-        where: { externalRequestId: dto.externalRequestId.trim() },
+        where: { externalRequestId },
+        include: {
+          serviceLines: { orderBy: { sequence: 'asc' } },
+          payer: { select: { code: true } },
+          policy: { select: { policyNumber: true, memberNumber: true } },
+        },
       });
       if (existing) {
         if (existing.providerOrgId !== providerOrgId) {
           throw new ConflictException('معرّف الطلب مستخدم لمنشأة أخرى');
         }
+        if (existing.payer.code !== dto.payerCode.trim() || existing.policy.policyNumber !== dto.policyNumber.trim() ||
+            existing.policy.memberNumber !== dto.memberNumber.trim() || existing.serviceCode !== dto.serviceCode.trim() ||
+            existing.currency !== (dto.currency || 'LYD') || !Money.eq(existing.requestedAmount, dto.requestedAmount) ||
+            existing.serviceLines.length !== lines.length || lines.some((line, i) =>
+              line.serviceCode !== existing.serviceLines[i].serviceCode ||
+              !Money.eq(line.requestedAmount, existing.serviceLines[i].requestedAmount)))
+          throw new ConflictException('تغيرت هوية الموافقة أو بنودها بعد الإرسال');
         return existing;
       }
 
@@ -331,6 +348,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           dto.memberNumber,
         );
 
+      if (dto.currency && dto.currency !== policy.currency)
+        throw new BadRequestException('عملة الموافقة لا تطابق الوثيقة');
       const caseNumber = `PA-LY-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
       const fhirClaimPayload =
         dto.fhirClaim ??
@@ -377,9 +396,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           requestedAmount: Money.toDbString(dto.requestedAmount),
           currency: dto.currency || policy.currency,
           status: PreAuthStatus.PENDING,
+          ...(lines.length ? { serviceLines: { create: lines } } : {}),
           fhirClaimPayload: fhirClaimPayload as Prisma.InputJsonValue,
         },
         include: {
+          serviceLines: { orderBy: { sequence: 'asc' } },
           provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
           payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
           policy: {
@@ -434,6 +455,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.preAuthCase.findMany({
       where: { providerOrgId },
       include: {
+        serviceLines: { orderBy: { sequence: 'asc' } },
         payer: { select: { id: true, code: true, nameAr: true, payerType: true } },
         policy: {
           select: {
@@ -482,38 +504,48 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         }
         return refs[0].trim();
       });
-      if (structuredClaims.length === 0) {
-        structuredClaims = validatedClaims.map((fc, idx) => {
-          const totalObj = fc.total as { value: number };
-          const diagArr = fc.diagnosis as Array<{
-            diagnosisCodeableConcept?: { coding?: Array<{ code?: string }> };
-          }>;
-          const itemsArr = fc.item as Array<{
-            productOrService?: { coding?: Array<{ code?: string }> };
-          }>;
-          const insArr = fc.insurance as Array<{
-            coverage?: { reference?: string };
-            preAuthRef?: string[];
-          }>;
-          const patientIdent = (fc.patient as { identifier?: { value?: string } })
-            ?.identifier?.value;
-          const extId =
-            (fc.identifier as Array<{ value?: string }> | undefined)?.[0]
-              ?.value || `${dto.externalBatchId}-C-${idx + 1}`;
-          return {
-            externalClaimId: extId,
-            policyNumber:
-              insArr?.[0]?.coverage?.reference?.replace('Coverage/', '') || '',
-            memberNumber: patientIdent || '',
-            icd10Code:
-              diagArr?.[0]?.diagnosisCodeableConcept?.coding?.[0]?.code || 'R69',
-            serviceCodes: itemsArr.map(
-              (it) => it.productOrService?.coding?.[0]?.code || 'SRV-1',
-            ),
-            claimedAmount: Money.toDbString(totalObj.value),
-          };
-        });
-      }
+      const fhirClaims = validatedClaims.map((fc, idx) => {
+        const totalObj = fc.total as { value: number; currency: string };
+        if (references[idx] && (totalObj.currency !== (dto.currency || 'LYD') ||
+            !MONEY_INPUT_PATTERN.test(String(totalObj.value))))
+          throw new BadRequestException('تختلف عملة المطالبة المرتبطة أو دقة مبلغها عن عقد الموافقة');
+        const diagArr = fc.diagnosis as Array<{
+          diagnosisCodeableConcept?: { coding?: Array<{ code?: string }> };
+        }>;
+        const itemsArr = fc.item as Array<{
+          productOrService?: { coding?: Array<{ code?: string }> };
+        }>;
+        const insArr = fc.insurance as Array<{
+          coverage?: { reference?: string };
+          preAuthRef?: string[];
+        }>;
+        const patientIdent = (fc.patient as { identifier?: { value?: string } })
+          ?.identifier?.value;
+        const extId =
+          (fc.identifier as Array<{ value?: string }> | undefined)?.[0]
+            ?.value || `${dto.externalBatchId}-C-${idx + 1}`;
+        return {
+          externalClaimId: extId,
+          policyNumber:
+            insArr?.[0]?.coverage?.reference?.replace('Coverage/', '') || '',
+          memberNumber: patientIdent || '',
+          icd10Code:
+            diagArr?.[0]?.diagnosisCodeableConcept?.coding?.[0]?.code || 'R69',
+          serviceCodes: itemsArr.map(
+            (it) => it.productOrService?.coding?.[0]?.code || 'SRV-1',
+          ),
+          claimedAmount: Money.toDbString(totalObj.value),
+        };
+      });
+      if (!structuredClaims.length) structuredClaims = fhirClaims;
+      else if (structuredClaims.some((item, i) => {
+        const fc = fhirClaims[i];
+        return (item.preAuthCaseId && !references[i]) || item.externalClaimId !== fc.externalClaimId ||
+          item.policyNumber !== fc.policyNumber || item.memberNumber !== fc.memberNumber ||
+          item.icd10Code !== fc.icd10Code ||
+          !Money.eq(item.claimedAmount, fc.claimedAmount) ||
+          JSON.stringify(item.serviceCodes) !== JSON.stringify(fc.serviceCodes);
+      })) throw new BadRequestException('بيانات المطالبة لا تطابق حزمة FHIR');
       const numbers = references.filter((ref): ref is string => ref !== null);
       if (numbers.length) {
         const cases = await tx.preAuthCase.findMany({
@@ -542,30 +574,55 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('رقم المطالبة مطلوب');
     if (new Set(structuredClaims.map((claim) => claim.externalClaimId.trim())).size !== structuredClaims.length)
       throw new BadRequestException('تكرر رقم المطالبة داخل الدفعة');
-    const ids = structuredClaims.flatMap((claim) => claim.preAuthCaseId ? [claim.preAuthCaseId] : []);
-    if (new Set(ids).size !== ids.length)
-      throw new BadRequestException('تكررت الموافقة المسبقة داخل الدفعة');
     return structuredClaims;
   }
 
-  private async findClaimApproval(
-    tx: Prisma.TransactionClient,
-    id: number, providerOrgId: number, payerOrgId: number, policyId: number,
-    serviceCodes: string[],
+  // Called after the ordered case locks on submission. Preview takes no locks and never writes.
+  private async readBatchApprovals(
+    tx: Prisma.TransactionClient, providerOrgId: number, payerOrgId: number,
+    currency: string, claims: Array<{ preAuthCaseId?: number }>,
+  ) {
+    const ids = [...new Set(claims.flatMap(c => c.preAuthCaseId ? [c.preAuthCaseId] : []))];
+    const rows = ids.length ? await tx.preAuthCase.findMany({
+      where: {
+        id: { in: ids }, providerOrgId, payerOrgId, currency,
+        status: { in: [PreAuthStatus.APPROVED, PreAuthStatus.PARTIALLY_APPROVED] },
+        reservation: { is: { status: ReservationStatus.ACTIVE, providerOrgId, payerOrgId } },
+      },
+      select: {
+        id: true, policyId: true, caseNumber: true, serviceCode: true, status: true,
+        approvedAmount: true, expiresAt: true,
+        reservation: { select: { policyId: true, expiresAt: true } },
+        serviceLines: { select: { sequence: true, serviceCode: true, approvedAmount: true, allocatedAmount: true } },
+        _count: { select: { claimEnvelopes: true } },
+      },
+    }) : [];
+    return new Map(rows.map(row => [row.id, row]));
+  }
+
+  private findClaimApproval(
+    approvals: Awaited<ReturnType<ClearingService['readBatchApprovals']>>,
+    id: number, policyId: number, serviceCodes: string[], claimedAmount: string, allocations: PendingAllocations,
   ) {
     const now = new Date();
-    const approval = await tx.preAuthCase.findFirst({
-      where: {
-        id, providerOrgId, payerOrgId, policyId,
-        status: { in: [PreAuthStatus.APPROVED, PreAuthStatus.PARTIALLY_APPROVED] },
-        reservation: { is: { status: ReservationStatus.ACTIVE, expiresAt: { gt: now }, providerOrgId, payerOrgId, policyId } },
-        claimEnvelopes: { none: {} },
-      },
-      select: { id: true, caseNumber: true, serviceCode: true, status: true,
-        approvedAmount: true, expiresAt: true },
-    });
-    if (!approval?.approvedAmount ||
-        !serviceCodes.length || serviceCodes.some((code) => code !== approval.serviceCode)) return null;
+    const approval = approvals.get(id);
+    if (!approval?.approvedAmount || new Set(serviceCodes).size !== 1 || approval.policyId !== policyId ||
+        approval.reservation?.policyId !== policyId || approval.reservation.expiresAt <= now ||
+        (approval.expiresAt && approval.expiresAt <= now)) return null;
+    // The claim contract carries one payable total. Never guess its split between distinct services.
+    if (!approval.serviceLines.length) {
+      const key = `${id}:0`;
+      if (approval._count.claimEnvelopes || allocations.has(key) || serviceCodes[0] !== approval.serviceCode)
+        return null;
+      allocations.set(key, { preAuthCaseId: id, sequence: 0, amount: claimedAmount });
+      return approval;
+    }
+    const line = approval.serviceLines.find(l => l.serviceCode === serviceCodes[0]);
+    if (!line?.approvedAmount) return null;
+    const key = `${id}:${line.sequence}`;
+    const amount = Money.addDecimal(allocations.get(key)?.amount ?? '0', claimedAmount);
+    if (Money.addDecimal(line.allocatedAmount, amount).gt(line.approvedAmount)) return null;
+    allocations.set(key, { preAuthCaseId: id, sequence: line.sequence, amount: Money.toDbString(amount) });
     return approval;
   }
 
@@ -735,6 +792,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       const findings: ScrubbingFinding[] = [];
       let totalClaimedDec = Money.decimal(0);
 
+      const approvals = await this.readBatchApprovals(tx, providerOrgId, payer.id, dto.currency || 'LYD', structuredClaims);
+      const allocations: PendingAllocations = new Map();
       for (const item of structuredClaims) {
         if (!Money.isPositive(item.claimedAmount)) {
           findings.push({
@@ -763,8 +822,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         } | null = null;
 
         if (item.preAuthCaseId) {
-          const pa = await this.findClaimApproval(tx, item.preAuthCaseId, providerOrgId,
-            payer.id, policy.id, item.serviceCodes);
+          const pa = this.findClaimApproval(approvals, item.preAuthCaseId, policy.id,
+            item.serviceCodes, item.claimedAmount, allocations);
           if (!pa) {
             findings.push({
               externalClaimId: item.externalClaimId,
@@ -826,7 +885,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             externalBatchId: dto.externalBatchId.trim(),
           },
         },
-        include: { claims: true, payer: { select: { code: true } } },
+        include: { claims: { include: { policy: { select: { policyNumber: true, memberNumber: true } } } },
+          payer: { select: { code: true } } },
       });
       const structuredClaims = await this.extractStructuredClaims(dto, providerOrgId, tx);
       if (existingBatch) {
@@ -836,6 +896,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             prior.size !== structuredClaims.length || structuredClaims.some((item) => {
               const claim = prior.get(item.externalClaimId.trim());
               return !claim || claim.preAuthCaseId !== (item.preAuthCaseId ?? null) ||
+                claim.policy.policyNumber !== item.policyNumber.trim() || claim.policy.memberNumber !== item.memberNumber.trim() ||
+                JSON.stringify(claim.serviceCodes) !== JSON.stringify(item.serviceCodes) ||
                 !Money.eq(claim.claimedAmount, item.claimedAmount);
             })) {
           throw new ConflictException('تغيرت المطالبات أو مراجع الموافقات في دفعة مستلمة');
@@ -891,6 +953,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       const coverages: Array<Record<string, unknown>> = [];
       const fhirClaims: Array<Record<string, unknown>> = [];
 
+      const approvals = await this.readBatchApprovals(tx, providerOrgId, payer.id, dto.currency || 'LYD', structuredClaims);
+      const allocations: PendingAllocations = new Map();
       for (const item of structuredClaims) {
         if (!Money.isPositive(item.claimedAmount)) {
           throw new BadRequestException(
@@ -916,8 +980,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         } | null = null;
 
         if (item.preAuthCaseId) {
-          const pa = await this.findClaimApproval(tx, item.preAuthCaseId, providerOrgId,
-            payer.id, policy.id, item.serviceCodes);
+          const pa = this.findClaimApproval(approvals, item.preAuthCaseId, policy.id,
+            item.serviceCodes, item.claimedAmount, allocations);
           if (!pa) {
             throw new BadRequestException(
               'الموافقة المسبقة غير متاحة أو لا تطابق الخدمة أو المبلغ أو المستفيد',
@@ -990,6 +1054,20 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         this.fhir.validateFhirClaim(fhirClaim);
         fhirClaims.push(fhirClaim);
         resolvedClaims.push({ item, policy, preAuthCaseId, preAuthNumber });
+      }
+
+      const serviceAllocations = [...allocations.values()].filter(row => row.sequence > 0);
+      if (serviceAllocations.length) {
+        const values = serviceAllocations.map(row =>
+          Prisma.sql`(${row.preAuthCaseId}::int, ${row.sequence}::int, ${row.amount}::numeric)`);
+        const count = await tx.$executeRaw`
+          UPDATE "PreAuthServiceLine" AS l
+          SET "allocatedAmount" = l."allocatedAmount" + v.amount
+          FROM (VALUES ${Prisma.join(values)}) AS v(id, seq, amount)
+          WHERE l."preAuthCaseId" = v.id AND l.sequence = v.seq
+            AND l."allocatedAmount" + v.amount <= l."approvedAmount"`;
+        if (count !== serviceAllocations.length)
+          throw new ConflictException('تغير الرصيد المتاح لإحدى خدمات الموافقة');
       }
 
       const batchNumber = `CLH-BTH-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
@@ -1074,6 +1152,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         details: {
           batchNumber: createdBatch.batchNumber,
           claimCount: createdBatch.claimCount,
+          serviceAllocations,
           totalClaimedAmount: Money.toDbString(createdBatch.totalClaimedAmount),
           clearingFeeAmount: Money.toDbString(createdBatch.clearingFeeAmount),
         },
@@ -1336,6 +1415,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           : {}),
       },
       include: {
+        serviceLines: { orderBy: { sequence: 'asc' } },
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
         policy: {
           include: { ledger: true },
@@ -1396,6 +1476,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       const preAuth = await tx.preAuthCase.findUniqueOrThrow({
         where: { id },
         include: {
+          serviceLines: { orderBy: { sequence: 'asc' } },
           provider: true,
           payer: true,
           policy: { include: { ledger: true } },
@@ -1414,6 +1495,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           data: { policyId: preAuth.policyId },
         }));
 
+      const services = adjudicateServices(preAuth.serviceLines, dto);
+      const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
       const requested = Money.decimal(preAuth.requestedAmount);
       let approved = Money.decimal(0);
       let patientCopay = Money.decimal(0);
@@ -1423,7 +1506,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         dto.decision === 'APPROVED' ||
         dto.decision === 'PARTIALLY_APPROVED'
       ) {
-        const targetAmount = dto.approvedAmount ?? preAuth.requestedAmount;
+        const targetAmount = services.length ? Money.sumDecimal(...services.map(s => s.approvedAmount))
+          : dto.approvedAmount ?? preAuth.requestedAmount;
         approved = Money.roundDecimal(targetAmount);
         if (!Money.isPositive(approved)) {
           throw new BadRequestException(
@@ -1470,12 +1554,23 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             payerOrgId: preAuth.payerOrgId,
             amount: Money.toDbString(approved),
             status: ReservationStatus.ACTIVE,
-            expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+            expiresAt,
           },
         });
       }
 
+      if (services.length) {
+        const values = services.map(row => Prisma.sql`(${row.sequence}::int, ${row.approvedAmount}::numeric)`);
+        const count = await tx.$executeRaw`
+          UPDATE "PreAuthServiceLine" AS l SET "approvedAmount" = v.amount
+          FROM (VALUES ${Prisma.join(values)}) AS v(seq, amount)
+          WHERE l."preAuthCaseId" = ${id} AND l.sequence = v.seq AND l."approvedAmount" IS NULL`;
+        if (count !== services.length)
+          throw new ConflictException('تغيرت بنود الموافقة أثناء المراجعة');
+      }
       const fhirResponse = this.fhir.buildClaimResponseResource({
+        preAuthorization: true,
+        services,
         id: `PARESP-${preAuth.caseNumber}`,
         requestClaimRef: preAuth.caseNumber,
         outcome:
@@ -1503,13 +1598,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           decisionReason: dto.decisionReason.trim(),
           decidedByUserId: typeof actor.sub === 'number' ? actor.sub : null,
           decidedAt: new Date(),
-          expiresAt:
-            nextStatus === PreAuthStatus.REJECTED
-              ? null
-              : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+          expiresAt: nextStatus === PreAuthStatus.REJECTED ? null : expiresAt,
           fhirResponsePayload: fhirResponse as Prisma.InputJsonValue,
         },
         include: {
+          serviceLines: { orderBy: { sequence: 'asc' } },
           provider: { select: { id: true, code: true, nameAr: true } },
           payer: { select: { id: true, code: true, nameAr: true } },
           policy: { include: { ledger: true } },
@@ -1527,6 +1620,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           caseNumber: preAuth.caseNumber,
           externalRequestId: preAuth.externalRequestId,
           status: updated.status,
+          ...(services.length ? { serviceLines: services } : {}),
           approvedAmount: Money.toDbString(approved),
           decisionReason: dto.decisionReason.trim(),
           expiresAt: updated.expiresAt ? updated.expiresAt.toISOString() : null,
@@ -1546,6 +1640,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         details: {
           caseNumber: preAuth.caseNumber,
           decision: updated.status,
+          ...(services.length ? { serviceLines: services } : {}),
           approvedAmount: Money.toDbString(approved),
           reason: dto.decisionReason.trim(),
         },
@@ -1933,34 +2028,33 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         let currentReserved = Money.decimal(ledger.reservedAmount);
         let currentSettled = Money.decimal(ledger.settledAmount);
 
-        let reservationDelta = Money.decimal(0);
         if (claim.preAuthCaseId) {
           const reservation = await tx.coverageReservation.findFirst({
             where: {
               preAuthCaseId: claim.preAuthCaseId,
               status: ReservationStatus.ACTIVE,
             },
+            include: { preAuthCase: { select: { _count: { select: { serviceLines: true } } } } },
           });
           if (decision.status !== 'REJECTED' && (!reservation || reservation.expiresAt <= new Date() ||
               Money.decimal(decision.approvedAmount ?? claim.claimedAmount).gt(reservation.amount))) {
             throw new ConflictException('الحجز الوطني للمطالبة غير صالح أو لا يغطي المبلغ المعتمد');
           }
           if (reservation) {
-            reservationDelta = Money.decimal(reservation.amount);
-            currentReserved = Money.subtractDecimal(
-              currentReserved,
-              reservationDelta,
-            );
-            if (currentReserved.lt(0)) currentReserved = Money.decimal(0);
-
+            const multi = reservation.preAuthCase._count.serviceLines > 0;
+            const reservationDelta = multi ? claimedDec : Money.decimal(reservation.amount);
+            const remaining = Money.subtractDecimal(reservation.amount, reservationDelta);
+            currentReserved = Money.subtractDecimal(currentReserved, reservationDelta);
+            if (remaining.lt(0) || currentReserved.lt(0))
+              throw new ConflictException('رصيد الحجز لا يطابق دفتر التغطية');
             await tx.coverageReservation.update({
               where: { id: reservation.id },
               data: {
-                status:
-                  decision.status === 'REJECTED'
-                    ? ReservationStatus.RELEASED
-                    : ReservationStatus.CONSUMED,
-                releasedAt: new Date(),
+                ...(multi ? { amount: Money.toDbString(remaining) } : {}),
+                ...(remaining.isZero() ? {
+                  status: decision.status === 'REJECTED' ? ReservationStatus.RELEASED : ReservationStatus.CONSUMED,
+                  releasedAt: new Date(),
+                } : {}),
               },
             });
           }
@@ -2764,30 +2858,25 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       const expiredIds: number[] = [];
 
       for (const reservation of stale) {
-        // Re-check inside locked transaction to guard concurrent execution
+        await tx.$queryRaw`SELECT id FROM "PreAuthCase" WHERE id = ${reservation.preAuthCaseId} FOR UPDATE`;
+        // A partial adjudication can have changed the outstanding amount while waiting.
         const fresh = await tx.coverageReservation.findUnique({
           where: { id: reservation.id },
         });
-        if (!fresh || fresh.status !== ReservationStatus.ACTIVE) {
+        if (!fresh || fresh.status !== ReservationStatus.ACTIVE || fresh.expiresAt > now) {
           continue;
         }
 
         const ledger = await tx.nationalCoverageLedger.findUnique({
           where: { policyId: reservation.policyId },
         });
-        if (ledger) {
-          const nextReservedRaw = Money.subtractDecimal(
-            ledger.reservedAmount,
-            reservation.amount,
-          );
-          const nextReserved = nextReservedRaw.lt(0)
-            ? Money.decimal(0)
-            : nextReservedRaw;
-          await tx.nationalCoverageLedger.update({
-            where: { policyId: reservation.policyId },
-            data: { reservedAmount: Money.toDbString(nextReserved) },
-          });
-        }
+        if (!ledger || Money.decimal(ledger.reservedAmount).lt(fresh.amount))
+          throw new ConflictException('رصيد الحجز لا يطابق دفتر التغطية');
+        const nextReserved = Money.subtractDecimal(ledger.reservedAmount, fresh.amount);
+        await tx.nationalCoverageLedger.update({
+          where: { policyId: reservation.policyId },
+          data: { reservedAmount: Money.toDbString(nextReserved) },
+        });
 
         await tx.coverageReservation.update({
           where: { id: reservation.id },
@@ -2817,7 +2906,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           payload: {
             caseNumber: reservation.preAuthCase.caseNumber,
             externalRequestId: reservation.preAuthCase.externalRequestId,
-            releasedAmount: Money.toDbString(reservation.amount),
+            releasedAmount: Money.toDbString(fresh.amount),
             expiredAt: now.toISOString(),
           },
         });
@@ -2832,13 +2921,13 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           entityId: reservation.id,
           details: {
             caseNumber: reservation.preAuthCase.caseNumber,
-            releasedAmount: Money.toDbString(reservation.amount),
+            releasedAmount: Money.toDbString(fresh.amount),
           },
         });
 
         releasedTotalDec = Money.addDecimal(
           releasedTotalDec,
-          reservation.amount,
+          fresh.amount,
         );
         expiredIds.push(reservation.id);
       }
