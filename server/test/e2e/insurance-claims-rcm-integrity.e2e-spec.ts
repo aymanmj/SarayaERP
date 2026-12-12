@@ -26,6 +26,11 @@ import request from 'supertest';
 import { AppModule } from '../../src/app.module';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  withOperatorCapacityGateway,
+  type CapacityGateway,
+} from '../support/operator-capacity-gateway';
 import {
   approveOperatorOperation,
   requestOperatorOperation,
@@ -4598,7 +4603,13 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     }
   }, 180000);
 
-  it('repeats a 50-note offset and reversal under concurrent HTTP approval and checks all balances', async () => {
+  it(
+    'repeats a 50-note offset and reversal under concurrent HTTP approval and checks all balances',
+    () => withOperatorCapacityGateway(runCapacityWorkload),
+    240000,
+  );
+
+  async function runCapacityWorkload(gateway: CapacityGateway | null) {
     const credit = await verifySettlement(true, 'CREDIT_NOTE');
     const debit = await verifySettlement(true, 'DEBIT_NOTE', true, true);
     if (!credit || !debit) throw new Error('Missing load fixtures');
@@ -4617,6 +4628,90 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       WHERE a."hospitalId"=${hospitalId} AND a.code IN ('101100','101200') GROUP BY a.code ORDER BY a.code`;
     const bankBefore = await bankLedger();
     const approvedOperations: number[] = [];
+    const expectedMap = {
+      BANK_MAIN: { code: '101100', type: 'ASSET' },
+      NATIONAL_CLEARING_RECEIVABLE: { code: '120900', type: 'ASSET' },
+      GATEWAY_CLEARING_FEE_PAYABLE: { code: '200700', type: 'LIABILITY' },
+      GATEWAY_CLEARING_FEE_EXPENSE: { code: '511000', type: 'EXPENSE' },
+    } as const;
+    const accountMappings = await db.systemAccountMapping.findMany({
+      where: {
+        hospitalId,
+        isActive: true,
+        key: {
+          in: [
+            'BANK_MAIN',
+            'NATIONAL_CLEARING_RECEIVABLE',
+            'GATEWAY_CLEARING_FEE_PAYABLE',
+            'GATEWAY_CLEARING_FEE_EXPENSE',
+          ],
+        },
+      },
+      include: {
+        account: {
+          select: {
+            hospitalId: true,
+            code: true,
+            type: true,
+            isActive: true,
+          },
+        },
+      },
+      orderBy: { key: 'asc' },
+    });
+    expect(accountMappings).toHaveLength(4);
+    expect(
+      Object.fromEntries(
+        accountMappings.map((row) => {
+          expect(row.account).toMatchObject({ hospitalId, isActive: true });
+          return [row.key, { code: row.account.code, type: row.account.type }];
+        }),
+      ),
+    ).toEqual(expectedMap);
+    const configuredPeriod = await db.financialPeriod.findFirstOrThrow({
+      where: { isOpen: true, financialYear: { hospitalId } },
+      include: { financialYear: true },
+    });
+    const observedWorkers = new Set<string>();
+    const capacityPhases: {
+      rate: number;
+      sampleCount: number;
+      requests: { status: number; ms: number }[];
+    }[] = [];
+    const viaEdge = (method: 'get' | 'post', endpoint: string) =>
+      gateway
+        ? request(gateway.url)
+            [method]('/api' + endpoint)
+            .ca(gateway.ca)
+            .timeout({ response: 10000, deadline: 15000 })
+        : request(app.getHttpServer())[method](endpoint);
+    const recordWorker = (response: Parameters<typeof responseBody>[0]) => {
+      const worker = response.get('X-Saraya-Rehearsal-Worker');
+      if (worker) observedWorkers.add(worker);
+    };
+    async function readUnderLoad(rate: number) {
+      const samples = rate * 6;
+      return Promise.all(
+        Array.from({ length: samples }, async (_, index) => {
+          await delay(Math.round((index * 1000) / rate));
+          const started = performance.now();
+          try {
+            const response = await viaEdge(
+              'get',
+              index % 2 ? '/rcm/claims/bank-statements' : '/rcm/claims/batches',
+            ).auth(adminToken, { type: 'bearer' });
+            recordWorker(response);
+            // Match staff traffic without issuing writes to unrelated modules.
+            return {
+              status: response.status,
+              ms: Math.round(performance.now() - started),
+            };
+          } catch {
+            return { status: 0, ms: Math.round(performance.now() - started) };
+          }
+        }),
+      );
+    }
     const rounds: {
       round: number;
       noteCount: number;
@@ -4687,20 +4782,74 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       const second = responseBody<{ id: number }>(competing);
       expect(first.id).not.toBe(second.id);
       const approve = (endpoint: string, bearer: string, requestId: string) =>
-        request(app.getHttpServer())
-          .post(endpoint)
+        viaEdge('post', endpoint)
           .auth(bearer, { type: 'bearer' })
           .send({ requestId, confirmed: true });
       const requestId = randomUUID();
+      if (round === 1) {
+        await db.financialPeriod.update({
+          where: { id: configuredPeriod.id },
+          data: { isOpen: false },
+        });
+        try {
+          await approve(
+            `${url}/${first.id}/approve`,
+            debit.approvalToken,
+            randomUUID(),
+          ).expect(400);
+          expect(
+            await db.operatorFeeOperation.findUnique({
+              where: { id: first.id },
+              select: { approvedAt: true, postingEntryId: true },
+            }),
+          ).toEqual({ approvedAt: null, postingEntryId: null });
+          expect(await outstanding(db, batches)).toEqual(opening);
+        } finally {
+          await db.financialPeriod.update({
+            where: { id: configuredPeriod.id },
+            data: { isOpen: true },
+          });
+        }
+        const loggedPayable = accountMappings.find(
+          (row) => row.key === 'GATEWAY_CLEARING_FEE_PAYABLE',
+        )!;
+        await db.account.update({
+          where: { id: loggedPayable.accountId },
+          data: { isActive: false },
+        });
+        try {
+          await approve(
+            `${url}/${first.id}/approve`,
+            debit.approvalToken,
+            randomUUID(),
+          ).expect(409);
+          expect(
+            await db.operatorFeeOperation.findUnique({
+              where: { id: first.id },
+              select: { approvedAt: true, postingEntryId: true },
+            }),
+          ).toEqual({ approvedAt: null, postingEntryId: null });
+          expect(await outstanding(db, batches)).toEqual(opening);
+        } finally {
+          await db.account.update({
+            where: { id: loggedPayable.accountId },
+            data: { isActive: true },
+          });
+        }
+      }
       const measure = async (action: () => PromiseLike<unknown>) => {
         const start = performance.now();
-        const response = await action();
+        const response = (await action()) as Parameters<typeof responseBody>[0];
+        recordWorker(response);
         return {
-          response: response as Parameters<typeof responseBody>[0],
+          response,
           ms: Math.round(performance.now() - start),
         };
       };
       // Race two different proposals for the same balance, each with four retries of one approval key.
+      const rate = [12, 24, 36][round - 1];
+      const reads = gateway ? readUnderLoad(rate) : null;
+      if (reads) await delay(750);
       const competingId = randomUUID();
       const responses = await Promise.all(
         Array.from({ length: 8 }, (_, index) =>
@@ -4807,6 +4956,11 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           },
         }),
       ).toBe(2);
+      if (reads) {
+        const requests = await reads;
+        expect(requests.every((sample) => sample.status === 200)).toBe(true);
+        capacityPhases.push({ rate, sampleCount: requests.length, requests });
+      }
       approvedOperations.push(applied.id, reverseRequest.id);
       rounds.push({
         round,
@@ -4835,17 +4989,40 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         max: sorted[sorted.length - 1],
       };
     };
-    writeOffsetEvidence('load', {
+    if (gateway) expect(observedWorkers.size).toBe(2);
+    writeOffsetEvidence(gateway ? 'capacity' : 'load', {
       status: 'PASS',
       rounds,
-      environment:
-        'loopback PostgreSQL and Redis, in-process Nest HTTP integration',
+      environment: gateway
+        ? 'TLS through production Nginx routing and two compiled Nest workers on isolated PostgreSQL and Redis'
+        : 'loopback PostgreSQL and Redis, in-process Nest HTTP integration',
+      ...(gateway && {
+        gatewayImageId: gateway.imageId,
+        workers: observedWorkers.size,
+        levels: capacityPhases.map((phase) => ({
+          offeredReadsPerSecond: phase.rate,
+          readRequests: phase.sampleCount,
+          successfulReads: phase.requests.filter(
+            (sample) => sample.status === 200,
+          ).length,
+          latencyMs: stats(phase.requests.map((sample) => sample.ms)),
+        })),
+      }),
       balances: {
         opening,
         afterEachOffset: ['0.000', '0.000'],
         afterEachReversal: opening,
       },
       controls: {
+        syntheticAccountMappings: expectedMap,
+        syntheticPostingPeriod: {
+          year: configuredPeriod.financialYear.code,
+          period: configuredPeriod.periodCode,
+          start: configuredPeriod.monthStartDate.toISOString().slice(0, 10),
+          end: configuredPeriod.monthEndDate.toISOString().slice(0, 10),
+        },
+        closedPeriodRejectedWithoutPosting: true,
+        inactivePayableRejectedWithoutPosting: true,
         unchangedBankRows: cash.length,
         unchangedBankLedger: bankBefore,
         auditChain: await acceptanceAudit(db, approvedOperations, hospitalId),
@@ -4855,7 +5032,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         reversal: stats(rounds.flatMap((r) => r.reversalMs)),
       },
     });
-  }, 180000);
+  }
 
   async function verifySettlement(
     correcting: boolean,

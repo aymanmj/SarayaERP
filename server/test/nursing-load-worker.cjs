@@ -61,6 +61,12 @@ async function start() {
     app.getHttpAdapter().getInstance().set('trust proxy', 1);
     app.setGlobalPrefix('api');
   }
+  if (process.env.SARAYA_OPERATOR_CAPACITY_WORKER === 'true') {
+    app.use((_req, res, next) => {
+      res.setHeader('X-Saraya-Rehearsal-Worker', String(process.pid));
+      next();
+    });
+  }
   await app.listen(0, '127.0.0.1');
   const limit = Date.now() + 12000;
   while (!app.get(StaffRealtimeBus).isReady()) {

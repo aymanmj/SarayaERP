@@ -282,6 +282,7 @@ jobs:
         env:
           NODE_ENV: test
           DATABASE_URL: postgresql://saraya_test:synthetic_ci_test_only@127.0.0.1:5432/saraya_ci_test?schema=public
+          SARAYA_CI_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           REDIS_HOST: 127.0.0.1
           REDIS_PORT: '6379'
           REDIS_PASSWORD: ''
@@ -306,7 +307,7 @@ jobs:
         run: |
           echo "### E2E Shard ${{ matrix.shard }}/4 Failure Summary" >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
-          grep -E "^(FAIL |  ● |    expect\(|    Expected|    Received|Test Suites:|Tests:)" /tmp/e2e-shard.log | tail -n 120 >> "$GITHUB_STEP_SUMMARY" || tail -n 80 /tmp/e2e-shard.log >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(FAIL |  ● |    expect\(|    Expected|    Received|    Error:|    Docker |    Requires the isolated|    GitHub E2E|    Unexpected isolated|    Expected the approved|Test Suites:|Tests:)" /tmp/e2e-shard.log | tail -n 120 >> "$GITHUB_STEP_SUMMARY" || tail -n 80 /tmp/e2e-shard.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
   # ==========================================

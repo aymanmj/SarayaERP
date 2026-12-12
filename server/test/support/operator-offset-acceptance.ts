@@ -4,8 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-const container = 'saraya-repair-postgres-v2-20261106';
-const sourceDatabase = 'saraya_repair_test';
+const localContainer = 'saraya-repair-postgres-v2-20261106';
 const repo = path.resolve(__dirname, '../../..');
 const scratch = path.join(repo, 'scratch', 'operator-offset-acceptance');
 const historicalHead = '20261211220000_operator_fee_lifecycle';
@@ -42,7 +41,7 @@ function run(
   return result.stdout;
 }
 
-function psql(database: string, input: string) {
+function psql(container: string, database: string, input: string) {
   return run(
     'docker',
     [
@@ -64,29 +63,58 @@ function psql(database: string, input: string) {
 }
 
 function verifyIsolation() {
-  const source = new URL(process.env.DATABASE_URL ?? 'postgresql://invalid');
+  const url = new URL(process.env.DATABASE_URL ?? 'postgresql://invalid');
+  const ciContainer = process.env.SARAYA_CI_POSTGRES_CONTAINER;
+  const githubActions = process.env.GITHUB_ACTIONS === 'true';
+  if (githubActions && !/^[a-f0-9]{64}$/.test(ciContainer ?? ''))
+    throw new Error(
+      'GitHub E2E must provide its PostgreSQL service container ID',
+    );
+  const container = githubActions ? ciContainer! : localContainer;
+  const sourceDatabase = githubActions
+    ? 'saraya_ci_test'
+    : 'saraya_repair_test';
+  const port = githubActions ? '5432' : '15432';
   if (
     process.env.NODE_ENV !== 'test' ||
-    source.hostname !== '127.0.0.1' ||
-    source.port !== '15432' ||
-    source.pathname !== `/${sourceDatabase}` ||
-    source.username !== 'saraya_test'
+    !['postgresql:', 'postgres:'].includes(url.protocol) ||
+    url.hostname !== '127.0.0.1' ||
+    url.port !== port ||
+    url.pathname !== `/${sourceDatabase}` ||
+    url.username !== 'saraya_test'
   )
-    throw new Error('Requires the isolated repair test harness');
-  const actual = run('docker', [
+    throw new Error(
+      'Expected the approved local or GitHub disposable PostgreSQL database',
+    );
+  // Inspect only selected metadata. Container environment values may contain credentials.
+  const [running, image, purpose, hostIp, hostPort, db, user] = run('docker', [
     'inspect',
     '--format',
-    '{{.State.Running}} {{index .Config.Labels "saraya.purpose"}} {{(index (index .HostConfig.PortBindings "5432/tcp") 0).HostIp}} {{(index (index .HostConfig.PortBindings "5432/tcp") 0).HostPort}}',
+    '{{.State.Running}}|{{.Config.Image}}|{{index .Config.Labels "saraya.purpose"}}|{{(index (index .HostConfig.PortBindings "5432/tcp") 0).HostIp}}|{{(index (index .HostConfig.PortBindings "5432/tcp") 0).HostPort}}|{{range .Config.Env}}{{if or (eq . "POSTGRES_DB=saraya_ci_test") (eq . "POSTGRES_DB=saraya_repair_test")}}{{.}}{{end}}{{end}}|{{range .Config.Env}}{{if eq . "POSTGRES_USER=saraya_test"}}{{.}}{{end}}{{end}}',
     container,
-  ]).trim();
-  if (actual !== 'true repair-test 127.0.0.1 15432')
-    throw new Error('Unexpected PostgreSQL container');
-  return source;
+  ])
+    .trim()
+    .split('|');
+  const bindingOk = githubActions
+    ? ['0.0.0.0', '127.0.0.1', ''].includes(hostIp)
+    : hostIp === '127.0.0.1';
+  if (
+    running !== 'true' ||
+    image !== 'postgres:15-alpine' ||
+    !bindingOk ||
+    hostPort !== port ||
+    db !== `POSTGRES_DB=${sourceDatabase}` ||
+    user !== 'POSTGRES_USER=saraya_test' ||
+    (!githubActions && purpose !== 'repair-test')
+  )
+    throw new Error('Unexpected isolated PostgreSQL service container');
+  return { url, container, sourceDatabase };
 }
 
-function controlSnapshot(database: string) {
+function controlSnapshot(container: string, database: string) {
   return JSON.parse(
     psql(
+      container,
       database,
       `
     SELECT json_build_object(
@@ -110,7 +138,9 @@ function controlSnapshot(database: string) {
 }
 
 export function rehearseOffsetUpgrade() {
-  const url = verifyIsolation();
+  const { url, container, sourceDatabase } = verifyIsolation();
+  const sql = (database: string, input: string) =>
+    psql(container, database, input);
   const database = `saraya_offset_${randomBytes(8).toString('hex')}_test`;
   url.pathname = `/${database}`;
   fs.mkdirSync(scratch, { recursive: true });
@@ -136,7 +166,12 @@ export function rehearseOffsetUpgrade() {
         fs.realpathSync(work),
       );
       if (/^migration-[a-zA-Z0-9]+$/.test(relative))
-        fs.rmSync(work, { recursive: true, force: true });
+        fs.rmSync(work, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 150,
+        });
     }
   };
   const migrate = () =>
@@ -185,7 +220,7 @@ export function rehearseOffsetUpgrade() {
     migrate();
     const headSql =
       'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1;';
-    if (psql(database, headSql).trim() !== historicalHead)
+    if (sql(database, headSql).trim() !== historicalHead)
       throw new Error('Unexpected historical migration head');
     const dump = run('docker', [
       ...args,
@@ -205,7 +240,7 @@ export function rehearseOffsetUpgrade() {
     ]);
     const copies = Object.entries(projected)
       .map(([table, columns]) => {
-        const csv = psql(
+        const csv = sql(
           sourceDatabase,
           `COPY (SELECT ${columns} FROM "${table}" ORDER BY id) TO STDOUT WITH (FORMAT csv);`,
         );
@@ -213,12 +248,12 @@ export function rehearseOffsetUpgrade() {
       })
       .join('\n');
     // Only the disposable seed import suppresses triggers. Both real migration deployments and the exercise use normal controls.
-    psql(
+    sql(
       database,
       `BEGIN; SET LOCAL session_replication_role='replica';\n${dump}\nSET LOCAL search_path TO public;\n${copies}\nCOMMIT;`,
     );
-    const before = controlSnapshot(database);
-    const originalPairs = psql(
+    const before = controlSnapshot(container, database);
+    const originalPairs = sql(
       database,
       `SELECT id,"noteId","counterpartId","approvedAt" IS NOT NULL AS posted FROM "OperatorFeeOperation" WHERE kind='OFFSET' ORDER BY id;`,
     )
@@ -232,18 +267,18 @@ export function rehearseOffsetUpgrade() {
     const start = performance.now();
     migrate();
     const upgradeMs = Math.round(performance.now() - start);
-    const after = controlSnapshot(database);
-    const upgradedPairs = psql(
+    const after = controlSnapshot(container, database);
+    const upgradedPairs = sql(
       database,
       `SELECT id,"noteId","counterpartId","approvedAt" IS NOT NULL AS posted FROM "OperatorFeeOperation" WHERE kind='OFFSET' ORDER BY id;`,
     )
       .trim()
       .split('\n');
-    const membershipRows = psql(
+    const membershipRows = sql(
       database,
       `SELECT "operationId",array_agg("noteId" ORDER BY "noteId") FROM "OperatorFeeOffsetMember" GROUP BY "operationId" ORDER BY "operationId";`,
     ).trim();
-    if (psql(database, headSql).trim() !== upgradedHead)
+    if (sql(database, headSql).trim() !== upgradedHead)
       throw new Error('Unexpected upgraded migration head');
     return {
       url: url.toString(),
@@ -264,7 +299,7 @@ export function rehearseOffsetUpgrade() {
 }
 
 export function writeOffsetEvidence(
-  name: 'upgrade' | 'load',
+  name: 'upgrade' | 'load' | 'capacity',
   evidence: object,
 ) {
   fs.mkdirSync(scratch, { recursive: true });
