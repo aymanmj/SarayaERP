@@ -459,8 +459,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  private extractStructuredClaims(dto: SubmitClaimBatchDto) {
-    let structuredClaims = dto.claims ?? [];
+  private async extractStructuredClaims(
+    dto: SubmitClaimBatchDto,
+    providerOrgId: number,
+    tx: Prisma.TransactionClient,
+  ) {
+    let structuredClaims = dto.claims?.map((claim) => ({ ...claim })) ?? [];
     this.limits.assertBatchSize(structuredClaims.length);
     if (dto.fhirBundle) {
       const validatedClaims = this.fhir.validateFhirBundle(dto.fhirBundle);
@@ -468,6 +472,16 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       if (structuredClaims.length && structuredClaims.length !== validatedClaims.length) {
         throw new BadRequestException('عدد المطالبات لا يطابق حزمة FHIR');
       }
+      const references = validatedClaims.map((claim) => {
+        const insurance = claim.insurance as Array<{ preAuthRef?: unknown }>;
+        if (!insurance.some((entry) => entry?.preAuthRef !== undefined)) return null;
+        const refs = insurance[0]?.preAuthRef;
+        if (insurance.length !== 1 || !Array.isArray(refs) || refs.length !== 1 ||
+            typeof refs[0] !== 'string' || !refs[0].trim()) {
+          throw new BadRequestException('يلزم مرجع موافقة واحد واضح لكل مطالبة');
+        }
+        return refs[0].trim();
+      });
       if (structuredClaims.length === 0) {
         structuredClaims = validatedClaims.map((fc, idx) => {
           const totalObj = fc.total as { value: number };
@@ -500,6 +514,23 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           };
         });
       }
+      const numbers = references.filter((ref): ref is string => ref !== null);
+      if (numbers.length) {
+        const cases = await tx.preAuthCase.findMany({
+          where: { providerOrgId, caseNumber: { in: numbers } },
+          select: { id: true, caseNumber: true },
+        });
+        references.forEach((ref, index) => {
+          if (!ref) return;
+          const id = cases.find((pa) => pa.caseNumber === ref)?.id;
+          const claim = structuredClaims[index];
+          const identifiers = validatedClaims[index].identifier as Array<{ value?: string }> | undefined;
+          if (!id || (claim.preAuthCaseId && claim.preAuthCaseId !== id) ||
+              (dto.claims?.length && identifiers?.[0]?.value !== claim.externalClaimId))
+            throw new BadRequestException('مرجع الموافقة الوطنية لا يطابق المطالبة أو المنشأة');
+          claim.preAuthCaseId = id;
+        });
+      }
     }
 
     if (!structuredClaims.length) {
@@ -507,7 +538,35 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         'يلزم إرسال مطالبة واحدة على الأقل أو حزمة FHIR R4 صالحة',
       );
     }
+    if (structuredClaims.some((claim) => typeof claim.externalClaimId !== 'string' || !claim.externalClaimId.trim()))
+      throw new BadRequestException('رقم المطالبة مطلوب');
+    if (new Set(structuredClaims.map((claim) => claim.externalClaimId.trim())).size !== structuredClaims.length)
+      throw new BadRequestException('تكرر رقم المطالبة داخل الدفعة');
+    const ids = structuredClaims.flatMap((claim) => claim.preAuthCaseId ? [claim.preAuthCaseId] : []);
+    if (new Set(ids).size !== ids.length)
+      throw new BadRequestException('تكررت الموافقة المسبقة داخل الدفعة');
     return structuredClaims;
+  }
+
+  private async findClaimApproval(
+    tx: Prisma.TransactionClient,
+    id: number, providerOrgId: number, payerOrgId: number, policyId: number,
+    serviceCodes: string[],
+  ) {
+    const now = new Date();
+    const approval = await tx.preAuthCase.findFirst({
+      where: {
+        id, providerOrgId, payerOrgId, policyId,
+        status: { in: [PreAuthStatus.APPROVED, PreAuthStatus.PARTIALLY_APPROVED] },
+        reservation: { is: { status: ReservationStatus.ACTIVE, expiresAt: { gt: now }, providerOrgId, payerOrgId, policyId } },
+        claimEnvelopes: { none: {} },
+      },
+      select: { id: true, caseNumber: true, serviceCode: true, status: true,
+        approvedAmount: true, expiresAt: true },
+    });
+    if (!approval?.approvedAmount ||
+        !serviceCodes.length || serviceCodes.some((code) => code !== approval.serviceCode)) return null;
+    return approval;
   }
 
   private async evaluateClaimScrubbing(
@@ -565,7 +624,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         });
       } else if (
         preAuth.expiresAt &&
-        preAuth.expiresAt.getTime() < Date.now()
+        preAuth.expiresAt.getTime() <= Date.now()
       ) {
         findings.push({
           externalClaimId: item.externalClaimId,
@@ -581,7 +640,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       ) {
         findings.push({
           externalClaimId: item.externalClaimId,
-          severity: 'WARNING',
+          severity: 'ERROR',
           code: 'EXCEEDS_PREAUTH_APPROVED_AMOUNT',
           message: `المبلغ المطالب به (${Money.toDbString(item.claimedAmount)}) يتجاوز سقف الموافقة المسبقة (${Money.toDbString(preAuth.approvedAmount)})`,
         });
@@ -589,12 +648,13 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     }
 
     const summary = this.computeLedgerSummary(policy);
-    if (Money.decimal(item.claimedAmount).gt(Money.decimal(summary.remainingAmount))) {
+    const available = Money.addDecimal(summary.remainingAmount, preAuth?.approvedAmount ?? '0');
+    if (Money.decimal(item.claimedAmount).gt(available)) {
       findings.push({
         externalClaimId: item.externalClaimId,
         severity: 'WARNING',
         code: 'EXCEEDS_REMAINING_CEILING',
-        message: `المبلغ المطالب به (${Money.toDbString(item.claimedAmount)}) يتجاوز المتبقي من السقف الوطني (${summary.remainingAmount})`,
+        message: `المبلغ المطالب به (${Money.toDbString(item.claimedAmount)}) يتجاوز المتبقي من السقف الوطني (${Money.toDbString(available)})`,
       });
     }
 
@@ -645,7 +705,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     dto: SubmitClaimBatchDto,
   ) {
     const providerOrgId = this.assertProviderOrg(actor);
-    const structuredClaims = this.extractStructuredClaims(dto);
+    const structuredClaims = await this.extractStructuredClaims(dto, providerOrgId, this.prisma);
     await this.limits.claims(providerOrgId, 'validate', structuredClaims.length);
 
     return this.prisma.$transaction(async (tx) => {
@@ -703,26 +763,14 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         } | null = null;
 
         if (item.preAuthCaseId) {
-          const pa = await tx.preAuthCase.findFirst({
-            where: {
-              id: item.preAuthCaseId,
-              providerOrgId,
-              payerOrgId: payer.id,
-              policyId: policy.id,
-            },
-            select: {
-              id: true,
-              status: true,
-              approvedAmount: true,
-              expiresAt: true,
-            },
-          });
+          const pa = await this.findClaimApproval(tx, item.preAuthCaseId, providerOrgId,
+            payer.id, policy.id, item.serviceCodes);
           if (!pa) {
             findings.push({
               externalClaimId: item.externalClaimId,
               severity: 'ERROR',
               code: 'PREAUTH_MISMATCH',
-              message: `الموافقة المسبقة #${item.preAuthCaseId} لا تنتمي لهذه المنشأة أو المستفيد`,
+              message: 'الموافقة المسبقة غير متاحة أو لا تطابق الخدمة أو المبلغ أو المستفيد',
             });
             continue;
           }
@@ -778,13 +826,31 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             externalBatchId: dto.externalBatchId.trim(),
           },
         },
-        include: { claims: true },
+        include: { claims: true, payer: { select: { code: true } } },
       });
+      const structuredClaims = await this.extractStructuredClaims(dto, providerOrgId, tx);
       if (existingBatch) {
+        const prior = new Map(existingBatch.claims.map((claim) => [claim.externalClaimId, claim]));
+        if (existingBatch.payer.code !== dto.payerCode.trim() ||
+            existingBatch.currency !== (dto.currency || 'LYD') ||
+            prior.size !== structuredClaims.length || structuredClaims.some((item) => {
+              const claim = prior.get(item.externalClaimId.trim());
+              return !claim || claim.preAuthCaseId !== (item.preAuthCaseId ?? null) ||
+                !Money.eq(claim.claimedAmount, item.claimedAmount);
+            })) {
+          throw new ConflictException('تغيرت المطالبات أو مراجع الموافقات في دفعة مستلمة');
+        }
         return existingBatch;
       }
-      const structuredClaims = this.extractStructuredClaims(dto);
       await this.limits.claims(providerOrgId, 'submit', structuredClaims.length);
+      // Distinct batches can race for the same reservation. Lock in a stable order
+      // before checking for an earlier claim against the approval.
+      const approvalIds = structuredClaims.flatMap((item) => item.preAuthCaseId ? [item.preAuthCaseId] : []);
+      if (approvalIds.length) {
+        await tx.$queryRaw`SELECT id FROM "PreAuthCase"
+          WHERE "providerOrgId" = ${providerOrgId} AND id IN (${Prisma.join(approvalIds)})
+          ORDER BY id FOR UPDATE`;
+      }
 
       const provider = await tx.providerOrganization.findUniqueOrThrow({
         where: { id: providerOrgId },
@@ -850,17 +916,11 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         } | null = null;
 
         if (item.preAuthCaseId) {
-          const pa = await tx.preAuthCase.findFirst({
-            where: {
-              id: item.preAuthCaseId,
-              providerOrgId,
-              payerOrgId: payer.id,
-              policyId: policy.id,
-            },
-          });
+          const pa = await this.findClaimApproval(tx, item.preAuthCaseId, providerOrgId,
+            payer.id, policy.id, item.serviceCodes);
           if (!pa) {
             throw new BadRequestException(
-              `الموافقة المسبقة #${item.preAuthCaseId} لا تنتمي لهذه المنشأة أو المستفيد`,
+              'الموافقة المسبقة غير متاحة أو لا تطابق الخدمة أو المبلغ أو المستفيد',
             );
           }
           preAuthCaseId = pa.id;
@@ -1861,6 +1921,10 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
               status: ReservationStatus.ACTIVE,
             },
           });
+          if (decision.status !== 'REJECTED' && (!reservation || reservation.expiresAt <= new Date() ||
+              Money.decimal(decision.approvedAmount ?? claim.claimedAmount).gt(reservation.amount))) {
+            throw new ConflictException('الحجز الوطني للمطالبة غير صالح أو لا يغطي المبلغ المعتمد');
+          }
           if (reservation) {
             reservationDelta = Money.decimal(reservation.amount);
             currentReserved = Money.subtractDecimal(

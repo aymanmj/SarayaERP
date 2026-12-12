@@ -18,6 +18,9 @@ type TestResponse = {
   totalDenials: number;
   totalDeniedAmount: string;
 };
+import { withNationalPartner } from '../support/nchic-partner';
+import { NationalClearinghouseConnectorService } from '../../src/rcm/national-clearinghouse-connector.service';
+import { registerAppBodyParsers } from '../../src/common/http/body-parsers.config';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { Server } from 'node:http';
@@ -107,7 +110,8 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     const fixture = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
-    app = fixture.createNestApplication();
+    app = fixture.createNestApplication({ bodyParser: false });
+    registerAppBodyParsers(app);
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),
     );
@@ -5034,15 +5038,377 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     });
   }
 
-  async function verifySettlement(
-    correcting: boolean,
-    prepareOffset?: 'CREDIT_NOTE' | 'DEBIT_NOTE',
-    reuseBanks = false,
-    loadFixture = false,
-  ) {
+  if (process.env.SARAYA_NCHIC_E2E === 'true') {
+    it('exchanges a real NCHIC batch, retries after a lost receipt ACK and returns the approved correction to the payer', async () => {
+      const { uniqueSuffix, patient, svcItem, policyId, invoice, payerAId } =
+        await prepareInsuredInvoice();
+      const provider = await db.hospital.findUniqueOrThrow({
+        where: { id: hospitalId },
+      });
+      const payerCode = 'INS-FHIR-A-' + uniqueSuffix;
+      const policyNumber = 'POL-FHIR-' + uniqueSuffix;
+      const memberNumber = patient.insuranceMemberId!;
+
+      const localPost = (
+        route: string,
+        data: Record<string, unknown>,
+        token = adminToken,
+      ) =>
+        request(app.getHttpServer())
+          .post('/rcm/claims/' + route)
+          .auth(token, { type: 'bearer' })
+          .send(data);
+      await withNationalPartner(
+        app.getHttpServer(),
+        {
+          provider: provider.code,
+          payer: payerCode,
+          policy: policyNumber,
+          member: memberNumber,
+          patient: String(patient.globalPatientId ?? patient.mrn),
+        },
+        async (peer) => {
+          const remote = request(peer.url);
+          const authResult = await remote
+            .post('/oauth/token')
+            .send({
+              client_id: payerCode,
+              client_secret: peer.payerSecret,
+              grant_type: 'client_credentials',
+            })
+            .expect(201);
+          const payerToken = responseBody<{ access_token: string }>(
+            authResult,
+          ).access_token;
+          const payerPost = (route: string, data: Record<string, unknown>) =>
+            remote
+              .post('/payer/' + route)
+              .auth(payerToken, { type: 'bearer' })
+              .send(data);
+          const eligibility = async () =>
+            responseBody<{
+              eligible: boolean;
+              coverage: {
+                reservedAmount: string;
+                usedAmount: string;
+                remainingAmount: string;
+              };
+            }>(
+              await localPost('clearinghouse/eligibility', {
+                payerCode,
+                memberNumber,
+                policyNumber,
+              }).expect(201),
+            );
+          expect(await eligibility()).toMatchObject({
+            eligible: true,
+            coverage: {
+              reservedAmount: '0.000',
+              usedAmount: '0.000',
+              remainingAmount: '500.000',
+            },
+          });
+          const pa = responseBody<{ id: number }>(
+            await request(app.getHttpServer())
+              .post('/insurance/pre-auth')
+              .auth(adminToken, { type: 'bearer' })
+              .send({
+                patientId: patient.id,
+                policyId,
+                serviceItemId: svcItem.id,
+                requestedAmount: '150.000',
+                notes: 'Pre-authorization test',
+              })
+              .expect(201),
+          );
+          const sent = responseBody<{
+            caseNumber: string;
+            remoteCase: { id: number };
+          }>(
+            await localPost('clearinghouse/pre-auths/' + pa.id + '/dispatch', {
+              payerCode,
+              requestId: randomUUID(),
+              icd10Code: 'I20.9',
+            }).expect(201),
+          );
+          const { claim, batch } = await prepareClaimBatch(
+            invoice.id,
+            payerAId,
+          );
+          const localClaim = await db.claim.findUniqueOrThrow({
+            where: { id: claim.id },
+          });
+          const submit = (caseNumber: string) =>
+            localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
+              payerCode,
+              requestId: randomUUID(),
+              approvals: [{ claimId: claim.id, caseNumber }],
+            });
+          await submit(sent.caseNumber).expect(400);
+          await payerPost('pre-auths/' + sent.remoteCase.id + '/decision', {
+            decision: 'APPROVED',
+            approvedAmount: '150.000',
+            decisionReason: 'Approved for isolated test',
+          }).expect(201);
+          expect(await peer.dispatch()).toMatchObject({
+            delivered: 1,
+            rows: [{ eventType: 'PREAUTH_DECISION', lastHttpStatus: 200 }],
+          });
+          expect(await eligibility()).toMatchObject({
+            coverage: { reservedAmount: '150.000', remainingAmount: '350.000' },
+          });
+          await submit('UNKNOWN-' + randomUUID()).expect(400);
+          const submitted = await submit(sent.caseNumber).expect(201);
+          const receipt = responseBody<{
+            clearinghouseReceipt: { id: number; batchNumber: string };
+          }>(submitted).clearinghouseReceipt;
+          expect(receipt.id).toBeGreaterThan(0);
+          await localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
+            payerCode,
+            requestId: randomUUID(),
+          }).expect(400);
+          await submit(sent.caseNumber)
+            .expect(201)
+            .expect(({ body }) =>
+              expect(body).toMatchObject({
+                clearinghouseReceipt: { id: receipt.id },
+              }),
+            );
+          const path = 'claim-batches/' + receipt.id + '/';
+          await payerPost(path + 'adjudicate', {
+            decisions: [
+              {
+                externalClaimId: localClaim.claimNumber,
+                status: 'APPROVED',
+                approvedAmount: '150.000',
+                reason: 'Verified test claim',
+              },
+            ],
+          }).expect(201);
+          expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+            eventType: 'CLAIM_BATCH_ADJUDICATED',
+            lastHttpStatus: 200,
+          });
+          expect(await eligibility()).toMatchObject({
+            coverage: {
+              reservedAmount: '0.000',
+              usedAmount: '150.000',
+              remainingAmount: '350.000',
+            },
+          });
+          const closed = await db.claimBatch.findUniqueOrThrow({
+            where: { id: batch.id },
+          });
+          expect(closed.status).toBe('CLOSED');
+          const era = await db.eRATransaction.findUniqueOrThrow({
+            where: { id: closed.eraTransactionId! },
+          });
+          expect(Money.toDbString(era.totalPaid)).toBe('150.000');
+          const bankReference = 'RTGS-' + randomUUID().toUpperCase();
+          const settlement = await payerPost(path + 'settle', {
+            bankTransferRef: bankReference,
+            paymentChannel: 'RTGS',
+            valueDate: new Date().toISOString().slice(0, 10),
+          }).expect(201);
+          const transfer = responseBody<{
+            netPayableAmount: string;
+            disbursementNumber: string;
+          }>(settlement);
+          expect(Money.toDbString(transfer.netPayableAmount)).toBe('147.750');
+          const first = await peer.dispatch();
+          expect(first.rows.at(-1)).toMatchObject({
+            eventType: 'CLAIM_BATCH_SETTLED',
+            status: 'RETRY_SCHEDULED',
+            lastHttpStatus: 503,
+          });
+          const readReceipt = () =>
+            db.nationalSettlementReceipt.findUniqueOrThrow({
+              where: { batchId: batch.id },
+            });
+          const original = await readReceipt();
+          expect(original).toMatchObject({
+            status: 'LINKED',
+            bankReference,
+            disbursementNumber: transfer.disbursementNumber,
+          });
+          expect(Money.toDbString(original.netAmount)).toBe('147.750');
+          const retried = await peer.dispatch();
+          expect(retried.rows.at(-1)).toMatchObject({
+            status: 'DELIVERED',
+            attemptCount: 2,
+            lastHttpStatus: 200,
+          });
+          expect(await readReceipt()).toEqual(original);
+          const correction = {
+            correctionNumber: randomUUID(),
+            reason: 'Verified corrected bank fee',
+            evidenceRef: 'ADVICE-TEST',
+            clearingFeeAmount: '2.249',
+            netPayableAmount: '147.751',
+          };
+          const issued = await payerPost(
+            path + 'settlement-corrections',
+            correction,
+          ).expect(201);
+          const notice = responseBody<{ deliveryId: string }>(issued);
+          await payerPost(path + 'settlement-corrections', correction)
+            .expect(201)
+            .expect(({ body }) =>
+              expect(body).toMatchObject({
+                alreadyProcessed: true,
+                deliveryId: notice.deliveryId,
+              }),
+            );
+          expect(await peer.dispatch()).toMatchObject({ delivered: 1 });
+          const [change] = await db.nationalSettlementCorrection.findMany({
+            where: { batchId: batch.id },
+          });
+          expect(change).toMatchObject({
+            deliveryId: notice.deliveryId,
+            correctionNumber: correction.correctionNumber,
+          });
+          expect((await readReceipt()).status).toBe('DISCREPANCY');
+          const reviewer = await auth.createTestUser(
+            'partner-reviewer',
+            'synthetic',
+            { hospitalId, permissions: ['insurance:manage'] },
+          );
+          const reviewRoute = 'batches/' + batch.id + '/settlement-review';
+          const referral = {
+            action: 'ESCALATE',
+            correctionId: change.id,
+            previousId: 0,
+            requestId: randomUUID(),
+            note: 'Independent bank evidence',
+            confirmed: true,
+          };
+          const escalated = responseBody<{ id: number }>(
+            await localPost(reviewRoute, referral).expect(201),
+          );
+          const decision = {
+            ...referral,
+            action: 'APPLY_CORRECTION',
+            previousId: escalated.id,
+            requestId: randomUUID(),
+          };
+          await localPost(reviewRoute, decision).expect(403);
+          await localPost(reviewRoute, decision, reviewer.accessToken).expect(
+            409,
+          );
+          await seedBanks();
+          const bank = responseBody<{ id: number }[]>(
+            await localPost('bank-statements/import', {
+              requestId: randomUUID(),
+              bankAccountId,
+              lines: [
+                {
+                  bankReference,
+                  direction: 'CREDIT',
+                  amount: correction.netPayableAmount,
+                },
+              ],
+            }).expect(201),
+          );
+          const approved = responseBody<{ id: number }>(
+            await localPost(reviewRoute, decision, reviewer.accessToken).expect(
+              201,
+            ),
+          );
+          const accrued = responseBody<{ id: number }>(
+            await localPost('batches/' + batch.id + '/gateway-fee', {
+              requestId: randomUUID(),
+              flatFeePerClaim: correction.clearingFeeAmount,
+              feeRate: '0',
+              confirmed: true,
+            }).expect(201),
+          );
+          const reconcile = () =>
+            localPost(
+              'bank-statements/' + bank[0].id + '/reconcile',
+              match,
+            ).expect(201);
+          const match = {
+            requestId: randomUUID(),
+            targetType: 'ERA',
+            targetId: era.id,
+            confirmed: true,
+          };
+          await Promise.all([reconcile(), reconcile()]);
+          const fee = await db.gatewayClearingFeeEntry.findUniqueOrThrow({
+            where: { id: accrued.id },
+          });
+          const journal = await db.accountingEntry.findUniqueOrThrow({
+            where: { id: fee.settlementEntryId! },
+            include: { lines: { include: { account: true } } },
+          });
+          expect(
+            journal.lines
+              .map((l) => [
+                l.account.code,
+                Money.toDbString(l.debit),
+                Money.toDbString(l.credit),
+              ])
+              .sort(),
+          ).toEqual([
+            ['101100', '147.751', '0.000'],
+            ['120900', '0.000', '150.000'],
+            ['200700', '2.249', '0.000'],
+          ]);
+          expect(
+            await db.claimReceipt.count({
+              where: { hospitalId, claimId: claim.id },
+            }),
+          ).toBe(1);
+          const connector = app.get(NationalClearinghouseConnectorService);
+          await connector.deliverSettlementResults();
+          await connector.deliverSettlementResults();
+          expect(
+            (
+              await db.settlementResultDelivery.findUniqueOrThrow({
+                where: { reviewId: approved.id },
+              })
+            ).deliveredAt,
+          ).toBeInstanceOf(Date);
+          const poll = await remote
+            .get('/payer/events/poll')
+            .auth(payerToken, { type: 'bearer' })
+            .expect(200);
+          const events = responseBody<{
+            events: {
+              eventType: string;
+              deliveryId: string;
+              payload: Record<string, unknown>;
+            }[];
+          }>(poll).events.filter(
+            (e) => e.eventType === 'SETTLEMENT_REVIEW_RESULT',
+          );
+          expect(events).toHaveLength(1);
+          expect(events[0].payload).toMatchObject({
+            requestId: decision.requestId,
+            decision: decision.action,
+            noticeDeliveryId: notice.deliveryId,
+            reviewId: approved.id,
+          });
+          const ack = () =>
+            payerPost('events/' + events[0].deliveryId + '/ack', {}).expect(
+              201,
+            );
+          expect(
+            responseBody<{ alreadyAcknowledged: boolean }>(await ack())
+              .alreadyAcknowledged,
+          ).toBe(false);
+          expect(
+            responseBody<{ alreadyAcknowledged: boolean }>(await ack())
+              .alreadyAcknowledged,
+          ).toBe(true);
+        },
+      );
+    }, 120000);
+  }
+
+  async function prepareInsuredInvoice() {
     const uniqueSuffix = Date.now() + 900;
 
-    // Create two distinct payers in the same hospital to verify Cross-Payer Isolation
     const payerARes = await request(app.getHttpServer())
       .post('/insurance/providers')
       .auth(adminToken, { type: 'bearer' })
@@ -5053,84 +5419,14 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .expect(201);
     const payerAId = responseBody<{ id: number }>(payerARes).id;
 
-    const payerBRes = await request(app.getHttpServer())
-      .post('/insurance/providers')
-      .auth(adminToken, { type: 'bearer' })
-      .send({
-        name: 'المتحدة للتأمين (ب)',
-        code: `INS-FHIR-B-${uniqueSuffix}`,
-      })
-      .expect(201);
-    const payerBId = responseBody<{ id: number }>(payerBRes).id;
-
-    // Non-HTTPS webhookUrl must be rejected (400)
-    await request(app.getHttpServer())
-      .post('/rcm/claims/payer-gateway/profiles')
-      .auth(adminToken, { type: 'bearer' })
-      .send({
-        providerId: payerAId,
-        webhookUrl: 'http://insecure.payer-a.ly/webhook',
-      })
-      .expect(400);
-
-    const profileARes = await request(app.getHttpServer())
-      .post('/rcm/claims/payer-gateway/profiles')
-      .auth(adminToken, { type: 'bearer' })
-      .send({
-        providerId: payerAId,
-        webhookUrl: 'https://api.payer-a.ly/fhir/webhooks',
-        mtlsSubjectDn: 'CN=payer-a.saraya-health.ly,O=PayerA',
-      })
-      .expect(201);
-    const profileA = responseBody<{
-      id: number;
-      clientId: string;
-      apiKey: string;
-      webhookSigningSecret: string;
-      mtlsSubjectDn: string;
-    }>(profileARes);
-    expect(profileA.clientId).toContain('payer_client_');
-    expect(profileA.apiKey).toContain('sry_payer_');
-    expect(profileA.webhookSigningSecret).toHaveLength(64);
-
-    const profileBRes = await request(app.getHttpServer())
-      .post('/rcm/claims/payer-gateway/profiles')
-      .auth(adminToken, { type: 'bearer' })
-      .send({
-        providerId: payerBId,
-        webhookUrl: 'https://api.payer-b.ly/fhir/webhooks',
-      })
-      .expect(201);
-    const profileB = responseBody<{
-      id: number;
-      clientId: string;
-      apiKey: string;
-      webhookSigningSecret: string;
-    }>(profileBRes);
-
-    // Listing profiles redacts full signing secret and hides raw apiKey
-    const listProfilesRes = await request(app.getHttpServer())
-      .get('/rcm/claims/payer-gateway/profiles')
-      .auth(adminToken, { type: 'bearer' })
-      .expect(200);
-    const listedA = (
-      listProfilesRes.body as Array<Record<string, unknown>>
-    ).find((p) => p.id === profileA.id);
-    expect(listedA).toBeDefined();
-    expect(listedA?.apiKey).toBeUndefined();
-    expect(String(listedA?.signingSecretHint)).toBe(
-      `...${profileA.webhookSigningSecret.slice(-4)}`,
-    );
-
-    // Prepare a submitted batch for Payer A
     const policyRes = await request(app.getHttpServer())
       .post(`/insurance/providers/${payerAId}/policies`)
       .auth(adminToken, { type: 'bearer' })
       .send({
         name: 'وثيقة FHIR القياسية',
         policyNumber: `POL-FHIR-${uniqueSuffix}`,
-        startDate: '2026-01-01T00:00:00.000Z',
-        endDate: '2027-01-01T00:00:00.000Z',
+        startDate: '2020-01-01T00:00:00.000Z',
+        endDate: '2099-12-31T00:00:00.000Z',
         patientCopayRate: 0,
         maxCoverageAmount: 5000,
       })
@@ -5216,10 +5512,14 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       invoiceId: invoice.id,
       userId: adminUserId,
     });
+    return { uniqueSuffix, payerAId, invoice, patient, svcItem, policyId };
+  }
+
+  async function prepareClaimBatch(invoiceId: number, providerId: number) {
     const clmRes = await request(app.getHttpServer())
       .post('/rcm/claims/claims')
       .auth(adminToken, { type: 'bearer' })
-      .send({ invoiceId: invoice.id })
+      .send({ invoiceId })
       .expect(201);
     const claim = responseBody<{ id: number }>(clmRes);
     await request(app.getHttpServer())
@@ -5230,9 +5530,89 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     const batchRes = await request(app.getHttpServer())
       .post('/rcm/claims/batches')
       .auth(adminToken, { type: 'bearer' })
-      .send({ providerId: payerAId })
+      .send({ providerId })
       .expect(201);
     const batch = responseBody<{ id: number }>(batchRes);
+
+    return { claim, batch };
+  }
+
+  async function verifySettlement(
+    correcting: boolean,
+    prepareOffset?: 'CREDIT_NOTE' | 'DEBIT_NOTE',
+    reuseBanks = false,
+    loadFixture = false,
+  ) {
+    const { uniqueSuffix, payerAId, invoice } = await prepareInsuredInvoice();
+    const { claim, batch } = await prepareClaimBatch(invoice.id, payerAId);
+    const payerBRes = await request(app.getHttpServer())
+      .post('/insurance/providers')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        name: 'المتحدة للتأمين (ب)',
+        code: `INS-FHIR-B-${uniqueSuffix}`,
+      })
+      .expect(201);
+    const payerBId = responseBody<{ id: number }>(payerBRes).id;
+
+    // Non-HTTPS webhookUrl must be rejected (400)
+    await request(app.getHttpServer())
+      .post('/rcm/claims/payer-gateway/profiles')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        providerId: payerAId,
+        webhookUrl: 'http://insecure.payer-a.ly/webhook',
+      })
+      .expect(400);
+
+    const profileARes = await request(app.getHttpServer())
+      .post('/rcm/claims/payer-gateway/profiles')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        providerId: payerAId,
+        webhookUrl: 'https://api.payer-a.ly/fhir/webhooks',
+        mtlsSubjectDn: 'CN=payer-a.saraya-health.ly,O=PayerA',
+      })
+      .expect(201);
+    const profileA = responseBody<{
+      id: number;
+      clientId: string;
+      apiKey: string;
+      webhookSigningSecret: string;
+      mtlsSubjectDn: string;
+    }>(profileARes);
+    expect(profileA.clientId).toContain('payer_client_');
+    expect(profileA.apiKey).toContain('sry_payer_');
+    expect(profileA.webhookSigningSecret).toHaveLength(64);
+
+    const profileBRes = await request(app.getHttpServer())
+      .post('/rcm/claims/payer-gateway/profiles')
+      .auth(adminToken, { type: 'bearer' })
+      .send({
+        providerId: payerBId,
+        webhookUrl: 'https://api.payer-b.ly/fhir/webhooks',
+      })
+      .expect(201);
+    const profileB = responseBody<{
+      id: number;
+      clientId: string;
+      apiKey: string;
+      webhookSigningSecret: string;
+    }>(profileBRes);
+
+    // Listing profiles redacts full signing secret and hides raw apiKey
+    const listProfilesRes = await request(app.getHttpServer())
+      .get('/rcm/claims/payer-gateway/profiles')
+      .auth(adminToken, { type: 'bearer' })
+      .expect(200);
+    const listedA = (
+      listProfilesRes.body as Array<Record<string, unknown>>
+    ).find((p) => p.id === profileA.id);
+    expect(listedA).toBeDefined();
+    expect(listedA?.apiKey).toBeUndefined();
+    expect(String(listedA?.signingSecretHint)).toBe(
+      `...${profileA.webhookSigningSecret.slice(-4)}`,
+    );
 
     // Cannot export FHIR bundle while batch is still OPEN (400)
     await request(app.getHttpServer())

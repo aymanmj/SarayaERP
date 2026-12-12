@@ -491,31 +491,34 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
         : extProvToken;
 
     // Submit claim batch consuming the approved PreAuth
-    const submitBatch = () => request(app.getHttpServer())
+    const submitBatch = (batch = 'BTH-NAT-2026-01', claim = 'CLM-NAT-01',
+      serviceCode = approvedPreAuth.serviceCode) => request(app.getHttpServer())
       .post('/api/v1/provider/claim-batches')
       .set('Authorization', `Bearer ${winningProviderToken}`)
       .send({
-        externalBatchId: 'BTH-NAT-2026-01',
+        externalBatchId: batch,
         payerCode: 'LY-PHIF',
         claims: [
           {
-            externalClaimId: 'CLM-NAT-01',
+            externalClaimId: claim,
             policyNumber: 'POL-PHIF-01',
             memberNumber: 'MEM-PHIF-01',
             preAuthCaseId: approvedPreAuth.id,
-            icd10Code: 'G43.9',
-            serviceCodes: ['MRI-BRAIN'],
+            icd10Code: approvedPreAuth.icd10Code,
+            serviceCodes: [serviceCode],
             claimedAmount: '80.000',
           },
         ],
-      })
-      .expect(201);
+      });
 
+    await submitBatch('BTH-MISMATCH', 'CLM-MISMATCH', 'NOT-APPROVED').expect(400);
     const admission = jest.spyOn(app.get(ClearinghouseRateLimits), 'claims');
-    const [batchRes, replayedBatch] = await Promise.all([submitBatch(), submitBatch()]);
+    const [batchRes, replayedBatch] = await Promise.all([submitBatch().expect(201), submitBatch().expect(201)]);
     expect(replayedBatch.body.id).toBe(batchRes.body.id);
     expect(admission).toHaveBeenCalledTimes(1);
     admission.mockRestore();
+    await submitBatch('BTH-OTHER', 'CLM-OTHER').expect(400);
+    expect(await prisma.claimEnvelope.count({ where: { preAuthCaseId: approvedPreAuth.id } })).toBe(1);
 
     expect(batchRes.body.status).toBe('ROUTED_TO_PAYER');
     expect(Money.toDbString(batchRes.body.clearingFeeAmount)).toBe('1.200');
@@ -1649,6 +1652,53 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       finalOverview.body.platformBillingMetrics.totalCollectedAmount,
     ).toBe('1004.000');
     expect(finalOverview.body.auditIntegrity.valid).toBe(true);
+  });
+
+  it('binds a FHIR approval to one provider and one batch even under concurrent submission', async () => {
+    const identity = { memberNumber: 'MEM-REF', policyNumber: 'POL-REF' };
+    await prisma.nationalBeneficiaryPolicy.create({
+      data: {
+        ...identity, payerOrgId: phifOrgId, nationalId: '119900556677',
+        globalPatientId: 'TEST-REF', planCode: 'TEST', beneficiaryName: 'Test',
+        annualLimit: Money.toDbString('10.000'), ledger: { create: {} },
+        effectiveFrom: new Date('2020-01-01'), effectiveTo: new Date('2099-12-31'),
+      },
+    });
+    const api = request(app.getHttpServer());
+    const approval = await api.post('/api/v1/provider/pre-auths').auth(sarayaProvToken, { type: 'bearer' })
+      .send({ ...identity, payerCode: 'LY-PHIF', externalRequestId: 'REQ-REF',
+        serviceCode: 'TEST-SVC', serviceDescription: 'Test service', icd10Code: 'I20.9',
+        clinicalJustification: 'Synthetic partner test', requestedAmount: '10.000' }).expect(201);
+    const { id, caseNumber } = approval.body as { id: number; caseNumber: string };
+    await api.post(`/api/v1/payer/pre-auths/${id}/decision`).auth(phifToken, { type: 'bearer' })
+      .send({ decision: 'APPROVED', approvedAmount: '10.000', decisionReason: 'Synthetic approval' }).expect(201);
+    const send = (label: string, refs: string[], validate = false, token = sarayaProvToken, amount = '10.000') => {
+      const money = Money.toFhirMoney(amount, 'LYD');
+      const resource = {
+        resourceType: 'Claim', status: 'active', use: 'claim',
+        identifier: [{ value: 'REF-CLAIM-' + label }], priority: { coding: [{ code: 'normal' }] },
+        patient: { identifier: { value: identity.memberNumber } },
+        insurance: [{ focal: true, coverage: { reference: 'Coverage/' + identity.policyNumber }, preAuthRef: refs }],
+        diagnosis: [{ diagnosisCodeableConcept: { coding: [{ code: 'I20.9' }] } }],
+        item: [{ productOrService: { coding: [{ code: 'TEST-SVC' }] }, net: money }], total: money,
+      };
+      return api.post('/api/v1/provider/claim-batches' + (validate ? '/validate' : ''))
+        .auth(token, { type: 'bearer' }).send({
+          externalBatchId: 'REF-BATCH-' + label, payerCode: 'LY-PHIF',
+          fhirBundle: { resourceType: 'Bundle', type: 'collection', entry: [{ resource }] },
+        });
+    };
+    await send('ambiguous', [caseNumber, caseNumber]).expect(400);
+    await send('wrong-org', [caseNumber], false, extProvToken).expect(400);
+    await send('excess', [caseNumber], false, sarayaProvToken, '10.001').expect(400);
+    const validation = await send('preview', [caseNumber], true).expect(201);
+    expect(validation.body).toMatchObject({ valid: true, warningCount: 0 });
+    const responses = await Promise.all([send('A', [caseNumber]), send('B', [caseNumber])]);
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 400]);
+    const winner = responses[0].status === 201 ? 'A' : 'B';
+    await send(winner, [caseNumber]).expect(201);
+    await send(winner, [caseNumber], false, sarayaProvToken, '9.999').expect(409);
+    expect(await prisma.claimEnvelope.count({ where: { preAuthCaseId: id } })).toBe(1);
   });
 
   it('reports all active invoice balances while bounding the display page', async () => {

@@ -336,6 +336,11 @@ it("displays NCHIC connection status banner and dispatches a claim batch idempot
 
   const payerInput = await screen.findByPlaceholderText("LY-PHIF");
   fireEvent.change(payerInput, { target: { value: "LY-LIBYA-INS" } });
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.nationalApprovals"));
+  fireEvent.change(
+    screen.getByLabelText(/approvalReference.*CLM-101/),
+    { target: { value: " PA-LY-TEST " } },
+  );
 
   fireEvent.click(
     screen.getByRole("button", {
@@ -348,6 +353,7 @@ it("displays NCHIC connection status banner and dispatches a claim batch idempot
       "/rcm/claims/batches/42/clearinghouse-dispatch",
       expect.objectContaining({
         payerCode: "LY-LIBYA-INS",
+        approvals: [{ claimId: 101, caseNumber: "PA-LY-TEST" }],
         requestId: expect.stringMatching(
           /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i,
         ),

@@ -7030,6 +7030,9 @@
       "nchicCopyWebhookBtn": "Copy Webhook URL",
       "nchicWebhookCopiedMsg": "Inbound webhook URL copied.",
       "nchicPayerCodeLabel": "National Payer Code",
+      "nationalApprovals": "Link claims to national prior approvals when applicable",
+      "approvalReference": "National approval number for claim",
+      "duplicateApproval": "The same approval cannot be used for more than one claim.",
       "nchicDispatchBtn": "Dispatch to National Clearinghouse (NCHIC)",
       "nchicDispatchedMsg": "Batch dispatched to the National Clearinghouse via HL7 FHIR R4.",
       "nchicReceiptLabel": "National Clearinghouse Receipt"

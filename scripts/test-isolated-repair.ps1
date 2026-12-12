@@ -1,6 +1,7 @@
 param(
     [string]$LogPath = 'scratch/audit-20261106/isolated-e2e.log',
-    [string]$TestPath = ''
+    [string]$TestPath = '',
+    [string]$TestNamePattern = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -53,7 +54,7 @@ try {
         $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
         [Environment]::SetEnvironmentVariable($name, $testEnvironment[$name], 'Process')
     }
-    node scripts/run-isolated-repair-e2e.cjs $LogPath $TestPath
+    node scripts/run-isolated-repair-e2e.cjs $LogPath $TestPath $TestNamePattern
     $testExitCode = $LASTEXITCODE
     Get-Content -LiteralPath $LogPath -Encoding UTF8 -Tail 45
     exit $testExitCode

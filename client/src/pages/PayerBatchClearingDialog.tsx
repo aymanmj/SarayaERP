@@ -714,6 +714,12 @@ function BatchCard({
     batch.provider?.code ?? "",
   );
   const [nchicReceipt, setNchicReceipt] = useState<string | null>(null);
+  const [approvalRefs, setApprovalRefs] = useState<Record<number, string>>({});
+  const approvals = batch.claims.flatMap(({ id }) => {
+    const caseNumber = approvalRefs[id]?.trim();
+    return caseNumber ? [{ claimId: id, caseNumber }] : [];
+  });
+  const duplicateApproval = new Set(approvals.map((entry) => entry.caseNumber)).size !== approvals.length;
 
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   const [denialCodes, setDenialCodes] = useState<Record<number, string>>({});
@@ -876,6 +882,32 @@ function BatchCard({
 
       {(batch.status === "OPEN" || batch.status === "SUBMITTED") && (
         <div className="flex flex-wrap items-end justify-between gap-2 rounded border border-indigo-500/30 bg-indigo-950/20 px-3 py-2 text-xs">
+          <details className="w-full">
+            <summary className="cursor-pointer text-indigo-200">
+              {t("insuranceClaims.clearinghouse.nationalApprovals")}
+            </summary>
+            <div className="mt-2 grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
+              {batch.claims.map((claim) => (
+                <label key={claim.id} className="flex flex-col gap-1">
+                  <span>{t("insuranceClaims.clearinghouse.approvalReference")} <bdi>{claim.claimNumber}</bdi></span>
+                  <input
+                    dir="ltr"
+                    maxLength={100}
+                    disabled={busy || !!dispatchNchicHook.pending}
+                    value={approvalRefs[claim.id] ?? ""}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setApprovalRefs((prev) => ({ ...prev, [claim.id]: value }));
+                    }}
+                    className="rounded border border-indigo-500/40 bg-slate-950 px-2 py-1 text-slate-100"
+                  />
+                </label>
+              ))}
+            </div>
+          </details>
+          {duplicateApproval && (
+            <p role="alert" className="text-red-300">{t("insuranceClaims.clearinghouse.duplicateApproval")}</p>
+          )}
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1">
               <span className="text-[11px] text-indigo-200">
@@ -894,13 +926,14 @@ function BatchCard({
               disabled={
                 busy ||
                 !!dispatchNchicHook.pending ||
+                duplicateApproval ||
                 nchicPayerCode.trim().length < 2
               }
               onClick={() =>
                 void onRun(async () => {
                   const res = (await dispatchNchicHook.submit(
                     dispatchNchicUrl,
-                    { payerCode: nchicPayerCode.trim() },
+                    { payerCode: nchicPayerCode.trim(), ...(approvals.length ? { approvals } : {}) },
                   )) as {
                     data?: {
                       clearinghouseReceipt?: { batchNumber?: string };

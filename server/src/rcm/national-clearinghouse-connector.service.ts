@@ -29,6 +29,7 @@ const HMAC_SIG_PATTERN = /^sha256=[\da-f]{64}$/i;
 export type ClearinghouseDispatchInput = {
   payerCode: string;
   requestId: string;
+  approvals?: { claimId: number; caseNumber: string }[];
 };
 
 export type NationalEligibilityInput = {
@@ -266,7 +267,11 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     };
   }
 
-  async buildCompliantFhirBatchBundle(hospitalId: number, batchId: number) {
+  async buildCompliantFhirBatchBundle(
+    hospitalId: number,
+    batchId: number,
+    approvals: ClearinghouseDispatchInput['approvals'] = [],
+  ) {
     const batch = await this.prisma.claimBatch.findFirst({
       where: { id: batchId, hospitalId },
       include: {
@@ -328,6 +333,50 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     const hospitalCode = batch.hospital.code || `HOSP-${batch.hospital.id}`;
+    const references = new Map<number, string>();
+    if (approvals.length) {
+      const codes = approvals.map((entry) => entry.caseNumber.trim());
+      if (codes.includes('') || new Set(codes).size !== codes.length)
+        throw new BadRequestException('مرجع الموافقة فارغ أو مكرر');
+      const records = await this.prisma.preAuthorization.findMany({
+        where: { hospitalId, authCode: { in: codes }, status: 'APPROVED' },
+        select: {
+          authCode: true,
+          patientId: true,
+          policyId: true,
+          serviceItemId: true,
+          expiresAt: true,
+          approvedAmount: true,
+        },
+      });
+      for (const { claimId, caseNumber } of approvals) {
+        const claim = batch.claims.find((row) => row.id === claimId);
+        const code = caseNumber.trim();
+        const matches = records.filter((row) => row.authCode === code);
+        const approval = matches[0];
+        if (
+          !claim ||
+          references.has(claimId) ||
+          matches.length !== 1 ||
+          approval.patientId !== claim.invoice.patient.id ||
+          approval.policyId !==
+            (claim.invoice.coveragePolicy?.id ??
+              claim.invoice.patient.insurancePolicy?.id) ||
+          !approval.serviceItemId ||
+          !claim.invoice.charges.length ||
+          claim.invoice.charges.some(
+            (line) => line.serviceItem.id !== approval.serviceItemId,
+          ) ||
+          !approval.approvedAmount ||
+          approval.approvedAmount.lt(claim.claimedAmount) ||
+          (approval.expiresAt && approval.expiresAt <= new Date())
+        )
+          throw new BadRequestException(
+            'الموافقة الوطنية لا تطابق المطالبة أو تجاوزت صلاحيتها أو مبلغها',
+          );
+        references.set(claimId, code);
+      }
+    }
     const payerCode = batch.provider.code || `PAYER-${batch.provider.id}`;
     const timestampIso = new Date().toISOString();
 
@@ -463,6 +512,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           {
             sequence: 1,
             focal: true,
+            ...(references.has(claim.id)
+              ? { preAuthRef: [references.get(claim.id)] }
+              : {}),
             coverage: {
               reference: coverageRef,
             },
@@ -1119,12 +1171,12 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     input: ClearinghouseDispatchInput,
   ) {
     const cfg = this.getConfig();
-    const accessToken = await this.acquireOAuthToken(cfg);
-
     const { batch, bundle } = await this.buildCompliantFhirBatchBundle(
       hospitalId,
       batchId,
+      input.approvals ?? [],
     );
+    const accessToken = await this.acquireOAuthToken(cfg);
 
     // Step 2: Dispatch signed FHIR R4 Bundle to standalone Clearinghouse
     const requestPayload = {

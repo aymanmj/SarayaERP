@@ -23,6 +23,7 @@ const fd = fs.openSync(logPath, 'w');
 try {
   const args = [require.resolve('../server/node_modules/jest/bin/jest.js'), '--config', './test/jest-e2e.json', '--runInBand', '--detectOpenHandles'];
   if (testPath) args.push('--runTestsByPath', testPath);
+  if (process.argv[4]) args.push('--testNamePattern=' + process.argv[4]);
   // Node 25+ exposes experimental browser storage; these tests use server APIs.
   const env = { ...process.env };
   if (Number(process.versions.node.split('.')[0]) >= 25) {

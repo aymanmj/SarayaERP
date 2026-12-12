@@ -310,9 +310,20 @@ class InboundSignedClaimResponseWebhookDto {
   fhirClaimResponse!: FhirClaimResponseWebhookPayloadDto;
 }
 
+class NationalClaimApprovalDto {
+  @IsInt() @Min(1) claimId!: number;
+  @IsString() @MinLength(1) @MaxLength(100) caseNumber!: string;
+}
+
 class DispatchBatchToClearinghouseDto {
   @IsString() @MinLength(2) @MaxLength(100) payerCode!: string;
   @IsUUID('4') requestId!: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @ValidateNested({ each: true })
+  @Type(() => NationalClaimApprovalDto)
+  approvals?: NationalClaimApprovalDto[];
 }
 
 class CheckNationalEligibilityDto {

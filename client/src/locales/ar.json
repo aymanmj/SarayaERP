@@ -7030,6 +7030,9 @@
       "nchicCopyWebhookBtn": "نسخ رابط Webhook",
       "nchicWebhookCopiedMsg": "تم نسخ رابط Webhook الوارد بنجاح.",
       "nchicPayerCodeLabel": "رمز الضامن في المنصة الوطنية",
+      "nationalApprovals": "ربط المطالبات بالموافقات الوطنية المسبقة عند توفرها",
+      "approvalReference": "رقم الموافقة الوطنية للمطالبة",
+      "duplicateApproval": "لا يمكن ربط الموافقة نفسها بأكثر من مطالبة.",
       "nchicDispatchBtn": "إرسال إلى المنصة الوطنية (NCHIC)",
       "nchicDispatchedMsg": "تم إرسال الدفعة إلى المنصة الوطنية للتأمين الصحي عبر HL7 FHIR R4 بنجاح.",
       "nchicReceiptLabel": "إيصال المنصة الوطنية"
