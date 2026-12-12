@@ -455,6 +455,14 @@ export const PayerPortalPage: React.FC = () => {
     setError(null);
     setMessage(null);
     const chosenDelta = appealAmounts[ap.id] ?? Money.toDbString(ap.disputedAmount);
+    if (decision !== "REJECTED") {
+      if (!/^(0|[1-9]\d{0,14})(\.\d{1,3})?$/.test(chosenDelta) ||
+          !Money.decimal(chosenDelta).gt(0) || Money.decimal(chosenDelta).gt(ap.disputedAmount)) {
+        setError("أدخل مبلغًا موجبًا لا يتجاوز المبلغ المتنازع عليه بثلاث خانات عشرية كحد أقصى");
+        return;
+      }
+      decision = Money.decimal(chosenDelta).lt(ap.disputedAmount) ? "PARTIALLY_APPROVED" : "APPROVED";
+    }
     try {
       await clhApi.post(`/payer/appeals/${ap.id}/decision`, {
         decision,
@@ -689,6 +697,8 @@ export const PayerPortalPage: React.FC = () => {
           دفعات المطالبات الواردة للبت ({batches.length})
         </h3>
         {batches.map((b) => {
+          const pendingAppeal = appeals.some((a) => a.batch.batchNumber === b.batchNumber &&
+            ["SUBMITTED", "UNDER_REVIEW"].includes(a.status));
           const activeFilter = batchFilters[b.id] ?? "ALL";
           const reviewedCount = b.claims.filter((c) => isClaimReviewed(c.status)).length;
           const approvedCount = b.claims.filter((c) => c.status === "APPROVED").length;
@@ -764,7 +774,8 @@ export const PayerPortalPage: React.FC = () => {
                 )}
               </div>
 
-              {b.status === "ADJUDICATED" &&
+              {pendingAppeal && <p className="text-amber-300">التسوية معلّقة حتى البت في طعون الدفعة.</p>}
+              {b.status === "ADJUDICATED" && !pendingAppeal &&
                 Money.decimal(b.totalApprovedAmount).gt(0) &&
                 !b.settlement && (
                   <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 space-y-2">

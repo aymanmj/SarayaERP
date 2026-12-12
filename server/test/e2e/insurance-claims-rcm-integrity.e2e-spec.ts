@@ -5039,371 +5039,570 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
   }
 
   if (process.env.SARAYA_NCHIC_E2E === 'true') {
-    it('exchanges a real NCHIC batch, retries after a lost receipt ACK and returns the approved correction to the payer', async () => {
-      const { uniqueSuffix, patient, svcItem, policyId, invoice, payerAId } =
-        await prepareInsuredInvoice();
-      const provider = await db.hospital.findUniqueOrThrow({
-        where: { id: hospitalId },
-      });
-      const payerCode = 'INS-FHIR-A-' + uniqueSuffix;
-      const policyNumber = 'POL-FHIR-' + uniqueSuffix;
-      const memberNumber = patient.insuranceMemberId!;
+    it.each(['APPROVED', 'PARTIALLY_APPROVED', 'REJECTED'] as const)(
+      'exchanges a real NCHIC batch (%s), retries lost ACKs and returns the approved correction to the payer',
+      async (initialDecision) => {
+        const { uniqueSuffix, patient, svcItem, policyId, invoice, payerAId } =
+          await prepareInsuredInvoice();
+        const provider = await db.hospital.findUniqueOrThrow({
+          where: { id: hospitalId },
+        });
+        const payerCode = 'INS-FHIR-A-' + uniqueSuffix;
+        const policyNumber = 'POL-FHIR-' + uniqueSuffix;
+        const memberNumber = patient.insuranceMemberId!;
 
-      const localPost = (
-        route: string,
-        data: Record<string, unknown>,
-        token = adminToken,
-      ) =>
-        request(app.getHttpServer())
-          .post('/rcm/claims/' + route)
-          .auth(token, { type: 'bearer' })
-          .send(data);
-      await withNationalPartner(
-        app.getHttpServer(),
-        {
-          provider: provider.code,
-          payer: payerCode,
-          policy: policyNumber,
-          member: memberNumber,
-          patient: String(patient.globalPatientId ?? patient.mrn),
-        },
-        async (peer) => {
-          const remote = request(peer.url);
-          const authResult = await remote
-            .post('/oauth/token')
-            .send({
-              client_id: payerCode,
-              client_secret: peer.payerSecret,
-              grant_type: 'client_credentials',
-            })
-            .expect(201);
-          const payerToken = responseBody<{ access_token: string }>(
-            authResult,
-          ).access_token;
-          const payerPost = (route: string, data: Record<string, unknown>) =>
-            remote
-              .post('/payer/' + route)
-              .auth(payerToken, { type: 'bearer' })
-              .send(data);
-          const eligibility = async () =>
-            responseBody<{
-              eligible: boolean;
-              coverage: {
-                reservedAmount: string;
-                usedAmount: string;
-                remainingAmount: string;
-              };
-            }>(
-              await localPost('clearinghouse/eligibility', {
-                payerCode,
-                memberNumber,
-                policyNumber,
-              }).expect(201),
-            );
-          expect(await eligibility()).toMatchObject({
-            eligible: true,
-            coverage: {
-              reservedAmount: '0.000',
-              usedAmount: '0.000',
-              remainingAmount: '500.000',
-            },
-          });
-          const pa = responseBody<{ id: number }>(
-            await request(app.getHttpServer())
-              .post('/insurance/pre-auth')
-              .auth(adminToken, { type: 'bearer' })
+        const localPost = (
+          route: string,
+          data: Record<string, unknown>,
+          token = adminToken,
+        ) =>
+          request(app.getHttpServer())
+            .post('/rcm/claims/' + route)
+            .auth(token, { type: 'bearer' })
+            .send(data);
+        await withNationalPartner(
+          app.getHttpServer(),
+          {
+            provider: provider.code,
+            payer: payerCode,
+            policy: policyNumber,
+            member: memberNumber,
+            patient: String(patient.globalPatientId ?? patient.mrn),
+          },
+          async (peer) => {
+            const remote = request(peer.url);
+            const authResult = await remote
+              .post('/oauth/token')
               .send({
-                patientId: patient.id,
-                policyId,
-                serviceItemId: svcItem.id,
-                requestedAmount: '150.000',
-                notes: 'Pre-authorization test',
+                client_id: payerCode,
+                client_secret: peer.payerSecret,
+                grant_type: 'client_credentials',
               })
-              .expect(201),
-          );
-          const sent = responseBody<{
-            caseNumber: string;
-            remoteCase: { id: number };
-          }>(
-            await localPost('clearinghouse/pre-auths/' + pa.id + '/dispatch', {
-              payerCode,
-              requestId: randomUUID(),
-              icd10Code: 'I20.9',
-            }).expect(201),
-          );
-          const { claim, batch } = await prepareClaimBatch(
-            invoice.id,
-            payerAId,
-          );
-          const localClaim = await db.claim.findUniqueOrThrow({
-            where: { id: claim.id },
-          });
-          const submit = (caseNumber: string) =>
-            localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
-              payerCode,
-              requestId: randomUUID(),
-              approvals: [{ claimId: claim.id, caseNumber }],
-            });
-          await submit(sent.caseNumber).expect(400);
-          await payerPost('pre-auths/' + sent.remoteCase.id + '/decision', {
-            decision: 'APPROVED',
-            approvedAmount: '150.000',
-            decisionReason: 'Approved for isolated test',
-          }).expect(201);
-          expect(await peer.dispatch()).toMatchObject({
-            delivered: 1,
-            rows: [{ eventType: 'PREAUTH_DECISION', lastHttpStatus: 200 }],
-          });
-          expect(await eligibility()).toMatchObject({
-            coverage: { reservedAmount: '150.000', remainingAmount: '350.000' },
-          });
-          await submit('UNKNOWN-' + randomUUID()).expect(400);
-          const submitted = await submit(sent.caseNumber).expect(201);
-          const receipt = responseBody<{
-            clearinghouseReceipt: { id: number; batchNumber: string };
-          }>(submitted).clearinghouseReceipt;
-          expect(receipt.id).toBeGreaterThan(0);
-          await localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
-            payerCode,
-            requestId: randomUUID(),
-          }).expect(400);
-          await submit(sent.caseNumber)
-            .expect(201)
-            .expect(({ body }) =>
-              expect(body).toMatchObject({
-                clearinghouseReceipt: { id: receipt.id },
-              }),
-            );
-          const path = 'claim-batches/' + receipt.id + '/';
-          await payerPost(path + 'adjudicate', {
-            decisions: [
-              {
-                externalClaimId: localClaim.claimNumber,
-                status: 'APPROVED',
-                approvedAmount: '150.000',
-                reason: 'Verified test claim',
+              .expect(201);
+            const payerToken = responseBody<{ access_token: string }>(
+              authResult,
+            ).access_token;
+            const payerPost = (route: string, data: Record<string, unknown>) =>
+              remote
+                .post('/payer/' + route)
+                .auth(payerToken, { type: 'bearer' })
+                .send(data);
+            const eligibility = async () =>
+              responseBody<{
+                eligible: boolean;
+                coverage: {
+                  reservedAmount: string;
+                  usedAmount: string;
+                  remainingAmount: string;
+                };
+              }>(
+                await localPost('clearinghouse/eligibility', {
+                  payerCode,
+                  memberNumber,
+                  policyNumber,
+                }).expect(201),
+              );
+            expect(await eligibility()).toMatchObject({
+              eligible: true,
+              coverage: {
+                reservedAmount: '0.000',
+                usedAmount: '0.000',
+                remainingAmount: '500.000',
               },
-            ],
-          }).expect(201);
-          expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
-            eventType: 'CLAIM_BATCH_ADJUDICATED',
-            lastHttpStatus: 200,
-          });
-          expect(await eligibility()).toMatchObject({
-            coverage: {
-              reservedAmount: '0.000',
-              usedAmount: '150.000',
-              remainingAmount: '350.000',
-            },
-          });
-          const closed = await db.claimBatch.findUniqueOrThrow({
-            where: { id: batch.id },
-          });
-          expect(closed.status).toBe('CLOSED');
-          const era = await db.eRATransaction.findUniqueOrThrow({
-            where: { id: closed.eraTransactionId! },
-          });
-          expect(Money.toDbString(era.totalPaid)).toBe('150.000');
-          const bankReference = 'RTGS-' + randomUUID().toUpperCase();
-          const settlement = await payerPost(path + 'settle', {
-            bankTransferRef: bankReference,
-            paymentChannel: 'RTGS',
-            valueDate: new Date().toISOString().slice(0, 10),
-          }).expect(201);
-          const transfer = responseBody<{
-            netPayableAmount: string;
-            disbursementNumber: string;
-          }>(settlement);
-          expect(Money.toDbString(transfer.netPayableAmount)).toBe('147.750');
-          const first = await peer.dispatch();
-          expect(first.rows.at(-1)).toMatchObject({
-            eventType: 'CLAIM_BATCH_SETTLED',
-            status: 'RETRY_SCHEDULED',
-            lastHttpStatus: 503,
-          });
-          const readReceipt = () =>
-            db.nationalSettlementReceipt.findUniqueOrThrow({
-              where: { batchId: batch.id },
             });
-          const original = await readReceipt();
-          expect(original).toMatchObject({
-            status: 'LINKED',
-            bankReference,
-            disbursementNumber: transfer.disbursementNumber,
-          });
-          expect(Money.toDbString(original.netAmount)).toBe('147.750');
-          const retried = await peer.dispatch();
-          expect(retried.rows.at(-1)).toMatchObject({
-            status: 'DELIVERED',
-            attemptCount: 2,
-            lastHttpStatus: 200,
-          });
-          expect(await readReceipt()).toEqual(original);
-          const correction = {
-            correctionNumber: randomUUID(),
-            reason: 'Verified corrected bank fee',
-            evidenceRef: 'ADVICE-TEST',
-            clearingFeeAmount: '2.249',
-            netPayableAmount: '147.751',
-          };
-          const issued = await payerPost(
-            path + 'settlement-corrections',
-            correction,
-          ).expect(201);
-          const notice = responseBody<{ deliveryId: string }>(issued);
-          await payerPost(path + 'settlement-corrections', correction)
-            .expect(201)
-            .expect(({ body }) =>
-              expect(body).toMatchObject({
-                alreadyProcessed: true,
-                deliveryId: notice.deliveryId,
-              }),
+            const pa = responseBody<{ id: number }>(
+              await request(app.getHttpServer())
+                .post('/insurance/pre-auth')
+                .auth(adminToken, { type: 'bearer' })
+                .send({
+                  patientId: patient.id,
+                  policyId,
+                  serviceItemId: svcItem.id,
+                  requestedAmount: '150.000',
+                  notes: 'Pre-authorization test',
+                })
+                .expect(201),
             );
-          expect(await peer.dispatch()).toMatchObject({ delivered: 1 });
-          const [change] = await db.nationalSettlementCorrection.findMany({
-            where: { batchId: batch.id },
-          });
-          expect(change).toMatchObject({
-            deliveryId: notice.deliveryId,
-            correctionNumber: correction.correctionNumber,
-          });
-          expect((await readReceipt()).status).toBe('DISCREPANCY');
-          const reviewer = await auth.createTestUser(
-            'partner-reviewer',
-            'synthetic',
-            { hospitalId, permissions: ['insurance:manage'] },
-          );
-          const reviewRoute = 'batches/' + batch.id + '/settlement-review';
-          const referral = {
-            action: 'ESCALATE',
-            correctionId: change.id,
-            previousId: 0,
-            requestId: randomUUID(),
-            note: 'Independent bank evidence',
-            confirmed: true,
-          };
-          const escalated = responseBody<{ id: number }>(
-            await localPost(reviewRoute, referral).expect(201),
-          );
-          const decision = {
-            ...referral,
-            action: 'APPLY_CORRECTION',
-            previousId: escalated.id,
-            requestId: randomUUID(),
-          };
-          await localPost(reviewRoute, decision).expect(403);
-          await localPost(reviewRoute, decision, reviewer.accessToken).expect(
-            409,
-          );
-          await seedBanks();
-          const bank = responseBody<{ id: number }[]>(
-            await localPost('bank-statements/import', {
-              requestId: randomUUID(),
-              bankAccountId,
-              lines: [
+            const sent = responseBody<{
+              caseNumber: string;
+              remoteCase: { id: number };
+            }>(
+              await localPost(
+                'clearinghouse/pre-auths/' + pa.id + '/dispatch',
                 {
-                  bankReference,
-                  direction: 'CREDIT',
-                  amount: correction.netPayableAmount,
+                  payerCode,
+                  requestId: randomUUID(),
+                  icd10Code: 'I20.9',
+                },
+              ).expect(201),
+            );
+            const { claim, batch } = await prepareClaimBatch(
+              invoice.id,
+              payerAId,
+            );
+            const localClaim = await db.claim.findUniqueOrThrow({
+              where: { id: claim.id },
+            });
+            const submit = (caseNumber: string) =>
+              localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
+                payerCode,
+                requestId: randomUUID(),
+                approvals: [{ claimId: claim.id, caseNumber }],
+              });
+            await submit(sent.caseNumber).expect(400);
+            await payerPost('pre-auths/' + sent.remoteCase.id + '/decision', {
+              decision: 'APPROVED',
+              approvedAmount: '150.000',
+              decisionReason: 'Approved for isolated test',
+            }).expect(201);
+            expect(await peer.dispatch()).toMatchObject({
+              delivered: 1,
+              rows: [{ eventType: 'PREAUTH_DECISION', lastHttpStatus: 200 }],
+            });
+            expect(await eligibility()).toMatchObject({
+              coverage: {
+                reservedAmount: '150.000',
+                remainingAmount: '350.000',
+              },
+            });
+            await submit('UNKNOWN-' + randomUUID()).expect(400);
+            const submitted = await submit(sent.caseNumber).expect(201);
+            const receipt = responseBody<{
+              clearinghouseReceipt: { id: number; batchNumber: string };
+            }>(submitted).clearinghouseReceipt;
+            expect(receipt.id).toBeGreaterThan(0);
+            await localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
+              payerCode,
+              requestId: randomUUID(),
+            }).expect(400);
+            await submit(sent.caseNumber)
+              .expect(201)
+              .expect(({ body }) =>
+                expect(body).toMatchObject({
+                  clearinghouseReceipt: { id: receipt.id },
+                }),
+              );
+            const path = 'claim-batches/' + receipt.id + '/';
+            await payerPost(path + 'adjudicate', {
+              decisions: [
+                {
+                  externalClaimId: localClaim.claimNumber,
+                  status: initialDecision,
+                  ...(initialDecision === 'REJECTED'
+                    ? { denialCode: 'CO-16', approvedAmount: '0.000' }
+                    : {
+                        approvedAmount:
+                          initialDecision === 'APPROVED'
+                            ? '150.000'
+                            : '100.000',
+                      }),
+                  reason: 'Verified test claim',
                 },
               ],
-            }).expect(201),
-          );
-          const approved = responseBody<{ id: number }>(
-            await localPost(reviewRoute, decision, reviewer.accessToken).expect(
-              201,
-            ),
-          );
-          const accrued = responseBody<{ id: number }>(
-            await localPost('batches/' + batch.id + '/gateway-fee', {
+            }).expect(201);
+            expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+              eventType: 'CLAIM_BATCH_ADJUDICATED',
+              lastHttpStatus: 200,
+            });
+            if (initialDecision !== 'APPROVED') {
+              const wasRejected = initialDecision === 'REJECTED';
+              const balance = wasRejected ? '150.000' : '50.000';
+              const appeal = (data: Record<string, unknown>) =>
+                localPost(claim.id + '/clearinghouse/appeal', data);
+              const firstRequest = {
+                requestId: randomUUID(),
+                justification: 'Clinical evidence for underpaid service',
+                disputedAmount: balance,
+              };
+              const checkAvailable = async (amount: string | null) => {
+                const res = await request(app.getHttpServer())
+                  .get('/insurance/claims')
+                  .auth(adminToken, { type: 'bearer' })
+                  .query({ providerId: payerAId })
+                  .expect(200);
+                expect(
+                  responseBody<{ id: number; claims: unknown[] }[]>(res).find(
+                    (row) => row.id === invoice.id,
+                  )?.claims,
+                ).toEqual([
+                  expect.objectContaining({
+                    id: claim.id,
+                    nationalAppealAvailableAmount: amount,
+                  }),
+                ]);
+              };
+              await checkAvailable(balance);
+              await appeal({
+                ...firstRequest,
+                disputedAmount: wasRejected ? '150.001' : '50.001',
+              }).expect(400);
+              const firstAppeal = responseBody<{
+                remoteAppeal: { id: number };
+              }>(await appeal(firstRequest).expect(201));
+              await checkAvailable(null);
+              await localPost('batches/' + batch.id + '/gateway-fee', {
+                requestId: randomUUID(),
+                confirmed: true,
+                flatFeePerClaim: '2.250',
+                feeRate: '0',
+              }).expect(409);
+              await localPost('claims/' + claim.id + '/deny', {
+                denialCode: 'CO-16',
+                denialReason: 'Manual override during appeal',
+              }).expect(400);
+              await appeal(firstRequest)
+                .expect(201)
+                .expect(({ body }) =>
+                  expect(body).toMatchObject({
+                    alreadyProcessed: true,
+                    remoteAppeal: firstAppeal.remoteAppeal,
+                  }),
+                );
+              await appeal({
+                ...firstRequest,
+                disputedAmount: '49.999',
+              }).expect(409);
+              await appeal({ ...firstRequest, requestId: randomUUID() }).expect(
+                409,
+              );
+              await payerPost(path + 'settle', {
+                bankTransferRef: 'PENDING-' + randomUUID(),
+                paymentChannel: 'RTGS',
+                valueDate: new Date().toISOString().slice(0, 10),
+              }).expect(409);
+              const decide = (
+                id: number,
+                decision: string,
+                approvedDeltaAmount: string,
+              ) =>
+                payerPost('appeals/' + id + '/decision', {
+                  decision,
+                  approvedDeltaAmount,
+                  decisionReason: 'Validated supporting records',
+                });
+              await decide(
+                firstAppeal.remoteAppeal.id,
+                'PARTIALLY_APPROVED',
+                wasRejected ? '130.001' : '30.001',
+              ).expect(201);
+              expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+                eventType: 'CLAIM_APPEAL_DECIDED',
+                lastHttpStatus: 503,
+              });
+              expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+                eventType: 'CLAIM_APPEAL_DECIDED',
+                lastHttpStatus: 200,
+                attemptCount: 2,
+              });
+              const readBatch = () =>
+                db.claimBatch.findUniqueOrThrow({
+                  where: { id: batch.id },
+                  include: {
+                    eraTransaction: { include: { lineItems: true } },
+                    claims: true,
+                  },
+                });
+              const after = await readBatch();
+              expect(Money.toDbString(after.approvedAmount)).toBe(
+                wasRejected ? '0.000' : '100.000',
+              );
+              expect(Money.toDbString(after.eraTransaction!.totalPaid)).toBe(
+                '130.001',
+              );
+              expect(
+                Money.toDbString(after.eraTransaction!.totalAdjustments),
+              ).toBe('19.999');
+              expect(after.eraTransaction!.lineItems[0].status).toBe(
+                'UNDERPAID',
+              );
+              expect(Money.toDbString(after.claims[0].paidAmount ?? 0)).toBe(
+                '0.000',
+              );
+              await checkAvailable('19.999');
+              const denied = responseBody<{ remoteAppeal: { id: number } }>(
+                await appeal({
+                  requestId: randomUUID(),
+                  justification: 'Request second review of remainder',
+                }).expect(201),
+              );
+              await decide(denied.remoteAppeal.id, 'REJECTED', '0.000').expect(
+                201,
+              );
+              expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+                eventType: 'CLAIM_APPEAL_DECIDED',
+                lastHttpStatus: 200,
+              });
+              await checkAvailable('19.999');
+              expect(
+                Money.toDbString((await readBatch()).eraTransaction!.totalPaid),
+              ).toBe('130.001');
+              const next = responseBody<{ remoteAppeal: { id: number } }>(
+                await appeal({
+                  requestId: randomUUID(),
+                  justification: 'Reconsider the remaining balance',
+                }).expect(201),
+              );
+              expect(next.remoteAppeal.id).not.toBe(
+                firstAppeal.remoteAppeal.id,
+              );
+              await decide(next.remoteAppeal.id, 'APPROVED', '19.999').expect(
+                201,
+              );
+              expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+                eventType: 'CLAIM_APPEAL_DECIDED',
+                lastHttpStatus: 200,
+              });
+              const finalBatch = await readBatch();
+              expect(finalBatch.eraTransaction!.lineItems[0]).toMatchObject({
+                status: 'MATCHED',
+                receiptId: null,
+              });
+              expect(
+                Money.toDbString(finalBatch.eraTransaction!.totalAdjustments),
+              ).toBe('0.000');
+              expect(
+                await db.nationalClaimAppeal.count({
+                  where: { claimId: claim.id, decidedAt: { not: null } },
+                }),
+              ).toBe(3);
+              await checkAvailable(null);
+              await appeal(firstRequest)
+                .expect(201)
+                .expect(({ body }) =>
+                  expect(body).toMatchObject({ alreadyProcessed: true }),
+                );
+              await appeal({ ...firstRequest, requestId: randomUUID() }).expect(
+                409,
+              );
+            }
+            expect(await eligibility()).toMatchObject({
+              coverage: {
+                reservedAmount: '0.000',
+                usedAmount: '150.000',
+                remainingAmount: '350.000',
+              },
+            });
+            const closed = await db.claimBatch.findUniqueOrThrow({
+              where: { id: batch.id },
+            });
+            expect(closed.status).toBe('CLOSED');
+            const era = await db.eRATransaction.findUniqueOrThrow({
+              where: { id: closed.eraTransactionId! },
+            });
+            expect(Money.toDbString(era.totalPaid)).toBe('150.000');
+            await localPost('claims/' + claim.id + '/payment', {
               requestId: randomUUID(),
-              flatFeePerClaim: correction.clearingFeeAmount,
-              feeRate: '0',
+              paidAmount: '150.000',
+            }).expect(400);
+            await localPost('era/' + era.id + '/post', {
+              requestId: randomUUID(),
               confirmed: true,
-            }).expect(201),
-          );
-          const reconcile = () =>
-            localPost(
-              'bank-statements/' + bank[0].id + '/reconcile',
-              match,
+              bankReference: 'UNCONFIRMED-' + randomUUID(),
+            }).expect(409);
+            const bankReference = 'RTGS-' + randomUUID().toUpperCase();
+            const settlement = await payerPost(path + 'settle', {
+              bankTransferRef: bankReference,
+              paymentChannel: 'RTGS',
+              valueDate: new Date().toISOString().slice(0, 10),
+            }).expect(201);
+            const transfer = responseBody<{
+              netPayableAmount: string;
+              disbursementNumber: string;
+            }>(settlement);
+            expect(Money.toDbString(transfer.netPayableAmount)).toBe('147.750');
+            const first = await peer.dispatch();
+            expect(first.rows.at(-1)).toMatchObject({
+              eventType: 'CLAIM_BATCH_SETTLED',
+              status: 'RETRY_SCHEDULED',
+              lastHttpStatus: 503,
+            });
+            const readReceipt = () =>
+              db.nationalSettlementReceipt.findUniqueOrThrow({
+                where: { batchId: batch.id },
+              });
+            const original = await readReceipt();
+            expect(original).toMatchObject({
+              status: 'LINKED',
+              bankReference,
+              disbursementNumber: transfer.disbursementNumber,
+            });
+            expect(Money.toDbString(original.netAmount)).toBe('147.750');
+            const retried = await peer.dispatch();
+            expect(retried.rows.at(-1)).toMatchObject({
+              status: 'DELIVERED',
+              attemptCount: 2,
+              lastHttpStatus: 200,
+            });
+            expect(await readReceipt()).toEqual(original);
+            const correction = {
+              correctionNumber: randomUUID(),
+              reason: 'Verified corrected bank fee',
+              evidenceRef: 'ADVICE-TEST',
+              clearingFeeAmount: '2.249',
+              netPayableAmount: '147.751',
+            };
+            const issued = await payerPost(
+              path + 'settlement-corrections',
+              correction,
             ).expect(201);
-          const match = {
-            requestId: randomUUID(),
-            targetType: 'ERA',
-            targetId: era.id,
-            confirmed: true,
-          };
-          await Promise.all([reconcile(), reconcile()]);
-          const fee = await db.gatewayClearingFeeEntry.findUniqueOrThrow({
-            where: { id: accrued.id },
-          });
-          const journal = await db.accountingEntry.findUniqueOrThrow({
-            where: { id: fee.settlementEntryId! },
-            include: { lines: { include: { account: true } } },
-          });
-          expect(
-            journal.lines
-              .map((l) => [
-                l.account.code,
-                Money.toDbString(l.debit),
-                Money.toDbString(l.credit),
-              ])
-              .sort(),
-          ).toEqual([
-            ['101100', '147.751', '0.000'],
-            ['120900', '0.000', '150.000'],
-            ['200700', '2.249', '0.000'],
-          ]);
-          expect(
-            await db.claimReceipt.count({
-              where: { hospitalId, claimId: claim.id },
-            }),
-          ).toBe(1);
-          const connector = app.get(NationalClearinghouseConnectorService);
-          await connector.deliverSettlementResults();
-          await connector.deliverSettlementResults();
-          expect(
-            (
-              await db.settlementResultDelivery.findUniqueOrThrow({
-                where: { reviewId: approved.id },
-              })
-            ).deliveredAt,
-          ).toBeInstanceOf(Date);
-          const poll = await remote
-            .get('/payer/events/poll')
-            .auth(payerToken, { type: 'bearer' })
-            .expect(200);
-          const events = responseBody<{
-            events: {
-              eventType: string;
-              deliveryId: string;
-              payload: Record<string, unknown>;
-            }[];
-          }>(poll).events.filter(
-            (e) => e.eventType === 'SETTLEMENT_REVIEW_RESULT',
-          );
-          expect(events).toHaveLength(1);
-          expect(events[0].payload).toMatchObject({
-            requestId: decision.requestId,
-            decision: decision.action,
-            noticeDeliveryId: notice.deliveryId,
-            reviewId: approved.id,
-          });
-          const ack = () =>
-            payerPost('events/' + events[0].deliveryId + '/ack', {}).expect(
-              201,
+            const notice = responseBody<{ deliveryId: string }>(issued);
+            await payerPost(path + 'settlement-corrections', correction)
+              .expect(201)
+              .expect(({ body }) =>
+                expect(body).toMatchObject({
+                  alreadyProcessed: true,
+                  deliveryId: notice.deliveryId,
+                }),
+              );
+            expect(await peer.dispatch()).toMatchObject({ delivered: 1 });
+            const [change] = await db.nationalSettlementCorrection.findMany({
+              where: { batchId: batch.id },
+            });
+            expect(change).toMatchObject({
+              deliveryId: notice.deliveryId,
+              correctionNumber: correction.correctionNumber,
+            });
+            expect((await readReceipt()).status).toBe('DISCREPANCY');
+            const reviewer = await auth.createTestUser(
+              'partner-reviewer',
+              'synthetic',
+              { hospitalId, permissions: ['insurance:manage'] },
             );
-          expect(
-            responseBody<{ alreadyAcknowledged: boolean }>(await ack())
-              .alreadyAcknowledged,
-          ).toBe(false);
-          expect(
-            responseBody<{ alreadyAcknowledged: boolean }>(await ack())
-              .alreadyAcknowledged,
-          ).toBe(true);
-        },
-      );
-    }, 120000);
+            const reviewRoute = 'batches/' + batch.id + '/settlement-review';
+            const referral = {
+              action: 'ESCALATE',
+              correctionId: change.id,
+              previousId: 0,
+              requestId: randomUUID(),
+              note: 'Independent bank evidence',
+              confirmed: true,
+            };
+            const escalated = responseBody<{ id: number }>(
+              await localPost(reviewRoute, referral).expect(201),
+            );
+            const decision = {
+              ...referral,
+              action: 'APPLY_CORRECTION',
+              previousId: escalated.id,
+              requestId: randomUUID(),
+            };
+            await localPost(reviewRoute, decision).expect(403);
+            await localPost(reviewRoute, decision, reviewer.accessToken).expect(
+              409,
+            );
+            await seedBanks();
+            const bank = responseBody<{ id: number }[]>(
+              await localPost('bank-statements/import', {
+                requestId: randomUUID(),
+                bankAccountId,
+                lines: [
+                  {
+                    bankReference,
+                    direction: 'CREDIT',
+                    amount: correction.netPayableAmount,
+                  },
+                ],
+              }).expect(201),
+            );
+            const approved = responseBody<{ id: number }>(
+              await localPost(
+                reviewRoute,
+                decision,
+                reviewer.accessToken,
+              ).expect(201),
+            );
+            const accrued = responseBody<{ id: number }>(
+              await localPost('batches/' + batch.id + '/gateway-fee', {
+                requestId: randomUUID(),
+                flatFeePerClaim: correction.clearingFeeAmount,
+                feeRate: '0',
+                confirmed: true,
+              }).expect(201),
+            );
+            const reconcile = () =>
+              localPost(
+                'bank-statements/' + bank[0].id + '/reconcile',
+                match,
+              ).expect(201);
+            const match = {
+              requestId: randomUUID(),
+              targetType: 'ERA',
+              targetId: era.id,
+              confirmed: true,
+            };
+            await Promise.all([reconcile(), reconcile()]);
+            const fee = await db.gatewayClearingFeeEntry.findUniqueOrThrow({
+              where: { id: accrued.id },
+            });
+            const journal = await db.accountingEntry.findUniqueOrThrow({
+              where: { id: fee.settlementEntryId! },
+              include: { lines: { include: { account: true } } },
+            });
+            expect(
+              journal.lines
+                .map((l) => [
+                  l.account.code,
+                  Money.toDbString(l.debit),
+                  Money.toDbString(l.credit),
+                ])
+                .sort(),
+            ).toEqual([
+              ['101100', '147.751', '0.000'],
+              ['120900', '0.000', '150.000'],
+              ['200700', '2.249', '0.000'],
+            ]);
+            expect(
+              await db.claimReceipt.count({
+                where: { hospitalId, claimId: claim.id },
+              }),
+            ).toBe(1);
+            const connector = app.get(NationalClearinghouseConnectorService);
+            await connector.deliverSettlementResults();
+            await connector.deliverSettlementResults();
+            expect(
+              (
+                await db.settlementResultDelivery.findUniqueOrThrow({
+                  where: { reviewId: approved.id },
+                })
+              ).deliveredAt,
+            ).toBeInstanceOf(Date);
+            const poll = await remote
+              .get('/payer/events/poll')
+              .auth(payerToken, { type: 'bearer' })
+              .expect(200);
+            const events = responseBody<{
+              events: {
+                eventType: string;
+                deliveryId: string;
+                payload: Record<string, unknown>;
+              }[];
+            }>(poll).events.filter(
+              (e) => e.eventType === 'SETTLEMENT_REVIEW_RESULT',
+            );
+            expect(events).toHaveLength(1);
+            expect(events[0].payload).toMatchObject({
+              requestId: decision.requestId,
+              decision: decision.action,
+              noticeDeliveryId: notice.deliveryId,
+              reviewId: approved.id,
+            });
+            const ack = () =>
+              payerPost('events/' + events[0].deliveryId + '/ack', {}).expect(
+                201,
+              );
+            expect(
+              responseBody<{ alreadyAcknowledged: boolean }>(await ack())
+                .alreadyAcknowledged,
+            ).toBe(false);
+            expect(
+              responseBody<{ alreadyAcknowledged: boolean }>(await ack())
+                .alreadyAcknowledged,
+            ).toBe(true);
+          },
+        );
+      },
+      120000,
+    );
   }
 
   async function prepareInsuredInvoice() {

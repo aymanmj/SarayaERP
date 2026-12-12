@@ -615,10 +615,15 @@ describe('GatewayClearingLedgerService (unit)', () => {
           status: 'CLOSED',
           clearingChannel: 'LOCAL_CLEARINGHOUSE',
           totalClaims: 3,
-          approvedAmount: '1234.567',
+          approvedAmount: '1200.000',
+          claims: [],
           eraTransactionId: 91,
           gatewayFeeEntry: null,
-          eraTransaction: { id: 91, eraNumber: 'ERA-CLH-44' },
+          eraTransaction: {
+            id: 91,
+            eraNumber: 'ERA-CLH-44',
+            totalPaid: '1234.567',
+          },
         }),
       },
       systemAccountMapping: {

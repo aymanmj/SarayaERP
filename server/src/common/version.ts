@@ -1,6 +1,6 @@
 export const DEFAULT_APP_VERSION = '2.0.0';
 export const DEFAULT_SCHEMA_MIGRATION_HEAD =
-  '20261211230000_operator_fee_group_offsets';
+  '20261212093000_national_claim_appeals';
 
 export const APP_VERSION: string =
   (process.env.APP_VERSION || process.env.npm_package_version || '').trim() ||

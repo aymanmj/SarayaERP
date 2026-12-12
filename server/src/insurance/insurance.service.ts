@@ -772,6 +772,7 @@ export class InsuranceService {
   async getClaims(
     hospitalId: number,
     filters: {
+      requestingUserId?: number;
       providerId?: number;
       status?: string;
       fromDate?: Date;
@@ -823,6 +824,19 @@ export class InsuranceService {
             claimedAmount: true,
             paidAmount: true,
             appealNotes: true,
+            nationalAppeals: {
+              where: {
+                status: 'SENDING',
+                requestedById: filters.requestingUserId ?? -1,
+              },
+              select: {
+                requestId: true,
+                disputedAmount: true,
+                justification: true,
+                supportingDocRefs: true,
+              },
+              take: 1,
+            },
             _count: { select: { receipts: true } },
             scrubResults: {
               where: { severity: 'ERROR' },
@@ -854,6 +868,46 @@ export class InsuranceService {
       },
       orderBy: { createdAt: 'desc' },
     });
+    const eligibleIds = invoices.flatMap((invoice) =>
+      invoice.claims
+        .filter(
+          (claim) =>
+            claim.batchId &&
+            ['REJECTED', 'ACCEPTED', 'APPEAL_ACCEPTED'].includes(
+              claim.status,
+            ) &&
+            !claim._count.receipts &&
+            Money.eq(claim.paidAmount ?? 0, 0),
+        )
+        .map((claim) => claim.id),
+    );
+    const lines = eligibleIds.length
+      ? await this.prisma.eRALineItem.findMany({
+          where: {
+            claimId: { in: eligibleIds },
+            status: { in: ['DENIED', 'UNDERPAID'] },
+            receiptId: null,
+            era: {
+              hospitalId,
+              status: 'PROCESSING',
+              postingRequestKey: null,
+              rawPayload: { path: ['source'], equals: 'NCHIC' },
+              claimBatch: {
+                hospitalId,
+                status: 'CLOSED',
+                gatewayFeeEntry: null,
+                nationalSettlement: null,
+              },
+            },
+          },
+          select: {
+            claimId: true,
+            adjustmentAmount: true,
+            era: { select: { claimBatch: { select: { id: true } } } },
+          },
+        })
+      : [];
+    const available = new Map(lines.map((line) => [line.claimId, line]));
     return invoices.map(
       ({
         insuranceSettlementAllocations,
@@ -879,6 +933,24 @@ export class InsuranceService {
             : null;
         return {
           ...invoice,
+          claims: invoice.claims.map(({ nationalAppeals, ...claim }) => {
+            const line = available.get(claim.id);
+            const retry = nationalAppeals[0];
+            return {
+              ...claim,
+              nationalAppealAvailableAmount:
+                line?.era.claimBatch?.id === claim.batchId &&
+                line?.adjustmentAmount?.gt(0)
+                  ? Money.toDbString(line.adjustmentAmount)
+                  : null,
+              nationalAppealRetry: retry
+                ? {
+                    ...retry,
+                    disputedAmount: Money.toDbString(retry.disputedAmount),
+                  }
+                : null,
+            };
+          }),
           claimStatus: invoice.claimStatus ?? 'PENDING',
           settlementEffectiveShare: Money.toDbString(share),
           settlementEffectivePatientShare: Money.toDbString(

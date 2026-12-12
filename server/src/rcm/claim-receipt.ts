@@ -35,6 +35,7 @@ export async function collectClaim(
   claimId: number,
   input: ClaimReceiptInput,
   destination: 'BANK_MAIN' | 'NATIONAL_CLEARING_RECEIVABLE' = 'BANK_MAIN',
+  fromEra = false,
 ) {
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -88,6 +89,7 @@ export async function collectClaim(
   });
   if (
     claim.invoiceId !== invoice.id ||
+    (claim.batchId != null && !fromEra && claim.status !== 'PARTIALLY_PAID') ||
     invoice.type !== 'INVOICE' ||
     invoice.status === 'CANCELLED' ||
     invoice.claimStatus === 'WITHDRAWN' ||

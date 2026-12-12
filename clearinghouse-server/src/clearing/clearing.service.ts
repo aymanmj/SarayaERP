@@ -1115,6 +1115,10 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
 
     return this.prisma.$transaction(async (tx) => {
       const cleanExtAppealId = dto.externalAppealId.trim();
+      if (cleanExtAppealId.length < 3 || dto.justification.trim().length < 5) {
+        throw new BadRequestException('رقم الطعن أو مبرراته غير صالحة');
+      }
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('claim-appeal'), hashtext(${providerOrgId + ':' + cleanExtAppealId}))::text`;
       const existingAppeal = await tx.claimAppeal.findUnique({
         where: {
           providerOrgId_externalAppealId: {
@@ -1129,10 +1133,19 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         },
       });
       if (existingAppeal) {
+        if (
+          (dto.claimEnvelopeId != null && dto.claimEnvelopeId !== existingAppeal.claimEnvelopeId) ||
+          (dto.externalClaimId != null && dto.externalClaimId.trim() !== existingAppeal.claimEnvelope.externalClaimId) ||
+          !Money.eq(existingAppeal.disputedAmount, dto.disputedAmount) ||
+          existingAppeal.justification !== dto.justification.trim() ||
+          JSON.stringify(existingAppeal.supportingDocRefs ?? []) !== JSON.stringify(dto.supportingDocRefs ?? [])
+        ) {
+          throw new ConflictException('معرّف الطعن مستخدم بطلب مختلف');
+        }
         return existingAppeal;
       }
 
-      const claim = dto.claimEnvelopeId
+      const target = dto.claimEnvelopeId
         ? await tx.claimEnvelope.findUnique({
             where: { id: dto.claimEnvelopeId },
             include: { batch: true, payer: true, provider: true },
@@ -1147,20 +1160,25 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             include: { batch: true, payer: true, provider: true },
           });
 
-      if (!claim) {
+      if (!target) {
         throw new NotFoundException('المطالبة المستهدفة للطعن غير موجودة');
       }
-      if (claim.providerOrgId !== providerOrgId) {
+      if (target.providerOrgId !== providerOrgId) {
         throw new ForbiddenException(
           'عزل المنشآت: لا تملك صلاحية تقديم طعن لمطالبة تخص منشأة أخرى',
         );
       }
-      if (
-        claim.batch.status !== BatchStatus.ADJUDICATED &&
-        claim.batch.status !== BatchStatus.SETTLED
-      ) {
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${target.batchId} FOR UPDATE`;
+      const claim = await tx.claimEnvelope.findUniqueOrThrow({
+        where: { id: target.id },
+        include: { batch: true, payer: true, provider: true },
+      });
+      if (dto.externalClaimId && claim.externalClaimId !== dto.externalClaimId.trim()) {
+        throw new BadRequestException('مرجعا المطالبة غير متطابقين');
+      }
+      if (claim.batch.status !== BatchStatus.ADJUDICATED) {
         throw new ConflictException(
-          'لا يمكن تقديم طعن إلا بعد البت في الدفعة أو تسويتها',
+          'الطعن متاح بعد البت وقبل التسوية البنكية فقط',
         );
       }
       if (
@@ -1681,6 +1699,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     const payerOrgId = this.assertPayerOrg(actor);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${batchId} AND "payerOrgId"=${payerOrgId} FOR UPDATE`;
       const batch = await tx.claimBatchEnvelope.findUnique({
         where: { id: batchId },
         include: {
@@ -1800,6 +1819,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     const payerOrgId = this.assertPayerOrg(actor);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${batchId} AND "payerOrgId"=${payerOrgId} FOR UPDATE`;
       const batch = await tx.claimBatchEnvelope.findUnique({
         where: { id: batchId },
         include: {
@@ -2138,7 +2158,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.$transaction(async (tx) => {
       const header = await tx.claimAppeal.findUnique({
         where: { id: appealId },
-        select: { id: true, payerOrgId: true, policyId: true },
+        select: { id: true, payerOrgId: true, policyId: true, batchId: true },
       });
       if (!header) {
         throw new NotFoundException('طلب الطعن غير موجود');
@@ -2149,6 +2169,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${header.batchId} FOR UPDATE`;
       await this.lockPolicyCoverage(tx, header.policyId);
 
       const appeal = await tx.claimAppeal.findUniqueOrThrow({
@@ -2171,6 +2192,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      if (appeal.batch.status !== BatchStatus.ADJUDICATED) {
+        throw new ConflictException('لا يمكن تعديل دفعة مسوّاة');
+      }
+      if (dto.decision === 'REJECTED' && !Money.eq(dto.approvedDeltaAmount ?? 0, 0)) {
+        throw new BadRequestException('قرار الرفض لا يجيز زيادة المبلغ');
+      }
       const disputedDec = Money.decimal(appeal.disputedAmount);
       let approvedDeltaDec = Money.decimal(0);
       let nextAppealStatus: AppealStatus = AppealStatus.REJECTED;
@@ -2194,9 +2221,14 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             'المبلغ المعتمد في الطعن يجب أن يكون أكبر من صفر',
           );
         }
-        if (approvedDeltaDec.gt(disputedDec)) {
+        if (
+          approvedDeltaDec.gt(disputedDec) ||
+          (dto.decision === 'PARTIALLY_APPROVED' && approvedDeltaDec.eq(disputedDec)) ||
+          Money.addDecimal(newClaimApprovedDec, approvedDeltaDec).gt(appeal.claimEnvelope.claimedAmount) ||
+          approvedDeltaDec.gt(appeal.batch.totalRejectedAmount)
+        ) {
           throw new BadRequestException(
-            'لا يمكن اعتماد مبلغ أكبر من المبلغ المتنازع عليه في الطعن',
+            'مبلغ الاعتماد لا يطابق القرار أو يتجاوز الرصيد المرفوض',
           );
         }
 
@@ -2249,6 +2281,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
             approvedAmount: Money.toDbString(newClaimApprovedDec),
             patientCopayAmount: Money.toDbString(nextCopayDec),
             status: nextClaimStatus,
+            denialCode: null,
             adjudicationReason: dto.decisionReason.trim(),
           },
         });
@@ -2257,13 +2290,10 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           appeal.batch.totalApprovedAmount,
           approvedDeltaDec,
         );
-        const rawBatchRejected = Money.subtractDecimal(
+        const nextBatchRejected = Money.subtractDecimal(
           appeal.batch.totalRejectedAmount,
           approvedDeltaDec,
         );
-        const nextBatchRejected = rawBatchRejected.lt(0)
-          ? Money.decimal(0)
-          : rawBatchRejected;
 
         await tx.claimBatchEnvelope.update({
           where: { id: appeal.batchId },
@@ -2543,6 +2573,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     const payerOrgId = this.assertPayerOrg(actor);
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${batchId} AND "payerOrgId"=${payerOrgId} FOR UPDATE`;
       const batch = await tx.claimBatchEnvelope.findUnique({
         where: { id: batchId },
         include: {
@@ -2568,6 +2599,12 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
+      if (await tx.claimAppeal.findFirst({
+        where: { batchId, status: { in: [AppealStatus.SUBMITTED, AppealStatus.UNDER_REVIEW] } },
+        select: { id: true },
+      })) {
+        throw new ConflictException('يتعين البت في الطعون المعلقة قبل التسوية');
+      }
       const grossApprovedDec = Money.roundDecimal(batch.totalApprovedAmount);
       if (!Money.isPositive(grossApprovedDec)) {
         throw new BadRequestException(

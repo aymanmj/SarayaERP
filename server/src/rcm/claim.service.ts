@@ -177,6 +177,10 @@ export class ClaimService {
     });
 
     if (!claim) throw new NotFoundException('المطالبة غير موجودة');
+    if (claim.batchId != null)
+      throw new BadRequestException(
+        'تُدار المطالبة المرتبطة بدفعة عبر مسار الدفعة والطعن الوطني',
+      );
     if (claim.status === 'VOID')
       throw new BadRequestException('المطالبة المسحوبة مغلقة');
 
@@ -248,6 +252,10 @@ export class ClaimService {
       },
     });
     if (!claim) throw new NotFoundException('المطالبة غير موجودة');
+    if (claim.batchId != null)
+      throw new BadRequestException(
+        'تُدار المطالبة المرتبطة بدفعة عبر مسار الدفعة والطعن الوطني',
+      );
     if (claim.status === 'VOID')
       throw new BadRequestException('المطالبة المسحوبة مغلقة');
     if (Money.gt(claim.paidAmount ?? 0, 0) || claim.status === 'PAID')
@@ -257,7 +265,7 @@ export class ClaimService {
 
     const [updatedClaim] = await this.prisma.$transaction([
       this.prisma.claim.update({
-        where: { id: claimId },
+        where: { id: claimId, batchId: null, status: claim.status },
         data: {
           status: newStatus,
           ...(newStatus === ClaimStatus.SUBMITTED && {
@@ -314,6 +322,10 @@ export class ClaimService {
       },
     });
     if (!claim) throw new NotFoundException('المطالبة غير موجودة');
+    if (claim.batchId != null)
+      throw new BadRequestException(
+        'تُدار المطالبة المرتبطة بدفعة عبر مسار الدفعة والطعن الوطني',
+      );
     if (claim.status === 'VOID')
       throw new BadRequestException('المطالبة المسحوبة مغلقة');
     if (Money.gt(claim.paidAmount ?? 0, 0) || claim.status === 'PAID')
@@ -322,7 +334,7 @@ export class ClaimService {
       );
 
     const updated = await this.prisma.claim.update({
-      where: { id: claimId },
+      where: { id: claimId, batchId: null, status: claim.status },
       data: {
         status: ClaimStatus.REJECTED,
         denialCode: data.denialCode,
@@ -360,6 +372,10 @@ export class ClaimService {
       },
     });
     if (!claim) throw new NotFoundException('المطالبة غير موجودة');
+    if (claim.batchId != null)
+      throw new BadRequestException(
+        'تُدار المطالبة المرتبطة بدفعة عبر مسار الدفعة والطعن الوطني',
+      );
     if (claim.status === 'VOID')
       throw new BadRequestException('المطالبة المسحوبة مغلقة');
     if (Money.gt(claim.paidAmount ?? 0, 0) || claim.status === 'PAID')
@@ -369,7 +385,7 @@ export class ClaimService {
 
     return this.prisma.claim
       .update({
-        where: { id: claimId },
+        where: { id: claimId, batchId: null, status: claim.status },
         data: {
           status: ClaimStatus.APPEALED,
           appealNotes,

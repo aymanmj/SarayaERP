@@ -54,6 +54,13 @@ type ClaimInvoice = {
     claimedAmount?: number | string | null;
     paidAmount: number | string | null;
     appealNotes?: string | null;
+    nationalAppealAvailableAmount?: string | null;
+    nationalAppealRetry?: {
+      requestId: string;
+      disputedAmount: string;
+      justification: string;
+      supportingDocRefs: string[];
+    } | null;
     _count?: { receipts: number };
     scrubResults?: {
       ruleCode: string;
@@ -185,6 +192,8 @@ export default function InsuranceClaimsPage() {
     claimId: number;
     claimNumber: string;
     maxDisputable: string;
+    requestId: string;
+    retryRefs?: string[];
   } | null>(null);
   const [appealDisputedAmount, setAppealDisputedAmount] = useState("");
   const [appealJustification, setAppealJustification] = useState("");
@@ -532,21 +541,20 @@ export default function InsuranceClaimsPage() {
   }, [nchicAppealTarget]);
 
   const openNchicAppeal = (
-    invoice: ClaimInvoice,
     rcmClaim: NonNullable<ClaimInvoice["claims"]>[number],
   ) => {
-    if (rcmClaim.id == null) return;
-    const rawDiff = Money.decimal(rcmClaim.claimedAmount ?? effectiveClaimShare(invoice)).minus(
-      Money.decimal(rcmClaim.paidAmount ?? 0),
-    );
-    const defaultDisputed = formatMoney(rawDiff.lt(0) ? 0 : rawDiff);
+    const retry = rcmClaim.nationalAppealRetry;
+    const defaultDisputed = retry?.disputedAmount ?? rcmClaim.nationalAppealAvailableAmount;
+    if (rcmClaim.id == null || !defaultDisputed) return;
     setAppealDisputedAmount(defaultDisputed);
-    setAppealJustification("");
+    setAppealJustification(retry?.justification ?? "");
     setAppealFeedback(null);
     setNchicAppealTarget({
       claimId: rcmClaim.id,
       claimNumber: rcmClaim.claimNumber ?? `CLM-${rcmClaim.id}`,
       maxDisputable: defaultDisputed,
+      requestId: retry?.requestId ?? crypto.randomUUID(),
+      retryRefs: retry?.supportingDocRefs,
     });
   };
 
@@ -558,6 +566,7 @@ export default function InsuranceClaimsPage() {
     if (
       !MONEY_RE.test(trimmedAmount) ||
       !Money.decimal(trimmedAmount).gt(0) ||
+      Money.decimal(trimmedAmount).gt(nchicAppealTarget.maxDisputable) ||
       trimmedJustification.length < 5
     ) {
       return;
@@ -568,7 +577,8 @@ export default function InsuranceClaimsPage() {
       await apiClient.post(
         `/rcm/claims/${nchicAppealTarget.claimId}/clearinghouse/appeal`,
         {
-          requestId: crypto.randomUUID(),
+          requestId: nchicAppealTarget.requestId,
+          ...(nchicAppealTarget.retryRefs && { supportingDocRefs: nchicAppealTarget.retryRefs }),
           disputedAmount: trimmedAmount,
           justification: trimmedJustification,
         },
@@ -596,6 +606,7 @@ export default function InsuranceClaimsPage() {
               );
       setAppealFeedback(errText);
       toast.error(errText);
+      await loadClaims();
     } finally {
       setAppealBusy(false);
     }
@@ -1178,13 +1189,15 @@ export default function InsuranceClaimsPage() {
                         )}
                         <div className="flex flex-wrap items-center gap-1.5">
                           {rcmClaim.id != null &&
-                            ["REJECTED", "PARTIALLY_PAID"].includes(rcmClaim.status) && (
+                            (rcmClaim.nationalAppealAvailableAmount || rcmClaim.nationalAppealRetry) && (
                               <button
                                 type="button"
                                 className="text-xs text-amber-300 underline"
-                                onClick={() => openNchicAppeal(c, rcmClaim)}
+                                onClick={() => openNchicAppeal(rcmClaim)}
                               >
-                                {t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
+                                {rcmClaim.nationalAppealRetry
+                                  ? t("insuranceClaims.nchicAppeal.retry", "إعادة إرسال الطعن المعلّق")
+                                  : t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
                               </button>
                             )}
                         </div>
@@ -1454,6 +1467,7 @@ export default function InsuranceClaimsPage() {
               </div>
             )}
             <fieldset disabled={appealBusy} className="space-y-3 text-sm">
+              <p>{t("insuranceClaims.nchicAppeal.limit", "الحد الأقصى للطلب (د.ل)")} <bdi>{nchicAppealTarget.maxDisputable}</bdi></p>
               <label className="block">
                 {t("insuranceClaims.nchicAppeal.disputedAmount", "المبلغ المتنازع عليه (د.ل)")}
                 <input
@@ -1462,6 +1476,7 @@ export default function InsuranceClaimsPage() {
                   required
                   maxLength={19}
                   value={appealDisputedAmount}
+                  readOnly={!!nchicAppealTarget.retryRefs}
                   onChange={(event) => setAppealDisputedAmount(event.target.value)}
                   className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 font-mono"
                 />
@@ -1478,6 +1493,7 @@ export default function InsuranceClaimsPage() {
                     "أدخل المبرر السريري وأرقام المستندات الداعمة (5 أحرف على الأقل)...",
                   )}
                   value={appealJustification}
+                  readOnly={!!nchicAppealTarget.retryRefs}
                   onChange={(event) => setAppealJustification(event.target.value)}
                   className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-xs"
                 />
@@ -1498,6 +1514,7 @@ export default function InsuranceClaimsPage() {
                   appealBusy ||
                   !MONEY_RE.test(appealDisputedAmount.trim()) ||
                   !Money.decimal(appealDisputedAmount.trim()).gt(0) ||
+                  Money.decimal(appealDisputedAmount.trim()).gt(nchicAppealTarget.maxDisputable) ||
                   appealJustification.trim().length < 5
                 }
                 className="rounded bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"

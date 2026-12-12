@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AuthContext } from "./context/AuthContext";
 import { PayerPortalPage } from "./pages/PayerPortalPage";
+import { ProviderPortalPage } from "./pages/ProviderPortalPage";
 import { PortalRouter } from "./App";
 import { clhApi } from "./api/client";
 
@@ -296,7 +297,36 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     ));
   });
 
-  it("supports Payer bank settlement dispatch and appeal decision in NCHIC Phase 2", async () => {
+  it("offers only unpaid appeals and keeps the same id after a lost response", async () => {
+    const batch = (id: number, status: string) => ({
+      id, batchNumber: "N-" + id, status, payer: { nameAr: "ضامن" },
+      totalClaimedAmount: "150.000", totalApprovedAmount: "130.001", clearingFeeAmount: "2.250",
+      claims: [{ id, externalClaimId: "CL-" + id, claimedAmount: "150.000", approvedAmount: "130.001", status: "PARTIALLY_APPROVED" }],
+    });
+    vi.mocked(clhApi.get).mockImplementation(async (url: string) => ({
+      data: url === "/provider/claim-batches" ? [batch(1, "SETTLED"), batch(2, "ADJUDICATED")] : [],
+    }));
+    vi.mocked(clhApi.post).mockRejectedValueOnce(new Error("Lost response")).mockResolvedValue({data:{}});
+    render(<ProviderPortalPage />);
+    fireEvent.click(await screen.findByRole("button", {name:/دفعات المطالبات \(2\)/}));
+    expect(screen.queryByRole("button",{name:/تقديم طعن \(CL-1\)/})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:/تقديم طعن \(CL-2\)/}));
+    const amount = screen.getByPlaceholderText("المبلغ المتنازع عليه (د.ل)");
+    expect((amount as HTMLInputElement).value).toBe("19.999");
+    fireEvent.change(screen.getByPlaceholderText(/المبررات الطبية والفواتير/), {target:{value:"مرفقات المراجعة الطبية"}});
+    const submit = screen.getByRole("button", {name:"إرسال الطعن للجهة الضامنة"});
+    fireEvent.change(amount,{target:{value:"20.000"}});
+    fireEvent.click(submit);
+    expect(clhApi.post).not.toHaveBeenCalled();
+    fireEvent.change(amount,{target:{value:"19.999"}});
+    fireEvent.click(submit);
+    await screen.findByText("تعذر إرسال الطعن");
+    fireEvent.click(submit);
+    await waitFor(()=>expect(clhApi.post).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(clhApi.post).mock.calls[1]).toEqual(vi.mocked(clhApi.post).mock.calls[0]);
+  });
+
+  it.each(["100.000", "19.999"])("supports Payer settlement and appeal decision for %s LYD", async (amount) => {
     vi.mocked(clhApi.get).mockImplementation((url: string) => {
       if (url === "/payer/claim-batches") {
         return Promise.resolve({
@@ -397,13 +427,14 @@ describe("Clearinghouse Isolated Actor Portals", () => {
       ),
     );
 
+    fireEvent.change(screen.getByLabelText(/مبلغ قبول الطعن APL-LY-301/), {target:{value:amount}});
     fireEvent.click(screen.getByRole("button", { name: "قبول الطعن" }));
     await waitFor(() =>
       expect(clhApi.post).toHaveBeenCalledWith(
         "/payer/appeals/301/decision",
         expect.objectContaining({
-          decision: "APPROVED",
-          approvedDeltaAmount: "100.000",
+          decision: amount === "100.000" ? "APPROVED" : "PARTIALLY_APPROVED",
+          approvedDeltaAmount: amount,
         }),
       ),
     );

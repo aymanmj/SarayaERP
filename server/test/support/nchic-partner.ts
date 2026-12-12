@@ -86,8 +86,8 @@ export async function withNationalPartner(
   const original = Object.keys(settings).map(
     (k) => [k, process.env[k]] as const,
   );
-  // Forward the exact signed body. Lose only the first successful settlement response.
-  let loseAck = true;
+  // Forward the exact signed body. Simulate one lost ACK per event type.
+  const loseAck = new Set(['CLAIM_BATCH_SETTLED', 'CLAIM_APPEAL_DECIDED']);
   async function forward(req: IncomingMessage, res: ServerResponse) {
     try {
       const chunks: Buffer[] = [];
@@ -103,10 +103,8 @@ export async function withNationalPartner(
       const response = await post.send(Buffer.concat(chunks).toString('utf8'));
       if (
         response.status === 200 &&
-        req.headers['x-saraya-event-type'] === 'CLAIM_BATCH_SETTLED' &&
-        loseAck
+        loseAck.delete(String(req.headers['x-saraya-event-type']))
       ) {
-        loseAck = false;
         res.writeHead(503).end();
         return;
       }

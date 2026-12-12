@@ -538,6 +538,7 @@ export class InsuranceController {
     @Query('to') to?: string,
   ) {
     return this.insuranceService.getClaims(req.user.hospitalId, {
+      requestingUserId: req.user.sub,
       providerId: providerId ? Number(providerId) : undefined,
       status: status || undefined,
       fromDate: from ? new Date(from) : undefined,

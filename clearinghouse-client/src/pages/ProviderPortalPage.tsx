@@ -190,6 +190,27 @@ export const ProviderPortalPage: React.FC = () => {
   const [appealTargetClaimId, setAppealTargetClaimId] = useState<number | null>(null);
   const [appealDisputedAmount, setAppealDisputedAmount] = useState("");
   const [appealJustification, setAppealJustification] = useState("");
+  const [appealKey, setAppealKey] = useState("");
+  const [sendingAppeal, setSendingAppeal] = useState(false);
+  const pendingClaims = new Set(appeals
+    .filter((a) => ["SUBMITTED", "UNDER_REVIEW"].includes(a.status))
+    .map((a) => a.claimEnvelope.externalClaimId));
+  const appealable = (batch: ProviderBatch) =>
+    batch.status === "ADJUDICATED"
+      ? (batch.claims ?? []).filter((c) =>
+          ["REJECTED", "PARTIALLY_APPROVED"].includes(c.status) &&
+          !pendingClaims.has(c.externalClaimId))
+      : [];
+  const candidates = batches.flatMap(appealable);
+  const selectAppeal = (id: number | null) => {
+    const claim = candidates.find((c) => c.id === id);
+    setAppealTargetClaimId(id);
+    setAppealKey(crypto.randomUUID());
+    setAppealDisputedAmount(claim
+      ? Money.toDbString(Money.decimal(claim.claimedAmount).minus(claim.approvedAmount ?? 0))
+      : "");
+    setAppealJustification("");
+  };
 
   const [fhirPreview, setFhirPreview] = useState<unknown | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -378,12 +399,20 @@ export const ProviderPortalPage: React.FC = () => {
 
   const handleSubmitAppeal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!appealTargetClaimId) return;
+    if (!appealTargetClaimId || sendingAppeal) return;
+    const claim = candidates.find((c) => c.id === appealTargetClaimId);
+    if (!claim || !/^(0|[1-9]\d{0,14})(\.\d{1,3})?$/.test(appealDisputedAmount) ||
+        !Money.decimal(appealDisputedAmount).gt(0) ||
+        Money.decimal(appealDisputedAmount).gt(Money.decimal(claim.claimedAmount).minus(claim.approvedAmount ?? 0))) {
+      setError("أدخل مبلغًا موجبًا لا يتجاوز الجزء غير المعتمد بثلاث خانات عشرية كحد أقصى");
+      return;
+    }
+    setSendingAppeal(true);
     setError(null);
     setMessage(null);
     try {
       await clhApi.post("/provider/appeals", {
-        externalAppealId: `APL-UI-${Date.now()}`,
+        externalAppealId: `APL-UI-${appealKey}`,
         claimEnvelopeId: appealTargetClaimId,
         disputedAmount: appealDisputedAmount,
         justification: appealJustification,
@@ -397,6 +426,8 @@ export const ProviderPortalPage: React.FC = () => {
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message || "تعذر إرسال الطعن",
       );
+    } finally {
+      setSendingAppeal(false);
     }
   };
 
@@ -816,26 +847,13 @@ export const ProviderPortalPage: React.FC = () => {
                           )}
                         </div>
                       )}
-                      {(b.status === "ADJUDICATED" || b.status === "SETTLED") &&
-                        b.claims
-                          ?.filter(
-                            (c) =>
-                              c.status === "REJECTED" ||
-                              c.status === "PARTIALLY_APPROVED",
-                          )
+                      {appealable(b)
                           .map((c) => (
                             <button
                               key={c.id}
                               type="button"
                               onClick={() => {
-                                const diff = Money.decimal(c.claimedAmount)
-                                  .minus(Money.decimal(c.approvedAmount ?? 0))
-                                  .toFixed(3);
-                                setAppealTargetClaimId(c.id);
-                                setAppealDisputedAmount(diff);
-                                setAppealJustification(
-                                  "إرفاق المبررات السريرية لإعادة تقييم المطالبة",
-                                );
+                                selectAppeal(c.id);
                                 setTab("appeals");
                               }}
                               className="block text-[10px] text-amber-300 hover:underline"
@@ -859,24 +877,20 @@ export const ProviderPortalPage: React.FC = () => {
             className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-3"
           >
             <h3 className="text-sm font-bold text-slate-100">تقديم طعن تأميني</h3>
+            <p>للمطالبات المرسلة من السرايا، قدّم الطعن من شاشة المطالبات في السرايا لربط القرار بإشعار التسوية.</p>
             <select
+              disabled={sendingAppeal}
               value={appealTargetClaimId ?? ""}
               onChange={(e) =>
-                setAppealTargetClaimId(e.target.value ? Number(e.target.value) : null)
+                selectAppeal(e.target.value ? Number(e.target.value) : null)
               }
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
               required
             >
               <option value="">اختر مطالبة مرفوضة أو معتمدة جزئيًا...</option>
               {batches
-                .filter((b) => b.status === "ADJUDICATED" || b.status === "SETTLED")
                 .flatMap((b) =>
-                  (b.claims ?? [])
-                    .filter(
-                      (c) =>
-                        c.status === "REJECTED" ||
-                        c.status === "PARTIALLY_APPROVED",
-                    )
+                  appealable(b)
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.externalClaimId} — {b.batchNumber} ({c.status})
@@ -886,6 +900,7 @@ export const ProviderPortalPage: React.FC = () => {
             </select>
             <input
               value={appealDisputedAmount}
+              disabled={sendingAppeal}
               onChange={(e) => setAppealDisputedAmount(e.target.value)}
               placeholder="المبلغ المتنازع عليه (د.ل)"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
@@ -893,6 +908,8 @@ export const ProviderPortalPage: React.FC = () => {
             />
             <textarea
               value={appealJustification}
+              disabled={sendingAppeal}
+              minLength={5}
               onChange={(e) => setAppealJustification(e.target.value)}
               placeholder="المبررات الطبية والفواتير المساندة للطعن..."
               rows={3}
@@ -901,6 +918,7 @@ export const ProviderPortalPage: React.FC = () => {
             />
             <button
               type="submit"
+              disabled={sendingAppeal || !appealTargetClaimId || appealJustification.trim().length < 5}
               className="w-full rounded-xl bg-amber-600 hover:bg-amber-500 py-2 font-semibold text-white"
             >
               إرسال الطعن للجهة الضامنة

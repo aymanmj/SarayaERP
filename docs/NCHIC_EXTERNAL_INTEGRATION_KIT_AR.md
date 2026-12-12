@@ -150,7 +150,7 @@ public static bool VerifyNchicWebhook(string rawBody, string deliveryId, string 
 | 7. **طلب استيضاح طبي (`FHIR CommunicationRequest`)** | `POST /api/v1/payer/communications` | `targetType`: `PRE_AUTH` أو `CLAIM` أو `APPEAL` + `category` + `questionText`. يبث `COMMUNICATION_REQUESTED`. |
 | 8. **الرد مع مرفق (`FHIR Communication`)** | `POST /api/v1/provider/communications/{id}/respond` | يقبل حتى `5` مرفقات بصيغ: `application/pdf`, `image/png`, `image/jpeg`, `application/dicom`, `text/plain` وبحجم أقصى `2MB` مع التحقق الإلزامي من تطابق `sha256` والروابط عبر `https://`. يبث `COMMUNICATION_RESPONDED`. |
 | 9. إغلاق الاستيضاح (ضامن) | `POST /api/v1/payer/communications/{id}/close` | يقفل المحادثة (`CLOSED`). |
-| 10. الطعون التأمينية | `POST /api/v1/provider/appeals`<br>`POST /api/v1/payer/appeals/{id}/decision` | للمطالبات `REJECTED` أو `PARTIALLY_APPROVED` مع قفل السقف للفرق المعتمد. |
+| 10. الطعون التأمينية | `POST /api/v1/provider/appeals`<br>`POST /api/v1/payer/appeals/{id}/decision` | للمطالبات `REJECTED` أو `PARTIALLY_APPROVED` ضمن دفعة `ADJUDICATED` قبل التسوية. يحجز النظام حق المراجعة لطعن واحد مفتوح لكل مطالبة ويقفل السقف عند اعتماد الزيادة. |
 | 11. التسوية البنكية (`PaymentReconciliation`) | `POST /api/v1/payer/claim-batches/{id}/settle` | يحسب الصافي بعد عمولة المقاصة، يصدر `FHIR PaymentReconciliation` ويبث `CLAIM_BATCH_SETTLED`. |
 
 ### ربط المطالبة بالموافقة الوطنية في الإصدار التالي
@@ -169,6 +169,13 @@ public static bool VerifyNchicWebhook(string rawBody, string deliveryId, string 
 يوضح المثال عنصر التأمين داخل المطالبة. يقتصر الربط الحالي على تغطية واحدة ومرجع واحد للمطالبة وخدمة مطابقة، ضمن قيمة الموافقة وحجزها الساري. تتحقق المنصة من المنشأة والضامن والوثيقة وتمنع استعمال الموافقة لمطالبتين. عند إعادة محاولة تسليم دفعة مُستلمة احتفظ برقم الدفعة والضامن والعملة ومعرّفات المطالبات ومبالغها ومراجع موافقاتها. لا يخصم التكرار المطابق من حصة القبول مرة أخرى.
 
 في السرايا افتح قسم ربط الموافقات في نافذة المقاصة، وأدخل رقم الحالة الوطنية بجوار المطالبة المعنية. يمرر المسار `POST /rcm/claims/batches/:id/clearinghouse-dispatch` الربط في `approvals: [{ claimId, caseNumber }]`. يبقى الحقل اختياريًا للدفعات غير المرتبطة بموافقات. لا تُدرج موافقة لخدمة مختلفة لتسوية دفعة متعددة الخدمات. راجع [بروفة الطرفين](NCHIC_PARTNER_ROUNDTRIP_2026-12-12_AR.md) قبل نشر الإصدار.
+
+### الطعن قبل التسوية
+
+- يبدأ الطعن على مطالبة السرايا من `POST /rcm/claims/:id/clearinghouse/appeal`. يعرض حقل `nationalAppealAvailableAmount` في قائمة المطالبات الرصيد غير المعتمد. يشترط وجود إشعار ERA أصلي موثّق برقم الدفعة الوطنية ورمز الضامن، دون استحقاق رسوم أو حوالة أو ترحيل. لا يُستنتج الرصيد من النقد المحصّل.
+- أرسل `requestId` بصيغة UUID v4 و`justification` والمبلغ النصي الاختياري `disputedAmount` حتى ثلاث منازل. غياب المبلغ يعني كامل المتبقي عند إنشاء الطلب. كرر المعرف والمحتوى نفسيهما عند فقد الرد. يمكن لمن بدأ الطلب إعادة إرسال حجز `SENDING` من الشاشة. لا تُنشئ معرفًا آخر إلا لجولة جديدة بعد حسم السابقة. تغيير محتوى طلب محفوظ يعيد 409.
+- يتضمن إشعار `CLAIM_APPEAL_DECIDED` الموقّع مراجع `appealNumber` و`externalAppealId` و`externalClaimId` و`externalBatchId` و`batchNumber` و`payerCode` والحالة وسبب القرار. أرسل `approvedDeltaAmount` و`newClaimApprovedAmount` كنصّين عشريين. يجب أن يساوي الإجمالي الجديد الاعتماد السابق مضافًا إليه فرق القرار. يقتضي الرفض فرقًا صفريًا، والقبول الجزئي فرقًا موجبًا دون قيمة الطعن، والكامل قيمة الطعن كلها.
+- يُعاد تأكيد القرار المطابق دون إعادة تطبيقه. يتطلب القرار السابق لتأكيد تسجيل الطعن إعادة التسليم بعد نجاح التسجيل. لا يطبّق السرايا تلقائيًا قرارات طعون أُنشئت من بوابة مستقلة دون طلب محلي مقابل. راجع هذه الحالات مع مسؤول التكامل قبل التسوية.
 
 ---
 

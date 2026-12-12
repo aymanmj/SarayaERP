@@ -930,7 +930,7 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     const claimAppId = ph2Batch.body.claims[0].id;
     const claimRejId = ph2Batch.body.claims[1].id;
 
-    await request(app.getHttpServer())
+    const adjudicate = () => request(app.getHttpServer())
       .post(`/api/v1/payer/claim-batches/${ph2Batch.body.id}/adjudicate`)
       .set('Authorization', `Bearer ${phifToken}`)
       .send({
@@ -948,8 +948,9 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
             denialCode: 'MISSING_DOC',
           },
         ],
-      })
-      .expect(201);
+      });
+    const decisions = await Promise.all([adjudicate(), adjudicate()]);
+    expect(decisions.map((r) => r.status).sort()).toEqual([201, 409]);
 
     // Check remaining national ceiling before appeal decision
     const eligBeforeAppeal = await request(app.getHttpServer())
@@ -963,7 +964,7 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       .expect(201);
 
     // Submit Claim Appeal for rejected claim
-    const appealRes = await request(app.getHttpServer())
+    const registerAppeal = (changes = {}) => request(app.getHttpServer())
       .post('/api/v1/provider/appeals')
       .set('Authorization', `Bearer ${sarayaProvToken}`)
       .send({
@@ -972,8 +973,14 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
         disputedAmount: '20.000',
         justification: 'Attached signed physiotherapy attendance log',
         supportingDocRefs: ['DOC-PT-001.pdf'],
-      })
-      .expect(201);
+        ...changes,
+      });
+    const [appealRes, retryAppeal] = await Promise.all([
+      registerAppeal().expect(201), registerAppeal().expect(201),
+    ]);
+    expect(retryAppeal.body.id).toBe(appealRes.body.id);
+    await registerAppeal({ disputedAmount: '19.999' }).expect(409);
+    await registerAppeal({ externalAppealId: 'APL-PH2-CONCURRENT' }).expect(409);
 
     expect(appealRes.body.status).toBe('SUBMITTED');
     const appealId = appealRes.body.id;
@@ -991,17 +998,20 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
 
     // PHIF approves partial delta 15.000 LYD on the appeal
     capturedWebhooks.length = 0;
-    const appealDecision = await request(app.getHttpServer())
+    const decideAppeal = () => request(app.getHttpServer())
       .post(`/api/v1/payer/appeals/${appealId}/decision`)
       .set('Authorization', `Bearer ${phifToken}`)
       .send({
         decision: 'PARTIALLY_APPROVED',
         approvedDeltaAmount: '15.000',
         decisionReason: 'Approved 3 of 4 PT sessions after doc review',
-      })
-      .expect(201);
+      });
+    const results = await Promise.all([decideAppeal(), decideAppeal()]);
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    const appealDecision = results.find((r) => r.status === 201)!;
 
     expect(appealDecision.body.status).toBe('PARTIALLY_APPROVED');
+    expect(appealDecision.body.claimEnvelope.denialCode).toBeNull();
     expect(Money.toDbString(appealDecision.body.approvedDeltaAmount)).toBe(
       '15.000',
     );
@@ -1052,6 +1062,8 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(Money.toDbString(settleRes.body.grossApprovedAmount)).toBe('115.000');
     expect(Money.toDbString(settleRes.body.clearingFeeAmount)).toBe('1.800');
     expect(Money.toDbString(settleRes.body.netPayableAmount)).toBe('113.200');
+    await registerAppeal({ externalAppealId: 'APL-PH2-LATE', disputedAmount: '5.000' }).expect(409);
+    expect((await registerAppeal().expect(201)).body.id).toBe(appealId);
     expect(settleRes.body.fhirPaymentReconciliation.resourceType).toBe(
       'PaymentReconciliation',
     );

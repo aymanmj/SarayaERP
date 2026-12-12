@@ -837,9 +837,28 @@ describe('NationalClearinghouseConnectorService', () => {
     process.env.CLEARINGHOUSE_CLIENT_SECRET = 'secret-value-1';
     process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-secret-1';
 
+    let reservation: Record<string, unknown> | null = null;
     const txMock = {
       $executeRaw: jest.fn().mockResolvedValue(1),
-      claim: { update: jest.fn().mockResolvedValue({ id: 77 }) },
+      claim: {
+        findFirst: jest.fn(),
+        findFirstOrThrow: jest.fn(),
+        update: jest.fn().mockResolvedValue({ id: 77 }),
+      },
+      nationalClaimAppeal: {
+        findUnique: jest.fn(() => reservation),
+        findUniqueOrThrow: jest.fn(() => reservation),
+        create: jest.fn(
+          ({ data }: { data: Record<string, unknown> }) =>
+            (reservation = { ...data, status: 'SENDING' }),
+        ),
+        update: jest.fn(
+          ({ data }: { data: Record<string, unknown> }) =>
+            (reservation = { ...reservation, ...data }),
+        ),
+      },
+      invoice: { update: jest.fn() },
+      eRALineItem: { update: jest.fn() },
       claimHistory: { create: jest.fn().mockResolvedValue({ id: 1 }) },
       $queryRaw: jest.fn(),
       gatewayClearingFeeEntry: {
@@ -874,8 +893,43 @@ describe('NationalClearinghouseConnectorService', () => {
       claimedAmount: '250.000',
       paidAmount: '0.000',
       appealNotes: null as string | null,
-      batch: { id: 10, batchNumber: 'CLH-2026-010' },
+      invoiceId: 18,
+      batchId: 10,
+      invoice: { status: 'UNPAID', claimStatus: 'REJECTED' },
+      batch: {
+        id: 10,
+        hospitalId: 4,
+        status: 'CLOSED',
+        batchNumber: 'CLH-2026-010',
+        eraTransaction: {
+          id: 19,
+          hospitalId: 4,
+          status: 'PROCESSING',
+          totalPaid: '850.000',
+          totalAdjustments: '250.000',
+          rawPayload: {
+            source: 'NCHIC',
+            batchNumber: 'N-77',
+            payerCode: 'P-01',
+          },
+          lineItems: [
+            {
+              id: 13,
+              claimId: 77,
+              billedAmount: '250.000',
+              paidAmount: '0.000',
+              allowedAmount: '0.000',
+              adjustmentAmount: '250.000',
+              status: 'DENIED',
+            },
+          ],
+        },
+      },
     };
+    txMock.claim.findFirst.mockResolvedValue(claimRecord);
+    txMock.claim.findFirstOrThrow
+      .mockResolvedValueOnce(claimRecord)
+      .mockResolvedValue({ ...claimRecord, status: 'APPEALED' });
 
     const preAuthRecord = {
       id: 31,
@@ -887,14 +941,7 @@ describe('NationalClearinghouseConnectorService', () => {
 
     const prismaMock = {
       claim: {
-        findFirst: jest.fn().mockResolvedValue(claimRecord),
-        findMany: jest.fn().mockResolvedValue([
-          {
-            ...claimRecord,
-            status: 'APPEALED',
-            appealNotes: 'Dispute justification [NCHIC:APL-LY-1]',
-          },
-        ]),
+        findUnique: jest.fn().mockResolvedValue(claimRecord),
       },
       preAuthorization: {
         findMany: jest.fn().mockResolvedValue([preAuthRecord]),
@@ -914,8 +961,10 @@ describe('NationalClearinghouseConnectorService', () => {
       .mockResolvedValueOnce({
         ok: true,
         status: 201,
-        json: () => Promise.resolve({ access_token: 'tok-appeal' }),
+        json: () =>
+          Promise.resolve({ access_token: 'tok-appeal', expires_in: 3600 }),
       } as Response)
+      .mockRejectedValueOnce(new Error('Lost provider acknowledgement'))
       .mockResolvedValueOnce({
         ok: true,
         status: 201,
@@ -932,14 +981,17 @@ describe('NationalClearinghouseConnectorService', () => {
       {} as BatchSubmissionService,
     );
 
-    const dispatchRes = await service.dispatchClaimAppealToClearinghouse(
-      4,
-      99,
-      77,
-      {
+    const dispatch = () =>
+      service.dispatchClaimAppealToClearinghouse(4, 99, 77, {
         requestId: '88888888-8888-4888-8888-888888888888',
         justification: 'Attach radiology confirmation for procedure necessity',
-      },
+      });
+    await expect(dispatch()).rejects.toThrow('Lost provider acknowledgement');
+    expect(reservation).toMatchObject({ status: 'SENDING' });
+    const dispatchRes = await dispatch();
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy.mock.calls[2][1]?.body).toBe(
+      fetchSpy.mock.calls[1][1]?.body,
     );
     expect(dispatchRes.appealNumber).toBe('APL-LY-1');
     expect(fetchSpy.mock.calls[1][0]).toBe(
@@ -947,8 +999,11 @@ describe('NationalClearinghouseConnectorService', () => {
     );
     expect(txMock.claim.update).toHaveBeenCalledWith({
       where: { id: 77 },
+      data: { status: 'APPEALED' },
+    });
+    expect(txMock.claim.update).toHaveBeenCalledWith({
+      where: { id: 77 },
       data: {
-        status: 'APPEALED',
         appealNotes:
           'Attach radiology confirmation for procedure necessity [NCHIC:APL-LY-1]',
       },
@@ -960,22 +1015,51 @@ describe('NationalClearinghouseConnectorService', () => {
       signature: `sha256=${'d'.repeat(64)}`,
     };
 
-    const appealDecisionRes = await service.ingestMachineWebhookEvent(
-      'CLAIM_APPEAL_DECIDED',
-      headers,
-      {
-        appealNumber: 'APL-LY-1',
-        externalClaimId: 'CLM-2026-0077',
-        status: 'PARTIALLY_APPROVED',
-        approvedDeltaAmount: '150.000',
-        decisionReason: 'Approved after chart review',
-      },
-    );
+    const decision = {
+      appealNumber: 'APL-LY-1',
+      externalAppealId: 'SARAYA-APL-4-88888888-8888-4888-8888-888888888888',
+      externalBatchId: 'CLH-2026-010',
+      batchNumber: 'N-77',
+      payerCode: 'P-01',
+      externalClaimId: 'CLM-2026-0077',
+      status: 'PARTIALLY_APPROVED',
+      approvedDeltaAmount: '150.000',
+      newClaimApprovedAmount: '150.000',
+      decisionReason: 'Approved after chart review',
+    };
+    const receive = (changes = {}) =>
+      service.ingestMachineWebhookEvent('CLAIM_APPEAL_DECIDED', headers, {
+        ...decision,
+        ...changes,
+      });
+    for (const invalid of [
+      { externalBatchId: 'OTHER' },
+      { externalAppealId: 'OTHER' },
+      { payerCode: 'OTHER' },
+      { batchNumber: 'OTHER' },
+      { approvedDeltaAmount: '150.0001' },
+      { newClaimApprovedAmount: '150.001' },
+      { status: 'REJECTED' },
+      { status: 'APPROVED' },
+    ])
+      await expect(receive(invalid)).rejects.toThrow();
+    expect(txMock.eRALineItem.update).not.toHaveBeenCalled();
+    const appealDecisionRes = await receive();
     expect(appealDecisionRes).toMatchObject({
       ok: true,
       matched: true,
       status: 'APPEAL_ACCEPTED',
     });
+    expect(txMock.eRATransaction.update).toHaveBeenCalledWith({
+      where: { id: 19 },
+      data: { totalPaid: '1000.000', totalAdjustments: '100.000' },
+    });
+    await expect(receive()).resolves.toMatchObject({ alreadyProcessed: true });
+    await expect(
+      receive({ decisionReason: 'Changed decision' }),
+    ).rejects.toThrow();
+    expect(txMock.eRALineItem.update).toHaveBeenCalledTimes(1);
+    txMock.eRATransaction.update.mockClear();
 
     const settlement = {
       externalBatchId: 'CLH-2026-010',

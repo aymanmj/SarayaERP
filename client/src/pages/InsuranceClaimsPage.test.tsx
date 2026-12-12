@@ -788,7 +788,7 @@ it("creates an RCM claim from a pending insurance invoice and scrubs it", async 
   );
 });
 
-it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCHIC bank settlement in ERA dialog", async () => {
+it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"]])("uses the NCHIC appeal balance for a %s claim and displays bank settlement in ERA", async (status, available) => {
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
     if (path === "/insurance/claims" && (config?.params as { status?: string } | undefined)?.status === "REJECTED") {
       return {
@@ -804,7 +804,8 @@ it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCH
           claims: [{
             id: 901,
             claimNumber: "CLM-2026-0901",
-            status: "REJECTED",
+            status,
+            nationalAppealAvailableAmount: available,
             batchId: 12,
             claimedAmount: "200.000",
             paidAmount: "0.000",
@@ -853,11 +854,14 @@ it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCH
 
     fireEvent.click(await screen.findByRole("button", { name: "تقديم طعن للمنصة الوطنية (NCHIC)" }));
     const amountInput = await screen.findByLabelText("المبلغ المتنازع عليه (د.ل)") as HTMLInputElement;
-    expect(amountInput.value).toBe("200.000");
+    expect(amountInput.value).toBe(available);
 
     fireEvent.change(screen.getByLabelText("المبررات الطبية والمستندات المساندة (إلزامي)"), {
       target: { value: "Attached signed specialist consultation & imaging report" },
     });
+    fireEvent.change(amountInput, { target: { value: "200.001" } });
+    expect(screen.getByRole("button", { name: "إرسال الطعن إلى المنصة الوطنية" })).toBeDisabled();
+    fireEvent.change(amountInput, { target: { value: available } });
     fireEvent.click(screen.getByRole("button", { name: "إرسال الطعن إلى المنصة الوطنية" }));
 
     await waitFor(() =>
@@ -865,7 +869,7 @@ it("dispatches NCHIC appeal from rejected RCM claim and displays auto-synced NCH
         "/rcm/claims/901/clearinghouse/appeal",
         expect.objectContaining({
           requestId: expect.any(String),
-          disputedAmount: "200.000",
+          disputedAmount: available,
           justification: "Attached signed specialist consultation & imaging report",
         }),
       ),

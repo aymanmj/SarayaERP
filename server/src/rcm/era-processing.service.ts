@@ -408,6 +408,17 @@ export class EraProcessingService {
 
       const receipt = era.claimBatch?.nationalSettlement;
       if (
+        era.rawPayload &&
+        typeof era.rawPayload === 'object' &&
+        !Array.isArray(era.rawPayload) &&
+        era.rawPayload.source === 'NCHIC' &&
+        !receipt
+      ) {
+        throw new ConflictException(
+          'لم تصل الحوالة الوطنية لتأكيد مبلغ التحصيل',
+        );
+      }
+      if (
         receipt &&
         (receipt.status !== 'LINKED' || receipt.bankReference !== bankReference)
       ) {
@@ -523,6 +534,7 @@ export class EraProcessingService {
               adjustmentReason: `ERA ${era.eraNumber} (${bankReference})${adjTag}`,
             },
             withheld ? 'NATIONAL_CLEARING_RECEIVABLE' : 'BANK_MAIN',
+            true,
           );
 
           const receiptKey = `claim-receipt:${hospitalId}:${lineRequestId}`;

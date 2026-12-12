@@ -944,7 +944,11 @@ export class ClaimController {
       user.hospitalId,
       user.sub,
       id,
-      data,
+      {
+        requestId: data.requestId,
+        paymentDate: data.paymentDate,
+        decisions: data.decisions,
+      },
     );
   }
 
@@ -1228,7 +1232,7 @@ export class ClaimController {
 
   @ApiOperation({
     summary:
-      'Dispatch a SarayaERP claim appeal for a rejected or partially paid claim to the standalone National Clearinghouse',
+      'Appeal an unpaid national claim denial or partial approval before settlement',
   })
   @Post(':id/clearinghouse/appeal')
   @Permissions('claims:update')

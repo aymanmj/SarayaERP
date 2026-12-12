@@ -252,7 +252,14 @@ export class GatewayClearingLedgerService {
             include: {
               nationalSettlement: true,
               gatewayFeeEntry: { include: FEE_ENTRY_INCLUDE },
-              eraTransaction: { select: { id: true, eraNumber: true } },
+              eraTransaction: {
+                select: { id: true, eraNumber: true, totalPaid: true },
+              },
+              claims: {
+                where: { status: 'APPEALED' },
+                select: { id: true },
+                take: 1,
+              },
             },
           });
 
@@ -285,7 +292,11 @@ export class GatewayClearingLedgerService {
             );
           }
 
-          const adjudicatedDec = Money.decimal(batch.approvedAmount ?? 0);
+          if (batch.claims.length)
+            throw new ConflictException('توجد طعون معلقة على الدفعة');
+          const adjudicatedDec = Money.decimal(
+            batch.eraTransaction?.totalPaid ?? batch.approvedAmount ?? 0,
+          );
           const flatFeeTotalStr = Money.toDbString(
             Money.multiply(flatFeePerClaimDec, batch.totalClaims),
           );

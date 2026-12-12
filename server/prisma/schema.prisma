@@ -6700,6 +6700,7 @@ enum ClaimStatus {
 }
 
 model Claim {
+  nationalAppeals NationalClaimAppeal[]
   withdrawal InsuranceClaimWithdrawal?
   receipts ClaimReceipt[]
   id               Int         @id @default(autoincrement())
@@ -6730,6 +6731,28 @@ model Claim {
 
   @@index([hospitalId, status])
   @@index([invoiceId])
+}
+
+model NationalClaimAppeal {
+  requestId       String      @id
+  claimId         Int
+  requestedById   Int
+  previousStatus  ClaimStatus
+  approvedBefore  Decimal     @db.Decimal(18, 3)
+  disputedAmount  Decimal     @db.Decimal(18, 3)
+  justification   String
+  supportingDocRefs String[]
+  status          String      @default("SENDING")
+  appealNumber    String?     @unique
+  remoteId        Int?
+  deliveryId      String?     @unique
+  approvedDelta   Decimal?    @db.Decimal(18, 3)
+  decisionReason  String?
+  createdAt       DateTime    @default(now())
+  decidedAt       DateTime?
+  claim           Claim       @relation(fields: [claimId], references: [id], onDelete: Restrict)
+
+  @@index([claimId, status])
 }
 
 model InsuranceClaimWithdrawal {

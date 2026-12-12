@@ -18,10 +18,19 @@ import {
   receiveNationalSettlement,
   receiveSettlementCorrection,
 } from './national-settlement';
+import {
+  appealExternalId,
+  confirmAppeal,
+  receiveAppealDecision,
+  reserveAppeal,
+  RemoteAppeal,
+} from './national-appeal';
 import { Interval } from '@nestjs/schedule';
 import { Agent } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
+
+class AppealRegistrationRejected extends BadRequestException {}
 
 const MAX_CALLBACK_SKEW_MS = 5 * 60 * 1000;
 const HMAC_SIG_PATTERN = /^sha256=[\da-f]{64}$/i;
@@ -605,8 +614,28 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     return raw.trim().slice(0, 220);
   }
 
+  private oauth?: { key: string; token: string; validUntil: number };
+  private granting?: { key: string; result: Promise<string> };
+
   private async acquireOAuthToken(
     cfg: ReturnType<NationalClearinghouseConnectorService['getConfig']>,
+  ): Promise<string> {
+    const key = sha256Hex(JSON.stringify(cfg));
+    if (this.oauth?.key === key && this.oauth.validUntil > Date.now())
+      return this.oauth.token;
+    if (this.granting?.key === key) return this.granting.result;
+    const result = this.requestOAuthToken(cfg, key);
+    this.granting = { key, result };
+    try {
+      return await result;
+    } finally {
+      if (this.granting?.result === result) this.granting = undefined;
+    }
+  }
+
+  private async requestOAuthToken(
+    cfg: ReturnType<NationalClearinghouseConnectorService['getConfig']>,
+    key: string,
   ): Promise<string> {
     if (!cfg.baseUrl || !cfg.clientId || !cfg.clientSecret) {
       throw new BadRequestException(
@@ -644,9 +673,20 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       );
     }
 
-    const tokenData = (await tokenRes.json()) as { access_token?: string };
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
     if (!tokenData.access_token) {
       throw new UnauthorizedException('استجابة OAuth2 لم تتضمن access_token');
+    }
+    if (typeof tokenData.expires_in === 'number' && tokenData.expires_in > 30) {
+      this.oauth = {
+        key,
+        token: tokenData.access_token,
+        validUntil:
+          Date.now() + Math.min(300, tokenData.expires_in - 30) * 1000,
+      };
     }
     return tokenData.access_token;
   }
@@ -699,7 +739,14 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     if (!res.ok) {
+      if (res.status === 401 && this.oauth?.token === accessToken)
+        this.oauth = undefined;
       const detail = await this.extractRemoteErrorMessage(res);
+      if (
+        path === '/provider/appeals' &&
+        [400, 403, 404, 409, 422].includes(res.status)
+      )
+        throw new AppealRegistrationRejected(detail);
       throw new BadRequestException(
         `رفضت غرفة المقاصة الطلب (HTTP ${res.status}): ${detail}`,
       );
@@ -1075,92 +1122,63 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     claimId: number,
     input: ClearinghouseAppealDispatchInput,
   ) {
-    const claim = await this.prisma.claim.findFirst({
-      where: { id: claimId, hospitalId },
-      include: { batch: true },
-    });
-    if (!claim) {
-      throw new NotFoundException('المطالبة التأمينية غير موجودة ضمن المنشأة');
-    }
-    if (claim.status !== 'REJECTED' && claim.status !== 'PARTIALLY_PAID') {
-      throw new BadRequestException(
-        'لا يمكن إرسال طعن للمنصة الوطنية إلا لمطالبة مرفوضة أو مدفوعة جزئيًا',
-      );
-    }
-
-    const maxDisputableDec = Money.subtractDecimal(
-      claim.claimedAmount,
-      claim.paidAmount ?? 0,
+    const { appeal, claimNumber } = await reserveAppeal(
+      this.prisma,
+      hospitalId,
+      userId,
+      claimId,
+      input,
     );
-    const disputedDec = input.disputedAmount
-      ? Money.roundDecimal(input.disputedAmount)
-      : maxDisputableDec;
-
-    if (!Money.isPositive(disputedDec) || disputedDec.gt(maxDisputableDec)) {
-      throw new BadRequestException(
-        `المبلغ المتنازع عليه غير صالح أو يتجاوز الرصيد غير المسدد (${Money.toDbString(maxDisputableDec)})`,
-      );
+    const result = { success: true, claimId, claimNumber };
+    if (appeal.appealNumber) {
+      return {
+        ...result,
+        alreadyProcessed: true,
+        appealNumber: appeal.appealNumber,
+        remoteAppeal: {
+          id: appeal.remoteId,
+          appealNumber: appeal.appealNumber,
+          status: appeal.status,
+        },
+      };
     }
-
     const cfg = this.getConfig();
     const accessToken = await this.acquireOAuthToken(cfg);
-    const externalAppealId = `SARAYA-APL-${hospitalId}-${claim.id}`;
-
-    const { data: remoteAppeal } = await this.postSignedProviderJson<{
-      id: number;
-      appealNumber: string;
-      status: string;
-    }>(cfg, accessToken, '/provider/appeals', input.requestId, {
-      externalAppealId,
-      externalClaimId: claim.claimNumber,
-      disputedAmount: Money.toDbString(disputedDec),
-      justification: input.justification.trim(),
-      ...(input.supportingDocRefs?.length
-        ? { supportingDocRefs: input.supportingDocRefs }
-        : {}),
-    });
-
-    const appealSummary = `${input.justification.trim()} [NCHIC:${remoteAppeal.appealNumber}]`;
-
-    const updatedClaim = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.claim.update({
-        where: { id: claim.id },
-        data: {
-          status: 'APPEALED',
-          appealNotes: appealSummary,
+    let remoteAppeal: RemoteAppeal;
+    try {
+      const response = await this.postSignedProviderJson<RemoteAppeal>(
+        cfg,
+        accessToken,
+        '/provider/appeals',
+        appeal.requestId,
+        {
+          externalAppealId: appealExternalId(hospitalId, appeal.requestId),
+          externalClaimId: claimNumber,
+          disputedAmount: Money.toDbString(appeal.disputedAmount),
+          justification: appeal.justification,
+          supportingDocRefs: appeal.supportingDocRefs,
         },
-      });
-      await tx.claimHistory.create({
-        data: {
-          claimId: claim.id,
-          fromStatus: claim.status,
-          toStatus: 'APPEALED',
-          changedById: userId,
-          notes: `تم إرسال طعن للمنصة الوطنية برقم ${remoteAppeal.appealNumber}`,
-        },
-      });
-      await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        entity: 'Claim',
-        entityId: claim.id,
-        action: 'DISPATCH_CLAIM_APPEAL_TO_CLEARINGHOUSE',
-        details: {
-          claimId: claim.id,
-          claimNumber: claim.claimNumber,
-          appealNumber: remoteAppeal.appealNumber,
-          disputedAmount: Money.toDbString(disputedDec),
-        },
-      });
-      return updated;
-    });
-
+      );
+      remoteAppeal = response.data;
+      if (
+        !remoteAppeal?.appealNumber?.trim() ||
+        !Number.isSafeInteger(remoteAppeal.id)
+      )
+        throw new BadRequestException('تعذر تأكيد رقم الطعن الوطني');
+    } catch (error) {
+      if (error instanceof AppealRegistrationRejected)
+        await confirmAppeal(this.prisma, hospitalId, appeal, null);
+      throw error;
+    }
+    await confirmAppeal(this.prisma, hospitalId, appeal, remoteAppeal);
     return {
-      success: true,
-      claimId: updatedClaim.id,
-      claimNumber: updatedClaim.claimNumber,
+      ...result,
       appealNumber: remoteAppeal.appealNumber,
-      remoteAppeal,
+      remoteAppeal: {
+        id: remoteAppeal.id,
+        appealNumber: remoteAppeal.appealNumber,
+        status: remoteAppeal.status,
+      },
     };
   }
 
@@ -1224,6 +1242,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     if (!dispatchRes.ok) {
+      if (dispatchRes.status === 401 && this.oauth?.token === accessToken)
+        this.oauth = undefined;
       const errDetail = await this.extractRemoteErrorMessage(dispatchRes);
       throw new BadRequestException(
         `رفضت غرفة المقاصة استلام الدفعة (HTTP ${dispatchRes.status}): ${errDetail}`,
@@ -1422,6 +1442,14 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         batch.id,
         {
           requestId: headers.deliveryId.toLowerCase(),
+          nationalDecision:
+            payload.batchNumber && payload.payerCode
+              ? {
+                  source: 'NCHIC',
+                  batchNumber: payload.batchNumber,
+                  payerCode: payload.payerCode,
+                }
+              : undefined,
           paymentDate: payload.paymentDate,
           decisions: claimDecisions,
         },
@@ -1784,149 +1812,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     if (normalizedEvent === 'CLAIM_APPEAL_DECIDED') {
-      const externalClaimId =
-        typeof payload?.externalClaimId === 'string'
-          ? payload.externalClaimId.trim()
-          : '';
-      const appealNumber =
-        typeof payload?.appealNumber === 'string'
-          ? payload.appealNumber.trim()
-          : '';
-      if (!externalClaimId) {
-        throw new BadRequestException(
-          'معرّف المطالبة (externalClaimId) مفقود في إشعار قرار الطعن',
-        );
-      }
-
-      const matches = await this.prisma.claim.findMany({
-        where: { claimNumber: externalClaimId },
-        take: 2,
-      });
-      if (matches.length === 0) {
-        return {
-          ok: true,
-          acknowledged: true,
-          matched: false,
-          externalClaimId,
-          eventType: 'CLAIM_APPEAL_DECIDED',
-          deliveryId: headers.deliveryId,
-          receivedAt: new Date().toISOString(),
-        };
-      }
-      if (matches.length > 1) {
-        throw new BadRequestException(
-          `تطابق رقم المطالبة (${externalClaimId}) مع أكثر من منشأة`,
-        );
-      }
-
-      const claim = matches[0];
-      const remoteStatus =
-        typeof payload?.status === 'string'
-          ? payload.status.trim().toUpperCase()
-          : '';
-      const nextStatus =
-        remoteStatus === 'REJECTED'
-          ? 'APPEAL_DENIED'
-          : remoteStatus === 'APPROVED' || remoteStatus === 'PARTIALLY_APPROVED'
-            ? 'APPEAL_ACCEPTED'
-            : null;
-      if (!nextStatus) {
-        throw new BadRequestException(
-          `حالة قرار الطعن غير صالحة: ${remoteStatus || 'EMPTY'}`,
-        );
-      }
-
-      const deliveryMarker = `[NCHIC-APL:${headers.deliveryId}]`;
-      if (
-        claim.status === nextStatus &&
-        claim.appealNotes?.includes(deliveryMarker)
-      ) {
-        return {
-          ok: true,
-          acknowledged: true,
-          matched: true,
-          alreadyProcessed: true,
-          claimId: claim.id,
-          claimNumber: claim.claimNumber,
-          status: claim.status,
-          deliveryId: headers.deliveryId,
-        };
-      }
-
-      const actingUser = await this.prisma.user.findFirst({
-        where: { hospitalId: claim.hospitalId, isActive: true },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!actingUser) {
-        throw new BadRequestException(
-          `لا يوجد مستخدم نشط داخل المنشأة (${claim.hospitalId}) لتقييد قرار الطعن`,
-        );
-      }
-
-      const deltaRaw =
-        typeof payload?.approvedDeltaAmount === 'string' ||
-        typeof payload?.approvedDeltaAmount === 'number'
-          ? String(payload.approvedDeltaAmount)
-          : '0.000';
-      const decisionReason =
-        typeof payload?.decisionReason === 'string' &&
-        payload.decisionReason.trim()
-          ? payload.decisionReason.trim()
-          : 'قرار طعن صادر عن المنصة الوطنية للتأمين الصحي';
-
-      const nextNotes = [
-        claim.appealNotes,
-        `[${appealNumber || 'NCHIC-APPEAL'}] ${nextStatus} (+${Money.toDbString(deltaRaw)} LYD): ${decisionReason} ${deliveryMarker}`,
-      ]
-        .filter(Boolean)
-        .join(' | ');
-
-      await this.prisma.$transaction(async (tx) => {
-        await tx.claim.update({
-          where: { id: claim.id },
-          data: {
-            status: nextStatus,
-            appealNotes: nextNotes,
-          },
-        });
-        await tx.claimHistory.create({
-          data: {
-            claimId: claim.id,
-            fromStatus: claim.status,
-            toStatus: nextStatus,
-            changedById: actingUser.id,
-            notes: `${appealNumber || 'NCHIC'}: ${decisionReason} (+${Money.toDbString(deltaRaw)})`,
-          },
-        });
-        await appendChainedAuditInTransaction(tx, {
-          hospitalId: claim.hospitalId,
-          userId: actingUser.id,
-          entity: 'Claim',
-          entityId: claim.id,
-          action: 'INGEST_CLEARINGHOUSE_APPEAL_DECISION_WEBHOOK',
-          details: {
-            claimId: claim.id,
-            claimNumber: claim.claimNumber,
-            appealNumber,
-            remoteStatus,
-            nextStatus,
-            approvedDeltaAmount: Money.toDbString(deltaRaw),
-            deliveryId: headers.deliveryId,
-          },
-        });
-      });
-
-      return {
-        ok: true,
-        acknowledged: true,
-        matched: true,
-        claimId: claim.id,
-        claimNumber: claim.claimNumber,
-        status: nextStatus,
-        deliveryId: headers.deliveryId,
-        receivedAt: new Date().toISOString(),
-      };
+      return receiveAppealDecision(this.prisma, headers.deliveryId, payload);
     }
 
     if (normalizedEvent === 'CLAIM_BATCH_SETTLED') {

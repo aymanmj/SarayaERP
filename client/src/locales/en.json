@@ -6878,6 +6878,8 @@
       "disbursementNumber": "Disbursement Ref"
     },
     "nchicAppeal": {
+      "retry": "Retry pending appeal",
+      "limit": "Maximum for this request (LYD)",
       "openBtn": "Submit NCHIC Appeal",
       "title": "Submit Insurance Claim Appeal to National Clearinghouse (NCHIC)",
       "claimLabel": "Claim Number",

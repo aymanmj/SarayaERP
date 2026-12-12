@@ -40,6 +40,11 @@ export type AdjudicateClaimDecisionInput = {
 };
 
 export type AdjudicateClaimBatchInput = {
+  nationalDecision?: {
+    source: 'NCHIC';
+    batchNumber: string;
+    payerCode: string;
+  };
   requestId: string;
   paymentDate?: string;
   decisions: AdjudicateClaimDecisionInput[];
@@ -862,6 +867,7 @@ export class BatchSubmissionService {
               totalPaid: totalApprovedStr,
               totalClaims: batch.claims.length,
               totalAdjustments: totalAdjustmentsStr,
+              rawPayload: input.nationalDecision,
               status: 'PROCESSING',
               notes: `تم التوليد آليًا من مراجعة الدفعة ${batch.batchNumber}`,
               lineItems: { create: eraLines },
