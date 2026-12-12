@@ -378,6 +378,11 @@ class DispatchPreAuthToClearinghouseDto {
 }
 
 class DispatchClaimAppealToClearinghouseDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(120)
+  originalDisbursementNumber?: string;
   @IsUUID('4') requestId!: string;
   @IsOptional()
   @Transform(coerceMoneyInput)
@@ -1254,7 +1259,7 @@ export class ClaimController {
 
   @ApiOperation({
     summary:
-      'Appeal an unpaid national claim denial or partial approval before settlement',
+      'Appeal a national claim before settlement or request a supplement against its posted disbursement',
   })
   @Post(':id/clearinghouse/appeal')
   @Permissions('claims:update')

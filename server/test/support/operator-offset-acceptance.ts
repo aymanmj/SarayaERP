@@ -141,6 +141,7 @@ export function rehearseOffsetUpgrade() {
         'OperatorFeeOffsetMember',
         'NationalClaimAppeal',
         'NationalPreAuthLine',
+        'NationalAppealSupplement',
         ...Object.keys(projected),
       ].map((table) => `--exclude-table-data=public."${table}"`),
     ]);

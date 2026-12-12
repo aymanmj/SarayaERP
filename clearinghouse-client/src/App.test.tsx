@@ -719,6 +719,24 @@ describe("Clearinghouse Isolated Actor Portals", () => {
     );
   });
 
+  it("records an approved supplemental transfer separately from the settled batch", async () => {
+    vi.mocked(clhApi.get).mockImplementation(async (url: string) => ({
+      data: url === "/payer/appeals" ? [{
+        id: 74, appealNumber: "APL-74", status: "APPROVED", approvedDeltaAmount: "5.001",
+        originalDisbursementNumber: "STL-74", disputedAmount: "5.001",
+        provider: { nameAr: "مصحة" }, claimEnvelope: { externalClaimId: "C-74" },
+      }] : [],
+    }));
+    vi.mocked(clhApi.post).mockResolvedValue({ data: {} });
+    render(<PayerPortalPage />);
+    fireEvent.change(await screen.findByLabelText("مرجع الحوالة التكميلية"), { target: { value: "SUP-BANK-74" } });
+    fireEvent.change(screen.getByLabelText("تاريخ الحوالة التكميلية"), { target: { value: "2026-12-12" } });
+    fireEvent.click(screen.getByLabelText("تحققت من تنفيذ التحويل البنكي"));
+    fireEvent.click(screen.getByRole("button", { name: "تسجيل حوالة الطعن" }));
+    await waitFor(() => expect(clhApi.post).toHaveBeenCalledWith("/payer/appeals/74/settle",
+      { bankTransferRef: "SUP-BANK-74", valueDate: "2026-12-12" }));
+  });
+
   it("validates service ceilings and submits an exact partial preauthorization", async () => {
     vi.mocked(clhApi.get).mockImplementation((url: string) => Promise.resolve({
       data: url === "/payer/pre-auths" ? [{

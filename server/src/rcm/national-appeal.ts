@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { NationalClaimAppeal, Prisma } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
@@ -9,6 +10,7 @@ import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
 import type { ClearinghouseAppealDispatchInput } from './national-clearinghouse-connector.service';
+import { pendingSupplement } from './pending-supplement';
 import { linkNationalSettlement } from './national-settlement';
 import { NATIONAL_MAX_ATTEMPTS, reserveAttempt } from './national-delivery';
 
@@ -49,7 +51,12 @@ async function lockClaim(
               _count: { select: { reviews: true, corrections: true } },
             },
           },
-          eraTransaction: { include: { lineItems: { where: { claimId } } } },
+          eraTransaction: {
+            include: {
+              lineItems: { where: { claimId } },
+              matchedBankStatementLine: { select: { status: true } },
+            },
+          },
         },
       },
     },
@@ -108,6 +115,70 @@ function reviewableLine(claim: LockedClaim, deciding = false) {
   return { line, era, payment };
 }
 
+async function supplementalBalance(
+  tx: Prisma.TransactionClient,
+  claim: LockedClaim,
+  reference: string,
+) {
+  const batch = claim.batch;
+  const era = batch?.eraTransaction;
+  const receipt = batch?.nationalSettlement;
+  const line = era?.lineItems[0];
+  if (
+    !batch ||
+    batch.status !== 'CLOSED' ||
+    batch.hospitalId !== claim.hospitalId ||
+    !receipt ||
+    receipt.disbursementNumber !== reference ||
+    receipt.status !== 'LINKED' ||
+    !era ||
+    era.hospitalId !== claim.hospitalId ||
+    era.status !== 'RECONCILED' ||
+    !era.postingRequestKey ||
+    era.matchedBankStatementLine?.status !== 'MATCHED' ||
+    !Money.eq(era.totalPaid, receipt.grossAmount) ||
+    !line ||
+    era.lineItems.length !== 1 ||
+    !['DENIED', 'UNDERPAID'].includes(line.status) ||
+    (Money.isPositive(line.paidAmount) && !line.receiptId) ||
+    !Money.eq(line.billedAmount, claim.claimedAmount) ||
+    claim.invoice.status === 'CANCELLED' ||
+    ['PAID', 'WITHDRAWN'].includes(claim.invoice.claimStatus ?? '')
+  )
+    throw new ConflictException(
+      'يتطلب الطعن التكميلي حوالة أصلية مطابقة ومرحلة ورصيدًا غير معتمد',
+    );
+  const previous = await tx.nationalAppealSupplement.aggregate({
+    where: { appeal: { claimId: claim.id }, era: { status: 'RECONCILED' } },
+    _sum: { amount: true },
+  });
+  const approved = Money.addDecimal(line.paidAmount, previous._sum.amount ?? 0);
+  if (
+    !Money.eq(claim.paidAmount ?? 0, approved) ||
+    !Money.eq(claim.adjustmentAmount ?? 0, 0) ||
+    (await tx.claimReceiptRefund.count({
+      where: { receipt: { claimId: claim.id }, status: 'PENDING' },
+    })) ||
+    (await tx.invoiceAdjustment.count({
+      where: {
+        invoiceId: claim.invoiceId,
+        insuranceOnly: true,
+        status: { in: ['PENDING', 'POSTED'] },
+      },
+    })) ||
+    (await tx.insuranceClaimWriteOff.count({
+      where: {
+        invoiceId: claim.invoiceId,
+        status: { in: ['PENDING', 'POSTED'] },
+      },
+    }))
+  )
+    throw new ConflictException(
+      'الرصيد المحصل أو المشطوب لا يطابق سجل الحوالات الوطنية',
+    );
+  return approved;
+}
+
 export async function reserveAppeal(
   prisma: PrismaService,
   hospitalId: number,
@@ -135,6 +206,8 @@ export async function reserveAppeal(
     const now = new Date();
     if (prior) {
       if (
+        (prior.originalDisbursementNumber ?? null) !==
+          (input.originalDisbursementNumber ?? null) ||
         prior.claimId !== claimId ||
         prior.requestedById !== userId ||
         prior.justification !== justification ||
@@ -149,7 +222,10 @@ export async function reserveAppeal(
         throw new ConflictException('معرّف الطعن مستخدم لطلب مختلف');
       if (prior.status !== 'SENDING') return { appeal: prior, claimNumber };
       if (
-        claim.status !== 'APPEALED' ||
+        claim.status !==
+          (prior.originalDisbursementNumber
+            ? prior.previousStatus
+            : 'APPEALED') ||
         (prior.leaseUntil && prior.leaseUntil > now) ||
         (automatic &&
           (prior.attempts >= NATIONAL_MAX_ATTEMPTS ||
@@ -175,13 +251,29 @@ export async function reserveAppeal(
       return { appeal, claimNumber };
     }
     if (automatic) throw new ConflictException('لم يعد طلب الطعن معلقًا');
-    if (!['ACCEPTED', 'REJECTED', 'APPEAL_ACCEPTED'].includes(claim.status))
+    const original = input.originalDisbursementNumber;
+    if (
+      original &&
+      (await tx.nationalClaimAppeal.count({
+        where: { claimId, ...pendingSupplement },
+      }))
+    )
+      throw new ConflictException('توجد مطالبة تكميلية معلّقة لهذه الخدمة');
+    if (
+      !(
+        original
+          ? ['PARTIALLY_PAID', 'REJECTED']
+          : ['ACCEPTED', 'REJECTED', 'APPEAL_ACCEPTED']
+      ).includes(claim.status)
+    )
       throw new ConflictException('لا تسمح حالة المطالبة بتقديم طعن جديد');
-    const { line } = reviewableLine(claim);
     nationalSource(claim);
+    const approvedBefore = original
+      ? await supplementalBalance(tx, claim, original)
+      : reviewableLine(claim).line.paidAmount;
     const available = Money.subtractDecimal(
       claim.claimedAmount,
-      line.paidAmount,
+      approvedBefore,
     );
     const disputedAmount = Money.decimal(input.disputedAmount ?? available);
     if (!disputedAmount.gt(0) || disputedAmount.gt(available))
@@ -195,21 +287,23 @@ export async function reserveAppeal(
         requestedById: userId,
         previousStatus: claim.status,
         ...reserveAttempt(0, now),
-        approvedBefore: line.paidAmount,
+        approvedBefore: Money.toDbString(approvedBefore),
+        originalDisbursementNumber: original ?? null,
         disputedAmount: Money.toDbString(disputedAmount),
         justification,
         supportingDocRefs,
       },
     });
-    await tx.claim.update({
-      where: { id: claimId },
-      data: { status: 'APPEALED' },
-    });
+    if (!original)
+      await tx.claim.update({
+        where: { id: claimId },
+        data: { status: 'APPEALED' },
+      });
     await tx.claimHistory.create({
       data: {
         claimId,
         fromStatus: claim.status,
-        toStatus: 'APPEALED',
+        toStatus: original ? claim.status : 'APPEALED',
         changedById: userId,
         notes: `حجز الطعن الوطني ${requestId}`,
       },
@@ -241,7 +335,10 @@ export async function confirmAppeal(
         throw new ConflictException('تعارض رقم الطعن');
       return current;
     }
-    if (claim.status !== 'APPEALED')
+    if (
+      claim.status !==
+      (current.originalDisbursementNumber ? current.previousStatus : 'APPEALED')
+    )
       throw new ConflictException('تغيرت حالة المطالبة قبل تأكيد إرسال الطعن');
     if (current.attempts !== reservation.attempts)
       throw new ConflictException('بدأت محاولة أحدث لتسجيل الطعن');
@@ -254,7 +351,7 @@ export async function confirmAppeal(
       await tx.claimHistory.create({
         data: {
           claimId,
-          fromStatus: 'APPEALED',
+          fromStatus: claim.status,
           toStatus: current.previousStatus,
           changedById: userId,
           notes: `رفض تسجيل الطعن الوطني ${requestId}`,
@@ -353,6 +450,8 @@ export async function receiveAppealDecision(
       );
     if (
       !appeal ||
+      (appeal.originalDisbursementNumber ?? null) !==
+        (payload.originalDisbursementNumber ?? null) ||
       appeal.claimId !== claimId ||
       (appeal.appealNumber !== null && appeal.appealNumber !== appealNumber) ||
       (payload.appealId !== undefined &&
@@ -414,19 +513,26 @@ export async function receiveAppealDecision(
       return { ...result, status: claim.status, alreadyProcessed: true };
     }
     if (
-      claim.status !== 'APPEALED' ||
+      claim.status !==
+        (appeal.originalDisbursementNumber
+          ? appeal.previousStatus
+          : 'APPEALED') ||
       (!early && appeal.status !== 'SUBMITTED')
     )
       throw new ConflictException('الطعن ليس قيد المراجعة');
-    const { line, era, payment } = reviewableLine(claim, true);
+    const original = appeal.originalDisbursementNumber;
+    const beforePayment = original ? null : reviewableLine(claim, true);
+    const current = original
+      ? await supplementalBalance(tx, claim, original)
+      : beforePayment?.line.paidAmount;
     if (
-      !Money.eq(line.paidAmount, appeal.approvedBefore) ||
-      delta.gt(era.totalAdjustments ?? 0)
+      current == null ||
+      !Money.eq(current, appeal.approvedBefore) ||
+      (beforePayment && delta.gt(beforePayment.era.totalAdjustments ?? 0))
     )
       throw new ConflictException('تغيّر رصيد الإشعار أثناء مراجعة الطعن');
-    const nextStatus = delta.isZero()
-      ? appeal.previousStatus
-      : 'APPEAL_ACCEPTED';
+    const nextStatus =
+      delta.isZero() || original ? appeal.previousStatus : 'APPEAL_ACCEPTED';
     const remaining = Money.subtractDecimal(claim.claimedAmount, approved);
     const notes = `[${appealNumber}] ${status} (+${Money.toDbString(delta)} LYD): ${decisionReason}`;
     await tx.nationalClaimAppeal.update({
@@ -442,7 +548,8 @@ export async function receiveAppealDecision(
         decidedAt: new Date(),
       },
     });
-    if (delta.gt(0)) {
+    if (delta.gt(0) && beforePayment) {
+      const { line, era, payment } = beforePayment;
       await tx.eRALineItem.update({
         where: { id: line.id },
         data: {
@@ -485,7 +592,7 @@ export async function receiveAppealDecision(
         ]
           .filter(Boolean)
           .join(' | '),
-        ...(delta.gt(0)
+        ...(delta.gt(0) && !original
           ? {
               denialCode: null,
               denialReason: null,
@@ -513,9 +620,164 @@ export async function receiveAppealDecision(
         nextStatus,
         approvedDeltaAmount,
         newClaimApprovedAmount,
-        eraId: era.id,
+        eraId: claim.batch?.eraTransactionId,
+        originalDisbursementNumber: original,
       },
     });
     return { ...result, status: nextStatus };
+  });
+}
+
+export async function receiveAppealSupplement(
+  prisma: PrismaService,
+  deliveryId: string,
+  payload: Record<string, unknown>,
+) {
+  const {
+    externalClaimId,
+    externalAppealId,
+    disbursementNumber,
+    bankTransferRef,
+    valueDate,
+    amount,
+  } = payload;
+  if (
+    typeof externalClaimId !== 'string' ||
+    typeof externalAppealId !== 'string' ||
+    typeof disbursementNumber !== 'string' ||
+    !disbursementNumber.startsWith('SUP-LY-') ||
+    typeof bankTransferRef !== 'string' ||
+    bankTransferRef.trim().length < 5 ||
+    bankTransferRef !== bankTransferRef.trim().toUpperCase() ||
+    typeof valueDate !== 'string' ||
+    Number.isNaN(Date.parse(valueDate)) ||
+    payload.currency !== 'LYD' ||
+    typeof amount !== 'string' ||
+    !MONEY_INPUT_PATTERN.test(amount) ||
+    !Money.isPositive(amount)
+  )
+    throw new BadRequestException('حوالة الطعن التكميلي غير صالحة');
+  const target = await prisma.claim.findUnique({
+    where: { claimNumber: externalClaimId },
+    select: { id: true, hospitalId: true },
+  });
+  if (!target) throw new NotFoundException('المطالبة الوطنية غير موجودة');
+  const { id: claimId, hospitalId } = target;
+  return prisma.$transaction(async (tx) => {
+    const claim = await lockClaim(tx, hospitalId, claimId);
+    const source = nationalSource(claim);
+    const requestId = externalAppealId.slice(
+      appealExternalId(hospitalId, '').length,
+    );
+    const appeal = await tx.nationalClaimAppeal.findUnique({
+      where: { requestId },
+      include: { supplement: true },
+    });
+    const original = claim.batch?.nationalSettlement;
+    if (
+      !appeal ||
+      !original ||
+      !claim.batch?.eraTransaction ||
+      appeal.claimId !== claimId ||
+      externalAppealId !== appealExternalId(hospitalId, requestId) ||
+      original.disbursementNumber !== appeal.originalDisbursementNumber ||
+      payload.originalDisbursementNumber !== original.disbursementNumber ||
+      source.batchNumber !== payload.batchNumber ||
+      source.payerCode !== payload.payerCode ||
+      payload.externalBatchId !== claim.batch.batchNumber ||
+      bankTransferRef === original.bankReference ||
+      new Date(valueDate) < original.valueDate
+    )
+      throw new ConflictException(
+        'لا تطابق الحوالة التكميلية الطعن أو الحوالة الأصلية',
+      );
+    if (!appeal.decidedAt)
+      throw new ServiceUnavailableException('بانتظار قرار الطعن الموقّع');
+    if (
+      appeal.appealNumber !== payload.appealNumber ||
+      appeal.remoteId !== payload.appealId ||
+      !Money.eq(appeal.approvedDelta, amount)
+    )
+      throw new ConflictException('الحوالة لا تطابق الزيادة المعتمدة');
+    const prior = appeal.supplement;
+    if (prior) {
+      if (
+        prior.disbursementNumber !== disbursementNumber ||
+        prior.bankReference !== bankTransferRef ||
+        prior.valueDate.getTime() !== Date.parse(valueDate) ||
+        !Money.eq(prior.amount, amount)
+      )
+        throw new ConflictException('وردت حوالة مختلفة للطعن نفسه');
+      return {
+        ok: true,
+        acknowledged: true,
+        alreadyProcessed: true,
+        deliveryId,
+        eraId: prior.eraId,
+      };
+    }
+    if (
+      claim.status !== appeal.previousStatus ||
+      !Money.eq(
+        await supplementalBalance(tx, claim, original.disbursementNumber),
+        appeal.approvedBefore,
+      )
+    )
+      throw new ConflictException('تغيرت المطالبة قبل وصول الحوالة');
+    const era = await tx.eRATransaction.create({
+      data: {
+        hospitalId,
+        insuranceProviderId: claim.batch.eraTransaction.insuranceProviderId,
+        eraNumber: 'ERA-' + disbursementNumber,
+        totalPaid: amount,
+        totalClaims: 1,
+        paymentDate: new Date(valueDate),
+        bankReference: bankTransferRef,
+        status: 'PROCESSING',
+        rawPayload: {
+          source: 'NCHIC_SUPPLEMENT',
+          appealNumber: appeal.appealNumber,
+          disbursementNumber,
+          originalDisbursementNumber: original.disbursementNumber,
+        },
+        lineItems: {
+          create: {
+            claimId,
+            claimNumber: externalClaimId,
+            billedAmount: amount,
+            allowedAmount: amount,
+            paidAmount: amount,
+            status: 'MATCHED',
+          },
+        },
+      },
+    });
+    await tx.nationalAppealSupplement.create({
+      data: {
+        requestId,
+        deliveryId,
+        disbursementNumber,
+        eraId: era.id,
+        bankReference: bankTransferRef,
+        valueDate: new Date(valueDate),
+        amount,
+      },
+    });
+    await appendChainedAuditInTransaction(tx, {
+      hospitalId,
+      userId: null,
+      clientName: 'NCHIC',
+      entity: 'Claim',
+      entityId: claimId,
+      action: 'RECEIVE_NATIONAL_APPEAL_SUPPLEMENT',
+      details: {
+        requestId,
+        deliveryId,
+        disbursementNumber,
+        eraId: era.id,
+        amount,
+      },
+    });
+    return { ok: true, acknowledged: true, deliveryId, eraId: era.id };
   });
 }

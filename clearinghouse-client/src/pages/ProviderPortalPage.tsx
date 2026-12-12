@@ -74,6 +74,8 @@ interface ProviderBatch {
 }
 
 interface ProviderAppeal {
+  originalDisbursementNumber?: string | null;
+  supplement?: { disbursementNumber: string; bankTransferRef: string; amount: string } | null;
   id: number;
   appealNumber: string;
   externalAppealId: string;
@@ -976,7 +978,11 @@ export const ProviderPortalPage: React.FC = () => {
               <tbody className="divide-y divide-slate-800/70">
                 {appeals.map((ap) => (
                   <tr key={ap.id}>
-                    <td className="py-2 font-mono">{ap.appealNumber}</td>
+                    <td className="py-2 font-mono">
+                      {ap.appealNumber}
+                      {ap.originalDisbursementNumber && <div>حوالة أصلية <bdi>{ap.originalDisbursementNumber}</bdi></div>}
+                      {ap.supplement && <div>إضافة <bdi>{ap.supplement.bankTransferRef}</bdi> · {Money.formatLyd(ap.supplement.amount)}</div>}
+                    </td>
                     <td className="py-2">{ap.claimEnvelope.externalClaimId}</td>
                     <td className="py-2">{Money.formatLyd(ap.disputedAmount)}</td>
                     <td className="py-2 text-emerald-300">

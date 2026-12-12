@@ -142,6 +142,15 @@ export class PayerPortalController {
     return this.clearingService.listPayerAppeals(actor, status);
   }
 
+  @Post('appeals/:id/settle')
+  settleAppeal(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: SettleClaimBatchDto,
+  ) {
+    return this.clearingService.settleAppeal(actor, id, dto);
+  }
+
   @Post('appeals/:id/decision')
   decideAppeal(
     @CurrentActor() actor: ClearinghouseJwtPayload,

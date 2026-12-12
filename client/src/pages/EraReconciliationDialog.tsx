@@ -20,6 +20,11 @@ type EraLineItem = {
 };
 
 type EraTransaction = {
+  rawPayload?: {
+    source?: string;
+    appealNumber?: string;
+    originalDisbursementNumber?: string;
+  };
   id: number;
   eraNumber: string;
   insuranceProvider?: { id: number; name: string; code: string };
@@ -153,7 +158,14 @@ function EraCard({
         </p>
       )}
 
-      {era.status !== "RECONCILED" && !hasUnmatched && (
+      {era.rawPayload?.source === "NCHIC_SUPPLEMENT" && (
+        <div role="status" className="rounded-lg border border-sky-800 bg-sky-950/40 p-3 text-xs text-sky-200">
+          <p>{t("insuranceClaims.nchicAppeal.supplement", "طعن تكميلي بعد التحصيل")} · <bdi>{era.rawPayload.appealNumber}</bdi></p>
+          <p><bdi>{era.rawPayload.originalDisbursementNumber}</bdi> · <bdi>{era.bankReference}</bdi> · <bdi>ERA #{era.id}</bdi></p>
+          {era.status !== "RECONCILED" && <p>{t("insuranceClaims.nchicAppeal.matchSupplement", "من كشف البنك طابِق حركة دائنة مستقلة برقم الإشعار أعلاه. يلزم مستخدم غير مقدّم الطعن ومستورد الحركة.")}</p>}
+        </div>
+      )}
+      {era.rawPayload?.source !== "NCHIC_SUPPLEMENT" && era.status !== "RECONCILED" && !hasUnmatched && (
         <form
           className="space-y-2 border-t border-slate-800 pt-3 text-sm"
           onSubmit={(event) => {

@@ -54,6 +54,8 @@ type ClaimInvoice = {
     claimedAmount?: number | string | null;
     paidAmount: number | string | null;
     appealNotes?: string | null;
+    nationalSupplementPending?: boolean;
+    nationalAppealOriginalDisbursement?: string | null;
     nationalAppealAvailableAmount?: string | null;
     nationalAppealRetry?: {
       retryRequired: boolean;
@@ -193,6 +195,7 @@ export default function InsuranceClaimsPage() {
     claimId: number;
     claimNumber: string;
     maxDisputable: string;
+    originalDisbursementNumber?: string | null;
     requestId: string;
     retryRefs?: string[];
   } | null>(null);
@@ -554,6 +557,7 @@ export default function InsuranceClaimsPage() {
       claimId: rcmClaim.id,
       claimNumber: rcmClaim.claimNumber ?? `CLM-${rcmClaim.id}`,
       maxDisputable: defaultDisputed,
+      originalDisbursementNumber: rcmClaim.nationalAppealOriginalDisbursement,
       requestId: retry?.requestId ?? crypto.randomUUID(),
       retryRefs: retry?.supportingDocRefs,
     });
@@ -579,6 +583,9 @@ export default function InsuranceClaimsPage() {
         `/rcm/claims/${nchicAppealTarget.claimId}/clearinghouse/appeal`,
         {
           requestId: nchicAppealTarget.requestId,
+          ...(nchicAppealTarget.originalDisbursementNumber && {
+            originalDisbursementNumber: nchicAppealTarget.originalDisbursementNumber,
+          }),
           ...(nchicAppealTarget.retryRefs && { supportingDocRefs: nchicAppealTarget.retryRefs }),
           disputedAmount: trimmedAmount,
           justification: trimmedJustification,
@@ -1200,10 +1207,15 @@ export default function InsuranceClaimsPage() {
                                   ? rcmClaim.nationalAppealRetry.retryRequired
                                     ? t("insuranceClaims.nchicAppeal.stopped", "توقف الإرسال التلقائي، أعد إرسال الطعن")
                                     : t("insuranceClaims.nchicAppeal.retry", "إعادة إرسال الطعن المعلّق")
-                                  : t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
+                                  : rcmClaim.nationalAppealOriginalDisbursement
+                                    ? t("insuranceClaims.nchicAppeal.supplement", "طعن تكميلي بعد التحصيل")
+                                    : t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
                               </button>
                             )}
                         </div>
+                        {rcmClaim.nationalSupplementPending && (
+                          <p className="text-xs text-amber-300">{t("insuranceClaims.nchicAppeal.pendingSupplement", "الطعن التكميلي بانتظار القرار أو مطابقة الحوالة")}</p>
+                        )}
                         {rcmClaim.appealNotes && (
                           <p className="text-[10px] text-amber-200/80 max-w-xs break-words">
                             {t("insuranceClaims.nchicAppeal.statusNote", "سجل الطعن الوطني")}:{" "}
@@ -1470,6 +1482,10 @@ export default function InsuranceClaimsPage() {
               </div>
             )}
             <fieldset disabled={appealBusy} className="space-y-3 text-sm">
+              {nchicAppealTarget.originalDisbursementNumber && <p className="text-amber-200">
+                {t("insuranceClaims.nchicAppeal.original", "حوالة أصلية مرحّلة. تخضع الزيادة لمطابقة مصرفية مستقلة.")}{" "}
+                <bdi>{nchicAppealTarget.originalDisbursementNumber}</bdi>
+              </p>}
               <p>{t("insuranceClaims.nchicAppeal.limit", "الحد الأقصى للطلب (د.ل)")} <bdi>{nchicAppealTarget.maxDisputable}</bdi></p>
               <label className="block">
                 {t("insuranceClaims.nchicAppeal.disputedAmount", "المبلغ المتنازع عليه (د.ل)")}

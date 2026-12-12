@@ -1,3 +1,4 @@
+import { pendingSupplement } from '../rcm/pending-supplement';
 import {
   BadRequestException,
   ConflictException,
@@ -164,6 +165,14 @@ export async function requestClaimWriteOff(
     throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
 
   const invoice = await lockFinancialInvoice(tx, hospitalId, invoiceId);
+  if (
+    await tx.nationalClaimAppeal.count({
+      where: { claim: { hospitalId, invoiceId }, ...pendingSupplement },
+    })
+  )
+    throw new BadRequestException(
+      'يلزم حسم الطعن التكميلي ومطابقة حوالته قبل الشطب',
+    );
   const requestKey = `claim-writeoff:${hospitalId}:${invoiceId}:${input.requestId.toLowerCase()}`;
   const previous = await tx.insuranceClaimWriteOff.findUnique({
     where: { requestKey },

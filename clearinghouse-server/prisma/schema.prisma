@@ -432,6 +432,9 @@ model ClaimEnvelope {
 }
 
 model ClaimAppeal {
+  originalDisbursementNumber String?
+  originalSettlement SettlementDisbursement? @relation(fields: [originalDisbursementNumber], references: [disbursementNumber], onDelete: Restrict)
+  supplement AppealDisbursement?
   id                  Int          @id @default(autoincrement())
   appealNumber        String       @unique
   externalAppealId    String
@@ -465,7 +468,22 @@ model ClaimAppeal {
   @@index([claimEnvelopeId, status])
 }
 
+model AppealDisbursement {
+  appealId Int @id
+  appeal ClaimAppeal @relation(fields: [appealId], references: [id], onDelete: Restrict)
+  disbursementNumber String @unique
+  payerOrgId Int
+  bankTransferRef String
+  amount Decimal @db.Decimal(19,3)
+  valueDate DateTime
+  settledByUserId Int?
+  settledAt DateTime @default(now())
+
+  @@unique([payerOrgId, bankTransferRef])
+}
+
 model SettlementDisbursement {
+  appeals ClaimAppeal[]
   id                        Int               @id @default(autoincrement())
   disbursementNumber        String            @unique
   batchId                   Int               @unique

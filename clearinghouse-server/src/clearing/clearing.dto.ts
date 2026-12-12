@@ -481,6 +481,12 @@ export class TestWebhookDto {
 }
 
 export class SubmitClaimAppealDto {
+  @IsOptional()
+  @IsString()
+  @MinLength(3)
+  @MaxLength(120)
+  originalDisbursementNumber?: string;
+
   @IsString()
   @MinLength(3)
   externalAppealId!: string;

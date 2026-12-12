@@ -20,6 +20,8 @@ interface RegulatorOverview {
     claimsTotalRejectedAmount: string;
     clearingFeesAccruedAmount: string;
     claimsTotalSettledAmount?: string;
+    supplementalApprovedAmount?: string;
+    supplementalSettledAmount?: string;
     claimsTotalNetDisbursedAmount?: string;
   };
   slaMetrics: {
@@ -132,6 +134,12 @@ export const RegulatorPortalPage: React.FC = () => {
               <div className="text-lg font-bold text-emerald-300 mt-1">
                 {Money.formatLyd(overview.financialTotals.claimsTotalSettledAmount ?? "0.000")}
               </div>
+              {overview.financialTotals.supplementalSettledAmount != null && (
+                <p className="mt-1 text-slate-300">
+                  منها حوالات تكميلية {Money.formatLyd(overview.financialTotals.supplementalSettledAmount)}
+                  {" "}من أصل {Money.formatLyd(overview.financialTotals.supplementalApprovedAmount)} معتمدة
+                </p>
+              )}
             </div>
             <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
               <div className="text-slate-400">عمولات المقاصة المستحقة</div>

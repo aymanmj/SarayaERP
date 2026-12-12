@@ -788,7 +788,8 @@ it("creates an RCM claim from a pending insurance invoice and scrubs it", async 
   );
 });
 
-it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"]])("uses the NCHIC appeal balance for a %s claim and displays bank settlement in ERA", async (status, available) => {
+it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"], ["PARTIALLY_PAID", "50.000"]])("uses the NCHIC appeal balance for a %s claim and displays bank settlement in ERA", async (status, available) => {
+  const supplement = status === "PARTIALLY_PAID";
   vi.mocked(apiClient.get).mockImplementation(async (path, config) => {
     if (path === "/insurance/claims" && (config?.params as { status?: string } | undefined)?.status === "REJECTED") {
       return {
@@ -806,6 +807,7 @@ it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"]])("uses the NCHIC appea
             claimNumber: "CLM-2026-0901",
             status,
             nationalAppealAvailableAmount: available,
+            nationalAppealOriginalDisbursement: supplement ? "STL-LY-77" : null,
             batchId: 12,
             claimedAmount: "200.000",
             paidAmount: "0.000",
@@ -852,7 +854,7 @@ it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"]])("uses the NCHIC appea
       target: { value: "REJECTED" },
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: "تقديم طعن للمنصة الوطنية (NCHIC)" }));
+    fireEvent.click(await screen.findByRole("button", { name: supplement ? "طعن تكميلي بعد التحصيل" : "تقديم طعن للمنصة الوطنية (NCHIC)" }));
     const amountInput = await screen.findByLabelText("المبلغ المتنازع عليه (د.ل)") as HTMLInputElement;
     expect(amountInput.value).toBe(available);
 
@@ -870,6 +872,7 @@ it.each([["REJECTED", "200.000"], ["ACCEPTED", "19.999"]])("uses the NCHIC appea
         expect.objectContaining({
           requestId: expect.any(String),
           disputedAmount: available,
+          ...(supplement ? { originalDisbursementNumber: "STL-LY-77" } : {}),
           justification: "Attached signed specialist consultation & imaging report",
         }),
       ),

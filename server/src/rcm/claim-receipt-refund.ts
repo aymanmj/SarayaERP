@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { pendingSupplement } from './pending-supplement';
 import { Prisma } from '@prisma/client';
 import {
   financialPeriod,
@@ -67,6 +68,14 @@ async function ensureRefundable(
   tx: Prisma.TransactionClient,
   { invoice, claim }: Awaited<ReturnType<typeof lockRefundContext>>,
 ) {
+  if (
+    await tx.nationalClaimAppeal.count({
+      where: { claimId: claim.id, ...pendingSupplement },
+    })
+  )
+    throw new ConflictException(
+      'يلزم حسم الطعن التكميلي ومطابقة حوالته قبل الرد',
+    );
   if (
     ['DRAFT', 'CANCELLED'].includes(invoice.status) ||
     !['PAID', 'PARTIALLY_PAID'].includes(invoice.claimStatus ?? '') ||

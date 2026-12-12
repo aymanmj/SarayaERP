@@ -91,7 +91,11 @@ export async function withNationalPartner(
     (k) => [k, process.env[k]] as const,
   );
   // Forward the exact signed body. Simulate one lost ACK per event type.
-  const loseAck = new Set(['CLAIM_BATCH_SETTLED', 'CLAIM_APPEAL_DECIDED']);
+  const loseAck = new Set([
+    'CLAIM_BATCH_SETTLED',
+    'CLAIM_APPEAL_DECIDED',
+    'CLAIM_APPEAL_SETTLED',
+  ]);
   let interrupt: (() => void) | undefined;
   let deferAppeal = false;
   async function forward(req: IncomingMessage, res: ServerResponse) {

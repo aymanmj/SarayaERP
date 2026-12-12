@@ -22,6 +22,8 @@ import {
   assertClaimReceivableJournals,
   claimCollectionBalance,
 } from './claim-collection-balance';
+import { pendingSupplement } from './pending-supplement';
+
 export type ClaimReceiptInput = {
   requestId: string;
   paidAmount: string;
@@ -36,6 +38,7 @@ export async function collectClaim(
   input: ClaimReceiptInput,
   destination: 'BANK_MAIN' | 'NATIONAL_CLEARING_RECEIVABLE' = 'BANK_MAIN',
   fromEra = false,
+  supplementRequestId?: string,
 ) {
   if (
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -87,6 +90,14 @@ export async function collectClaim(
   const claim = await tx.claim.findFirstOrThrow({
     where: { id: claimId, hospitalId },
   });
+  const pending = await tx.nationalClaimAppeal.findFirst({
+    where: { claimId, ...pendingSupplement },
+    select: { requestId: true },
+  });
+  if (pending?.requestId !== supplementRequestId)
+    throw new ConflictException(
+      'يلزم إتمام مطابقة الحوالة التكميلية قبل أي تحصيل آخر',
+    );
   if (
     claim.invoiceId !== invoice.id ||
     (claim.batchId != null && !fromEra && claim.status !== 'PARTIALLY_PAID') ||
@@ -94,9 +105,10 @@ export async function collectClaim(
     invoice.status === 'CANCELLED' ||
     invoice.claimStatus === 'WITHDRAWN' ||
     invoice.claimStatus === 'PAID' ||
-    !['SUBMITTED', 'ACCEPTED', 'PARTIALLY_PAID', 'APPEAL_ACCEPTED'].includes(
-      claim.status,
-    )
+    (!(supplementRequestId && claim.status === 'REJECTED') &&
+      !['SUBMITTED', 'ACCEPTED', 'PARTIALLY_PAID', 'APPEAL_ACCEPTED'].includes(
+        claim.status,
+      ))
   )
     throw new BadRequestException('حالة المطالبة أو الفاتورة لا تسمح بالتحصيل');
   if (

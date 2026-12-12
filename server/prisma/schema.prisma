@@ -6746,7 +6746,23 @@ model Claim {
   @@index([invoiceId])
 }
 
+model NationalAppealSupplement {
+  requestId String @id
+  appeal NationalClaimAppeal @relation(fields: [requestId], references: [requestId], onDelete: Restrict)
+  deliveryId String @unique
+  disbursementNumber String @unique
+  eraId Int @unique
+  era ERATransaction @relation(fields: [eraId], references: [id], onDelete: Restrict)
+  bankReference String
+  amount Decimal @db.Decimal(18,3)
+  valueDate DateTime
+  receivedAt DateTime @default(now())
+}
+
 model NationalClaimAppeal {
+  originalDisbursementNumber String?
+  originalSettlement NationalSettlementReceipt? @relation(fields: [originalDisbursementNumber], references: [disbursementNumber], onDelete: Restrict)
+  supplement NationalAppealSupplement?
   requestId       String      @id
   claimId         Int
   requestedById   Int
@@ -6822,6 +6838,7 @@ model ClaimBatch {
 }
 
 model NationalSettlementReceipt {
+  appeals NationalClaimAppeal[]
   operatorFeeNotes OperatorFeeNote[]
   batchId            Int      @id
   deliveryId         String   @unique
@@ -7063,6 +7080,7 @@ model ContractBenefit {
 // ============================================
 
 model ERATransaction {
+  supplement NationalAppealSupplement?
   id                  Int       @id @default(autoincrement())
   hospitalId          Int
   insuranceProviderId Int

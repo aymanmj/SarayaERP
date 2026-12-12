@@ -1251,6 +1251,50 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(regOverview.body.reservationMetrics.expiredCount).toBeGreaterThanOrEqual(
       1,
     );
+
+    // The pre-settlement 15.000 appeal is already part of the 115.000 baseline.
+    const originalDisbursementNumber = settleRes.body.disbursementNumber;
+    const later = (key: string, amount: string) => registerAppeal({
+      externalAppealId: 'APL-POST-' + key, originalDisbursementNumber, disputedAmount: amount,
+    });
+    const decideLate = (id: number, decision: string, approvedDeltaAmount: string) =>
+      request(app.getHttpServer()).post('/api/v1/payer/appeals/' + id + '/decision')
+        .auth(phifToken, { type: 'bearer' }).send({ decision, approvedDeltaAmount, decisionReason: 'Late clinical documentation' });
+    const payLate = (id: number, ref: string, token = phifToken) =>
+      request(app.getHttpServer()).post('/api/v1/payer/appeals/' + id + '/settle')
+        .auth(token, { type: 'bearer' }).send({ bankTransferRef: ref, valueDate: '2026-12-04' });
+    const overview = async () => (await request(app.getHttpServer()).get('/api/v1/regulator/overview')
+      .auth(regulatorToken, { type: 'bearer' }).expect(200)).body.financialTotals;
+    await later('excess', '5.001').expect(400);
+    await registerAppeal({ externalAppealId: 'APL-POST-WRONG', originalDisbursementNumber: 'OTHER', disputedAmount:'1.000' }).expect(409);
+    const deniedId = (await later('denied', '5.000').expect(201)).body.id;
+    await decideLate(deniedId, 'REJECTED', '0').expect(201);
+    await payLate(deniedId, 'NO-PAY').expect(409);
+    const extraId = (await later('first', '5.000').expect(201)).body.id;
+    await decideLate(extraId, 'PARTIALLY_APPROVED', '3.001').expect(201);
+    await later('pending', '1.999').expect(409);
+    expect(await overview()).toMatchObject({
+      claimsTotalSettledAmount: '115.000', supplementalApprovedAmount: '3.001', supplementalSettledAmount: '0.000',
+    });
+    await payLate(extraId, 'POST-FIRST', libyaToken).expect(404);
+    await payLate(extraId, 'RTGS-LY-2026-8899').expect(409);
+    await payLate(extraId, 'POST-FIRST').expect(201);
+    await later('excess-2', '2.000').expect(400);
+    const lastId = (await later('second', '1.999').expect(201)).body.id;
+    const final = await decideLate(lastId, 'APPROVED', '1.999').expect(201);
+    expect(Money.toDbString(final.body.claimEnvelope.approvedAmount)).toBe('15.000');
+    expect(Money.toDbString(final.body.batch.totalApprovedAmount)).toBe('115.000');
+    await payLate(lastId, 'post-first').expect(409);
+    await payLate(lastId, 'POST-LAST').expect(201);
+    await later('exhausted', '0.001').expect(400);
+    expect(await overview()).toMatchObject({
+      claimsTotalSettledAmount: '120.000', claimsTotalNetDisbursedAmount: '118.200',
+      supplementalApprovedAmount: '5.000', supplementalSettledAmount: '5.000',
+    });
+    await expect(prisma.appealDisbursement.update({
+      where: { appealId: lastId }, data: { amount: '1.998' },
+    })).rejects.toThrow();
+
   });
 
   it('meters admission by claim count and isolates provider budgets', async () => {

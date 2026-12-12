@@ -6882,6 +6882,10 @@
       "disbursementNumber": "Disbursement Ref"
     },
     "nchicAppeal": {
+      "matchSupplement": "Match a separate bank credit using this ERA ID. The reviewer must be different from both the appellant and the statement importer.",
+      "pendingSupplement": "Supplemental appeal awaiting a decision or bank reconciliation",
+      "supplement": "Supplemental appeal after collection",
+      "original": "The original transfer is posted. Additional payments require separate bank reconciliation.",
       "stopped": "Automatic delivery stopped. Retry appeal",
       "retry": "Retry pending appeal",
       "limit": "Maximum for this request (LYD)",

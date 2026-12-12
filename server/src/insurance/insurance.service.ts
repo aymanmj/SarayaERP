@@ -20,6 +20,7 @@ import {
   ClaimStatus,
   Prisma,
 } from '@prisma/client';
+import { pendingSupplement } from '../rcm/pending-supplement';
 import { NATIONAL_MAX_ATTEMPTS } from '../rcm/national-delivery';
 import { Money } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
@@ -826,6 +827,21 @@ export class InsuranceService {
             claimedAmount: true,
             paidAmount: true,
             appealNotes: true,
+            batch: {
+              select: {
+                hospitalId: true,
+                status: true,
+                nationalSettlement: {
+                  select: { disbursementNumber: true, status: true },
+                },
+                eraTransaction: {
+                  select: {
+                    status: true,
+                    matchedBankStatementLine: { select: { status: true } },
+                  },
+                },
+              },
+            },
             nationalAppeals: {
               where: {
                 status: 'SENDING',
@@ -836,13 +852,19 @@ export class InsuranceService {
                 requestId: true,
                 disputedAmount: true,
                 attempts: true,
+                originalDisbursementNumber: true,
                 nextAttemptAt: true,
                 justification: true,
                 supportingDocRefs: true,
               },
               take: 1,
             },
-            _count: { select: { receipts: true } },
+            _count: {
+              select: {
+                receipts: true,
+                nationalAppeals: { where: pendingSupplement },
+              },
+            },
             scrubResults: {
               where: { severity: 'ERROR' },
               select: { ruleCode: true, message: true, field: true },
@@ -938,16 +960,37 @@ export class InsuranceService {
             : null;
         return {
           ...invoice,
-          claims: invoice.claims.map(({ nationalAppeals, ...claim }) => {
+          claims: invoice.claims.map(({ nationalAppeals, batch, ...claim }) => {
             const line = available.get(claim.id);
             const retry = nationalAppeals[0];
+            const original =
+              batch?.hospitalId === hospitalId &&
+              batch.status === 'CLOSED' &&
+              batch.nationalSettlement?.status === 'LINKED' &&
+              batch.eraTransaction?.status === 'RECONCILED' &&
+              batch.eraTransaction.matchedBankStatementLine?.status ===
+                'MATCHED' &&
+              !insuranceClaimWriteOffs.length &&
+              !claim._count.nationalAppeals &&
+              ['PARTIALLY_PAID', 'REJECTED'].includes(claim.status)
+                ? batch.nationalSettlement.disbursementNumber
+                : null;
+            const extra = Money.subtractDecimal(
+              claim.claimedAmount,
+              claim.paidAmount ?? 0,
+            );
             return {
               ...claim,
+              nationalSupplementPending: !!claim._count.nationalAppeals,
+              nationalAppealOriginalDisbursement:
+                retry?.originalDisbursementNumber ?? original,
               nationalAppealAvailableAmount:
-                line?.era.claimBatch?.id === claim.batchId &&
-                line?.adjustmentAmount?.gt(0)
-                  ? Money.toDbString(line.adjustmentAmount)
-                  : null,
+                original && extra.gt(0)
+                  ? Money.toDbString(extra)
+                  : line?.era.claimBatch?.id === claim.batchId &&
+                      line?.adjustmentAmount?.gt(0)
+                    ? Money.toDbString(line.adjustmentAmount)
+                    : null,
               nationalAppealRetry: retry
                 ? {
                     ...retry,

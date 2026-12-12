@@ -25,6 +25,7 @@ import {
   appealExternalId,
   confirmAppeal,
   receiveAppealDecision,
+  receiveAppealSupplement,
   reserveAppeal,
   RemoteAppeal,
 } from './national-appeal';
@@ -76,6 +77,7 @@ export type ClearinghousePreAuthDispatchInput = {
 };
 
 export type ClearinghouseAppealDispatchInput = {
+  originalDisbursementNumber?: string;
   requestId: string;
   disputedAmount?: string;
   justification: string;
@@ -214,6 +216,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             row.claimId,
             {
               requestId: row.requestId,
+              originalDisbursementNumber:
+                row.originalDisbursementNumber ?? undefined,
               disputedAmount: Money.toDbString(row.disputedAmount),
               justification: row.justification,
               supportingDocRefs: row.supportingDocRefs,
@@ -1339,6 +1343,9 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         {
           externalAppealId: appealExternalId(hospitalId, appeal.requestId),
           externalClaimId: claimNumber,
+          ...(appeal.originalDisbursementNumber
+            ? { originalDisbursementNumber: appeal.originalDisbursementNumber }
+            : {}),
           disputedAmount: Money.toDbString(appeal.disputedAmount),
           justification: appeal.justification,
           supportingDocRefs: appeal.supportingDocRefs,
@@ -2011,6 +2018,10 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
     if (normalizedEvent === 'CLAIM_APPEAL_DECIDED') {
       return receiveAppealDecision(this.prisma, headers.deliveryId, payload);
+    }
+
+    if (normalizedEvent === 'CLAIM_APPEAL_SETTLED') {
+      return receiveAppealSupplement(this.prisma, headers.deliveryId, payload);
     }
 
     if (normalizedEvent === 'CLAIM_BATCH_SETTLED') {

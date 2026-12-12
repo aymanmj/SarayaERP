@@ -72,6 +72,8 @@ interface PayerBatch {
 }
 
 interface PayerAppeal {
+  originalDisbursementNumber?: string | null;
+  supplement?: { disbursementNumber: string; bankTransferRef: string; amount: string } | null;
   id: number;
   appealNumber: string;
   externalAppealId: string;
@@ -226,6 +228,7 @@ export const PayerPortalPage: React.FC = () => {
   );
   const [serviceAmounts, setServiceAmounts] = useState<Record<string, string>>({});
   const [customAmounts, setCustomAmounts] = useState<Record<number, string>>({});
+  const [savingSupplement, setSavingSupplement] = useState<number | null>(null);
   const [appealAmounts, setAppealAmounts] = useState<Record<number, string>>({});
   const [appealReason, setAppealReason] = useState(
     "اعتماد بعد مراجعة المستندات السريرية المرفقة",
@@ -475,6 +478,27 @@ export const PayerPortalPage: React.FC = () => {
       );
     } finally {
       setBusyBatchId(null);
+    }
+  };
+
+  const settleSupplement = async (event: React.FormEvent<HTMLFormElement>, ap: PayerAppeal) => {
+    event.preventDefault();
+    if (savingSupplement !== null) return;
+    const form = new FormData(event.currentTarget);
+    const bankTransferRef = String(form.get("bankTransferRef") ?? "").trim();
+    const valueDate = String(form.get("valueDate") ?? "");
+    setError(null);
+    setMessage(null);
+    setSavingSupplement(ap.id);
+    try {
+      await clhApi.post(`/payer/appeals/${ap.id}/settle`, { bankTransferRef, valueDate });
+      setMessage("سُجّلت حوالة الطعن المستقلة وأُرسلت للمطابقة");
+      await loadInbox();
+    } catch (err: unknown) {
+      setError((err as { response?: { data?: { message?: string } } })?.response?.data?.message ||
+        "تعذر تسجيل الحوالة التكميلية. راجع المرجع وأعد المحاولة بالبيانات نفسها.");
+    } finally {
+      setSavingSupplement(null);
     }
   };
 
@@ -1169,6 +1193,25 @@ export const PayerPortalPage: React.FC = () => {
                     الحالة: {ap.status}
                   </div>
                 </div>
+                {ap.originalDisbursementNumber && (
+                  <div className="w-full space-y-2 rounded-lg border border-sky-800 p-3">
+                    <p>طعن تكميلي على الحوالة <bdi>{ap.originalDisbursementNumber}</bdi></p>
+                    {ap.supplement ? (
+                      <p>حوالة تكميلية مسجلة · <bdi>{ap.supplement.bankTransferRef}</bdi> · {Money.formatLyd(ap.supplement.amount)}</p>
+                    ) : (ap.status === "APPROVED" || ap.status === "PARTIALLY_APPROVED") && (
+                      <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => void settleSupplement(event, ap)}>
+                        <span>الزيادة المعتمدة {Money.formatLyd(ap.approvedDeltaAmount)}</span>
+                        <input required dir="ltr" name="bankTransferRef" minLength={5} maxLength={200}
+                          aria-label="مرجع الحوالة التكميلية" placeholder="مرجع تحويل مستقل"
+                          className="rounded border border-slate-700 bg-slate-900 p-2" />
+                        <input required type="date" name="valueDate" aria-label="تاريخ الحوالة التكميلية"
+                          className="rounded border border-slate-700 bg-slate-900 p-2" />
+                        <label><input type="checkbox" required /> تحققت من تنفيذ التحويل البنكي</label>
+                        <button disabled={savingSupplement !== null} className="rounded bg-sky-700 p-2">تسجيل حوالة الطعن</button>
+                      </form>
+                    )}
+                  </div>
+                )}
                 {(ap.status === "SUBMITTED" || ap.status === "UNDER_REVIEW") && (
                   <div className="flex flex-wrap items-center gap-2">
                     <input

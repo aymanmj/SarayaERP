@@ -1213,6 +1213,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       });
       if (existingAppeal) {
         if (
+          (dto.originalDisbursementNumber?.trim() ?? null) !== existingAppeal.originalDisbursementNumber ||
           (dto.claimEnvelopeId != null && dto.claimEnvelopeId !== existingAppeal.claimEnvelopeId) ||
           (dto.externalClaimId != null && dto.externalClaimId.trim() !== existingAppeal.claimEnvelope.externalClaimId) ||
           !Money.eq(existingAppeal.disputedAmount, dto.disputedAmount) ||
@@ -1250,15 +1251,16 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       await tx.$queryRaw`SELECT id FROM "ClaimBatchEnvelope" WHERE id=${target.batchId} FOR UPDATE`;
       const claim = await tx.claimEnvelope.findUniqueOrThrow({
         where: { id: target.id },
-        include: { batch: true, payer: true, provider: true },
+        include: { batch: { include: { settlement: true } }, payer: true, provider: true },
       });
       if (dto.externalClaimId && claim.externalClaimId !== dto.externalClaimId.trim()) {
         throw new BadRequestException('مرجعا المطالبة غير متطابقين');
       }
-      if (claim.batch.status !== BatchStatus.ADJUDICATED) {
-        throw new ConflictException(
-          'الطعن متاح بعد البت وقبل التسوية البنكية فقط',
-        );
+      const original = dto.originalDisbursementNumber?.trim();
+      if (original ? (claim.batch.status !== BatchStatus.SETTLED ||
+            claim.batch.settlement?.disbursementNumber !== original || claim.batch.currency !== 'LYD')
+          : claim.batch.status !== BatchStatus.ADJUDICATED) {
+        throw new ConflictException('تتطلب الدفعة المسوّاة مرجع الحوالة الأصلية المطابق لطعن تكميلي');
       }
       if (
         claim.status !== ClaimEnvelopeStatus.REJECTED &&
@@ -1282,10 +1284,15 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       }
 
       const disputedDec = Money.roundDecimal(dto.disputedAmount);
-      const maxDisputableDec = Money.subtractDecimal(
-        claim.claimedAmount,
-        claim.approvedAmount ?? 0,
-      );
+      const previous = original ? await tx.claimAppeal.findMany({
+        where: { claimEnvelopeId: claim.id, originalDisbursementNumber: original,
+          status: { in: [AppealStatus.APPROVED, AppealStatus.PARTIALLY_APPROVED] } },
+        select: { approvedDeltaAmount: true, supplement: { select: { appealId: true } } },
+      }) : [];
+      if (previous.some(p => !p.supplement))
+        throw new ConflictException('توجد زيادة معتمدة لم تُسوّ بعد');
+      const maxDisputableDec = Money.subtractDecimal(claim.claimedAmount,
+        Money.sumDecimal(claim.approvedAmount ?? 0, ...previous.map(p => p.approvedDeltaAmount ?? 0)));
       if (disputedDec.gt(maxDisputableDec)) {
         throw new BadRequestException(
           `المبلغ المتنازع عليه (${Money.toDbString(disputedDec)}) يتجاوز الرصيد غير المعتمد (${Money.toDbString(maxDisputableDec)})`,
@@ -1296,6 +1303,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       const createdAppeal = await tx.claimAppeal.create({
         data: {
           appealNumber,
+          originalDisbursementNumber: original || null,
           externalAppealId: cleanExtAppealId,
           claimEnvelopeId: claim.id,
           batchId: claim.batchId,
@@ -1358,6 +1366,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     return this.prisma.claimAppeal.findMany({
       where: { providerOrgId },
       include: {
+        supplement: true,
         payer: { select: { id: true, code: true, nameAr: true } },
         claimEnvelope: {
           select: {
@@ -2212,6 +2221,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         ...(status ? { status } : {}),
       },
       include: {
+        supplement: true,
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
         policy: {
           select: {
@@ -2286,22 +2296,25 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      if (appeal.batch.status !== BatchStatus.ADJUDICATED) {
-        throw new ConflictException('لا يمكن تعديل دفعة مسوّاة');
-      }
+      const original = appeal.originalDisbursementNumber;
+      if (appeal.batch.status !== (original ? BatchStatus.SETTLED : BatchStatus.ADJUDICATED))
+        throw new ConflictException('حالة الدفعة لا تطابق نوع الطعن');
+      const prior = original ? await tx.claimAppeal.aggregate({
+        where: { claimEnvelopeId: appeal.claimEnvelopeId, originalDisbursementNumber: original },
+        _sum: { approvedDeltaAmount: true },
+      }) : null;
       if (dto.decision === 'REJECTED' && !Money.eq(dto.approvedDeltaAmount ?? 0, 0)) {
         throw new BadRequestException('قرار الرفض لا يجيز زيادة المبلغ');
       }
       const disputedDec = Money.decimal(appeal.disputedAmount);
       let approvedDeltaDec = Money.decimal(0);
       let nextAppealStatus: AppealStatus = AppealStatus.REJECTED;
-      let newClaimApprovedDec = Money.decimal(
-        appeal.claimEnvelope.approvedAmount ?? 0,
+      let newClaimApprovedDec = Money.addDecimal(
+        appeal.claimEnvelope.approvedAmount ?? 0, prior?._sum.approvedDeltaAmount ?? 0,
       );
       let nextClaimStatus = appeal.claimEnvelope.status;
-      let nextCopayDec = Money.decimal(
-        appeal.claimEnvelope.patientCopayAmount ?? 0,
-      );
+      let nextCopayDec = original ? Money.splitShareDecimal(newClaimApprovedDec, appeal.policy.copayPercent).patientShare
+        : Money.decimal(appeal.claimEnvelope.patientCopayAmount ?? 0);
 
       if (
         dto.decision === 'APPROVED' ||
@@ -2369,33 +2382,36 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           ? ClaimEnvelopeStatus.APPROVED
           : ClaimEnvelopeStatus.PARTIALLY_APPROVED;
 
-        await tx.claimEnvelope.update({
-          where: { id: appeal.claimEnvelopeId },
-          data: {
-            approvedAmount: Money.toDbString(newClaimApprovedDec),
-            patientCopayAmount: Money.toDbString(nextCopayDec),
-            status: nextClaimStatus,
-            denialCode: null,
-            adjudicationReason: dto.decisionReason.trim(),
-          },
-        });
+        // Settled claims and batches retain their original adjudication.
+        if (!original) {
+          await tx.claimEnvelope.update({
+            where: { id: appeal.claimEnvelopeId },
+            data: {
+              approvedAmount: Money.toDbString(newClaimApprovedDec),
+              patientCopayAmount: Money.toDbString(nextCopayDec),
+              status: nextClaimStatus,
+              denialCode: null,
+              adjudicationReason: dto.decisionReason.trim(),
+            },
+          });
 
-        const nextBatchApproved = Money.addDecimal(
-          appeal.batch.totalApprovedAmount,
-          approvedDeltaDec,
-        );
-        const nextBatchRejected = Money.subtractDecimal(
-          appeal.batch.totalRejectedAmount,
-          approvedDeltaDec,
-        );
+          const nextBatchApproved = Money.addDecimal(
+            appeal.batch.totalApprovedAmount,
+            approvedDeltaDec,
+          );
+          const nextBatchRejected = Money.subtractDecimal(
+            appeal.batch.totalRejectedAmount,
+            approvedDeltaDec,
+          );
 
-        await tx.claimBatchEnvelope.update({
-          where: { id: appeal.batchId },
-          data: {
-            totalApprovedAmount: Money.toDbString(nextBatchApproved),
-            totalRejectedAmount: Money.toDbString(nextBatchRejected),
-          },
-        });
+          await tx.claimBatchEnvelope.update({
+            where: { id: appeal.batchId },
+            data: {
+              totalApprovedAmount: Money.toDbString(nextBatchApproved),
+              totalRejectedAmount: Money.toDbString(nextBatchRejected),
+            },
+          });
+        }
 
         nextAppealStatus =
           dto.decision === 'PARTIALLY_APPROVED' ||
@@ -2420,7 +2436,9 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         currency: appeal.batch.currency,
         submittedAmount: disputedDec,
         benefitAmount: approvedDeltaDec,
-        copayAmount: nextCopayDec,
+        copayAmount: original ? Money.subtractDecimal(nextCopayDec, Money.splitShareDecimal(
+          Money.subtractDecimal(newClaimApprovedDec, approvedDeltaDec), appeal.policy.copayPercent,
+        ).patientShare) : nextCopayDec,
       });
 
       const updatedAppeal = await tx.claimAppeal.update({
@@ -2452,6 +2470,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         payload: {
           appealNumber: updatedAppeal.appealNumber,
           appealId: updatedAppeal.id,
+          ...(original ? { originalDisbursementNumber: original } : {}),
           disputedAmount: Money.toDbString(disputedDec),
           externalAppealId: updatedAppeal.externalAppealId,
           externalClaimId: appeal.claimEnvelope.externalClaimId,
@@ -2484,6 +2503,65 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       });
 
       return updatedAppeal;
+    });
+  }
+
+  async settleAppeal(actor: ClearinghouseJwtPayload, appealId: number, dto: SettleClaimBatchDto) {
+    const payerOrgId = this.assertPayerOrg(actor);
+    const bankTransferRef = dto.bankTransferRef.trim().toUpperCase();
+    const valueDate = new Date(dto.valueDate);
+    if (bankTransferRef.length < 5 || bankTransferRef.length > 200 ||
+        (dto.paymentChannel && dto.paymentChannel !== SettlementChannel.BANK_TRANSFER))
+      throw new BadRequestException('يلزم مرجع تحويل مصرفي مستقل للطعن');
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ClaimAppeal" WHERE id=${appealId} AND "payerOrgId"=${payerOrgId} FOR UPDATE`;
+      const appeal = await tx.claimAppeal.findFirst({
+        where: { id: appealId, payerOrgId },
+        include: { originalSettlement: true, supplement: true, batch: true, claimEnvelope: true,
+          payer: { select: { code: true } }, provider: { select: { webhookUrl: true } } },
+      });
+      if (!appeal) throw new NotFoundException('الطعن غير موجود لدى الضامن');
+      if (appeal.supplement) {
+        if (appeal.supplement.bankTransferRef !== bankTransferRef ||
+            appeal.supplement.valueDate.getTime() !== valueDate.getTime())
+          throw new ConflictException('سبق تسجيل حوالة أخرى لهذا الطعن');
+        return appeal.supplement;
+      }
+      const original = appeal.originalSettlement;
+      if (!original || original.batchId !== appeal.batchId || original.payerOrgId !== payerOrgId ||
+          appeal.batch.status !== BatchStatus.SETTLED || valueDate < original.valueDate ||
+          (appeal.status !== AppealStatus.APPROVED && appeal.status !== AppealStatus.PARTIALLY_APPROVED) ||
+          !appeal.approvedDeltaAmount || !Money.isPositive(appeal.approvedDeltaAmount))
+        throw new ConflictException('لا توجد زيادة تكميلية معتمدة قابلة للتحويل في هذا التاريخ');
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment:' + payerOrgId + ':' + bankTransferRef}, 0))`;
+      if (await tx.settlementDisbursement.findFirst({
+        where: { payerOrgId, bankTransferRef: { equals: bankTransferRef, mode: 'insensitive' } },
+      }) || await tx.appealDisbursement.findFirst({ where: { payerOrgId, bankTransferRef } }))
+        throw new ConflictException('استُخدم المرجع المصرفي لحوالة أخرى');
+      const amount = Money.toDbString(appeal.approvedDeltaAmount);
+      const payment = await tx.appealDisbursement.create({
+        data: { appealId, payerOrgId, bankTransferRef, valueDate, amount,
+          disbursementNumber: 'SUP-LY-' + randomUUID(),
+          settledByUserId: typeof actor.sub === 'number' ? actor.sub : null },
+      });
+      const payload = {
+        appealId, appealNumber: appeal.appealNumber, externalAppealId: appeal.externalAppealId,
+        externalClaimId: appeal.claimEnvelope.externalClaimId, batchNumber: appeal.batch.batchNumber,
+        externalBatchId: appeal.batch.externalBatchId, payerCode: appeal.payer.code,
+        originalDisbursementNumber: original.disbursementNumber, disbursementNumber: payment.disbursementNumber,
+        bankTransferRef, valueDate: valueDate.toISOString(), amount, currency: original.currency,
+      };
+      await this.outbox.enqueueInTransaction(tx, {
+        targetActorType: ActorType.PROVIDER, targetOrgId: appeal.providerOrgId,
+        eventType: 'CLAIM_APPEAL_SETTLED', entityType: 'ClaimAppeal', entityId: appealId,
+        targetUrl: appeal.provider.webhookUrl, payload,
+      });
+      await this.audit.appendInTransaction(tx, {
+        actorType: actor.actorType, actorUserId: payment.settledByUserId, actorClientId: actor.clientId ?? null,
+        providerOrgId: appeal.providerOrgId, payerOrgId, action: 'SETTLE_NATIONAL_APPEAL',
+        entityType: 'ClaimAppeal', entityId: appealId, details: payload,
+      });
+      return payment;
     });
   }
 
@@ -2733,6 +2811,10 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           netPayableAmount: netPayableDec,
         });
 
+      const transferRef = dto.bankTransferRef.trim().toUpperCase();
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'payment:' + payerOrgId + ':' + transferRef}, 0))`;
+      if (await tx.appealDisbursement.findFirst({ where: { payerOrgId, bankTransferRef: transferRef } }))
+        throw new ConflictException('المرجع مستخدم لحوالة تكميلية');
       const disbursement = await tx.settlementDisbursement.create({
         data: {
           disbursementNumber,
@@ -3622,7 +3704,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       payers,
       activeContractsCount,
       preAuths,
-      batches,
+      originalBatches,
       outboxCounts,
       auditIntegrity,
       appeals,
@@ -3671,6 +3753,9 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           status: true,
           disputedAmount: true,
           approvedDeltaAmount: true,
+          batchId: true,
+          originalDisbursementNumber: true,
+          supplement: { select: { amount: true } },
         },
       }),
       this.prisma.settlementDisbursement.findMany({
@@ -3697,6 +3782,24 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         },
       }),
     ]);
+
+    // Pre-settlement decisions already changed the batch. Add only subsequent deltas.
+    const deltas = new Map<number, string>();
+    let supplementsPaid = Money.decimal(0);
+    let supplementsApproved = Money.decimal(0);
+    for (const appeal of appeals) {
+      if (!appeal.originalDisbursementNumber || !appeal.approvedDeltaAmount) continue;
+      supplementsApproved = Money.addDecimal(supplementsApproved, appeal.approvedDeltaAmount);
+      supplementsPaid = Money.addDecimal(supplementsPaid, appeal.supplement?.amount ?? 0);
+      deltas.set(appeal.batchId, Money.toDbString(Money.addDecimal(
+        deltas.get(appeal.batchId) ?? '0', appeal.approvedDeltaAmount,
+      )));
+    }
+    const batches = originalBatches.map(batch => ({
+      ...batch,
+      totalApprovedAmount: Money.addDecimal(batch.totalApprovedAmount, deltas.get(batch.id) ?? '0'),
+      totalRejectedAmount: Money.subtractDecimal(batch.totalRejectedAmount, deltas.get(batch.id) ?? '0'),
+    }));
 
     let totalRequestedDec = Money.decimal(0);
     let totalPreAuthApprovedDec = Money.decimal(0);
@@ -3784,8 +3887,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       };
     });
 
-    let totalSettledGrossDec = Money.decimal(0);
-    let totalSettledNetDec = Money.decimal(0);
+    let totalSettledGrossDec = supplementsPaid;
+    let totalSettledNetDec = supplementsPaid;
     for (const st of settlements) {
       totalSettledGrossDec = Money.addDecimal(
         totalSettledGrossDec,
@@ -3857,6 +3960,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         claimsTotalApprovedAmount: Money.toDbString(totalBatchApprovedDec),
         claimsTotalRejectedAmount: Money.toDbString(totalBatchRejectedDec),
         clearingFeesAccruedAmount: Money.toDbString(totalClearingFeesDec),
+        supplementalApprovedAmount: Money.toDbString(supplementsApproved),
+        supplementalSettledAmount: Money.toDbString(supplementsPaid),
         claimsTotalSettledAmount: Money.toDbString(totalSettledGrossDec),
         claimsTotalNetDisbursedAmount: Money.toDbString(totalSettledNetDec),
       },

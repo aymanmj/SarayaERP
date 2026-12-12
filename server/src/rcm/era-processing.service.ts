@@ -360,6 +360,9 @@ export class EraProcessingService {
         where: { id: eraId, hospitalId },
         include: {
           lineItems: { orderBy: { id: 'asc' } },
+          supplement: {
+            include: { appeal: { include: { originalSettlement: true } } },
+          },
           claimBatch: {
             select: {
               id: true,
@@ -406,6 +409,58 @@ export class EraProcessingService {
         );
       }
 
+      if (era.supplement) {
+        const supplement = era.supplement;
+        const appeal = supplement.appeal;
+        const item = era.lineItems[0];
+        const bankLine =
+          bankLineId && txParam
+            ? await tx.bankStatementLine.findFirst({
+                where: {
+                  id: bankLineId,
+                  hospitalId,
+                  status: 'UNMATCHED',
+                  direction: 'CREDIT',
+                  bankReference,
+                },
+              })
+            : null;
+        if (
+          !bankLine ||
+          bankLine.importedById === userId ||
+          appeal.requestedById === userId ||
+          !Money.eq(bankLine.amount, supplement.amount) ||
+          supplement.bankReference !== bankReference ||
+          !Money.eq(era.totalPaid, supplement.amount) ||
+          !Money.eq(appeal.approvedDelta, supplement.amount) ||
+          !appeal.originalSettlement ||
+          appeal.originalSettlement.status !== 'LINKED' ||
+          era.claimBatch ||
+          era.lineItems.length !== 1 ||
+          !item ||
+          item.receiptId ||
+          item.claimId !== appeal.claimId ||
+          !Money.eq(item.paidAmount, supplement.amount)
+        )
+          throw new ConflictException(
+            'تتطلب الحوالة التكميلية حركة دائنة مطابقة واعتمادًا مستقلًا عن المستورد ومقدّم الطعن',
+          );
+        const sourceClaim = await tx.claim.findFirst({
+          where: {
+            id: appeal.claimId,
+            hospitalId,
+            status: appeal.previousStatus,
+            batchId: appeal.originalSettlement.batchId,
+          },
+        });
+        if (
+          !sourceClaim ||
+          !Money.eq(sourceClaim.paidAmount ?? 0, appeal.approvedBefore)
+        )
+          throw new ConflictException(
+            'تغيرت حالة المطالبة أو رصيدها قبل ترحيل الحوالة التكميلية',
+          );
+      }
       const receipt = era.claimBatch?.nationalSettlement;
       if (
         era.rawPayload &&
@@ -535,6 +590,7 @@ export class EraProcessingService {
             },
             withheld ? 'NATIONAL_CLEARING_RECEIVABLE' : 'BANK_MAIN',
             true,
+            era.supplement?.requestId,
           );
 
           const receiptKey = `claim-receipt:${hospitalId}:${lineRequestId}`;
@@ -671,7 +727,13 @@ export class EraProcessingService {
     });
 
     if (!era) throw new NotFoundException('لم يتم العثور على ملف ERA');
-    if (era.status === 'RECONCILED')
+    if (
+      era.status === 'RECONCILED' ||
+      (era.rawPayload &&
+        typeof era.rawPayload === 'object' &&
+        !Array.isArray(era.rawPayload) &&
+        era.rawPayload.source === 'NCHIC_SUPPLEMENT')
+    )
       throw new BadRequestException('تمت تسوية هذا الملف مسبقاً');
 
     if (
