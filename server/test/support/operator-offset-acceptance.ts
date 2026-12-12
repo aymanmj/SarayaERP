@@ -2,6 +2,7 @@ import { run, psql, verifyIsolation } from './isolated-postgres';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -47,8 +48,9 @@ export function rehearseOffsetUpgrade() {
     psql(container, database, input);
   const database = `saraya_offset_${randomBytes(8).toString('hex')}_test`;
   url.pathname = `/${database}`;
-  fs.mkdirSync(scratch, { recursive: true });
-  const work = fs.mkdtempSync(path.join(scratch, 'migration-'));
+  // Keep the disposable Prisma tree outside the watched checkout on Windows.
+  const tempRoot = fs.realpathSync(tmpdir());
+  const work = fs.mkdtempSync(path.join(tempRoot, 'saraya-offset-migration-'));
   const migrationRoot = path.join(repo, 'server', 'prisma');
   const localMigrations = path.join(work, 'migrations');
   const args = ['exec', container];
@@ -65,11 +67,8 @@ export function rehearseOffsetUpgrade() {
           database,
         ]);
     } finally {
-      const relative = path.relative(
-        fs.realpathSync(scratch),
-        fs.realpathSync(work),
-      );
-      if (/^migration-[a-zA-Z0-9]+$/.test(relative))
+      const relative = path.relative(tempRoot, fs.realpathSync(work));
+      if (/^saraya-offset-migration-[a-zA-Z0-9]+$/.test(relative))
         fs.rmSync(work, {
           recursive: true,
           force: true,
@@ -141,6 +140,8 @@ export function rehearseOffsetUpgrade() {
         'OperatorFeeOffsetMember',
         'NationalClaimAppeal',
         'NationalPreAuthLine',
+        'SupplementReversal',
+        'SupplementResultDelivery',
         'NationalAppealSupplement',
         ...Object.keys(projected),
       ].map((table) => `--exclude-table-data=public."${table}"`),

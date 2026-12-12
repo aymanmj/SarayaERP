@@ -48,15 +48,18 @@ export async function allocationCandidates(
     JOIN "Claim" c ON c.id=r."claimId" AND c."hospitalId"=f."hospitalId"
     JOIN "ClaimBatch" b ON b.id=c."batchId" AND b."hospitalId"=f."hospitalId" AND b.status='CLOSED'
     JOIN "InsuranceProvider" p ON p.id=b."providerId" AND p."hospitalId"=f."hospitalId"
-    JOIN "ERALineItem" i ON i."receiptId"=r.id AND i."claimId"=c.id AND i."eraId"=b."eraTransactionId"
+    JOIN "ERALineItem" i ON i."receiptId"=r.id AND i."claimId"=c.id AND (i."eraId"=b."eraTransactionId"
+      OR EXISTS (SELECT 1 FROM "NationalAppealSupplement" s JOIN "NationalClaimAppeal" a ON a."requestId"=s."requestId"
+        WHERE s."eraId"=i."eraId" AND a."claimId"=c.id))
     JOIN "ERATransaction" e ON e.id=i."eraId" AND e."hospitalId"=f."hospitalId" AND e.status='RECONCILED'
     LEFT JOIN "NationalSettlementReceipt" n ON n."batchId"=b.id
     LEFT JOIN "GatewayClearingFeeEntry" g ON g."claimBatchId"=b.id AND g."hospitalId"=f."hospitalId"
     WHERE f."hospitalId"=${hospitalId} AND f.status='PENDING' AND f."requestedById"<>${userId}
+      AND NOT EXISTS (SELECT 1 FROM "SupplementReversal" v WHERE v."refundId"=f.id)
       AND f.amount<${line.amount} AND (n.status IS NULL OR n.status='LINKED')
       AND EXISTS (SELECT 1 FROM "AccountingEntry" j JOIN "AccountingEntryLine" l ON l."entryId"=j.id
         WHERE j."hospitalId"=f."hospitalId" AND l."accountId"=${line.ledgerAccountId} AND l.debit>0
-          AND CASE WHEN n."feeAmount">0 THEN j.id=g."settlementEntryId"
+          AND CASE WHEN i."eraId"=b."eraTransactionId" AND n."feeAmount">0 THEN j.id=g."settlementEntryId"
                    ELSE j."postingKey"=concat('claim-receipt:',f."hospitalId",':',r.id) END)
     ORDER BY b."providerId", f.id`;
   return rows;

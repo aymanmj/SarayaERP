@@ -1,6 +1,6 @@
 export const DEFAULT_APP_VERSION = '2.0.0';
 export const DEFAULT_SCHEMA_MIGRATION_HEAD =
-  '20261212170000_national_appeal_supplements';
+  '20261212190000_supplement_reconciliation';
 
 export const APP_VERSION: string =
   (process.env.APP_VERSION || process.env.npm_package_version || '').trim() ||

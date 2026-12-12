@@ -243,6 +243,74 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
   }
 
+  @Interval('national-supplement-results', 60000)
+  async deliverSupplementResults() {
+    const cfg = this.getConfig();
+    if (!cfg.hmacSecret || !cfg.clientSecret || !cfg.clientId || !cfg.baseUrl)
+      return;
+    // One head per supplement. A failed delivery must never let a later result overtake it.
+    const heads = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT d.id FROM "SupplementResultDelivery" d
+      WHERE d."deliveredAt" IS NULL AND d.attempts < ${NATIONAL_MAX_ATTEMPTS}
+        AND d."nextAttemptAt" <= ${new Date()}
+        AND NOT EXISTS (SELECT 1 FROM "SupplementResultDelivery" older
+          WHERE older."supplementId"=d."supplementId" AND older.sequence<d.sequence AND older."deliveredAt" IS NULL)
+      ORDER BY d."nextAttemptAt",d.id LIMIT 20`;
+    const queue = this.prisma.supplementResultDelivery;
+    const pending = await queue.findMany({
+      where: {
+        id: { in: heads.map((row) => row.id) },
+        deliveredAt: null,
+        attempts: { lt: NATIONAL_MAX_ATTEMPTS },
+        nextAttemptAt: { lte: new Date() },
+      },
+      include: { supplement: true },
+    });
+    for (const row of pending) {
+      const nextAttemptAt = new Date(
+        Date.now() + Math.max(NATIONAL_LEASE_MS, 60000 * 2 ** row.attempts),
+      );
+      const lease = await queue.updateMany({
+        where: {
+          id: row.id,
+          deliveredAt: null,
+          attempts: row.attempts,
+          nextAttemptAt: { lte: new Date() },
+        },
+        data: { attempts: { increment: 1 }, nextAttemptAt },
+      });
+      if (!lease.count) continue;
+      try {
+        const token = await this.acquireOAuthToken(cfg);
+        const payload = {
+          disbursementNumber: row.supplement.disbursementNumber,
+          noticeDeliveryId: row.supplement.deliveryId,
+          sequence: row.sequence,
+          action: row.action,
+          amount: Money.toDbString(row.amount),
+          requestId: row.id,
+        };
+        const { data } = await this.postSignedProviderJson<{
+          acknowledged: boolean;
+          requestId: string;
+        }>(cfg, token, '/provider/supplement-results', row.id, payload);
+        if (data.acknowledged === true && data.requestId === row.id)
+          await queue.updateMany({
+            where: {
+              id: row.id,
+              deliveredAt: null,
+              attempts: row.attempts + 1,
+              nextAttemptAt,
+            },
+            data: { deliveredAt: new Date() },
+          });
+      } catch (error) {
+        if (error instanceof UnauthorizedException) break;
+        if (!(error instanceof BadRequestException)) throw error;
+      }
+    }
+  }
+
   @Interval('national-settlement-results', 60000)
   async deliverSettlementResults() {
     const cfg = this.getConfig();

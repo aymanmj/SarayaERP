@@ -20,6 +20,7 @@ import type { ClearinghouseJwtPayload } from '../auth/auth.types';
 import { OutboxService } from '../outbox/outbox.service';
 import {
   CheckEligibilityDto,
+  SupplementResultDto,
   SettlementResultDto,
   RespondCommunicationDto,
   SubmitClaimAppealDto,
@@ -37,6 +38,17 @@ export class ProviderPortalController {
     private readonly clearingService: ClearingService,
     private readonly outboxService: OutboxService,
   ) {}
+
+  @Post('supplement-results')
+  recordSupplementResult(
+    @CurrentActor() actor: ClearinghouseJwtPayload,
+    @Body() dto: SupplementResultDto,
+    @Headers('x-saraya-delivery-id') deliveryId: string,
+    @Headers('x-saraya-signature') signature: string,
+    @Headers('x-saraya-timestamp') timestamp: string,
+  ) {
+    return this.clearingService.recordSupplementResult(actor, dto, deliveryId, signature, timestamp);
+  }
 
   @Post('settlement-results')
   recordSettlementResult(

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { apiClient } from "../api/apiClient";
+import { ClaimReceiptRefundDialog } from "./ClaimReceiptRefundDialog";
 import InsuranceClaimsPage from "./InsuranceClaimsPage";
 
 vi.mock("../api/apiClient", () => ({
@@ -65,6 +66,39 @@ it("records a withdrawal only after the insurer confirmation is checked", async 
     "/insurance/claims/8/withdrawal",
     { payerReference: "PAYER-ACK-08", reason: "Synthetic withdrawal reason", confirmed: true },
   ));
+});
+
+it("requests a full supplement reversal and approves without a bank debit", async () => {
+  const url = "/insurance/claims/21/receipt-refunds";
+  const restore = mockDialog();
+  vi.mocked(apiClient.get).mockResolvedValue({ data: {
+    batchId: 9, grossAmount: "2.500", refundedAmount: "0.000", netAmount: "2.500",
+    receipts: [{ id: 8, amount: "1.501", availableAmount: "1.501", supplement: "SUP-LY-01" }],
+    refunds: [{ id: 10, amount: "0.999", requestedById: 21, status: "PENDING", reason: "Correction",
+      reversal: { matchedById: 22, matches: [{ id: 4, reference: "BANK-04", amount: "0.999" }] } }],
+  } });
+  vi.mocked(apiClient.post).mockResolvedValue({ data: {} });
+  try {
+    render(<ClaimReceiptRefundDialog invoiceId={21} onClose={vi.fn()} onChange={vi.fn()} />);
+    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "8" } });
+    fireEvent.click(screen.getByLabelText("insuranceClaims.refund.reverseMatch"));
+    expect(screen.getByLabelText("insuranceClaims.refund.amount")).toHaveValue("1.501");
+    fireEvent.change(screen.getByLabelText("insuranceClaims.refund.reason"), { target: { value: "Incorrect match" } });
+    fireEvent.click(screen.getByText("insuranceClaims.refund.requestReversal"));
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(url, {
+      requestId: expect.any(String), receiptId: 8, amount: "1.501", reverseMatch: true, reason: "Incorrect match",
+    }));
+    const review = screen.getByText("insuranceClaims.refund.review");
+    await waitFor(() => expect(review).toBeEnabled());
+    fireEvent.click(review);
+    expect(screen.queryByLabelText("insuranceClaims.refund.bankReference")).toBeNull();
+    fireEvent.change(screen.getByLabelText("insuranceClaims.refund.reviewNote"), { target: { value: "Verified error" } });
+    fireEvent.click(screen.getByLabelText("insuranceClaims.refund.confirmReversal"));
+    fireEvent.click(screen.getByText("insuranceClaims.refund.postReversal"));
+    await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith(url + "/10/review", {
+      decision: "POST", note: "Verified error", confirmed: true,
+    }));
+  } finally { restore(); }
 });
 
 it.each([null, 42])("requires independent refund confirmation for batch %s", async (batchId) => {

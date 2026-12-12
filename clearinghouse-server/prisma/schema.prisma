@@ -468,7 +468,19 @@ model ClaimAppeal {
   @@index([claimEnvelopeId, status])
 }
 
+model AppealReconciliationResult {
+  id String @id
+  appealId Int
+  supplement AppealDisbursement @relation(fields:[appealId],references:[appealId],onDelete:Restrict)
+  sequence Int
+  action String
+  amount Decimal @db.Decimal(19,3)
+  receivedAt DateTime @default(now())
+  @@unique([appealId,sequence])
+}
+
 model AppealDisbursement {
+  results AppealReconciliationResult[]
   appealId Int @id
   appeal ClaimAppeal @relation(fields: [appealId], references: [id], onDelete: Restrict)
   disbursementNumber String @unique

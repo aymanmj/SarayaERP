@@ -1285,7 +1285,36 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     expect(Money.toDbString(final.body.claimEnvelope.approvedAmount)).toBe('15.000');
     expect(Money.toDbString(final.body.batch.totalApprovedAmount)).toBe('115.000');
     await payLate(lastId, 'post-first').expect(409);
-    await payLate(lastId, 'POST-LAST').expect(201);
+    const payment = await payLate(lastId, 'POST-LAST').expect(201);
+    const notice = await prisma.outboxDelivery.findFirstOrThrow({
+      where: { entityId: lastId, entityType: 'ClaimAppeal', eventType: 'CLAIM_APPEAL_SETTLED' },
+    });
+    const match = { disbursementNumber: payment.body.disbursementNumber, noticeDeliveryId: notice.deliveryId,
+      sequence: 1, action: 'MATCHED', amount: '1.999', requestId: randomUUID() };
+    const report = (data = match, key = sarayaHmacSecret) => {
+      const stamp = new Date().toISOString();
+      return request(app.getHttpServer()).post('/api/v1/provider/supplement-results')
+        .auth(token, { type: 'bearer' }).set('x-saraya-timestamp', stamp)
+        .set('x-saraya-delivery-id', data.requestId)
+        .set('x-saraya-signature', computeHmacSignature(key, stamp, data.requestId, sha256Hex(JSON.stringify(data))))
+        .send(data);
+    };
+    await report(match, 'incorrect').expect(403);
+    await report({ ...match, noticeDeliveryId: randomUUID() }).expect(404);
+    await report({ ...match, sequence: 2 }).expect(409);
+    await report({ ...match, amount: '2.000' }).expect(409);
+    await Promise.all([report().expect(201), report().expect(201)]);
+    await report({ ...match, action: 'REVERSED' }).expect(409);
+    const refund = { ...match, sequence: 2, action: 'REFUNDED', amount: '1.000', requestId: randomUUID() };
+    await report(refund).expect(201);
+    await report({ ...refund, sequence: 3, requestId: randomUUID() }).expect(409);
+    await report({ ...match, sequence: 3, action: 'REVERSED', requestId: randomUUID() }).expect(409);
+    await report({ ...refund, sequence: 3, amount: '0.999', requestId: randomUUID() }).expect(201);
+    expect(await prisma.outboxDelivery.count({ where: { eventType: 'SUPPLEMENT_RECONCILIATION_RESULT',
+      entityId: lastId, targetOrgId: phifOrgId } })).toBe(3);
+    await expect(prisma.appealReconciliationResult.update({
+      where: { id: match.requestId }, data: { amount: '2.000' },
+    })).rejects.toThrow();
     await later('exhausted', '0.001').expect(400);
     expect(await overview()).toMatchObject({
       claimsTotalSettledAmount: '120.000', claimsTotalNetDisbursedAmount: '118.200',

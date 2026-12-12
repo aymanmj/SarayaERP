@@ -1,3 +1,4 @@
+import { queueSupplementResult } from './supplement-reconciliation';
 import {
   BadRequestException,
   ConflictException,
@@ -328,6 +329,7 @@ export class EraProcessingService {
     input: PostEraFinancialInput,
     txParam?: Prisma.TransactionClient,
     bankLineId?: number,
+    additionalLines: { amount: Prisma.Decimal }[] = [],
   ) {
     const bankReference = input.bankReference?.trim().toUpperCase() ?? '';
     if (
@@ -429,7 +431,16 @@ export class EraProcessingService {
           !bankLine ||
           bankLine.importedById === userId ||
           appeal.requestedById === userId ||
-          !Money.eq(bankLine.amount, supplement.amount) ||
+          !Money.eq(
+            Money.sumDecimal(
+              bankLine.amount,
+              ...additionalLines.map((p) => p.amount),
+            ),
+            supplement.amount,
+          ) ||
+          (await tx.supplementReversal.count({
+            where: { postingKey: requestKey, refund: { status: 'POSTED' } },
+          })) > 0 ||
           supplement.bankReference !== bankReference ||
           !Money.eq(era.totalPaid, supplement.amount) ||
           !Money.eq(appeal.approvedDelta, supplement.amount) ||
@@ -602,6 +613,13 @@ export class EraProcessingService {
             where: { id: line.id },
             data: { receiptId: receipt.id },
           });
+          if (era.supplement)
+            await queueSupplementResult(
+              tx,
+              era.supplement.requestId,
+              'MATCHED',
+              era.supplement.amount,
+            );
           postedReceiptsCount++;
         } else if (
           Money.isZero(line.paidAmount) &&

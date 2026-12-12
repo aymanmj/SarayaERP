@@ -123,6 +123,7 @@ class AllocateRefundDebitDto {
 }
 
 class ClaimReceiptRefundDto {
+  @IsOptional() @IsBoolean() reverseMatch?: boolean;
   @IsInt() @Min(1) receiptId!: number;
   @IsUUID('4') requestId!: string;
   @IsString() @Matches(/^(0|[1-9]\d{0,14})(\.\d{1,3})?$/) amount!: string;

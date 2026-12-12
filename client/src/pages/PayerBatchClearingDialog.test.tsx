@@ -50,6 +50,32 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it("selects only same-account credits and submits an exact supplemental total", async () => {
+  const line = { direction: "CREDIT", bankAccountId: 8, bankName: "Bank", status: "UNMATCHED" };
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === "/rcm/claims/bank-statements" ? [
+      { ...line, id: 10, bankReference: "SUP-10", amount: "29.999" },
+      { ...line, id: 11, bankReference: "SUP-11", amount: "20.001" },
+      { ...line, id: 12, bankReference: "SUP-12", amount: "20.001", bankAccountId: 9 },
+    ] : [],
+  }));
+  vi.mocked(apiClient.post).mockResolvedValue({ data: {} });
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  fireEvent.click(screen.getByText("insuranceClaims.clearinghouse.bankStatementToggle"));
+  const target = (await screen.findAllByRole("spinbutton", { name: /bankTargetLabel/ }))[0];
+  const form = within(target.closest("form")!);
+  fireEvent.change(target, { target: { value: "17" } });
+  fireEvent.click(form.getByText(/extraCredits/));
+  fireEvent.click(await form.findByRole("checkbox", { name: /SUP-11/ }));
+  expect(form.queryByRole("checkbox", { name: /SUP-12/ })).toBeNull();
+  expect(form.getByText(/50\.000/)).toBeTruthy();
+  fireEvent.click(form.getByLabelText(/bankReconcileConfirmed/));
+  fireEvent.click(form.getByText(/reconcileBankBtn/));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/bank-statements/10/reconcile", {
+    targetType: "ERA", targetId: 17, requestId: expect.any(String), additionalLineIds: [11], confirmed: true,
+  }));
+});
+
 it("posts a full debit only for distinct receipts of one insurer", async () => {
   const row = { providerName: "A", providerId: 7, reason: "Refund evidence" };
   vi.mocked(apiClient.get).mockImplementation(async (path) => ({

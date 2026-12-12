@@ -531,6 +531,15 @@ export class DecideClaimAppealDto {
   decisionReason!: string;
 }
 
+export class SupplementResultDto {
+  @IsString() @MaxLength(64) disbursementNumber!: string;
+  @IsUUID('4') noticeDeliveryId!: string;
+  @IsInt() @Min(1) sequence!: number;
+  @IsIn(['MATCHED', 'REVERSED', 'REFUNDED']) action!: string;
+  @IsString() @Matches(/^(0|[1-9]\d{0,14})\.\d{3}$/) amount!: string;
+  @IsUUID('4') requestId!: string;
+}
+
 export class SettlementResultDto {
   @IsUUID('4') correctionNumber!: string;
   @IsUUID('4') noticeDeliveryId!: string;

@@ -54,7 +54,7 @@ async function lockClaim(
           eraTransaction: {
             include: {
               lineItems: { where: { claimId } },
-              matchedBankStatementLine: { select: { status: true } },
+              matchedBankStatementLines: { select: { status: true } },
             },
           },
         },
@@ -135,7 +135,7 @@ async function supplementalBalance(
     era.hospitalId !== claim.hospitalId ||
     era.status !== 'RECONCILED' ||
     !era.postingRequestKey ||
-    era.matchedBankStatementLine?.status !== 'MATCHED' ||
+    era.matchedBankStatementLines[0]?.status !== 'MATCHED' ||
     !Money.eq(era.totalPaid, receipt.grossAmount) ||
     !line ||
     era.lineItems.length !== 1 ||

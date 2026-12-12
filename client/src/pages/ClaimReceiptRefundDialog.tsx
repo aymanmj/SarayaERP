@@ -7,6 +7,7 @@ import { useAuthStore } from "../stores/authStore";
 import { Money } from "../utils/money";
 
 type Refund = {
+  reversal?: { matchedById: number; matches: { id: number; reference: string; amount: string }[] } | null;
   id: number;
   receiptId: number;
   amount: string;
@@ -20,8 +21,9 @@ type Ledger = {
   batchId?: number | null;
   grossAmount: string;
   refundedAmount: string;
+  reversedAmount?: string;
   netAmount: string;
-  receipts: { id: number; amount: string; availableAmount: string }[];
+  receipts: { supplement?: string; id: number; amount: string; availableAmount: string }[];
   refunds: Refund[];
 };
 const field = "mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2";
@@ -41,6 +43,7 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
   const [busy, setBusy] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [receiptId, setReceiptId] = useState("");
+  const [reverseMatch, setReverseMatch] = useState(false);
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [reviewId, setReviewId] = useState<number>();
@@ -88,10 +91,11 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
     }
   };
 
+  const reviewingReversal = ledger?.refunds.find((refund) => refund.id === reviewId)?.reversal;
   const review = (decision: "POST" | "REJECT") => {
-    if (reviewId == null || note.trim().length < 5 || (decision === "POST" && (!confirmed || bankReference.trim().length < 5))) return;
+    if (reviewId == null || note.trim().length < 5 || (decision === "POST" && (!confirmed || (!reviewingReversal && bankReference.trim().length < 5)))) return;
     void save(() => apiClient.post(`${url}/${reviewId}/review`, {
-      decision, note: note.trim(), ...(decision === "POST" && { bankReference: bankReference.trim(), confirmed }),
+      decision, note: note.trim(), ...(decision === "POST" && { ...(!reviewingReversal && { bankReference: bankReference.trim() }), confirmed }),
     }), () => setReviewId(undefined));
   };
 
@@ -112,42 +116,51 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
               <bdi>#{ledger.batchId}</bdi>{" "}{t("insuranceClaims.refund.batchDebit")}
             </p>
           )}
-          <dl className="grid grid-cols-3 gap-2 rounded-lg bg-slate-950 p-3 text-sm">
-            {(["grossAmount", "refundedAmount", "netAmount"] as const).map((key) => (
-              <div key={key}><dt>{t(`insuranceClaims.refund.${key}`)}</dt><dd dir="ltr">{ledger[key]}</dd></div>
+          <dl className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-lg bg-slate-950 p-3 text-sm">
+            {(["grossAmount", "refundedAmount", "reversedAmount", "netAmount"] as const).map((key) => (
+              <div key={key}><dt>{t(`insuranceClaims.refund.${key}`)}</dt><dd dir="ltr">{ledger[key] ?? "0.000"}</dd></div>
             ))}
           </dl>
           {receipts.length > 0 && (
             <form className="space-y-3" onSubmit={(event) => {
               event.preventDefault();
               if (!selected || !validAmount || reason.trim().length < 5 || busy) return;
-              void save(() => request.submit(url, { receiptId: selected.id, amount, reason: reason.trim() }), () => {
+              void save(() => request.submit(url, { receiptId: selected.id, ...(reverseMatch && { reverseMatch }), amount, reason: reason.trim() }), () => {
                 setAmount("");
                 setReason("");
-                setReceiptId("");
+                setReceiptId(""); setReverseMatch(false);
               });
             }}>
               <fieldset disabled={busy || !!request.pending} className="space-y-2">
                 <label className="block">{t("insuranceClaims.refund.receipt")}
-                  <select className={field} value={receiptId} required onChange={(event) => setReceiptId(event.target.value)}>
+                  <select className={field} value={receiptId} required onChange={(event) => { setReceiptId(event.target.value); setReverseMatch(false); setAmount(""); }}>
                     <option value="">{t("insuranceClaims.refund.chooseReceipt")}</option>
-                    {receipts.map((receipt) => <option value={receipt.id} key={receipt.id}>#{receipt.id} · {receipt.availableAmount}</option>)}
+                    {receipts.map((receipt) => <option value={receipt.id} key={receipt.id}>#{receipt.id} · {receipt.availableAmount} {receipt.supplement}</option>)}
                   </select>
                 </label>
+                {selected?.supplement && Money.decimal(selected.amount).eq(selected.availableAmount) && (
+                  <label className="flex items-start gap-2 text-amber-200">
+                    <input type="checkbox" checked={reverseMatch} onChange={(event) => {
+                      setReverseMatch(event.target.checked);
+                      setAmount(event.target.checked ? selected.availableAmount : "");
+                    }} />
+                    {t("insuranceClaims.refund.reverseMatch")}
+                  </label>
+                )}
                 <label className="block">{t("insuranceClaims.refund.amount")}
-                  <input className={field} dir="ltr" inputMode="decimal" required maxLength={19} value={amount} onChange={(event) => setAmount(event.target.value)} />
+                  <input className={field} dir="ltr" inputMode="decimal" required maxLength={19} readOnly={reverseMatch} value={amount} onChange={(event) => setAmount(event.target.value)} />
                 </label>
                 <label className="block">{t("insuranceClaims.refund.reason")}
                   <textarea className={field} required minLength={5} maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} />
                 </label>
-                <button className={action} disabled={!validAmount || reason.trim().length < 5}>{t("insuranceClaims.refund.request")}</button>
+                <button className={action} disabled={!validAmount || reason.trim().length < 5}>{t(reverseMatch ? "insuranceClaims.refund.requestReversal" : "insuranceClaims.refund.request")}</button>
               </fieldset>
               {request.pending && (
                 <button type="button" className={action} disabled={busy || request.busy} onClick={() => {
                   void save(request.retry, () => {
                     setAmount("");
                     setReason("");
-                    setReceiptId("");
+                    setReceiptId(""); setReverseMatch(false);
                   });
                 }}>{t("insuranceClaims.refund.retry")}</button>
               )}
@@ -156,6 +169,10 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
           {ledger.refunds.map((refund) => (
             <section key={refund.id} className="space-y-2 rounded-lg border border-slate-700 p-3">
               <h3><bdi>#{refund.id} · {Money.toDbString(refund.amount)}</bdi> · {t(`insuranceClaims.refund.${refund.status}`)}</h3>
+              {refund.reversal && <details className="text-amber-200">
+                <summary>{t("insuranceClaims.refund.reversal")} · {refund.reversal.matches.length}</summary>
+                {refund.reversal.matches.map((line) => <div key={line.id}><bdi>#{line.id} · {line.reference} · {line.amount}</bdi></div>)}
+              </details>}
               <p className="break-words text-sm">{refund.reason}</p>
               {refund.reviewNote && <p className="break-words text-sm">{refund.reviewNote}</p>}
               {refund.bankReference && <p className="break-words text-sm">{t("insuranceClaims.refund.bankReference")} <bdi>{refund.bankReference}</bdi></p>}
@@ -165,15 +182,15 @@ export function ClaimReceiptRefundDialog({ invoiceId, onClose, onChange }: {
                     <label className="block">{t("insuranceClaims.refund.reviewNote")}
                       <textarea className={field} maxLength={1000} value={note} onChange={(event) => setNote(event.target.value)} />
                     </label>
-                    <label className="block">{t("insuranceClaims.refund.bankReference")}
+                    {!refund.reversal && <label className="block">{t("insuranceClaims.refund.bankReference")}
                       <input className={field} dir="ltr" maxLength={200} value={bankReference} onChange={(event) => setBankReference(event.target.value)} />
-                    </label>
+                    </label>}
                     <label className="flex gap-2 text-sm">
                       <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-                      {t("insuranceClaims.refund.confirmed")}
+                      {t(refund.reversal ? "insuranceClaims.refund.confirmReversal" : "insuranceClaims.refund.confirmed")}
                     </label>
                     <div className="flex flex-wrap gap-3">
-                      <button type="button" className={action} disabled={!confirmed || note.trim().length < 5 || bankReference.trim().length < 5} onClick={() => review("POST")}>{t("insuranceClaims.refund.post")}</button>
+                      <button type="button" className={action} disabled={!confirmed || note.trim().length < 5 || (refund.reversal ? refund.reversal.matchedById === userId : bankReference.trim().length < 5)} onClick={() => review("POST")}>{t(refund.reversal ? "insuranceClaims.refund.postReversal" : "insuranceClaims.refund.post")}</button>
                       <button type="button" disabled={note.trim().length < 5} onClick={() => review("REJECT")}>{t("insuranceClaims.refund.reject")}</button>
                     </div>
                   </fieldset>

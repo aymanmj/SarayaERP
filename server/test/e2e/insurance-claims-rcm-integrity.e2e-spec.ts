@@ -5349,10 +5349,17 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 targetId: number,
                 token = adminToken,
                 requestId = randomUUID(),
+                additionalLineIds?: number[],
               ) =>
                 localPost(
                   'bank-statements/' + id + '/reconcile',
-                  { requestId, targetType: 'ERA', targetId, confirmed: true },
+                  {
+                    requestId,
+                    targetType: 'ERA',
+                    targetId,
+                    confirmed: true,
+                    additionalLineIds,
+                  },
                   token,
                 );
               await post(originalCredit, originalEraId).expect(201);
@@ -5479,16 +5486,26 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 bankReference: supplementRef,
                 confirmed: true,
               }).expect(409);
-              const credit = await importCredit(supplementRef, '50.000');
-              await post(credit, extra.eraId).expect(409);
+              const credit = await importCredit(supplementRef, '29.999');
+              const part = await importCredit('PART-' + randomUUID(), '20.001');
+              await post(credit, extra.eraId).expect(400);
+              await post(credit, extra.eraId, adminToken, randomUUID(), [
+                part,
+              ]).expect(409);
               const reviewer = await auth.createTestUser(
                 'supplement-reviewer',
                 'synthetic',
-                { hospitalId, permissions: ['claims:update'] },
+                {
+                  hospitalId,
+                  permissions: ['claims:update', 'insurance:manage'],
+                },
               );
               const key = randomUUID();
               const match = () =>
-                post(credit, extra.eraId, reviewer.accessToken, key);
+                post(credit, extra.eraId, reviewer.accessToken, key, [part]);
+              await post(credit, extra.eraId, reviewer.accessToken, key, [
+                credit,
+              ]).expect(400);
               const oldPeriod = await db.financialPeriod.findFirstOrThrow({
                 where: { isOpen: true, financialYear: { hospitalId } },
               });
@@ -5551,6 +5568,221 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                   Money.sumDecimal(...entry.lines.map((l) => l.credit)),
                 ),
               ).toBe('50.000');
+              expect(await eligibility()).toMatchObject({
+                coverage: { usedAmount: '150.000', reservedAmount: '0.000' },
+              });
+              await post(credit, extra.eraId, reviewer.accessToken, key).expect(
+                409,
+              );
+              const url =
+                '/insurance/claims/' + updated.invoiceId + '/receipt-refunds';
+              const requestRefund = (
+                receiptId: number,
+                amount: string,
+                reverseMatch = false,
+              ) =>
+                request(app.getHttpServer())
+                  .post(url)
+                  .auth(adminToken, { type: 'bearer' })
+                  .send({
+                    requestId: randomUUID(),
+                    receiptId,
+                    amount,
+                    reverseMatch,
+                    reason: 'Supplement adjustment evidence',
+                  });
+              const approve = (id: number, token: string, bankRef?: string) =>
+                request(app.getHttpServer())
+                  .post(url + '/' + id + '/review')
+                  .auth(token, { type: 'bearer' })
+                  .send({
+                    decision: 'POST',
+                    confirmed: true,
+                    note: 'Independent evidence review',
+                    bankReference: bankRef,
+                  });
+              const approver = await auth.createTestUser(
+                'reversal-reviewer',
+                'synthetic',
+                { hospitalId, permissions: ['insurance:manage'] },
+              );
+              await requestRefund(posted.receiptId!, '49.999', true).expect(
+                409,
+              );
+              const reversal = responseBody<{ id: number }>(
+                await requestRefund(posted.receiptId!, '50.000', true).expect(
+                  201,
+                ),
+              );
+              await approve(reversal.id, adminToken).expect(403);
+              await approve(reversal.id, reviewer.accessToken).expect(403);
+              await approve(
+                reversal.id,
+                approver.accessToken,
+                'FAKE-REF',
+              ).expect(400);
+              const reverse = () => approve(reversal.id, approver.accessToken);
+              const reversed = responseBody<{ postingEntryId: number }>(
+                await reverse().expect(201),
+              );
+              await reverse().expect(201);
+              const mirror = await db.accountingEntry.findUniqueOrThrow({
+                where: { id: reversed.postingEntryId },
+                include: { lines: true },
+              });
+              expect(mirror.financialPeriodId).toBe(adjustmentPeriod.id);
+              for (const l of entry.lines)
+                expect(mirror.lines).toContainEqual(
+                  expect.objectContaining({
+                    accountId: l.accountId,
+                    credit: l.debit,
+                    debit: l.credit,
+                  }),
+                );
+              expect(
+                await db.bankStatementLine.count({
+                  where: { id: { in: [credit, part] }, status: 'UNMATCHED' },
+                }),
+              ).toBe(2);
+              expect(Money.toDbString((await current()).paidAmount)).toBe(
+                '100.000',
+              );
+              expect(await readClaims()).toMatchObject({
+                nationalSupplementPending: true,
+              });
+              await match().expect(409);
+              const distributed = responseBody<{ id: number }[]>(
+                await localPost('bank-statements/import', {
+                  requestId: randomUUID(),
+                  bankAccountId,
+                  lines: Array.from({ length: 49 }, (_, i) => ({
+                    direction: 'CREDIT',
+                    bankReference: 'DIST-' + randomUUID().toUpperCase(),
+                    amount: i === 48 ? '0.801' : '0.400',
+                  })),
+                }).expect(201),
+              ).map((line) => line.id);
+              await post(
+                credit,
+                extra.eraId,
+                reviewer.accessToken,
+                randomUUID(),
+                [part, ...distributed],
+              ).expect(400);
+              await post(
+                credit,
+                extra.eraId,
+                reviewer.accessToken,
+                randomUUID(),
+                distributed,
+              ).expect(201);
+              expect(
+                await db.bankStatementLine.count({
+                  where: { matchedEraId: extra.eraId },
+                }),
+              ).toBe(50);
+              const reissued = await db.eRALineItem.findUniqueOrThrow({
+                where: { id: posted.id },
+              });
+              expect(reissued.receiptId).not.toBe(posted.receiptId);
+              const refund = responseBody<{ id: number }>(
+                await requestRefund(reissued.receiptId!, '10.001').expect(201),
+              );
+              const debitRef = 'RETURN-' + randomUUID().toUpperCase();
+              await approve(refund.id, approver.accessToken, debitRef).expect(
+                409,
+              );
+              await localPost('bank-statements/import', {
+                requestId: randomUUID(),
+                bankAccountId,
+                lines: [
+                  {
+                    bankReference: debitRef,
+                    direction: 'DEBIT',
+                    amount: '10.001',
+                  },
+                ],
+              }).expect(201);
+              await approve(refund.id, approver.accessToken, debitRef).expect(
+                201,
+              );
+              expect(Money.toDbString((await current()).paidAmount)).toBe(
+                '139.999',
+              );
+              await requestRefund(reissued.receiptId!, '50.000', true).expect(
+                400,
+              );
+              expect(await readOriginal()).toEqual(snapshot);
+              expect(await originalEntries()).toEqual(baselineEntries);
+              const totals = await request(app.getHttpServer())
+                .get(url)
+                .auth(adminToken, { type: 'bearer' })
+                .expect(200);
+              expect(totals.body).toMatchObject({
+                grossAmount: '200.000',
+                reversedAmount: '50.000',
+                refundedAmount: '10.001',
+                netAmount: '139.999',
+              });
+              const sender = app.get(NationalClearinghouseConnectorService);
+              const deliveries = db.supplementResultDelivery;
+              const first = await deliveries.findFirstOrThrow({
+                where: { supplementId: extra.requestId, sequence: 1 },
+              });
+              await Promise.all([
+                sender.deliverSupplementResults(),
+                sender.deliverSupplementResults(),
+              ]);
+              expect(
+                (
+                  await deliveries.findUniqueOrThrow({
+                    where: { id: first.id },
+                  })
+                ).deliveredAt,
+              ).not.toBeNull();
+              // Simulate a lost acknowledgement. The receiver must not notify the payer twice.
+              await deliveries.update({
+                where: { id: first.id },
+                data: { deliveredAt: null, nextAttemptAt: new Date(0) },
+              });
+              for (let i = 0; i < 4; i++)
+                await sender.deliverSupplementResults();
+              expect(
+                await deliveries.count({
+                  where: {
+                    supplementId: extra.requestId,
+                    deliveredAt: { not: null },
+                  },
+                }),
+              ).toBe(4);
+              const appeals = responseBody<
+                {
+                  supplement?: {
+                    results: {
+                      action: string;
+                      sequence: number;
+                      amount: string;
+                    }[];
+                  };
+                }[]
+              >(
+                await remote
+                  .get('/payer/appeals')
+                  .auth(payerToken, { type: 'bearer' })
+                  .expect(200),
+              );
+              expect(
+                appeals[0].supplement?.results.map((r) => [
+                  r.sequence,
+                  r.action,
+                  Money.toDbString(r.amount),
+                ]),
+              ).toEqual([
+                [1, 'MATCHED', '50.000'],
+                [2, 'REVERSED', '50.000'],
+                [3, 'MATCHED', '50.000'],
+                [4, 'REFUNDED', '10.001'],
+              ]);
               expect(await eligibility()).toMatchObject({
                 coverage: { usedAmount: '150.000', reservedAmount: '0.000' },
               });

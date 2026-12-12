@@ -109,6 +109,7 @@ type ClearingBank = {
 };
 
 type BankStatementLineItem = {
+  bankAccountId: number;
   id: number;
   bankName: string;
   accountNumber: string;
@@ -240,10 +241,12 @@ function RefundAllocation({ line, busy, onRun }: {
 }
 
 function BankLineCard({
+  candidates,
   line,
   busy,
   onRun,
 }: {
+  candidates: BankStatementLineItem[];
   line: BankStatementLineItem;
   busy: boolean;
   onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
@@ -255,8 +258,14 @@ function BankLineCard({
   const [confirmed, setConfirmed] = useState(false);
 
   const targetType = line.direction === "CREDIT" ? "ERA" : "GATEWAY_FEE";
+  const [showParts, setShowParts] = useState(false);
+  const [parts, setParts] = useState<number[]>([]);
+  const options = candidates.filter(item => item.id !== line.id && item.status === "UNMATCHED" &&
+    item.direction === "CREDIT" && item.bankAccountId === line.bankAccountId);
+  const selected = options.filter(item => parts.includes(item.id));
+  const total = selected.reduce((sum, item) => sum.plus(item.amount), Money.decimal(line.amount));
   const parsedTargetId = Number(targetId);
-  const canReconcile =
+  const canReconcile = selected.length === parts.length &&
     line.status === "UNMATCHED" &&
     Number.isInteger(parsedTargetId) &&
     parsedTargetId > 0 &&
@@ -268,7 +277,7 @@ function BankLineCard({
         <div>
           <bdi className="font-mono font-bold text-slate-200">
             {line.bankReference}
-          </bdi>{" "}
+          </bdi> <bdi>#{line.id}</bdi>{" "}
           · {line.bankName} <bdi>{line.accountNumber}</bdi> ·{" "}
           <bdi className="font-bold">{Money.toFixed(line.amount)}</bdi> (
           {line.direction})
@@ -303,12 +312,29 @@ function BankLineCard({
                 reconcileHook.submit(reconcileUrl, {
                   targetType,
                   targetId: parsedTargetId,
+                  ...(parts.length > 0 && { additionalLineIds: parts }),
                   confirmed,
                 }),
               t("insuranceClaims.clearinghouse.bankReconciledMsg"),
             );
           }}
         >
+          {targetType === "ERA" && options.length > 0 && (
+            <details onToggle={e => setShowParts(e.currentTarget.open)} className="w-full rounded border border-slate-700 p-2">
+              <summary>{t("insuranceClaims.clearinghouse.extraCredits")} · <bdi>{selected.length + 1} / 50 · {Money.toFixed(total)}</bdi></summary>
+              <div className="max-h-36 overflow-y-auto">
+                {showParts && options.map(item => <label className="flex items-center gap-2 p-1" key={item.id}>
+                  <input type="checkbox" checked={parts.includes(item.id)}
+                    disabled={busy || !!reconcileHook.pending || (parts.length >= 49 && !parts.includes(item.id))}
+                    onChange={event => {
+                      setParts(event.target.checked ? [...parts, item.id] : parts.filter(id => id !== item.id));
+                      setConfirmed(false);
+                    }} />
+                  <bdi>#{item.id} · {item.bankReference} · {Money.toFixed(item.amount)}</bdi>
+                </label>)}
+              </div>
+            </details>
+          )}
           <label className="flex flex-col gap-1">
             {t("insuranceClaims.clearinghouse.bankTargetLabel")} ({targetType})
             <input
@@ -316,7 +342,7 @@ function BankLineCard({
               type="number"
               min={1}
               value={targetId}
-              onChange={(e) => setTargetId(e.target.value)}
+              onChange={(e) => { setTargetId(e.target.value); setConfirmed(false); }}
               className="rounded border border-slate-700 bg-slate-950 px-2 py-1"
             />
           </label>
@@ -1637,6 +1663,7 @@ export function PayerBatchClearingDialog({
             <div className="space-y-2">
               {bankLines.map((line) => (
                 <BankLineCard
+                  candidates={bankLines}
                   key={line.id}
                   line={line}
                   busy={busy}

@@ -837,7 +837,7 @@ export class InsuranceService {
                 eraTransaction: {
                   select: {
                     status: true,
-                    matchedBankStatementLine: { select: { status: true } },
+                    matchedBankStatementLines: { select: { status: true } },
                   },
                 },
               },
@@ -968,7 +968,7 @@ export class InsuranceService {
               batch.status === 'CLOSED' &&
               batch.nationalSettlement?.status === 'LINKED' &&
               batch.eraTransaction?.status === 'RECONCILED' &&
-              batch.eraTransaction.matchedBankStatementLine?.status ===
+              batch.eraTransaction.matchedBankStatementLines[0]?.status ===
                 'MATCHED' &&
               !insuranceClaimWriteOffs.length &&
               !claim._count.nationalAppeals &&

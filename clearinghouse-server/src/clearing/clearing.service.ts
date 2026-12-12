@@ -55,6 +55,7 @@ import type {
   ReviewSingleClaimDto,
   SettleClaimBatchDto,
   SettlementCorrectionDto,
+  SupplementResultDto,
   SettlementResultDto,
   SubmitClaimAppealDto,
   SubmitClaimBatchDto,
@@ -2221,7 +2222,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         ...(status ? { status } : {}),
       },
       include: {
-        supplement: true,
+        supplement: { include: { results: { orderBy: { sequence: 'asc' }, select: { sequence: true, action: true, amount: true, receivedAt: true } } } },
         provider: { select: { id: true, code: true, nameAr: true, hisVendor: true } },
         policy: {
           select: {
@@ -2562,6 +2563,59 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         entityType: 'ClaimAppeal', entityId: appealId, details: payload,
       });
       return payment;
+    });
+  }
+
+  async recordSupplementResult(actor: ClearinghouseJwtPayload, dto: SupplementResultDto,
+    deliveryId: string, signature: string, timestampIso: string) {
+    const providerOrgId = this.assertProviderOrg(actor);
+    if (actor.authKind !== 'OAUTH_CLIENT' || !actor.clientId || deliveryId !== dto.requestId)
+      throw new ForbiddenException('يلزم عميل المنشأة الموقّع');
+    const client = await this.prisma.integrationClient.findFirst({
+      where: { actorType: ActorType.PROVIDER, clientId: actor.clientId, providerOrgId, isActive: true },
+    });
+    const { disbursementNumber, noticeDeliveryId, sequence, action, amount, requestId } = dto;
+    const payload = { disbursementNumber, noticeDeliveryId, sequence, action, amount, requestId };
+    if (!client?.hmacSigningSecret || !verifyHmacSignature({ signingSecret: client.hmacSigningSecret,
+      timestampIso, deliveryId, signature, rawPayload: JSON.stringify(payload) }).ok)
+      throw new ForbiddenException('تعذر التحقق من توقيع النتيجة');
+    return this.prisma.$transaction(async tx => {
+      const notice = await tx.outboxDelivery.findFirst({ where: { deliveryId: noticeDeliveryId,
+        targetActorType: ActorType.PROVIDER, targetOrgId: providerOrgId,
+        eventType: 'CLAIM_APPEAL_SETTLED', entityType: 'ClaimAppeal',
+        payload: { path: ['disbursementNumber'], equals: disbursementNumber } } });
+      if (!notice) throw new NotFoundException('الحوالة غير متاحة لهذه المنشأة');
+      const appealId = notice.entityId;
+      await tx.$queryRaw`SELECT "appealId" FROM "AppealDisbursement" WHERE "appealId"=${appealId} FOR UPDATE`;
+      const payment = await tx.appealDisbursement.findFirstOrThrow({
+        where: { appealId, disbursementNumber, appeal: { providerOrgId } },
+        include: { results: { orderBy: { sequence: 'desc' } }, appeal: { select: { payer: { select: { webhookUrl: true } } } } },
+      });
+      const previous = await tx.appealReconciliationResult.findUnique({ where: { id: requestId } });
+      if (previous) {
+        if (previous.appealId !== appealId || previous.sequence !== sequence || previous.action !== action ||
+          !Money.decimal(previous.amount).eq(amount)) throw new ConflictException('نتيجة مطابقة متعارضة');
+        return { acknowledged: true, requestId };
+      }
+      const last = payment.results[0];
+      const refunded = payment.results.filter(r => r.action === 'REFUNDED')
+        .reduce((sum, r) => Money.addDecimal(sum, r.amount), Money.decimal(0));
+      if (sequence !== (last?.sequence ?? 0) + 1 ||
+          (action === 'MATCHED') !== (!last || last.action === 'REVERSED') ||
+          (action === 'REVERSED' && last?.action !== 'MATCHED') ||
+          (action === 'REFUNDED' ? !Money.decimal(amount).isPositive() || Money.decimal(amount).isZero() ||
+            Money.addDecimal(refunded, amount).gt(payment.amount) : !Money.decimal(payment.amount).eq(amount)))
+        throw new ConflictException('تسلسل النتيجة أو المبلغ غير صحيح');
+      await tx.appealReconciliationResult.create({ data: { id: requestId, appealId, sequence, action, amount } });
+      const eventType = 'SUPPLEMENT_RECONCILIATION_RESULT';
+      const payerOrgId = payment.payerOrgId;
+      await this.outbox.enqueueInTransaction(tx, { eventType, targetActorType: ActorType.PAYER, targetOrgId: payerOrgId,
+        entityId: appealId, entityType: 'ClaimAppeal', targetUrl: payment.appeal.payer.webhookUrl,
+        payload: { ...payload, eventType } });
+      await this.audit.appendInTransaction(tx, { actorType: actor.actorType, actorClientId: actor.clientId,
+        providerOrgId, payerOrgId, entityId: appealId, entityType: 'ClaimAppeal',
+        action: 'RECORD_SUPPLEMENT_RESULT', details: payload });
+      return { acknowledged: true, requestId };
     });
   }
 

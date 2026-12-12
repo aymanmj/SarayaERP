@@ -4,6 +4,12 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  queueSupplementResult,
+  releaseSupplement,
+  supplementalReceipt,
+} from './supplement-reconciliation';
 import { pendingSupplement } from './pending-supplement';
 import { Prisma } from '@prisma/client';
 import {
@@ -21,6 +27,7 @@ import { claimCollectionBalance } from './claim-collection-balance';
 import { requireStatementAccount } from './clearing-bank';
 
 export type RefundRequest = {
+  reverseMatch?: boolean;
   receiptId: number;
   requestId: string;
   amount: string;
@@ -114,7 +121,22 @@ export async function listClaimReceiptRefunds(
       id: true,
       amount: true,
       createdAt: true,
-      refunds: { where: { hospitalId }, orderBy: { id: 'desc' } },
+      eraLineItem: {
+        select: {
+          era: {
+            select: { supplement: { select: { disbursementNumber: true } } },
+          },
+        },
+      },
+      refunds: {
+        where: { hospitalId },
+        include: {
+          reversal: {
+            select: { refundId: true, matchedById: true, matches: true },
+          },
+        },
+        orderBy: { id: 'desc' },
+      },
     },
     orderBy: { id: 'desc' },
   });
@@ -125,25 +147,34 @@ export async function listClaimReceiptRefunds(
       .filter((refund) => refund.status === 'POSTED')
       .map((refund) => refund.amount),
   );
+  const reversed = Money.sumDecimal(
+    ...refunds
+      .filter((r) => r.status === 'POSTED' && r.reversal)
+      .map((r) => r.amount),
+  );
   return {
     batchId: claim.batchId,
     grossAmount: Money.toDbString(gross),
-    refundedAmount: Money.toDbString(refunded),
+    refundedAmount: Money.toDbString(refunded.minus(reversed)),
+    reversedAmount: Money.toDbString(reversed),
     netAmount: Money.toDbString(gross.minus(refunded)),
-    receipts: receipts.map(({ id, amount, createdAt, refunds }) => ({
-      id,
-      createdAt,
-      amount: Money.toDbString(amount),
-      availableAmount: Money.toDbString(
-        amount.minus(
-          Money.sumDecimal(
-            ...refunds
-              .filter((refund) => refund.status !== 'REJECTED')
-              .map((refund) => refund.amount),
+    receipts: receipts.map(
+      ({ id, amount, createdAt, refunds, eraLineItem }) => ({
+        supplement: eraLineItem?.era.supplement?.disbursementNumber,
+        id,
+        createdAt,
+        amount: Money.toDbString(amount),
+        availableAmount: Money.toDbString(
+          amount.minus(
+            Money.sumDecimal(
+              ...refunds
+                .filter((refund) => refund.status !== 'REJECTED')
+                .map((refund) => refund.amount),
+            ),
           ),
         ),
-      ),
-    })),
+      }),
+    ),
     refunds,
   };
 }
@@ -198,7 +229,17 @@ async function originalReceiptJournal(
       'قيد الإيصال الأصلي يحتاج إلى مطابقة قبل الرد',
     );
   let bankId = bank.accountId;
-  if (claim.batchId !== null) {
+  const supplement =
+    claim.batchId === null
+      ? null
+      : await supplementalReceipt(
+          tx,
+          receipt,
+          claim.batchId,
+          invoice.insuranceProviderId!,
+          bankId,
+        );
+  if (claim.batchId !== null && !supplement) {
     bankId = await batchRefundBank(tx, {
       hospitalId,
       batchId: claim.batchId,
@@ -212,6 +253,7 @@ async function originalReceiptJournal(
   }
   return {
     receipt,
+    supplement,
     bankId,
     receivableId: receivable.accountId,
   };
@@ -354,9 +396,11 @@ export async function requestClaimReceiptRefund(
   const requestKey = `claim-refund:${hospitalId}:${invoiceId}:${input.requestId.toLowerCase()}`;
   const previous = await tx.claimReceiptRefund.findUnique({
     where: { requestKey },
+    include: { reversal: { select: { refundId: true } } },
   });
   if (previous) {
     if (
+      Boolean(previous.reversal) !== Boolean(input.reverseMatch) ||
       previous.requestedById !== userId ||
       previous.receiptId !== input.receiptId ||
       previous.reason !== reason ||
@@ -366,7 +410,7 @@ export async function requestClaimReceiptRefund(
     return previous;
   }
   await ensureRefundable(tx, locked);
-  const { receipt } = await originalReceiptJournal(
+  const { receipt, supplement } = await originalReceiptJournal(
     tx,
     hospitalId,
     input.receiptId,
@@ -392,6 +436,15 @@ export async function requestClaimReceiptRefund(
     throw new BadRequestException(
       'مبلغ الرد يتجاوز رصيد الإيصال أو توجد حاجة إلى المطابقة',
     );
+  if (
+    input.reverseMatch &&
+    (!supplement ||
+      !Money.eq(receipt.amount, input.amount) ||
+      !Money.eq(net.minus(receipt.amount), supplement.appeal.approvedBefore))
+  )
+    throw new ConflictException(
+      'العكس متاح لكامل الحوالة التكميلية قبل أي رد يغير الرصيد',
+    );
   const refund = await tx.claimReceiptRefund.create({
     data: {
       hospitalId,
@@ -400,6 +453,10 @@ export async function requestClaimReceiptRefund(
       amount: Money.toDbString(input.amount),
       reason,
       requestedById: userId,
+      reversal:
+        input.reverseMatch && supplement
+          ? { create: supplement.snapshot }
+          : undefined,
     },
   });
   await appendChainedAuditInTransaction(tx, {
@@ -407,7 +464,9 @@ export async function requestClaimReceiptRefund(
     userId,
     entity: 'ClaimReceiptRefund',
     entityId: refund.id,
-    action: 'REQUEST_CLAIM_RECEIPT_REFUND',
+    action: input.reverseMatch
+      ? 'REQUEST_SUPPLEMENT_REVERSAL'
+      : 'REQUEST_CLAIM_RECEIPT_REFUND',
     details: {
       invoiceId,
       batchId: claim.batchId,
@@ -438,6 +497,7 @@ export async function reviewClaimReceiptRefund(
       hospitalId,
       receipt: { hospitalId, claimId: claim.id },
     },
+    include: { reversal: true },
   });
   if (!refund) throw new NotFoundException('طلب رد تحصيل التأمين غير موجود');
   if (refund.requestedById === userId)
@@ -445,19 +505,24 @@ export async function reviewClaimReceiptRefund(
   const note = input.note.trim();
   const post = input.decision === 'POST';
   const rawReference = input.bankReference?.trim() ?? '';
-  const reference = post
-    ? claim.batchId === null
-      ? rawReference
-      : rawReference.toUpperCase()
-    : null;
+  const reverse = refund.reversal;
+  if (reverse && (allocation || rawReference))
+    throw new BadRequestException('العكس لا يتضمن تحويلاً مصرفيًا');
+  if (reverse && post && reverse.matchedById === userId)
+    throw new ForbiddenException('يلزم اعتماد مستقل عن منفذ المطابقة');
+  const reference =
+    post && !reverse
+      ? claim.batchId === null
+        ? rawReference
+        : rawReference.toUpperCase()
+      : null;
   if (
     !['POST', 'REJECT'].includes(input.decision) ||
     note.length < 5 ||
     note.length > 1000 ||
     (post &&
       (input.confirmed !== true ||
-        reference!.length < 5 ||
-        reference!.length > 200))
+        (!reverse && (reference!.length < 5 || reference!.length > 200))))
   )
     throw new BadRequestException(
       'يلزم سبب المراجعة وإثبات التحويل البنكي عند الاعتماد',
@@ -477,9 +542,10 @@ export async function reviewClaimReceiptRefund(
   let postingEntryId: number | undefined;
   let debitLineId: number | undefined;
   let nextNet: Prisma.Decimal | undefined;
+  let supplement: Awaited<ReturnType<typeof supplementalReceipt>> = null;
   if (post) {
     await ensureRefundable(tx, locked);
-    if (!allocation)
+    if (!allocation && !reverse)
       await ensureUnusedRefundBankReference(tx, hospitalId, reference!);
     const { net } = await claimCollectionBalance(tx, hospitalId, claim.id);
     if (
@@ -491,13 +557,22 @@ export async function reviewClaimReceiptRefund(
         'رصيد المطالبة لا يطابق المدفوعات أو لا يكفي للرد',
       );
     nextNet = net.minus(refund.amount);
-    const { bankId, receivableId } = await originalReceiptJournal(
-      tx,
-      hospitalId,
-      refund.receiptId,
-      locked,
-    );
-    if (allocation) {
+    const {
+      bankId,
+      receivableId,
+      supplement: current,
+    } = await originalReceiptJournal(tx, hospitalId, refund.receiptId, locked);
+    supplement = current;
+    if (reverse) {
+      const { refundId: sourceId, ...saved } = reverse;
+      if (
+        !current ||
+        sourceId !== refundId ||
+        !isDeepStrictEqual(saved, current.snapshot) ||
+        !Money.eq(nextNet, current.appeal.approvedBefore)
+      )
+        throw new ConflictException('تغيرت المطابقة أو الرصيد بعد طلب العكس');
+    } else if (allocation) {
       if (
         claim.batchId === null ||
         locked.invoice.insuranceProviderId !== allocation.providerId ||
@@ -552,7 +627,9 @@ export async function reviewClaimReceiptRefund(
         financialYearId: financialYear.id,
         financialPeriodId: period.id,
         createdById: userId,
-        description: `ردّ تحصيل مطالبة #${claim.id} — إيصال #${refund.receiptId}`,
+        description: reverse
+          ? `عكس مطابقة حوالة تكميلية — إيصال #${refund.receiptId}`
+          : `ردّ تحصيل مطالبة #${claim.id} — إيصال #${refund.receiptId}`,
         lines: {
           create: [
             { accountId: receivableId, debit: refund.amount, credit: '0.000' },
@@ -587,14 +664,27 @@ export async function reviewClaimReceiptRefund(
     });
   }
   if (nextNet !== undefined) {
-    // Restore the adjudicated claim without undoing the batch decision.
-    const invoiceClaimStatus = nextNet.isZero()
-      ? 'SUBMITTED'
-      : 'PARTIALLY_PAID';
+    if (supplement) {
+      if (reverse) await releaseSupplement(tx, supplement, refund.receiptId);
+      await queueSupplementResult(
+        tx,
+        supplement.snapshot.supplementId,
+        reverse ? 'REVERSED' : 'REFUNDED',
+        refund.amount,
+      );
+    }
+    const invoiceClaimStatus =
+      reverse && supplement?.appeal.previousStatus === 'REJECTED'
+        ? 'REJECTED'
+        : nextNet.isZero()
+          ? 'SUBMITTED'
+          : 'PARTIALLY_PAID';
     const claimStatus =
-      nextNet.isZero() && claim.batchId !== null
-        ? 'ACCEPTED'
-        : invoiceClaimStatus;
+      reverse && supplement
+        ? supplement.appeal.previousStatus
+        : nextNet.isZero() && claim.batchId !== null
+          ? 'ACCEPTED'
+          : invoiceClaimStatus;
     await tx.claim.update({
       where: { id: claim.id },
       data: {
@@ -613,7 +703,9 @@ export async function reviewClaimReceiptRefund(
         fromStatus: claim.status,
         toStatus: claimStatus,
         changedById: userId,
-        notes: `ردّ تحصيل مثبت #${refund.id}`,
+        notes: reverse
+          ? `عكس مطابقة حوالة تكميلية #${refund.id}`
+          : `ردّ تحصيل مثبت #${refund.id}`,
       },
     });
   }
@@ -622,7 +714,13 @@ export async function reviewClaimReceiptRefund(
     userId,
     entity: 'ClaimReceiptRefund',
     entityId: refund.id,
-    action: post ? 'POST_CLAIM_RECEIPT_REFUND' : 'REJECT_CLAIM_RECEIPT_REFUND',
+    action: reverse
+      ? post
+        ? 'POST_SUPPLEMENT_REVERSAL'
+        : 'REJECT_SUPPLEMENT_REVERSAL'
+      : post
+        ? 'POST_CLAIM_RECEIPT_REFUND'
+        : 'REJECT_CLAIM_RECEIPT_REFUND',
     details: {
       invoiceId,
       postingEntryId,

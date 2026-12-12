@@ -6746,7 +6746,35 @@ model Claim {
   @@index([invoiceId])
 }
 
+model SupplementReversal {
+  refundId Int @id
+  refund ClaimReceiptRefund @relation(fields:[refundId],references:[id],onDelete:Restrict)
+  supplementId String
+  supplement NationalAppealSupplement @relation(fields:[supplementId],references:[requestId],onDelete:Restrict)
+  postingKey String
+  matchedById Int
+  matchedAt DateTime
+  matches Json
+  @@index([postingKey])
+}
+
+model SupplementResultDelivery {
+  id String @id @default(uuid())
+  supplementId String
+  supplement NationalAppealSupplement @relation(fields:[supplementId],references:[requestId],onDelete:Restrict)
+  sequence Int
+  action String
+  amount Decimal @db.Decimal(18,3)
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  deliveredAt DateTime?
+  @@unique([supplementId,sequence])
+  @@index([deliveredAt,nextAttemptAt])
+}
+
 model NationalAppealSupplement {
+  reversals SupplementReversal[]
+  results SupplementResultDelivery[]
   requestId String @id
   appeal NationalClaimAppeal @relation(fields: [requestId], references: [requestId], onDelete: Restrict)
   deliveryId String @unique
@@ -7106,7 +7134,7 @@ model ERATransaction {
   lineItems                ERALineItem[]
   claimBatch               ClaimBatch?
   gatewayFeeEntry          GatewayClearingFeeEntry?
-  matchedBankStatementLine BankStatementLine?        @relation("BankStatementMatchedEra")
+  matchedBankStatementLines BankStatementLine[]        @relation("BankStatementMatchedEra")
 
   @@index([hospitalId, status])
   @@index([hospitalId, bankReference])
@@ -7775,6 +7803,7 @@ model ClaimReceipt {
 }
 
 model ClaimReceiptRefund {
+  reversal SupplementReversal?
   bankLineId Int?
   matchedBankLine BankStatementLine? @relation(fields: [bankLineId], references: [id], onDelete: Restrict)
   id Int @id @default(autoincrement())
@@ -8001,7 +8030,7 @@ model BankStatementLine {
   description       String?
   status            String                   @default("UNMATCHED")
   matchRequestKey   String?                  @unique
-  matchedEraId      Int?                     @unique
+  matchedEraId      Int?
   matchedFeeEntryId Int?                     @unique
   matchedRefunds    ClaimReceiptRefund[]
   importedById      Int
@@ -8015,6 +8044,7 @@ model BankStatementLine {
   importedBy      User                     @relation("BankStatementImportedBy", fields: [importedById], references: [id], onDelete: Restrict)
   matchedBy       User?                    @relation("BankStatementMatchedBy", fields: [matchedById], references: [id], onDelete: Restrict)
 
+  @@index([matchedEraId])
   @@unique([bankAccountId, direction, bankReference])
   @@index([hospitalId, importRequestKey])
   @@index([hospitalId, status, transactionDate])

@@ -274,6 +274,14 @@ class ImportBankStatementDto {
 }
 
 class ReconcileBankStatementDto {
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(49)
+  @ArrayUnique()
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  additionalLineIds?: number[];
   @IsUUID('4') requestId!: string;
   @Equals(true) confirmed!: boolean;
   @IsIn(['ERA', 'GATEWAY_FEE']) targetType!: 'ERA' | 'GATEWAY_FEE';

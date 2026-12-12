@@ -55,6 +55,7 @@ export type ImportBankStatementInput = {
 };
 
 export type ReconcileBankStatementInput = {
+  additionalLineIds?: number[];
   requestId: string;
   confirmed: boolean;
   targetType: 'ERA' | 'GATEWAY_FEE';
@@ -893,6 +894,19 @@ export class GatewayClearingLedgerService {
       throw new BadRequestException('معرّف السجل المستهدف غير صالح');
     }
 
+    const ids = [lineId, ...(input.additionalLineIds ?? [])];
+    if (
+      ids.length > 50 ||
+      new Set(ids).size !== ids.length ||
+      ids.some(
+        (id) => !Number.isSafeInteger(id) || id < 1 || id > 2147483647,
+      ) ||
+      (ids.length > 1 && input.targetType !== 'ERA')
+    )
+      throw new BadRequestException(
+        'يلزم تحديد حتى 50 حركة مختلفة لحوالة تكميلية',
+      );
+
     const matchRequestKey = `bank-match:${hospitalId}:${lineId}:${input.requestId.toLowerCase()}`;
 
     try {
@@ -910,10 +924,10 @@ export class GatewayClearingLedgerService {
 
           const lockedLine = await tx.$queryRaw<Array<{ id: number }>>`
             SELECT id FROM "BankStatementLine"
-            WHERE id = ${lineId} AND "hospitalId" = ${hospitalId}
-            FOR UPDATE
+            WHERE id IN (${Prisma.join(ids)}) AND "hospitalId" = ${hospitalId}
+            ORDER BY id FOR UPDATE
           `;
-          if (lockedLine.length === 0) {
+          if (lockedLine.length !== ids.length) {
             throw new NotFoundException('حركة كشف الحساب البنكي غير موجودة');
           }
 
@@ -929,6 +943,21 @@ export class GatewayClearingLedgerService {
               (input.targetType === 'GATEWAY_FEE' &&
                 line.matchedFeeEntryId === input.targetId);
             if (line.matchRequestKey === matchRequestKey && sameTarget) {
+              if (line.matchedEraId) {
+                const members = await tx.bankStatementLine.findMany({
+                  where: { matchedEraId: line.matchedEraId },
+                  select: { id: true, matchedById: true },
+                });
+                if (
+                  members.length !== ids.length ||
+                  members.some(
+                    (m) => !ids.includes(m.id) || m.matchedById !== userId,
+                  )
+                )
+                  throw new ConflictException(
+                    'تغيرت مجموعة المطابقة أو معتمدها',
+                  );
+              }
               return line;
             }
             throw new ConflictException(
@@ -965,8 +994,48 @@ export class GatewayClearingLedgerService {
                 id: true,
                 totalPaid: true,
                 claimBatch: { select: { nationalSettlement: true } },
+                supplement: { select: { requestId: true } },
               },
             });
+            if (ids.length > 1 && !era.supplement)
+              throw new BadRequestException(
+                'التوزيع متاح للحوالات التكميلية فقط',
+              );
+            const parts =
+              ids.length > 1
+                ? await tx.bankStatementLine.findMany({
+                    where: {
+                      id: { in: ids.slice(1) },
+                      hospitalId,
+                      direction: 'CREDIT',
+                      status: 'UNMATCHED',
+                      bankAccountId: line.bankAccountId,
+                      ledgerAccountId: line.ledgerAccountId,
+                    },
+                  })
+                : [];
+            if (
+              parts.length !== ids.length - 1 ||
+              parts.some((part) => part.importedById === userId)
+            )
+              throw new ConflictException(
+                'يلزم اختيار حركات دائنة متاحة من الحساب نفسه واعتماد مستقل',
+              );
+            if (parts.length) {
+              const refs = parts.map((part) => part.bankReference);
+              if (
+                (await tx.nationalSettlementReview.count({
+                  where: { bankLineId: { in: ids.slice(1) } },
+                })) ||
+                (await tx.eRATransaction.count({
+                  where: { hospitalId, bankReference: { in: refs } },
+                })) ||
+                (await tx.nationalSettlementReceipt.count({
+                  where: { batch: { hospitalId }, bankReference: { in: refs } },
+                }))
+              )
+                throw new ConflictException('إحدى الحركات مرتبطة بحوالة أخرى');
+            }
             const reservation = await tx.nationalSettlementReview.findFirst({
               where: { bankLineId: line.id },
               select: {
@@ -984,7 +1053,12 @@ export class GatewayClearingLedgerService {
               );
             const expected =
               era.claimBatch?.nationalSettlement?.netAmount ?? era.totalPaid;
-            if (!Money.eq(line.amount, expected)) {
+            if (
+              !Money.eq(
+                Money.sumDecimal(line.amount, ...parts.map((p) => p.amount)),
+                expected,
+              )
+            ) {
               throw new BadRequestException(
                 'مبلغ الحركة البنكية لا يطابق صافي التحويل المتوقع لملف ERA',
               );
@@ -1001,8 +1075,21 @@ export class GatewayClearingLedgerService {
               },
               tx,
               line.id,
+              parts,
             );
 
+            for (const part of parts) {
+              await tx.bankStatementLine.update({
+                where: { id: part.id, status: 'UNMATCHED' },
+                data: {
+                  status: 'MATCHED',
+                  matchedEraId: era.id,
+                  matchedAt,
+                  matchedById: userId,
+                  matchRequestKey: `${matchRequestKey}:part:${part.id}`,
+                },
+              });
+            }
             updatedLine = await tx.bankStatementLine.update({
               where: { id: line.id },
               data: {
@@ -1081,6 +1168,7 @@ export class GatewayClearingLedgerService {
               bankReference: line.bankReference,
               direction: line.direction,
               amount: Money.toDbString(line.amount),
+              lineIds: ids,
               targetType: input.targetType,
               targetId: input.targetId,
             },

@@ -73,7 +73,8 @@ interface PayerBatch {
 
 interface PayerAppeal {
   originalDisbursementNumber?: string | null;
-  supplement?: { disbursementNumber: string; bankTransferRef: string; amount: string } | null;
+  supplement?: { disbursementNumber: string; bankTransferRef: string; amount: string;
+    results?: { sequence: number; action: "MATCHED" | "REVERSED" | "REFUNDED"; amount: string }[] } | null;
   id: number;
   appealNumber: string;
   externalAppealId: string;
@@ -1197,7 +1198,18 @@ export const PayerPortalPage: React.FC = () => {
                   <div className="w-full space-y-2 rounded-lg border border-sky-800 p-3">
                     <p>طعن تكميلي على الحوالة <bdi>{ap.originalDisbursementNumber}</bdi></p>
                     {ap.supplement ? (
-                      <p>حوالة تكميلية مسجلة · <bdi>{ap.supplement.bankTransferRef}</bdi> · {Money.formatLyd(ap.supplement.amount)}</p>
+                      <div>
+                        <p>حوالة تكميلية مسجلة · <bdi>{ap.supplement.bankTransferRef}</bdi> · {Money.formatLyd(ap.supplement.amount)}</p>
+                        {ap.supplement.results?.length ? (
+                          <ol className="mt-2 space-y-1 text-xs">
+                            {ap.supplement.results.map(result => (
+                              <li key={result.sequence}>#{result.sequence} · {({
+                                MATCHED: "طابقت المنشأة الحوالة", REVERSED: "عكست المنشأة المطابقة", REFUNDED: "ردّت المنشأة مبلغًا",
+                              })[result.action]} · {Money.formatLyd(result.amount)}</li>
+                            ))}
+                          </ol>
+                        ) : <p>بانتظار نتيجة المطابقة من المنشأة</p>}
+                      </div>
                     ) : (ap.status === "APPROVED" || ap.status === "PARTIALLY_APPROVED") && (
                       <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => void settleSupplement(event, ap)}>
                         <span>الزيادة المعتمدة {Money.formatLyd(ap.approvedDeltaAmount)}</span>
