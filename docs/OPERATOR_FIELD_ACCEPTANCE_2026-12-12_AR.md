@@ -76,11 +76,11 @@ pre=$(mktemp -d /root/saraya-demo-before.XXXXXX)
 cp -p .env.demo docker-compose.demo.yml docker-compose.partner-mtls.yml "$pre/"
 docker inspect saraya_demo_backend saraya_demo_frontend --format '{{.Name}} {{.Config.Image}}' > "$pre/images.txt"
 
-"${stack[@]}" exec -T backup bash /opt/saraya-erp/scripts/backup.sh | tee "$pre/backup-result.txt"
+"${stack[@]}" exec -T backup bash /opt/saraya-erp/scripts/backup.sh </dev/null | tee "$pre/backup-result.txt"
 archive=$(sed -n 's/^BACKUP_PUBLISHED_FILE=//p' "$pre/backup-result.txt" | tail -n 1)
 [[ "$archive" =~ ^saraya_backup_[0-9_:-]+\.sql\.gz$ ]]
-"${stack[@]}" exec -T backup test -f "/backups/$archive.sha256"
-"${stack[@]}" exec -T backup bash /opt/saraya-erp/scripts/verify-backup.sh "/backups/$archive"
+"${stack[@]}" exec -T backup test -f "/backups/$archive.sha256" </dev/null
+"${stack[@]}" exec -T backup bash /opt/saraya-erp/scripts/verify-backup.sh "/backups/$archive" </dev/null
 
 sed -i "s/^IMAGE_TAG=.*/IMAGE_TAG=$tag/" .env.demo
 "${stack[@]}" up -d --no-deps --pull never --wait --wait-timeout 300 backend frontend

@@ -122,11 +122,18 @@ sudo /opt/saraya-demo/scripts/reset-demo.sh
 قبل الترقية احفظ وسم الإصدار الجاري ونسخة من قاعدة الديمو قابلة للتحقق، والمرفقات والترخيص وملفات التهيئة والمفاتيح وأرشيف Orthanc إذا كان جزءًا من العرض. نفّذ الترقية من مجلد التثبيت نفسه وباسم مشروع Compose نفسه حفاظًا على وحدات التخزين. اضبط `IMAGE_TAG` في `.env.demo` على الوسم المنشور بعد تنزيل ملف Compose المطابق. ثم نفّذ من داخل مجلد الديمو:
 
 ```bash
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo config --quiet
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo pull backend frontend
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo up -d --wait --wait-timeout 300 backend frontend
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo restart nginx
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo ps
+demo=(sudo docker compose -f docker-compose.demo.yml --env-file .env.demo)
+if [[ -f docker-compose.partner-mtls.yml ]]; then
+  demo+=(-f docker-compose.partner-mtls.yml)
+elif [[ -d site-mtls ]]; then
+  echo 'Missing partner Compose configuration' >&2
+  exit 1
+fi
+"${demo[@]}" config --quiet &&
+  "${demo[@]}" pull backend frontend &&
+  "${demo[@]}" up -d --pull never --wait --wait-timeout 300 backend frontend &&
+  "${demo[@]}" restart nginx &&
+  "${demo[@]}" ps
 ```
 
 في حالة تعثر صحة الخادم أو البوابة، افحص حالة ترحيلات قاعدة البيانات ونسخة ما قبل الترقية قبل الرجوع. بعد نجاح التشغيل اختبر الدخول والتمريض وبنك الدم وقائمة الانتظار من رابط الديمو الفعلي. قد تحتاج وحدات الدم والمطابقات التجريبية القديمة التي تفتقد مراجع تقارير إلى إنشاء حالات عرض جديدة ببيانات اصطناعية. يحافظ هذا المسار على قاعدة البيانات الحالية. سكربت `reset-demo.sh` مخصص للتصفير.
@@ -156,8 +163,14 @@ cd /opt/saraya-demo
 grep -q '^PACS_USER=' .env.demo || echo 'PACS_USER=saraya_pacs' | sudo tee -a .env.demo
 grep -q '^PACS_PASSWORD=' .env.demo || echo "PACS_PASSWORD=$(openssl rand -hex 20)" | sudo tee -a .env.demo
 grep -q '^RADIOLOGY_OHIF_ENABLED=' .env.demo || printf 'RADIOLOGY_OHIF_ENABLED=true\nRADIOLOGY_ORTHANC_URL=http://orthanc:8042\n' | sudo tee -a .env.demo
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo pull
-sudo docker compose -f docker-compose.demo.yml --env-file .env.demo up -d
+demo=(sudo docker compose -f docker-compose.demo.yml --env-file .env.demo)
+if [[ -f docker-compose.partner-mtls.yml ]]; then
+  demo+=(-f docker-compose.partner-mtls.yml)
+elif [[ -d site-mtls ]]; then
+  echo 'Missing partner Compose configuration' >&2
+  exit 1
+fi
+"${demo[@]}" config --quiet && "${demo[@]}" pull && "${demo[@]}" up -d --wait
 ```
 
 > عند إقلاع `backend` مع الصورتين الجديدتين من `main` (Commit ما بعد الدفعة 43)، سيرفع `seed-demo.js` تلقائياً الـ 41 صورة DICOM إلى Orthanc ويربطها بطلبات الأشعة القائمة (`ACC-DEMO-2026-001/002/003`) دون مسح أي بيانات أخرى.

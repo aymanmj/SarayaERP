@@ -59,11 +59,21 @@ nano .env.clearinghouse
 
 عند ترقية تثبيت قائم احتفظ بملف البيئة الحالي وأضف إليه `CLEARINGHOUSE_REDIS_PASSWORD` عشوائيًا مستقلًا. نزّل ملفي Nginx من الإصدار نفسه. تتحقق البوابة من عنوان نفق Cloudflare على شبكة `172.31.253.0/29`، ويجب التأكد من عدم تعارضها مع شبكات الموقع. حدود البدء لكل منشأة هي 100 مطالبة للدفعة ورصيد 200 بمعدل تجدد 10 مطالبات في الثانية. للتحقق المسبق وللتقديم رصيدان مستقلان. تُحسب المطالبات المقبولة للمعالجة حتى إن رفضها التحقق التجاري لاحقًا. اتفق مع الشريك على القيم قبل التشغيل.
 
-شغّل المكدس:
+في التثبيت القائم، احفظ نسخة قابلة للتحقق من قاعدة البيانات ومفاتيحها وملفات الموقع قبل الترقية. استخدم المشروع نفسه ووسم الالتزام الكامل. عند وجود ملف الشريك المحلي يجب إدراجه في كل تشغيل أو ترقية. قد تظل الصفحة العامة سليمة عند فقد مستمع الشريك.
 
 ```bash
-docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse pull
-docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse up -d --wait
+cd /opt/saraya-clearinghouse || exit 1
+platform=(docker compose -p saraya-clearinghouse --env-file .env.clearinghouse
+  -f docker-compose.clearinghouse.vps.yml)
+if [[ -f docker-compose.partner-mtls.yml ]]; then
+  platform+=(-f docker-compose.partner-mtls.yml)
+elif [[ -d site-mtls ]]; then
+  echo 'Missing partner Compose configuration' >&2
+  exit 1
+fi
+"${platform[@]}" config --quiet &&
+  "${platform[@]}" pull &&
+  "${platform[@]}" up -d --pull never --wait --wait-timeout 300
 ```
 
 بذر البيانات الأولية للمرة الأولى فقط (تُنشأ عبرها شركات التأمين `PHIF/Libya/Sahara` ومستشفى السرايا وحسابات الدخول الافتراضية):
@@ -75,7 +85,7 @@ docker exec saraya_clearinghouse_server npm run prisma:seed
 تحقق من الحالة الصحية والرابط العام:
 
 ```bash
-docker compose -f docker-compose.clearinghouse.vps.yml --env-file .env.clearinghouse ps
+"${platform[@]}" ps
 curl -fsS https://clearinghouse.alsarayatech.ly/api/v1/health
 ```
 
@@ -114,9 +124,27 @@ curl -fsS https://clearinghouse.alsarayatech.ly/api/v1/health
 2. أعد إنشاء `backend` و`frontend` في `/opt/saraya-demo`:
    ```bash
    cd /opt/saraya-demo
-   docker compose -f docker-compose.demo.yml --env-file .env.demo pull backend frontend
-   docker compose -f docker-compose.demo.yml --env-file .env.demo up -d --wait backend frontend
+   test -f docker-compose.partner-mtls.yml || exit 1
+   hospital=(docker compose -p saraya-demo --env-file .env.demo
+     -f docker-compose.demo.yml -f docker-compose.partner-mtls.yml)
+   "${hospital[@]}" config --quiet &&
+     "${hospital[@]}" pull backend frontend &&
+     "${hospital[@]}" up -d --no-deps --pull never --wait --wait-timeout 300 backend frontend &&
+     "${hospital[@]}" exec -T nginx nginx -t </dev/null &&
+     "${hospital[@]}" exec -T nginx nginx -s reload </dev/null
    ```
+
+تخص الأوامر أعلاه الديمو المرتبط بشهادة. استخدم عنوان مستمع الشريك الداخلي في `CLEARINGHOUSE_BASE_URL` بدل عنوان النفق العام في المثال عند اشتراط شهادة. خصّص عنوانين ثابتين مختلفين داخل شبكة الشريك للبوابة وخادم المستشفى. راجع [دليل الديمو](UBUNTU_VM_PRODUCTION_DEMO_GUIDE_AR.md) للتثبيت المستقل.
+
+### فحص قناة الديمو بعد الترقية
+
+نفّذ من نسخة موثوقة من المستودع على المضيف الذي يشغّل حاوية السرايا. يقتصر الفحص على اسم الشريك الداخلي للديمو. يطلب رمز OAuth2 واحدًا، فيظهر حدث إصدار في سجل التدقيق. لا يطبع الرمز ولا يرسل مطالبة. افحص علامة `mtlsVerified` لحدث الإصدار المطابق في المنصة لتأكيد اشتراط الشهادة.
+
+```bash
+docker exec -i saraya_demo_backend node - < scripts/verify-demo-nchic.cjs
+```
+
+يتحقق الفحص من زوج الشهادة والمفتاح، وصحة المنصة، وبيان قدرات FHIR R4 وهوية عميل المنشأة. عند فشل حل الاسم راجع ملفي الشريك والشبكة المشتركة في المشروعين. عند تعارض العنوان افحص حجز عنوان مستمع البوابة قبل إعادة التشغيل. لا تُعد البذر عند الترقية.
 
 ### ج) اختبار الترابط الحي عبر الإنترنت (Cross-Server End-to-End)
 1. **فحص الجاهزية العكسي (Clearinghouse → SarayaERP):**
