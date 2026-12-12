@@ -63,7 +63,7 @@ type OperatorNote = {
 type Correction = {
   id: number; correctionNumber: string; reason: string; evidenceRef: string;
   revision: number;
-  reviews?: { id?: number; action: string; reversalEntryId?: number; replacementEntryId?: number; resultDelivery?: { deliveredAt?: string } }[];
+  reviews?: { id?: number; action: string; reversalEntryId?: number; replacementEntryId?: number; resultDelivery?: { deliveredAt?: string; attempts: number; nextAttemptAt: string; retryRequired: boolean } }[];
   originalGross: string; originalFee: string; originalNet: string;
   grossAmount: string; feeAmount: string; netAmount: string;
 };
@@ -340,10 +340,16 @@ function BankLineCard({
   );
 }
 
-function CorrectionDetails({ notice }: { notice: Correction }) {
+function CorrectionDetails({ notice, batchId, busy, onRun }: {
+  notice: Correction;
+  batchId: number;
+  busy: boolean;
+  onRun: (action: () => Promise<unknown>, message: string) => Promise<void>;
+}) {
   const { t } = useTranslation();
   const prefix = "insuranceClaims.clearinghouse.";
   const decision = notice.reviews?.[0];
+  const delivery = decision?.resultDelivery;
   const rows = [
     ["approvedAmount", notice.originalGross, notice.grossAmount],
     ["transferFee", notice.originalFee, notice.feeAmount],
@@ -352,7 +358,17 @@ function CorrectionDetails({ notice }: { notice: Correction }) {
   return <div className="mt-2 space-y-1 overflow-x-auto">
     <strong>{t(prefix + "correctionNotice")} <bdi>#{notice.revision} · {notice.correctionNumber}</bdi></strong>
     {decision && <p>
-      {t(prefix + "decision_" + decision.action)} · {t(prefix + (decision.resultDelivery?.deliveredAt ? "resultSent" : "resultPending"))}
+      {t(prefix + "decision_" + decision.action)} · {t(prefix + (delivery?.deliveredAt ? "resultSent" : delivery?.retryRequired ? "resultStopped" : "resultPending"))}
+      {delivery && !delivery.deliveredAt && <> · {t(prefix + "deliveryAttempts")} <bdi>{delivery.attempts}</bdi></>}
+      {delivery?.retryRequired && decision.id && (
+        <button type="button" disabled={busy} className="mx-2 rounded border border-amber-500 px-2 py-1 text-amber-300"
+          onClick={() => void onRun(() => apiClient.post(
+            `/rcm/claims/batches/${batchId}/settlement-results/${decision.id}/retry`,
+            { expectedNextAttemptAt: delivery.nextAttemptAt, confirmed: true },
+          ), t(prefix + "resultQueued"))}>
+          {t(prefix + "retryResult")}
+        </button>
+      )}
       {decision.reversalEntryId && <> · {t(prefix + "adjustmentEntries")} <bdi>{decision.reversalEntryId} / {decision.replacementEntryId}</bdi></>}
     </p>}
     <p className="break-words"><bdi>{notice.reason}</bdi> · <bdi>{notice.evidenceRef}</bdi></p>
@@ -833,10 +849,10 @@ function BatchCard({
               outstanding={outstanding} bankLines={bankLines} busy={busy} onRun={onRun} />
           )}
           {batch.nationalSettlement.corrections?.map((notice, index) =>
-            index === 0 ? <CorrectionDetails key={notice.id} notice={notice} /> :
+            index === 0 ? <CorrectionDetails key={notice.id} notice={notice} batchId={batch.id} busy={busy} onRun={onRun} /> :
               <details key={notice.id} className="mt-2">
                 <summary>{t("insuranceClaims.clearinghouse.correctionNotice")} #{notice.revision}</summary>
-                <CorrectionDetails notice={notice} />
+                <CorrectionDetails notice={notice} batchId={batch.id} busy={busy} onRun={onRun} />
               </details>)}
           {disputed && (
             <SettlementReview key={`${batch.nationalSettlement.corrections?.[0]?.id ?? 0}-${batch.nationalSettlement.reviews?.[0]?.id ?? 0}`}

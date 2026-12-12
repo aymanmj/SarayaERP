@@ -13,6 +13,7 @@ import { Money } from '../common/utils/money.util';
 import { NphiesClaimService } from '../integration/nphies/nphies-claim.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
+import { NATIONAL_MAX_ATTEMPTS } from './national-delivery';
 import { reviewSettlement, type ReviewInput } from './settlement-review';
 import {
   matchOperatorFeeNote,
@@ -144,7 +145,13 @@ const BATCH_INCLUDE = {
               action: true,
               reversalEntryId: true,
               replacementEntryId: true,
-              resultDelivery: { select: { deliveredAt: true, attempts: true } },
+              resultDelivery: {
+                select: {
+                  deliveredAt: true,
+                  attempts: true,
+                  nextAttemptAt: true,
+                },
+              },
             },
           },
         },
@@ -202,6 +209,24 @@ const BATCH_INCLUDE = {
     },
   },
 } satisfies Prisma.ClaimBatchInclude;
+
+function withDeliveryStatus(
+  batch: Prisma.ClaimBatchGetPayload<{ include: typeof BATCH_INCLUDE }>,
+) {
+  const now = new Date();
+  for (const notice of batch.nationalSettlement?.corrections ?? []) {
+    for (const { resultDelivery } of notice.reviews) {
+      if (resultDelivery)
+        Object.assign(resultDelivery, {
+          retryRequired:
+            !resultDelivery.deliveredAt &&
+            resultDelivery.attempts >= NATIONAL_MAX_ATTEMPTS &&
+            resultDelivery.nextAttemptAt <= now,
+        });
+    }
+  }
+  return batch;
+}
 
 /**
  * خدمة الدفعات التأمينية وغرفة المقاصة الوطنية الليبية
@@ -293,11 +318,52 @@ export class BatchSubmissionService {
     return reviewSettlement(this.prisma, hospitalId, userId, batchId, input);
   }
 
-  listBatches(
+  async requeueSettlementResult(
+    hospitalId: number,
+    userId: number,
+    batchId: number,
+    reviewId: number,
+    expectedNextAttemptAt: string,
+  ) {
+    const nextAttemptAt = new Date(expectedNextAttemptAt);
+    if (!Number.isFinite(nextAttemptAt.getTime()) || nextAttemptAt > new Date())
+      throw new ConflictException('لم تنتهِ مهلة تسليم النتيجة');
+    return this.prisma.$transaction(async (tx) => {
+      const reset = await tx.settlementResultDelivery.updateMany({
+        where: {
+          reviewId,
+          deliveredAt: null,
+          nextAttemptAt,
+          attempts: { gte: NATIONAL_MAX_ATTEMPTS },
+          review: {
+            batchId,
+            correctionId: { not: null },
+            receipt: { batch: { hospitalId } },
+          },
+        },
+        data: { attempts: 0, nextAttemptAt: new Date() },
+      });
+      if (!reset.count)
+        throw new ConflictException(
+          'النتيجة غير متعثرة أو تغيّرت حالتها، حدّث قائمة الدفعات',
+        );
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'ClaimBatch',
+        entityId: batchId,
+        action: 'REQUEUE_SETTLEMENT_RESULT',
+        details: { reviewId, expectedNextAttemptAt },
+      });
+      return { queued: true, reviewId };
+    });
+  }
+
+  async listBatches(
     hospitalId: number,
     filters?: { providerId?: number; status?: string },
   ) {
-    return this.prisma.claimBatch.findMany({
+    const rows = await this.prisma.claimBatch.findMany({
       where: {
         hospitalId,
         ...(filters?.providerId ? { providerId: filters.providerId } : {}),
@@ -306,6 +372,7 @@ export class BatchSubmissionService {
       include: BATCH_INCLUDE,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
+    return rows.map(withDeliveryStatus);
   }
 
   async getBatchById(hospitalId: number, batchId: number) {
@@ -316,7 +383,7 @@ export class BatchSubmissionService {
     if (!batch) {
       throw new NotFoundException('لم يتم العثور على دفعة المطالبات');
     }
-    return batch;
+    return withDeliveryStatus(batch);
   }
 
   /**

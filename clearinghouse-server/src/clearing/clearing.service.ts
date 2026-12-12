@@ -2357,6 +2357,8 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         targetUrl: appeal.provider.webhookUrl,
         payload: {
           appealNumber: updatedAppeal.appealNumber,
+          appealId: updatedAppeal.id,
+          disputedAmount: Money.toDbString(disputedDec),
           externalAppealId: updatedAppeal.externalAppealId,
           externalClaimId: appeal.claimEnvelope.externalClaimId,
           batchNumber: appeal.batch.batchNumber,

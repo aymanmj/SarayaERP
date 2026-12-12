@@ -5143,10 +5143,38 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
             const localClaim = await db.claim.findUniqueOrThrow({
               where: { id: claim.id },
             });
-            const submit = (caseNumber: string) =>
+            const loseResponse = async (
+              path: string,
+              send: () => Promise<unknown>,
+            ) => {
+              const realFetch = global.fetch;
+              let remoteId = 0;
+              const relay = jest
+                .spyOn(global, 'fetch')
+                .mockImplementation(async (url, init) => {
+                  const response = await realFetch(url, init);
+                  if (
+                    !remoteId &&
+                    url === peer.url + '/provider/' + path &&
+                    response.ok
+                  ) {
+                    remoteId = ((await response.json()) as { id: number }).id;
+                    throw new Error('Lost partner response');
+                  }
+                  return response;
+                });
+              try {
+                await send();
+                expect(remoteId).toBeGreaterThan(0);
+                return remoteId;
+              } finally {
+                relay.mockRestore();
+              }
+            };
+            const submit = (caseNumber: string, requestId = randomUUID()) =>
               localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
                 payerCode,
-                requestId: randomUUID(),
+                requestId,
                 approvals: [{ claimId: claim.id, caseNumber }],
               });
             await submit(sent.caseNumber).expect(400);
@@ -5166,11 +5194,21 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               },
             });
             await submit('UNKNOWN-' + randomUUID()).expect(400);
-            const submitted = await submit(sent.caseNumber).expect(201);
+            const dispatchId = randomUUID();
+            const lostBatchId =
+              initialDecision === 'REJECTED'
+                ? await loseResponse('claim-batches', async () =>
+                    submit(sent.caseNumber, dispatchId).expect(400),
+                  )
+                : null;
+            const submitted = await submit(sent.caseNumber, dispatchId).expect(
+              201,
+            );
             const receipt = responseBody<{
               clearinghouseReceipt: { id: number; batchNumber: string };
             }>(submitted).clearinghouseReceipt;
             expect(receipt.id).toBeGreaterThan(0);
+            if (lostBatchId !== null) expect(receipt.id).toBe(lostBatchId);
             await localPost('batches/' + batch.id + '/clearinghouse-dispatch', {
               payerCode,
               requestId: randomUUID(),
@@ -5183,6 +5221,22 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 }),
               );
             const path = 'claim-batches/' + receipt.id + '/';
+            const bankReference = 'RTGS-' + randomUUID().toUpperCase();
+            const settle = async () =>
+              responseBody<{
+                netPayableAmount: string;
+                disbursementNumber: string;
+              }>(
+                await payerPost(path + 'settle', {
+                  bankTransferRef: bankReference,
+                  paymentChannel: 'RTGS',
+                  valueDate: new Date().toISOString().slice(0, 10),
+                }).expect(201),
+              );
+            let earlyTransfer: Awaited<ReturnType<typeof settle>> | undefined;
+            let earlyDispatch:
+              | Awaited<ReturnType<typeof peer.dispatch>>
+              | undefined;
             await payerPost(path + 'adjudicate', {
               decisions: [
                 {
@@ -5236,6 +5290,34 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 ...firstRequest,
                 disputedAmount: wasRejected ? '150.001' : '50.001',
               }).expect(400);
+              const loseRegistrationResponse = (
+                input: Record<string, unknown>,
+              ) =>
+                loseResponse('appeals', async () => appeal(input).expect(400));
+              if (wasRejected) {
+                const lostId = await loseRegistrationResponse(firstRequest);
+                const pending = () =>
+                  db.nationalClaimAppeal.findUniqueOrThrow({
+                    where: { requestId: firstRequest.requestId },
+                  });
+                expect(await pending()).toMatchObject({
+                  status: 'SENDING',
+                  attempts: 1,
+                  leaseUntil: null,
+                });
+                const until = Date.now() + 30000;
+                while (
+                  (await pending()).status === 'SENDING' &&
+                  Date.now() < until
+                )
+                  await new Promise((resolve) => setTimeout(resolve, 250));
+                expect(await pending()).toMatchObject({
+                  status: 'SUBMITTED',
+                  remoteId: lostId,
+                  attempts: 2,
+                  leaseUntil: null,
+                });
+              }
               const firstAppeal = responseBody<{
                 remoteAppeal: { id: number };
               }>(await appeal(firstRequest).expect(201));
@@ -5319,19 +5401,34 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 '0.000',
               );
               await checkAvailable('19.999');
-              const denied = responseBody<{ remoteAppeal: { id: number } }>(
-                await appeal({
-                  requestId: randomUUID(),
-                  justification: 'Request second review of remainder',
-                }).expect(201),
-              );
-              await decide(denied.remoteAppeal.id, 'REJECTED', '0.000').expect(
-                201,
-              );
+              const secondRequest = {
+                requestId: randomUUID(),
+                justification: 'Request second review of remainder',
+              };
+              const deniedId = await loseRegistrationResponse(secondRequest);
+              await decide(deniedId, 'REJECTED', '0.000').expect(201);
               expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
                 eventType: 'CLAIM_APPEAL_DECIDED',
                 lastHttpStatus: 200,
               });
+              expect(
+                await db.nationalClaimAppeal.findUniqueOrThrow({
+                  where: { requestId: secondRequest.requestId },
+                }),
+              ).toMatchObject({
+                remoteId: deniedId,
+                attempts: 1,
+                status: 'REJECTED',
+                leaseUntil: null,
+              });
+              await appeal(secondRequest)
+                .expect(201)
+                .expect(({ body }) =>
+                  expect(body).toMatchObject({
+                    alreadyProcessed: true,
+                    remoteAppeal: { id: deniedId, status: 'REJECTED' },
+                  }),
+                );
               await checkAvailable('19.999');
               expect(
                 Money.toDbString((await readBatch()).eraTransaction!.totalPaid),
@@ -5348,7 +5445,26 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               await decide(next.remoteAppeal.id, 'APPROVED', '19.999').expect(
                 201,
               );
-              expect((await peer.dispatch()).rows.at(-1)).toMatchObject({
+              if (initialDecision === 'PARTIALLY_APPROVED') {
+                peer.deferAppealOnce();
+                earlyTransfer = await settle();
+                const outOfOrder = await peer.dispatch();
+                expect(outOfOrder.rows.slice(-2)).toMatchObject([
+                  { eventType: 'CLAIM_APPEAL_DECIDED', lastHttpStatus: 503 },
+                  { eventType: 'CLAIM_BATCH_SETTLED', lastHttpStatus: 503 },
+                ]);
+                expect(
+                  await db.nationalSettlementReceipt.findUnique({
+                    where: { batchId: batch.id },
+                  }),
+                ).toBeNull();
+                earlyDispatch = await peer.dispatch();
+              }
+              expect(
+                earlyDispatch
+                  ? earlyDispatch.rows.at(-2)
+                  : (await peer.dispatch()).rows.at(-1),
+              ).toMatchObject({
                 eventType: 'CLAIM_APPEAL_DECIDED',
                 lastHttpStatus: 200,
               });
@@ -5399,18 +5515,14 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               confirmed: true,
               bankReference: 'UNCONFIRMED-' + randomUUID(),
             }).expect(409);
-            const bankReference = 'RTGS-' + randomUUID().toUpperCase();
-            const settlement = await payerPost(path + 'settle', {
-              bankTransferRef: bankReference,
-              paymentChannel: 'RTGS',
-              valueDate: new Date().toISOString().slice(0, 10),
-            }).expect(201);
-            const transfer = responseBody<{
-              netPayableAmount: string;
-              disbursementNumber: string;
-            }>(settlement);
+            const transfer = earlyTransfer ?? (await settle());
             expect(Money.toDbString(transfer.netPayableAmount)).toBe('147.750');
-            const first = await peer.dispatch();
+            const restart = initialDecision === 'APPROVED';
+            const first =
+              earlyDispatch ??
+              (restart
+                ? await peer.interruptSettlement()
+                : await peer.dispatch());
             expect(first.rows.at(-1)).toMatchObject({
               eventType: 'CLAIM_BATCH_SETTLED',
               status: 'RETRY_SCHEDULED',
@@ -5427,10 +5539,13 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               disbursementNumber: transfer.disbursementNumber,
             });
             expect(Money.toDbString(original.netAmount)).toBe('147.750');
-            const retried = await peer.dispatch();
+            const retried = restart
+              ? await peer.awaitAutomaticDelivery()
+              : await peer.dispatch();
             expect(retried.rows.at(-1)).toMatchObject({
+              deliveryId: original.deliveryId,
               status: 'DELIVERED',
-              attemptCount: 2,
+              attemptCount: earlyTransfer ? 3 : 2,
               lastHttpStatus: 200,
             });
             expect(await readReceipt()).toEqual(original);
@@ -5557,6 +5672,53 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               }),
             ).toBe(1);
             const connector = app.get(NationalClearinghouseConnectorService);
+            if (initialDecision === 'REJECTED') {
+              // Simulate a lost ACK after a successful remote write and an exhausted local queue.
+              await connector.deliverSettlementResults();
+              const expired = new Date(Date.now() - 1000);
+              await db.settlementResultDelivery.update({
+                where: { reviewId: approved.id, deliveredAt: { not: null } },
+                data: {
+                  deliveredAt: null,
+                  attempts: 5,
+                  nextAttemptAt: expired,
+                },
+              });
+              await connector.deliverSettlementResults();
+              expect(
+                await db.settlementResultDelivery.findUniqueOrThrow({
+                  where: { reviewId: approved.id },
+                }),
+              ).toMatchObject({ attempts: 5, deliveredAt: null });
+              const retryResult = (id: number) =>
+                localPost(
+                  'batches/' +
+                    id +
+                    '/settlement-results/' +
+                    approved.id +
+                    '/retry',
+                  {
+                    confirmed: true,
+                    expectedNextAttemptAt: expired.toISOString(),
+                  },
+                );
+              await retryResult(batch.id + 1).expect(409);
+              const retries = await Promise.all([
+                retryResult(batch.id),
+                retryResult(batch.id),
+              ]);
+              expect(retries.map((r) => r.status).sort()).toEqual([201, 409]);
+              expect(
+                await db.auditLog.count({
+                  where: {
+                    hospitalId,
+                    entity: 'ClaimBatch',
+                    entityId: batch.id,
+                    action: 'REQUEUE_SETTLEMENT_RESULT',
+                  },
+                }),
+              ).toBe(1);
+            }
             await connector.deliverSettlementResults();
             await connector.deliverSettlementResults();
             expect(
@@ -5590,10 +5752,16 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               payerPost('events/' + events[0].deliveryId + '/ack', {}).expect(
                 201,
               );
+            const confirmations = await Promise.all([ack(), ack()]);
             expect(
-              responseBody<{ alreadyAcknowledged: boolean }>(await ack())
-                .alreadyAcknowledged,
-            ).toBe(false);
+              confirmations
+                .map(
+                  (r) =>
+                    responseBody<{ alreadyAcknowledged: boolean }>(r)
+                      .alreadyAcknowledged,
+                )
+                .sort(),
+            ).toEqual([false, true]);
             expect(
               responseBody<{ alreadyAcknowledged: boolean }>(await ack())
                 .alreadyAcknowledged,
@@ -5601,7 +5769,7 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
           },
         );
       },
-      120000,
+      180000,
     );
   }
 

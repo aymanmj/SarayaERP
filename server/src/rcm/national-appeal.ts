@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MONEY_INPUT_PATTERN } from './era-processing.service';
 import type { ClearinghouseAppealDispatchInput } from './national-clearinghouse-connector.service';
 import { linkNationalSettlement } from './national-settlement';
+import { NATIONAL_MAX_ATTEMPTS, reserveAttempt } from './national-delivery';
 
 export function appealExternalId(hospitalId: number, requestId: string) {
   return `SARAYA-APL-${hospitalId}-${requestId}`;
@@ -113,6 +114,7 @@ export async function reserveAppeal(
   userId: number,
   claimId: number,
   input: ClearinghouseAppealDispatchInput,
+  automatic = false,
 ) {
   const requestId = input.requestId.toLowerCase();
   const justification = input.justification.trim();
@@ -130,6 +132,7 @@ export async function reserveAppeal(
       where: { requestId },
     });
     const claimNumber = claim.claimNumber;
+    const now = new Date();
     if (prior) {
       if (
         prior.claimId !== claimId ||
@@ -144,8 +147,34 @@ export async function reserveAppeal(
         )
       )
         throw new ConflictException('معرّف الطعن مستخدم لطلب مختلف');
-      return { appeal: prior, claimNumber };
+      if (prior.status !== 'SENDING') return { appeal: prior, claimNumber };
+      if (
+        claim.status !== 'APPEALED' ||
+        (prior.leaseUntil && prior.leaseUntil > now) ||
+        (automatic &&
+          (prior.attempts >= NATIONAL_MAX_ATTEMPTS ||
+            prior.nextAttemptAt > now))
+      ) {
+        throw new ConflictException(
+          'الطعن قيد الإرسال أو لم يحن موعد إعادة المحاولة',
+        );
+      }
+      const appeal = await tx.nationalClaimAppeal.update({
+        where: { requestId, status: 'SENDING', attempts: prior.attempts },
+        data: reserveAttempt(prior.attempts, now),
+      });
+      if (!automatic)
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId,
+          entity: 'Claim',
+          entityId: claimId,
+          action: 'RETRY_NATIONAL_APPEAL',
+          details: { requestId, attempt: appeal.attempts },
+        });
+      return { appeal, claimNumber };
     }
+    if (automatic) throw new ConflictException('لم يعد طلب الطعن معلقًا');
     if (!['ACCEPTED', 'REJECTED', 'APPEAL_ACCEPTED'].includes(claim.status))
       throw new ConflictException('لا تسمح حالة المطالبة بتقديم طعن جديد');
     const { line } = reviewableLine(claim);
@@ -165,6 +194,7 @@ export async function reserveAppeal(
         claimId,
         requestedById: userId,
         previousStatus: claim.status,
+        ...reserveAttempt(0, now),
         approvedBefore: line.paidAmount,
         disputedAmount: Money.toDbString(disputedAmount),
         justification,
@@ -203,12 +233,18 @@ export async function confirmAppeal(
       where: { requestId },
     });
     if (current.status !== 'SENDING') {
-      if (remote && current.appealNumber !== remote.appealNumber)
+      if (
+        remote &&
+        (current.appealNumber !== remote.appealNumber ||
+          current.remoteId !== remote.id)
+      )
         throw new ConflictException('تعارض رقم الطعن');
       return current;
     }
     if (claim.status !== 'APPEALED')
       throw new ConflictException('تغيرت حالة المطالبة قبل تأكيد إرسال الطعن');
+    if (current.attempts !== reservation.attempts)
+      throw new ConflictException('بدأت محاولة أحدث لتسجيل الطعن');
     if (!remote) {
       await tx.nationalClaimAppeal.delete({ where: { requestId } });
       await tx.claim.update({
@@ -232,6 +268,7 @@ export async function confirmAppeal(
         appealNumber: remote.appealNumber,
         remoteId: remote.id,
         status: 'SUBMITTED',
+        leaseUntil: null,
       },
     });
     const appealNotes = [
@@ -297,8 +334,14 @@ export async function receiveAppealDecision(
   const { id: claimId, hospitalId } = target;
   return prisma.$transaction(async (tx) => {
     const claim = await lockClaim(tx, hospitalId, claimId);
+    const prefix = appealExternalId(hospitalId, '');
+    if (
+      typeof externalAppealId !== 'string' ||
+      !externalAppealId.startsWith(prefix)
+    )
+      throw new ConflictException('مرجع الطعن لا يطابق المنشأة');
     const appeal = await tx.nationalClaimAppeal.findUnique({
-      where: { appealNumber },
+      where: { requestId: externalAppealId.slice(prefix.length) },
     });
     const source = nationalSource(claim);
     if (
@@ -311,12 +354,34 @@ export async function receiveAppealDecision(
     if (
       !appeal ||
       appeal.claimId !== claimId ||
+      (appeal.appealNumber !== null && appeal.appealNumber !== appealNumber) ||
+      (payload.appealId !== undefined &&
+        appeal.remoteId !== null &&
+        appeal.remoteId !== payload.appealId) ||
       externalBatchId !== claim.batch?.batchNumber ||
       externalAppealId !== appealExternalId(hospitalId, appeal.requestId)
     )
       throw new ConflictException(
         'قرار الطعن لا يطابق مطالبة ودفعة وطعنًا مؤكدًا',
       );
+    // A signed decision can arrive before the registration response. Bind it
+    // only to the existing reservation and exact disputed amount.
+    const early = appeal.status === 'SENDING';
+    const remoteId = payload.appealId;
+    if (
+      (early || payload.disputedAmount !== undefined) &&
+      (typeof payload.disputedAmount !== 'string' ||
+        !MONEY_INPUT_PATTERN.test(payload.disputedAmount) ||
+        !Money.eq(appeal.disputedAmount, payload.disputedAmount))
+    )
+      throw new ConflictException('قيمة الطعن لا تطابق الطلب المحجوز');
+    if (
+      early &&
+      (typeof remoteId !== 'number' ||
+        !Number.isSafeInteger(remoteId) ||
+        remoteId <= 0)
+    )
+      throw new ConflictException('بانتظار تأكيد رقم الطعن');
     const delta = Money.decimal(approvedDeltaAmount);
     const approved = Money.addDecimal(appeal.approvedBefore, delta);
     if (
@@ -348,7 +413,10 @@ export async function receiveAppealDecision(
         throw new ConflictException('ورد قرار مختلف لطعن محسوم');
       return { ...result, status: claim.status, alreadyProcessed: true };
     }
-    if (claim.status !== 'APPEALED' || appeal.status !== 'SUBMITTED')
+    if (
+      claim.status !== 'APPEALED' ||
+      (!early && appeal.status !== 'SUBMITTED')
+    )
       throw new ConflictException('الطعن ليس قيد المراجعة');
     const { line, era, payment } = reviewableLine(claim, true);
     if (
@@ -362,8 +430,11 @@ export async function receiveAppealDecision(
     const remaining = Money.subtractDecimal(claim.claimedAmount, approved);
     const notes = `[${appealNumber}] ${status} (+${Money.toDbString(delta)} LYD): ${decisionReason}`;
     await tx.nationalClaimAppeal.update({
-      where: { appealNumber },
+      where: { requestId: appeal.requestId, decidedAt: null },
       data: {
+        ...(early && typeof remoteId === 'number'
+          ? { appealNumber, remoteId, leaseUntil: null }
+          : {}),
         deliveryId,
         status,
         decisionReason,
@@ -407,7 +478,13 @@ export async function receiveAppealDecision(
       where: { id: claimId },
       data: {
         status: nextStatus,
-        appealNotes: [claim.appealNotes, notes].filter(Boolean).join(' | '),
+        appealNotes: [
+          claim.appealNotes,
+          early ? appeal.justification : null,
+          notes,
+        ]
+          .filter(Boolean)
+          .join(' | '),
         ...(delta.gt(0)
           ? {
               denialCode: null,
@@ -428,6 +505,8 @@ export async function receiveAppealDecision(
       entityId: claimId,
       action: 'INGEST_CLEARINGHOUSE_APPEAL_DECISION_WEBHOOK',
       details: {
+        requestId: appeal.requestId,
+        confirmedByDecision: early,
         appealNumber,
         deliveryId,
         status,

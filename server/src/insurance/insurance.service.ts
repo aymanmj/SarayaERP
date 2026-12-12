@@ -20,6 +20,7 @@ import {
   ClaimStatus,
   Prisma,
 } from '@prisma/client';
+import { NATIONAL_MAX_ATTEMPTS } from '../rcm/national-delivery';
 import { Money } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { dispensedPrescriptionClaim } from '../pharmacy/prescription-prepayment';
@@ -828,10 +829,13 @@ export class InsuranceService {
               where: {
                 status: 'SENDING',
                 requestedById: filters.requestingUserId ?? -1,
+                OR: [{ leaseUntil: null }, { leaseUntil: { lte: new Date() } }],
               },
               select: {
                 requestId: true,
                 disputedAmount: true,
+                attempts: true,
+                nextAttemptAt: true,
                 justification: true,
                 supportingDocRefs: true,
               },
@@ -946,6 +950,7 @@ export class InsuranceService {
               nationalAppealRetry: retry
                 ? {
                     ...retry,
+                    retryRequired: retry.attempts >= NATIONAL_MAX_ATTEMPTS,
                     disputedAmount: Money.toDbString(retry.disputedAmount),
                   }
                 : null,

@@ -6878,6 +6878,7 @@
       "disbursementNumber": "Disbursement Ref"
     },
     "nchicAppeal": {
+      "stopped": "Automatic delivery stopped. Retry appeal",
       "retry": "Retry pending appeal",
       "limit": "Maximum for this request (LYD)",
       "openBtn": "Submit NCHIC Appeal",
@@ -6918,6 +6919,10 @@
       "closedConfirm": "I reviewed the correction. Financial approval posts two entries in an open period and leaves the operator difference outstanding without moving cash.",
       "resultSent": "Platform acknowledged result",
       "resultPending": "Awaiting platform acknowledgement",
+      "resultStopped": "Automatic delivery stopped without acknowledgement",
+      "deliveryAttempts": "Attempts",
+      "retryResult": "Requeue result delivery",
+      "resultQueued": "Delivery requeued without changing the financial decision",
       "decision_POST_CLOSING": "Accrual corrected after closing",
       "decision_RETURN": "Returned for evidence",
       "decision_APPLY_CORRECTION": "Approved before posting",

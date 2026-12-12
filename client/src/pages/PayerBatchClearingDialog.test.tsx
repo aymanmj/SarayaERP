@@ -159,6 +159,29 @@ it.each([false, true])("binds the one-mill adjustment to the reviewed notice, cl
     expect.objectContaining({action,previousId:4,correctionId:9})));
 });
 
+it("only requeues the exhausted result with the observed version", async () => {
+  const nextAttemptAt = "2026-12-12T01:00:00.000Z";
+  vi.mocked(apiClient.get).mockImplementation(async path => ({
+    data: path === "/rcm/claims/batches" ? [{
+      id: 54, batchNumber: "BTH-054", status: "CLOSED", totalClaims: 1, totalAmount: "140", claims: [],
+      nationalSettlement: {
+        status: "LINKED", bankReference: "BANK-054", grossAmount: "140", feeAmount: "1.125", netAmount: "138.875",
+        corrections: [{ revision: 1, id: 22, correctionNumber: "C-22", reason: "Fee correction", evidenceRef: "E-22",
+          originalGross: "140", originalFee: "1.125", originalNet: "138.875",
+          grossAmount: "140", feeAmount: "1.130", netAmount: "138.870",
+          reviews: [{ id: 41, action: "RETURN", resultDelivery: { attempts: 5, nextAttemptAt, retryRequired: true } }],
+        }],
+      },
+    }] : [],
+  }));
+  vi.mocked(apiClient.post).mockResolvedValue({data:{queued:true}});
+  render(<PayerBatchClearingDialog providers={[]} onClose={vi.fn()} onChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", {name:"insuranceClaims.clearinghouse.retryResult"}));
+  await waitFor(() => expect(apiClient.post).toHaveBeenCalledWith("/rcm/claims/batches/54/settlement-results/41/retry",
+    {expectedNextAttemptAt:nextAttemptAt,confirmed:true}));
+  expect(apiClient.post).toHaveBeenCalledTimes(1);
+});
+
 it("shows cumulative operator exposure against the cash settlement, not the previous accrual", async () => {
   vi.mocked(apiClient.get).mockImplementation(async path => ({
     data: path === "/rcm/claims/batches" ? [{
@@ -178,6 +201,7 @@ it("shows cumulative operator exposure against the cash settlement, not the prev
   expect((await screen.findByText("0.005 LYD")).parentElement).toHaveTextContent("insuranceClaims.clearinghouse.operatorPayable");
   expect(screen.getByText("138.875 LYD")).toBeTruthy();
   expect(screen.getByText("57 / 58")).toBeTruthy();
+  expect(screen.queryByRole("button", {name:"insuranceClaims.clearinghouse.retryResult"})).toBeNull();
 });
 
 it("uses posted notes to calculate the balance and matches only a compatible bank line", async () => {

@@ -1,11 +1,13 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   OnModuleDestroy,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { ClaimStatus, Prisma } from '@prisma/client';
+import { NATIONAL_LEASE_MS, NATIONAL_MAX_ATTEMPTS } from './national-delivery';
+import { ClaimStatus, Prisma, NationalClaimAppeal } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
@@ -174,6 +176,67 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
   }
 
   private sendingResults = false;
+  private recoveringAppeals = false;
+
+  @Interval('national-appeal-recovery', 5000)
+  async recoverPendingAppeals() {
+    const cfg = this.getConfig();
+    if (
+      this.recoveringAppeals ||
+      !cfg.baseUrl ||
+      !cfg.clientId ||
+      !cfg.clientSecret ||
+      !cfg.hmacSecret
+    )
+      return;
+    this.recoveringAppeals = true;
+    try {
+      const now = new Date();
+      const pending = await this.prisma.nationalClaimAppeal.findMany({
+        where: {
+          status: 'SENDING',
+          attempts: { lt: NATIONAL_MAX_ATTEMPTS },
+          nextAttemptAt: { lte: now },
+          OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
+        },
+        orderBy: [{ nextAttemptAt: 'asc' }, { requestId: 'asc' }],
+        take: 20,
+        include: { claim: { select: { hospitalId: true } } },
+      });
+      for (const row of pending) {
+        const hospitalId = row.claim.hospitalId;
+        try {
+          const { appeal, claimNumber } = await reserveAppeal(
+            this.prisma,
+            hospitalId,
+            row.requestedById,
+            row.claimId,
+            {
+              requestId: row.requestId,
+              disputedAmount: Money.toDbString(row.disputedAmount),
+              justification: row.justification,
+              supportingDocRefs: row.supportingDocRefs,
+            },
+            true,
+          );
+          if (appeal.status === 'SENDING')
+            await this.sendReservedAppeal(hospitalId, appeal, claimNumber);
+        } catch (error) {
+          // A concurrent reservation or an unavailable partner must not discard a pending appeal.
+          if (error instanceof UnauthorizedException) break;
+          if (
+            !(
+              error instanceof BadRequestException ||
+              error instanceof ConflictException
+            )
+          )
+            throw error;
+        }
+      }
+    } finally {
+      this.recoveringAppeals = false;
+    }
+  }
 
   @Interval('national-settlement-results', 60000)
   async deliverSettlementResults() {
@@ -189,15 +252,24 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     this.sendingResults = true;
     try {
       const pending = await this.prisma.settlementResultDelivery.findMany({
-        where: { deliveredAt: null, nextAttemptAt: { lte: new Date() } },
+        where: {
+          deliveredAt: null,
+          attempts: { lt: NATIONAL_MAX_ATTEMPTS },
+          nextAttemptAt: { lte: new Date() },
+        },
         orderBy: [{ nextAttemptAt: 'asc' }, { reviewId: 'asc' }],
         take: 20,
         include: { review: { include: { correction: true } } },
       });
-      let token: string | undefined;
       for (const row of pending) {
         const { review } = row;
         if (!review.correction) continue;
+        const nextAttemptAt = new Date(
+          Date.now() +
+            (row.attempts + 1 >= NATIONAL_MAX_ATTEMPTS
+              ? NATIONAL_LEASE_MS
+              : Math.max(NATIONAL_LEASE_MS, 60000 * 2 ** row.attempts)),
+        );
         const lease = await this.prisma.settlementResultDelivery.updateMany({
           where: {
             reviewId: review.id,
@@ -207,14 +279,12 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           },
           data: {
             attempts: { increment: 1 },
-            nextAttemptAt: new Date(
-              Date.now() + 60000 * 2 ** Math.min(row.attempts, 6),
-            ),
+            nextAttemptAt,
           },
         });
         if (!lease.count) continue;
         try {
-          token ??= await this.acquireOAuthToken(cfg);
+          const token = await this.acquireOAuthToken(cfg);
           const payload = {
             correctionNumber: review.correction.correctionNumber,
             noticeDeliveryId: review.correction.deliveryId,
@@ -237,13 +307,18 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             data.requestId === review.requestId
           ) {
             await this.prisma.settlementResultDelivery.updateMany({
-              where: { reviewId: review.id, deliveredAt: null },
+              where: {
+                reviewId: review.id,
+                deliveredAt: null,
+                attempts: row.attempts + 1,
+                nextAttemptAt,
+              },
               data: { deliveredAt: new Date() },
             });
           }
-        } catch {
-          // Keep the durable row pending. Avoid repeated token requests during outages.
-          if (!token) break;
+        } catch (error) {
+          if (error instanceof UnauthorizedException) break;
+          if (!(error instanceof BadRequestException)) throw error;
         }
       }
     } finally {
@@ -697,6 +772,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     path: string,
     requestId: string,
     payload: Record<string, unknown>,
+    allowRefresh = true,
   ): Promise<{
     data: T;
     payloadSha: string;
@@ -739,8 +815,22 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     }
 
     if (!res.ok) {
-      if (res.status === 401 && this.oauth?.token === accessToken)
-        this.oauth = undefined;
+      if (res.status === 401) {
+        if (this.oauth?.token === accessToken) this.oauth = undefined;
+        if (allowRefresh) {
+          await res.body?.cancel();
+          const freshToken = await this.acquireOAuthToken(cfg);
+          return this.postSignedProviderJson<T>(
+            cfg,
+            freshToken,
+            path,
+            requestId,
+            payload,
+            false,
+          );
+        }
+        throw new UnauthorizedException('رفضت المنصة الهوية بعد تجديد الرمز');
+      }
       const detail = await this.extractRemoteErrorMessage(res);
       if (
         path === '/provider/appeals' &&
@@ -1142,10 +1232,19 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         },
       };
     }
+    return this.sendReservedAppeal(hospitalId, appeal, claimNumber);
+  }
+
+  private async sendReservedAppeal(
+    hospitalId: number,
+    appeal: NationalClaimAppeal,
+    claimNumber: string,
+  ) {
     const cfg = this.getConfig();
-    const accessToken = await this.acquireOAuthToken(cfg);
+    const result = { success: true, claimId: appeal.claimId, claimNumber };
     let remoteAppeal: RemoteAppeal;
     try {
+      const accessToken = await this.acquireOAuthToken(cfg);
       const response = await this.postSignedProviderJson<RemoteAppeal>(
         cfg,
         accessToken,
@@ -1166,8 +1265,22 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       )
         throw new BadRequestException('تعذر تأكيد رقم الطعن الوطني');
     } catch (error) {
-      if (error instanceof AppealRegistrationRejected)
+      if (
+        error instanceof AppealRegistrationRejected &&
+        appeal.attempts === 1
+      ) {
         await confirmAppeal(this.prisma, hospitalId, appeal, null);
+      } else {
+        // An earlier POST may have succeeded. Keep the original identity for reconciliation.
+        await this.prisma.nationalClaimAppeal.updateMany({
+          where: {
+            requestId: appeal.requestId,
+            status: 'SENDING',
+            attempts: appeal.attempts,
+          },
+          data: { leaseUntil: null },
+        });
+      }
       throw error;
     }
     await confirmAppeal(this.prisma, hospitalId, appeal, remoteAppeal);
@@ -1203,57 +1316,18 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       currency: 'LYD',
       fhirBundle: bundle,
     };
-    const rawBody = JSON.stringify(requestPayload);
-    const payloadSha = sha256Hex(rawBody);
-    const timestampIso = new Date().toISOString();
-    const signature = cfg.hmacSecret
-      ? computePayerWebhookHmac(
-          cfg.hmacSecret,
-          timestampIso,
-          input.requestId,
-          payloadSha,
-        )
-      : '';
-
-    let dispatchRes: Response;
-    try {
-      dispatchRes = await this.request(
-        `${cfg.baseUrl}/provider/claim-batches`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-            'X-Saraya-Delivery-Id': input.requestId,
-            'X-Saraya-Timestamp': timestampIso,
-            ...(signature ? { 'X-Saraya-Signature': signature } : {}),
-          },
-          body: rawBody,
-          signal: AbortSignal.timeout(15000),
-        },
-      );
-    } catch (err) {
-      if (err instanceof BadRequestException) {
-        throw err;
-      }
-      throw new BadRequestException(
-        `تعذر إرسال الدفعة إلى المنصة الوطنية (${cfg.baseUrl}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-
-    if (!dispatchRes.ok) {
-      if (dispatchRes.status === 401 && this.oauth?.token === accessToken)
-        this.oauth = undefined;
-      const errDetail = await this.extractRemoteErrorMessage(dispatchRes);
-      throw new BadRequestException(
-        `رفضت غرفة المقاصة استلام الدفعة (HTTP ${dispatchRes.status}): ${errDetail}`,
-      );
-    }
-
-    const clearinghouseReceipt = (await dispatchRes.json()) as Record<
-      string,
-      unknown
-    >;
+    const {
+      data: clearinghouseReceipt,
+      payloadSha,
+      signature,
+      timestampIso,
+    } = await this.postSignedProviderJson<Record<string, unknown>>(
+      cfg,
+      accessToken,
+      '/provider/claim-batches',
+      input.requestId,
+      requestPayload,
+    );
 
     await this.prisma.$transaction(async (tx) => {
       if (batch.status === 'OPEN') {

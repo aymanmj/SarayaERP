@@ -56,6 +56,7 @@ type ClaimInvoice = {
     appealNotes?: string | null;
     nationalAppealAvailableAmount?: string | null;
     nationalAppealRetry?: {
+      retryRequired: boolean;
       requestId: string;
       disputedAmount: string;
       justification: string;
@@ -1196,7 +1197,9 @@ export default function InsuranceClaimsPage() {
                                 onClick={() => openNchicAppeal(rcmClaim)}
                               >
                                 {rcmClaim.nationalAppealRetry
-                                  ? t("insuranceClaims.nchicAppeal.retry", "إعادة إرسال الطعن المعلّق")
+                                  ? rcmClaim.nationalAppealRetry.retryRequired
+                                    ? t("insuranceClaims.nchicAppeal.stopped", "توقف الإرسال التلقائي، أعد إرسال الطعن")
+                                    : t("insuranceClaims.nchicAppeal.retry", "إعادة إرسال الطعن المعلّق")
                                   : t("insuranceClaims.nchicAppeal.openBtn", "تقديم طعن للمنصة الوطنية (NCHIC)")}
                               </button>
                             )}

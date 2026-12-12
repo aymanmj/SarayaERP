@@ -23,6 +23,7 @@ type Dispatch = {
   retryScheduled: number;
   rows: {
     eventType: string;
+    deliveryId: string;
     status: string;
     attemptCount: number;
     lastHttpStatus: number;
@@ -32,6 +33,9 @@ type Partner = {
   url: string;
   payerSecret: string;
   dispatch: () => Promise<Dispatch>;
+  interruptSettlement: () => Promise<Dispatch>;
+  deferAppealOnce: () => void;
+  awaitAutomaticDelivery: () => Promise<Dispatch>;
 };
 
 function nextMessage<T>(child: ChildProcess): Promise<T> {
@@ -88,10 +92,20 @@ export async function withNationalPartner(
   );
   // Forward the exact signed body. Simulate one lost ACK per event type.
   const loseAck = new Set(['CLAIM_BATCH_SETTLED', 'CLAIM_APPEAL_DECIDED']);
+  let interrupt: (() => void) | undefined;
+  let deferAppeal = false;
   async function forward(req: IncomingMessage, res: ServerResponse) {
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
+      if (
+        deferAppeal &&
+        req.headers['x-saraya-event-type'] === 'CLAIM_APPEAL_DECIDED'
+      ) {
+        deferAppeal = false;
+        res.writeHead(503).end();
+        return;
+      }
       const post = request(server).post('/webhooks/clearinghouse/inbound');
       for (const [key, val] of Object.entries(req.headers)) {
         if (
@@ -101,6 +115,16 @@ export async function withNationalPartner(
           post.set(key, val);
       }
       const response = await post.send(Buffer.concat(chunks).toString('utf8'));
+      if (
+        response.status === 200 &&
+        interrupt &&
+        req.headers['x-saraya-event-type'] === 'CLAIM_BATCH_SETTLED'
+      ) {
+        // Commit in the hospital, then kill the sender before returning an HTTP response.
+        interrupt();
+        interrupt = undefined;
+        return;
+      }
       if (
         response.status === 200 &&
         loseAck.delete(String(req.headers['x-saraya-event-type']))
@@ -142,41 +166,94 @@ export async function withNationalPartner(
     const addr = relay.address();
     if (!addr || typeof addr === 'string')
       throw new Error('Missing local callback');
-    const worker = fork(path.join(cwd, 'test/partner-fixture.ts'), [], {
-      cwd,
-      execArgv: ['-r', 'ts-node/register/transpile-only'],
-      env: {
-        ...env,
-        CLEARINGHOUSE_REDIS_HOST: '127.0.0.1',
-        CLEARINGHOUSE_REDIS_PORT: '16379',
-        CLEARINGHOUSE_REDIS_PASSWORD: process.env.REDIS_PASSWORD,
-        OUTBOX_WORKER_ENABLED: 'false',
-        CLEARINGHOUSE_ATTACHMENT_KEY: randomBytes(32).toString('hex'),
-        CLEARINGHOUSE_JWT_SECRET: randomUUID(),
-        TEST_CALLBACK:
-          'http://127.0.0.1:' + addr.port + '/webhooks/clearinghouse/inbound',
-        TEST_PROVIDER: id.provider,
-        TEST_PAYER: id.payer,
-        TEST_PATIENT: id.patient,
-        TEST_MEMBER: id.member,
-        TEST_POLICY: id.policy,
-        TEST_SECRET: secret,
-        TEST_PAYER_SECRET: payerSecret,
-        TEST_SIGNING: signing,
-      },
-    });
-    child = worker;
-    const ready = await nextMessage<{ url: string }>(worker);
+    const workerEnv = {
+      ...env,
+      CLEARINGHOUSE_REDIS_HOST: '127.0.0.1',
+      CLEARINGHOUSE_REDIS_PORT: '16379',
+      CLEARINGHOUSE_REDIS_PASSWORD: process.env.REDIS_PASSWORD,
+      OUTBOX_POLL_INTERVAL_MS: '5000',
+      CLEARINGHOUSE_ATTACHMENT_KEY: randomBytes(32).toString('hex'),
+      CLEARINGHOUSE_JWT_SECRET: randomUUID(),
+      TEST_CALLBACK:
+        'http://127.0.0.1:' + addr.port + '/webhooks/clearinghouse/inbound',
+      TEST_PROVIDER: id.provider,
+      TEST_PAYER: id.payer,
+      TEST_PATIENT: id.patient,
+      TEST_MEMBER: id.member,
+      TEST_POLICY: id.policy,
+      TEST_SECRET: secret,
+      TEST_PAYER_SECRET: payerSecret,
+      TEST_SIGNING: signing,
+    };
+    async function boot(port = '0') {
+      const resume = port !== '0';
+      const worker = fork(path.join(cwd, 'test/partner-fixture.ts'), [], {
+        cwd,
+        execArgv: ['-r', 'ts-node/register/transpile-only'],
+        env: {
+          ...workerEnv,
+          TEST_PORT: port,
+          TEST_RESUME: String(resume),
+          OUTBOX_WORKER_ENABLED: String(resume),
+        },
+      });
+      child = worker;
+      return nextMessage<{ url: string }>(worker);
+    }
+    const ready = await boot();
     if (!/^http:\/\/127\.0\.0\.1:\d+\/api\/v1$/.test(ready.url))
       throw new Error('Unexpected partner URL');
     Object.assign(process.env, settings, { CLEARINGHOUSE_BASE_URL: ready.url });
+    const command = (name: string) => {
+      const worker = child!;
+      const result = nextMessage<Dispatch>(worker);
+      worker.send(name);
+      return result;
+    };
+    async function waitForStatus(status: string) {
+      const until = Date.now() + 60_000;
+      do {
+        const snapshot = await command('observe');
+        if (snapshot.rows.at(-1)?.status === status) return snapshot;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      } while (Date.now() < until);
+      throw new Error('Timed out waiting for outbox ' + status);
+    }
     await exercise({
       url: ready.url,
       payerSecret,
-      dispatch: () => {
-        const result = nextMessage<Dispatch>(worker);
-        worker.send('dispatch');
-        return result;
+      dispatch: () => command('dispatch'),
+      deferAppealOnce: () => {
+        deferAppeal = true;
+      },
+      interruptSettlement: async () => {
+        const worker = child!;
+        const exit = once(worker, 'exit');
+        let received = false;
+        interrupt = () => {
+          received = true;
+          worker.kill('SIGKILL');
+        };
+        const timeout = setTimeout(() => worker.kill('SIGKILL'), 16000);
+        try {
+          await command('start');
+          await exit;
+          if (!received) throw new Error('Settlement did not reach receiver');
+        } finally {
+          clearTimeout(timeout);
+        }
+        const restarted = await boot(new URL(ready.url).port);
+        if (restarted.url !== ready.url)
+          throw new Error('Partner listener changed');
+        const lease = await command('observe');
+        if (lease.rows.at(-1)?.status !== 'PROCESSING')
+          throw new Error('Expected interrupted worker lease');
+        return waitForStatus('RETRY_SCHEDULED');
+      },
+      awaitAutomaticDelivery: async () => {
+        const delivered = await waitForStatus('DELIVERED');
+        await command('stop');
+        return delivered;
       },
     });
   } finally {

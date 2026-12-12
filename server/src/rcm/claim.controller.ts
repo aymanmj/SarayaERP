@@ -121,6 +121,11 @@ class PostEraFinancialDto {
   @Equals(true) confirmed!: boolean;
 }
 
+class RetrySettlementResultDto {
+  @IsDateString() expectedNextAttemptAt!: string;
+  @Equals(true) confirmed!: boolean;
+}
+
 class SettlementReviewDto {
   @IsUUID('4') requestId!: string;
   @IsInt() @Min(0) previousId!: number;
@@ -869,6 +874,23 @@ export class ClaimController {
       user.sub,
       id,
       input,
+    );
+  }
+
+  @Post('batches/:id/settlement-results/:reviewId/retry')
+  @Permissions('insurance:manage')
+  retrySettlementResult(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('reviewId', ParseIntPipe) reviewId: number,
+    @Body() input: RetrySettlementResultDto,
+  ) {
+    return this.batchService.requeueSettlementResult(
+      user.hospitalId,
+      user.sub,
+      id,
+      reviewId,
+      input.expectedNextAttemptAt,
     );
   }
 

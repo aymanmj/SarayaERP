@@ -285,6 +285,20 @@ export async function receiveNationalSettlement(
     if (!batch)
       throw new ServiceUnavailableException('دفعة الحوالة غير متاحة بعد');
     const batchId = batch.id;
+    // The payer can finalize and transfer before its appeal callback reaches us.
+    // Leave the transfer retryable until the remittance reflects every decision.
+    if (
+      await tx.nationalClaimAppeal.findFirst({
+        where: {
+          decidedAt: null,
+          claim: { batchId, hospitalId: batch.hospitalId },
+        },
+        select: { requestId: true },
+      })
+    )
+      throw new ServiceUnavailableException(
+        'بانتظار استلام قرار الطعن قبل ربط الحوالة',
+      );
     if (batch.eraTransactionId) {
       await tx.$queryRaw`SELECT id FROM "ERATransaction" WHERE id = ${batch.eraTransactionId} FOR UPDATE`;
     }

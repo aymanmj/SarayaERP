@@ -35,86 +35,103 @@ async function start() {
   );
   await app.init();
   const db = app.get(PrismaService);
-  const provider = await db.providerOrganization.create({
-    data: {
-      code: process.env.TEST_PROVIDER!,
-      nameAr: "منشأة اختبار",
-      nameEn: "Test Provider",
-      hisVendor: "SARAYA_ERP",
-      licenseNumber: "TEST-PROVIDER",
-      webhookUrl,
-    },
-  });
-  const payer = await db.payerOrganization.create({
-    data: {
-      code: process.env.TEST_PAYER!,
-      nameAr: "ضامن اختبار",
-      nameEn: "Test Payer",
-      payerType: "PUBLIC_FUND",
-      licenseNumber: "TEST-PAYER",
-    },
-  });
-  const dates = {
-    effectiveFrom: new Date("2020-01-01"),
-    effectiveTo: new Date("2099-12-31"),
-  };
-  await db.networkContract.create({
-    data: {
-      providerOrgId: provider.id,
-      payerOrgId: payer.id,
-      contractCode: "TEST-CONTRACT",
-      clearingFeeRate: Money.toRateDbString("0.015000"),
-      defaultCopayRate: Money.toRateDbString("0"),
-      ...dates,
-    },
-  });
-  await db.nationalBeneficiaryPolicy.create({
-    data: {
-      payerOrgId: payer.id,
-      nationalId: "119900112233",
-      globalPatientId: process.env.TEST_PATIENT!,
-      memberNumber: process.env.TEST_MEMBER!,
-      policyNumber: process.env.TEST_POLICY!,
-      planCode: "TEST",
-      beneficiaryName: "مستفيد اختبار",
-      annualLimit: Money.toDbString("500.000"),
-      ledger: { create: {} },
-      ...dates,
-    },
-  });
-  const clientSecretHash = sha256Hex(process.env.TEST_SECRET!);
-  await db.integrationClient.createMany({
-    data: [
-      {
-        actorType: "PROVIDER",
+  if (process.env.TEST_RESUME !== "true") {
+    const provider = await db.providerOrganization.create({
+      data: {
+        code: process.env.TEST_PROVIDER!,
+        nameAr: "منشأة اختبار",
+        nameEn: "Test Provider",
+        hisVendor: "SARAYA_ERP",
+        licenseNumber: "TEST-PROVIDER",
+        webhookUrl,
+      },
+    });
+    const payer = await db.payerOrganization.create({
+      data: {
+        code: process.env.TEST_PAYER!,
+        nameAr: "ضامن اختبار",
+        nameEn: "Test Payer",
+        payerType: "PUBLIC_FUND",
+        licenseNumber: "TEST-PAYER",
+      },
+    });
+    const dates = {
+      effectiveFrom: new Date("2020-01-01"),
+      effectiveTo: new Date("2099-12-31"),
+    };
+    await db.networkContract.create({
+      data: {
         providerOrgId: provider.id,
-        clientId: process.env.TEST_PROVIDER!,
-        clientSecretHash,
-        hmacSigningSecret: process.env.TEST_SIGNING!,
-        allowedScopes: "Eligibility.read PreAuth.write ClaimBatch.write",
-      },
-      {
-        actorType: "PAYER",
         payerOrgId: payer.id,
-        clientId: payer.code,
-        clientSecretHash: sha256Hex(process.env.TEST_PAYER_SECRET!),
-        hmacSigningSecret: randomUUID(),
-        allowedScopes: "PreAuth.decide ClaimBatch.adjudicate",
+        contractCode: "TEST-CONTRACT",
+        clearingFeeRate: Money.toRateDbString("0.015000"),
+        defaultCopayRate: Money.toRateDbString("0"),
+        ...dates,
       },
-    ],
-  });
-  await app.listen(0, "127.0.0.1");
+    });
+    await db.nationalBeneficiaryPolicy.create({
+      data: {
+        payerOrgId: payer.id,
+        nationalId: "119900112233",
+        globalPatientId: process.env.TEST_PATIENT!,
+        memberNumber: process.env.TEST_MEMBER!,
+        policyNumber: process.env.TEST_POLICY!,
+        planCode: "TEST",
+        beneficiaryName: "مستفيد اختبار",
+        annualLimit: Money.toDbString("500.000"),
+        ledger: { create: {} },
+        ...dates,
+      },
+    });
+    const clientSecretHash = sha256Hex(process.env.TEST_SECRET!);
+    await db.integrationClient.createMany({
+      data: [
+        {
+          actorType: "PROVIDER",
+          providerOrgId: provider.id,
+          clientId: process.env.TEST_PROVIDER!,
+          clientSecretHash,
+          hmacSigningSecret: process.env.TEST_SIGNING!,
+          allowedScopes: "Eligibility.read PreAuth.write ClaimBatch.write",
+        },
+        {
+          actorType: "PAYER",
+          payerOrgId: payer.id,
+          clientId: payer.code,
+          clientSecretHash: sha256Hex(process.env.TEST_PAYER_SECRET!),
+          hmacSigningSecret: randomUUID(),
+          allowedScopes: "PreAuth.decide ClaimBatch.adjudicate",
+        },
+      ],
+    });
+  }
+  await app.listen(Number(process.env.TEST_PORT ?? 0), "127.0.0.1");
   const outbox = app.get(OutboxService);
   process.on("message", async (message) => {
-    if (message !== "dispatch") return;
+    if (
+      message !== "dispatch" &&
+      message !== "observe" &&
+      message !== "start" &&
+      message !== "stop"
+    )
+      return;
     try {
-      const result = await outbox.dispatchDueDeliveries({
-        baseRetryDelayMs: 0,
-      });
+      if (message === "stop") outbox.onModuleDestroy();
+      if (message === "start") {
+        process.env.OUTBOX_WORKER_ENABLED = "true";
+        outbox.onModuleInit();
+      }
+      const result =
+        message === "dispatch"
+          ? await outbox.dispatchDueDeliveries({
+              baseRetryDelayMs: 0,
+            })
+          : {};
       const rows = await db.outboxDelivery.findMany({
         where: { targetActorType: "PROVIDER" },
         select: {
           eventType: true,
+          deliveryId: true,
           lastHttpStatus: true,
           attemptCount: true,
           status: true,

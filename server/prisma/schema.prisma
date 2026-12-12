@@ -6743,6 +6743,9 @@ model NationalClaimAppeal {
   justification   String
   supportingDocRefs String[]
   status          String      @default("SENDING")
+  attempts        Int         @default(0)
+  nextAttemptAt   DateTime    @default(now())
+  leaseUntil      DateTime?
   appealNumber    String?     @unique
   remoteId        Int?
   deliveryId      String?     @unique
@@ -6753,6 +6756,7 @@ model NationalClaimAppeal {
   claim           Claim       @relation(fields: [claimId], references: [id], onDelete: Restrict)
 
   @@index([claimId, status])
+  @@index([status, nextAttemptAt])
 }
 
 model InsuranceClaimWithdrawal {

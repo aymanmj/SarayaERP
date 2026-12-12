@@ -363,6 +363,68 @@ describe('NationalClearinghouseConnectorService', () => {
     );
   });
 
+  it.each([200, 401])(
+    'refreshes OAuth once and preserves the signed result request when retry returns %i',
+    async (status) => {
+      Object.assign(process.env, {
+        CLEARINGHOUSE_BASE_URL: 'https://test.invalid/api/v1',
+        CLEARINGHOUSE_CLIENT_ID: 'provider',
+        CLEARINGHOUSE_CLIENT_SECRET: 'test-secret',
+        CLEARINGHOUSE_HMAC_SECRET: 'test-signing',
+      });
+      for (const key of ['CERT_FILE', 'KEY_FILE', 'CA_FILE', 'SUBJECT_DN'])
+        delete process.env['CLEARINGHOUSE_MTLS_' + key];
+      const review = {
+        id: 19,
+        requestId: 'f93a75af-a63d-421a-ac78-e03d8a543fb1',
+        action: 'RETURN',
+        correction: { deliveryId: 'notice-id', correctionNumber: 'ref' },
+      };
+      const queue = {
+        findMany: jest.fn().mockResolvedValue([{ review, attempts: 4 }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      const service = new NationalClearinghouseConnectorService(
+        { settlementResultDelivery: queue } as unknown as PrismaService,
+        {} as BatchSubmissionService,
+      );
+      const send = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(
+          Response.json({ access_token: 'expired', expires_in: 3600 }),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 401 }))
+        .mockResolvedValueOnce(
+          Response.json({ access_token: 'renewed', expires_in: 3600 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json(
+            { acknowledged: true, requestId: review.requestId },
+            { status },
+          ),
+        );
+      await service.deliverSettlementResults();
+      expect(send).toHaveBeenCalledTimes(4);
+      const first = send.mock.calls[1][1],
+        second = send.mock.calls[3][1];
+      expect(first?.body).toBe(second?.body);
+      const headers = new Headers(second?.headers);
+      expect(headers.get('Authorization')).toBe('Bearer renewed');
+      expect(headers.get('X-Saraya-Delivery-Id')).toBe(review.requestId);
+      expect(queue.updateMany).toHaveBeenCalledTimes(status === 200 ? 2 : 1);
+      if (status === 200)
+        expect(queue.updateMany).toHaveBeenLastCalledWith({
+          where: {
+            reviewId: 19,
+            attempts: 5,
+            deliveredAt: null,
+            nextAttemptAt: expect.any(Date) as unknown,
+          },
+          data: { deliveredAt: expect.any(Date) as unknown },
+        });
+    },
+  );
+
   it('reports redacted National Clearinghouse connector status without exposing secrets', () => {
     delete process.env.CLEARINGHOUSE_BASE_URL;
     delete process.env.CLEARINGHOUSE_CLIENT_ID;
@@ -846,6 +908,7 @@ describe('NationalClearinghouseConnectorService', () => {
         update: jest.fn().mockResolvedValue({ id: 77 }),
       },
       nationalClaimAppeal: {
+        findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(() => reservation),
         findUniqueOrThrow: jest.fn(() => reservation),
         create: jest.fn(
@@ -940,6 +1003,12 @@ describe('NationalClearinghouseConnectorService', () => {
     };
 
     const prismaMock = {
+      nationalClaimAppeal: {
+        updateMany: jest.fn(({ data }: { data: Record<string, unknown> }) => {
+          reservation = { ...reservation, ...data };
+          return { count: 1 };
+        }),
+      },
       claim: {
         findUnique: jest.fn().mockResolvedValue(claimRecord),
       },

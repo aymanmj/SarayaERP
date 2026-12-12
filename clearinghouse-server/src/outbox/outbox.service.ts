@@ -36,9 +36,10 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     if (
-      process.env.NODE_ENV !== 'test' &&
+      (process.env.NODE_ENV !== 'test' || process.env.OUTBOX_WORKER_ENABLED === 'true') &&
       process.env.OUTBOX_WORKER_ENABLED !== 'false'
     ) {
+      if(this.timer) return;
       const intervalMs = Number(process.env.OUTBOX_POLL_INTERVAL_MS || 5000);
       this.timer = setInterval(() => {
         if (this.isPolling) return;
@@ -134,6 +135,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
 
   async dispatchDueDeliveries(options?: {
     limit?: number;
+    deliveryId?: string;
     baseRetryDelayMs?: number;
     timeoutMs?: number;
   }) {
@@ -159,6 +161,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
           SELECT id FROM "OutboxDelivery"
           WHERE "targetUrl" IS NOT NULL
             AND "deliveryMode" = 'WEBHOOK'
+            AND (${options?.deliveryId ?? null}::text IS NULL OR "deliveryId"::text = ${options?.deliveryId ?? null}::text)
             AND status IN ('PENDING', 'RETRY_SCHEDULED', 'PROCESSING')
             AND "nextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
             AND id <> ALL(${attemptedIds}::int[])
@@ -227,6 +230,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
           },
           body: rawJson,
           signal: AbortSignal.timeout(timeoutMs),
+          redirect: 'error',
         });
         httpStatus = res.status;
         if (res.ok) {
@@ -322,8 +326,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     });
 
     const dispatchResult = await this.dispatchDueDeliveries({
-      limit: 5,
-      baseRetryDelayMs: 100,
+      limit: 1,
+      deliveryId: reset.deliveryId,
     });
     const refreshed = await this.prisma.outboxDelivery.findUnique({
       where: { id },
@@ -416,8 +420,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
 
     const now = new Date();
     const updated = await this.prisma.$transaction(async (tx) => {
-      const next = await tx.outboxDelivery.update({
-        where: { id: existing.id },
+      const [next] = await tx.outboxDelivery.updateManyAndReturn({
+        where: { id: existing.id, status:{not:OutboxStatus.ACKNOWLEDGED} },
         data: {
           status: OutboxStatus.ACKNOWLEDGED,
           acknowledgedAt: now,
@@ -425,6 +429,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
           deliveredAt: existing.deliveredAt ?? now,
         },
       });
+      if(!next) return null;
       await this.audit.appendInTransaction(tx, {
         actorType: targetActorType,
         ...(targetActorType === ActorType.PAYER
@@ -443,8 +448,8 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     });
 
     return {
-      alreadyAcknowledged: false,
-      delivery: updated,
+      alreadyAcknowledged: !updated,
+      delivery: updated ?? await this.prisma.outboxDelivery.findUniqueOrThrow({where:{id:existing.id}}),
     };
   }
 }
