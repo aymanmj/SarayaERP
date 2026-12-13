@@ -217,9 +217,69 @@ function validateEnvMap(envMap) {
     errors.push(`SEC05: AV_SCANNER_MODE must be "clamd" in production (got "${avMode}").`);
   }
 
+  const nodeEnv = (envMap.NODE_ENV || '').trim();
+  if (nodeEnv && nodeEnv !== 'production') {
+    errors.push(`OPS07: NODE_ENV must be "production" when specified in production env (got "${nodeEnv}").`);
+  }
+
+  if ((envMap.DISABLE_THROTTLER || '').trim().toLowerCase() === 'true') {
+    errors.push('SEC04: DISABLE_THROTTLER must never be "true" in production.');
+  }
+
+  if ((envMap.RUN_DEMO_SEED || '').trim().toLowerCase() === 'true') {
+    errors.push('OPS07: RUN_DEMO_SEED must not be "true" in hospital production.');
+  }
+
+  if ((envMap.ENABLE_DIAGNOSTIC_ENDPOINTS || '').trim().toLowerCase() === 'true') {
+    errors.push('SEC03: ENABLE_DIAGNOSTIC_ENDPOINTS must not be "true" in hospital production.');
+  }
+
+  if ((envMap.ENABLE_STRICT_CSP || '').trim().toLowerCase() === 'false') {
+    errors.push('OPS08: ENABLE_STRICT_CSP must not be "false" in hospital production.');
+  }
+
+  const cookieSecure = (envMap.COOKIE_SECURE || '').trim().toLowerCase();
+  const offlineLanHttp = (envMap.OFFLINE_LAN_HTTP_MODE || '').trim().toLowerCase() === 'true';
+  if (cookieSecure === 'false') {
+    if (offlineLanHttp) {
+      warnings.push(
+        'OPS08 Advisory: COOKIE_SECURE=false allowed only because OFFLINE_LAN_HTTP_MODE=true; terminate HTTPS at Nginx as soon as hospital PKI certs are installed.',
+      );
+    } else {
+      errors.push(
+        'OPS08: COOKIE_SECURE cannot be "false" in production unless OFFLINE_LAN_HTTP_MODE=true is explicitly acknowledged for offline HTTP LAN.',
+      );
+    }
+  }
+
+  const independentSecretKeys = [
+    'JWT_SECRET',
+    'ENCRYPTION_KEY',
+    'ENCRYPTION_SALT',
+    'POSTGRES_PASSWORD',
+    'REDIS_PASSWORD',
+    'VAULT_TOKEN',
+  ];
+  const seenSecrets = new Map();
+  for (const key of independentSecretKeys) {
+    const val = (envMap[key] || '').trim();
+    if (!val) continue;
+    const prevKey = seenSecrets.get(val);
+    if (prevKey) {
+      errors.push(`OPS07: Independent secrets "${prevKey}" and "${key}" must not reuse the same value.`);
+    } else {
+      seenSecrets.set(val, key);
+    }
+  }
+
   const vaultAddr = (envMap.VAULT_ADDR || '').trim();
+  const vaultCaCert = (envMap.VAULT_CACERT || '').trim();
   if (vaultAddr && !vaultAddr.startsWith('https://')) {
     warnings.push(`OPS07 Advisory: VAULT_ADDR ("${vaultAddr}") is not HTTPS; prefer TLS in production.`);
+  } else if (vaultAddr.startsWith('https://') && !vaultCaCert) {
+    warnings.push(
+      'OPS07 Advisory: VAULT_ADDR uses HTTPS without VAULT_CACERT; mount and configure the internal CA certificate when using private PKI.',
+    );
   }
 
   return { errors, warnings };

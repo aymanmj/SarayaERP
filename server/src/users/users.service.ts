@@ -367,7 +367,7 @@ export class UsersService {
         }
       }
 
-      if (passwordChanged) {
+      if (passwordChanged || data.isActive === false) {
         await invalidateStaffSessions(tx, id);
       }
 

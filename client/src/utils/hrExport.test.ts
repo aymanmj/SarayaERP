@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { Packer } from "docx";
 import {
+  MAX_EMPLOYEE_IMPORT_ROWS,
   buildBiometricHoursWordDocument,
   chunkArray,
   formatMinutesToHoursText,
@@ -129,5 +130,28 @@ describe("hrExport helpers", () => {
         150,
       ),
     ).toEqual(["السطر 153: اسم الموظف مفقود.", "خطأ عام بدون رقم سطر"]);
+  });
+
+  it("strips prototype-polluting keys and enforces MAX_EMPLOYEE_IMPORT_ROWS", () => {
+    const poisonedRow = JSON.parse(
+      '{"الاسم الكامل":"أحمد محمد","الراتب الأساسي":2500,"__proto__":{"polluted":true},"constructor":{"prototype":{"hacked":true}}}',
+    ) as Record<string, unknown>;
+
+    const parsed = parseEmployeesExcelRows([poisonedRow], {
+      includeAltamam: false,
+    });
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].fullName).toBe("أحمد محمد");
+    expect(parsed[0].basicSalary).toBe(2500);
+    expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+    expect(({} as { hacked?: boolean }).hacked).toBeUndefined();
+
+    const oversized = Array.from(
+      { length: MAX_EMPLOYEE_IMPORT_ROWS + 1 },
+      (_, idx) => ({ "الاسم الكامل": `موظف ${idx}` }),
+    );
+    expect(() =>
+      parseEmployeesExcelRows(oversized, { includeAltamam: false }),
+    ).toThrow(/5000/);
   });
 });

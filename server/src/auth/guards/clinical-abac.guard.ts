@@ -116,8 +116,8 @@ export class ClinicalABACGuard implements CanActivate {
         `🚨 BREAK-GLASS used by Doctor (ID: ${doctorId}) for Patient (ID: ${patientId}). Reason: ${breakGlassReason}`,
       );
 
-      // Log the high severity break-glass event
-      await this.auditService.log({
+      // Log the high severity break-glass event (fail-closed if audit persistence fails)
+      await this.auditService.logCritical({
         action: 'SECURITY_BREAK_GLASS',
         entity: 'PATIENT',
         entityId: patientId,

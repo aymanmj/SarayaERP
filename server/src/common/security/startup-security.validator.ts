@@ -106,6 +106,56 @@ export class StartupSecurityValidator implements OnModuleInit {
       }
     }
 
+    // Ensure core cryptographic secrets are independent in production
+    if (isProduction) {
+      const jwtSecret = this.config.get<string>('JWT_SECRET')?.trim();
+      const encKey = this.config.get<string>('ENCRYPTION_KEY')?.trim();
+      const encSalt = this.config.get<string>('ENCRYPTION_SALT')?.trim();
+      const corePairs: Array<
+        [string, string | undefined, string, string | undefined]
+      > = [
+        ['JWT_SECRET', jwtSecret, 'ENCRYPTION_KEY', encKey],
+        ['JWT_SECRET', jwtSecret, 'ENCRYPTION_SALT', encSalt],
+        ['ENCRYPTION_KEY', encKey, 'ENCRYPTION_SALT', encSalt],
+      ];
+      for (const [k1, v1, k2, v2] of corePairs) {
+        if (v1 && v2 && v1 === v2) {
+          this.logger.error(
+            `🚨 CRITICAL: ${k1} and ${k2} must be independent values in production!`,
+          );
+          hasCriticalFailure = true;
+        }
+      }
+
+      const deploymentMode = (
+        this.config.get<string>('SARAYA_DEPLOYMENT_MODE') ?? ''
+      )
+        .trim()
+        .toLowerCase();
+      if (deploymentMode === 'production') {
+        if (
+          (this.config.get<string>('RUN_DEMO_SEED') ?? '')
+            .trim()
+            .toLowerCase() === 'true'
+        ) {
+          this.logger.error(
+            '🚨 CRITICAL: RUN_DEMO_SEED=true is forbidden when SARAYA_DEPLOYMENT_MODE=production!',
+          );
+          hasCriticalFailure = true;
+        }
+        if (
+          (this.config.get<string>('ENABLE_DIAGNOSTIC_ENDPOINTS') ?? '')
+            .trim()
+            .toLowerCase() === 'true'
+        ) {
+          this.logger.error(
+            '🚨 CRITICAL: ENABLE_DIAGNOSTIC_ENDPOINTS=true is forbidden when SARAYA_DEPLOYMENT_MODE=production!',
+          );
+          hasCriticalFailure = true;
+        }
+      }
+    }
+
     // Validate VAULT_TOKEN whenever Vault authentication is configured
     const vaultToken = this.config.get<string>('VAULT_TOKEN');
     if (vaultToken !== undefined && vaultToken !== '') {

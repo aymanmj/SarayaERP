@@ -159,6 +159,7 @@ export class AuthController {
   @Post('mfa/setup')
   @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
+  @Sensitive('AUTH_MFA_SETUP')
   async setupMfa(@CurrentUser() user: JwtPayload) {
     return this.authService.setupMfa(user);
   }
@@ -167,6 +168,7 @@ export class AuthController {
   @Post('mfa/enable')
   @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
+  @Sensitive('AUTH_MFA_ENABLE')
   async enableMfa(
     @CurrentUser() user: JwtPayload,
     @Body() body: { code?: string },
@@ -181,6 +183,7 @@ export class AuthController {
   @Post('mfa/disable')
   @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
+  @Sensitive('AUTH_MFA_DISABLE')
   async disableMfa(
     @CurrentUser() user: JwtPayload,
     @Body() body: { password?: string; code?: string },
@@ -194,6 +197,7 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Post('logout-all')
   @HttpCode(HttpStatus.OK)
+  @Sensitive('AUTH_LOGOUT_ALL')
   async logoutAll(
     @CurrentUser() user: JwtPayload,
     @Res({ passthrough: true }) response: Response,

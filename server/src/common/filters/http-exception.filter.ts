@@ -67,6 +67,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
     // 2. معالجة أخطاء Prisma (قاعدة البيانات)
     else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
+      const isProduction = process.env.NODE_ENV === 'production';
       switch (exception.code) {
         case 'P2002': {
           // Unique Constraint Violation
@@ -75,7 +76,14 @@ export class AllExceptionsFilter implements ExceptionFilter {
           const target = Array.isArray(rawTarget)
             ? rawTarget.map((item) => String(item))
             : [];
-          message = `هذا السجل موجود مسبقاً (تكرار في الحقل: ${target.join(', ')})`;
+          if (isProduction) {
+            this.logger.warn(
+              `[P2002] [${request.method}] ${logPath} duplicate target=${target.join(',')}`,
+            );
+            message = 'هذا السجل موجود مسبقاً.';
+          } else {
+            message = `هذا السجل موجود مسبقاً (تكرار في الحقل: ${target.join(', ')})`;
+          }
           break;
         }
         case 'P2025': // Record not found
@@ -88,7 +96,14 @@ export class AllExceptionsFilter implements ExceptionFilter {
           break;
         default:
           status = HttpStatus.BAD_REQUEST;
-          message = `خطأ في قاعدة البيانات: ${exception.code}`;
+          if (isProduction) {
+            this.logger.warn(
+              `[Prisma:${exception.code}] [${request.method}] ${logPath}`,
+            );
+            message = 'تعذر إتمام العملية بسبب خطأ في قاعدة البيانات.';
+          } else {
+            message = `خطأ في قاعدة البيانات: ${exception.code}`;
+          }
           break;
       }
     }

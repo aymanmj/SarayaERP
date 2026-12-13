@@ -137,7 +137,7 @@ services:
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       SARAYA_DOMAIN: ${SARAYA_DOMAIN:?SARAYA_DOMAIN is required}
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
-      ENABLE_STRICT_CSP: ${ENABLE_STRICT_CSP:-false}
+      ENABLE_STRICT_CSP: ${ENABLE_STRICT_CSP:-true}
       LICENSE_PATH: /app/data/license/saraya.lic
       AV_SCANNER_MODE: ${AV_SCANNER_MODE:-eicar_builtin}
       RUN_DEMO_SEED: "true"

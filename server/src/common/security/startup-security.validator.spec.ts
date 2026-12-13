@@ -126,4 +126,44 @@ describe('StartupSecurityValidator', () => {
     ).not.toThrow();
     expect(warnSpy).toHaveBeenCalled();
   });
+
+  it('rejects reusing JWT_SECRET and ENCRYPTION_KEY in production without logging secret values', () => {
+    const sharedSecret = randomBytes(32).toString('hex');
+    expect(
+      validate({
+        ...validConfig(),
+        JWT_SECRET: sharedSecret,
+        ENCRYPTION_KEY: sharedSecret,
+      }),
+    ).toThrow('SECURITY_STARTUP_BLOCKED');
+    for (const args of errorSpy.mock.calls as unknown[][]) {
+      expect(args.join(' ')).not.toContain(sharedSecret);
+    }
+  });
+
+  it('rejects RUN_DEMO_SEED=true and ENABLE_DIAGNOSTIC_ENDPOINTS=true in strict hospital production while allowing demo mode', () => {
+    expect(
+      validate({
+        ...validConfig(),
+        SARAYA_DEPLOYMENT_MODE: 'production',
+        RUN_DEMO_SEED: 'true',
+      }),
+    ).toThrow('SECURITY_STARTUP_BLOCKED');
+
+    expect(
+      validate({
+        ...validConfig(),
+        SARAYA_DEPLOYMENT_MODE: 'production',
+        ENABLE_DIAGNOSTIC_ENDPOINTS: 'true',
+      }),
+    ).toThrow('SECURITY_STARTUP_BLOCKED');
+
+    expect(
+      validate({
+        ...validConfig(),
+        SARAYA_DEPLOYMENT_MODE: 'demo',
+        RUN_DEMO_SEED: 'true',
+      }),
+    ).not.toThrow();
+  });
 });

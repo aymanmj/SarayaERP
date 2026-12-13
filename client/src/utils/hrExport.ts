@@ -88,8 +88,24 @@ export interface ParsedEmployeeImportRow {
   dateOfBirth?: string;
 }
 
+const FORBIDDEN_ROW_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const MAX_EMPLOYEE_IMPORT_ROWS = 5000;
+
+function sanitizeImportRow(rawRow: Record<string, unknown>): Record<string, unknown> {
+  const safeRow = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(rawRow)) {
+    if (!FORBIDDEN_ROW_KEYS.has(key) && Object.prototype.hasOwnProperty.call(rawRow, key)) {
+      safeRow[key] = rawRow[key];
+    }
+  }
+  return safeRow;
+}
+
 function readCellText(row: Record<string, unknown>, keys: string[]): string {
   for (const key of keys) {
+    if (FORBIDDEN_ROW_KEYS.has(key) || !Object.prototype.hasOwnProperty.call(row, key)) {
+      continue;
+    }
     const val = row[key];
     if (val !== undefined && val !== null) {
       const text = String(val).trim();
@@ -107,8 +123,16 @@ export function parseEmployeesExcelRows(
   rawRows: Record<string, unknown>[],
   options: { includeAltamam: boolean; altamamMode?: boolean },
 ): ParsedEmployeeImportRow[] {
+  if (!Array.isArray(rawRows)) return [];
+  if (rawRows.length > MAX_EMPLOYEE_IMPORT_ROWS) {
+    throw new Error(
+      `يتجاوز الملف الحد الأقصى المسموح به (${MAX_EMPLOYEE_IMPORT_ROWS} سجل).`,
+    );
+  }
   const results: ParsedEmployeeImportRow[] = [];
-  for (const row of rawRows) {
+  for (const rawRow of rawRows) {
+    if (!rawRow || typeof rawRow !== "object") continue;
+    const row = sanitizeImportRow(rawRow);
     const explicitSarayaNo = readCellText(row, [
       "رقم السرايا",
       "الرقم الوظيفي في السرايا",

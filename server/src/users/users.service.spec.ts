@@ -182,4 +182,39 @@ describe('UsersService (Security & Session Invalidation)', () => {
       userId: 7,
     });
   });
+
+  it('invalidates staff sessions and refresh tokens when user is deactivated', async () => {
+    prisma.user.findFirst.mockResolvedValue({
+      id: 8,
+      hospitalId: 1,
+      username: 'staff8',
+      email: null,
+      phone: null,
+      isDoctor: false,
+      isActive: true,
+      userRoles: [{ role: { name: 'CASHIER' } }],
+    });
+    prisma.user.update.mockResolvedValue({
+      id: 8,
+      username: 'staff8',
+      isActive: false,
+      passwordHash: 'existing-hash',
+    });
+
+    await service.update(1, 8, { isActive: false }, false);
+
+    expect(prisma.$executeRaw).toHaveBeenCalled();
+    expect(prisma.staffSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: 8, revokedAt: null },
+      data: { revokedAt: expect.any(Date) as Date },
+    });
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      where: { userId: 8, revoked: false },
+      data: { revoked: true },
+    });
+    expect(eventEmitter.emit).toHaveBeenCalledWith('user.deactivated', {
+      hospitalId: 1,
+      userId: 8,
+    });
+  });
 });
