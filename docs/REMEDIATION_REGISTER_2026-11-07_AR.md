@@ -1,5 +1,16 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-13 — استكمال حقيقة التسوية على إيصال القبض (`getPaymentReceipt`) وتمييز الدفع الإلكتروني وإصلاح الطباعة المباشرة للإيصال (بعد اختبار الديمو `d901d80`).**
+
+- **ملخص الإصلاحات المنفّذة:**
+  - **توحيد الحقيقة المالية لإيصال القبض وتمييز الدفع عبر البوابة ([cashier.service.ts](../server/src/cashier/cashier.service.ts), [cashier.controller.ts](../server/src/cashier/cashier.controller.ts), [billing.service.ts](../server/src/billing/billing.service.ts)):** ربط `getPaymentReceipt` بدالة [`computeInvoiceSettlementSummary`](../server/src/billing/invoice-settlement-summary.util.ts) لحساب `remainingAmount` الفعلي (`0.000` على الفواتير المؤمّنة المسددة بدل إظهار المتبقي الزائف `324.000`) وإرجاع `insuranceSettledAmount` و`insuranceWrittenOffAmount` و`totalCollectedAmount` و`settlementSummary`، مع إضافة `isGatewayPayment` لتمييز دفعات البوابة الإلكترونية عن التحويل البنكي اليدوي وعرض وسيلة الدفع النظيفة (`دفع إلكتروني`) في [InvoiceDetailsPage.tsx](../client/src/pages/InvoiceDetailsPage.tsx) و[PaymentReceiptPrintPage.tsx](../client/src/pages/PaymentReceiptPrintPage.tsx).
+  - **إصلاح الطباعة المباشرة لإيصال القبض (`/payments/:id/receipt/print`):** تغليف الصفحة بحاوية جذرية `.saraya-print-canvas` لتفعيل إخفاء أزرار `إغلاق`/`طباعة` أثناء الطباعة، وضبط الهوامش والأبعاد داخل صفحة A4 واحدة مع `saraya-print-avoid-break`، وعرض حالة الفاتورة `مدفوعة بالكامل` وقيم `مسوّى التأمين` و`المبلغ المتبقي: 0.000` وتفصيل التاريخ بتوقيت لاتيني منسّق.
+- **الأدلة الآلية المنفّذة بعد آخر تعديل:**
+  - الخادم: `prettier`، `tsc --noEmit` (`0` أخطاء)، `npm run lint:ci` (`823` ملفًا، `0` أخطاء جديدة)، `jest src/cashier/ src/billing/ src/pdf/ --no-coverage` (**`6/6` مجموعات، `50/50` اختبارًا** متضمنة حالة `getPaymentReceipt` للفاتورة المؤمّنة المسددة عبر البوابة)، و`npm run build:protected` (نجاح `nest build` + `Bytenode`).
+  - العميل: `eslint` على الملفات المعدّلة (`0` أخطاء)، `npm run build` (`4226` وحدة)، و`npx vitest run` الكامل (**`95/95` ملفًا، `397/397` اختبارًا** شاملة تحديثَي [InvoiceDetailsPage.test.tsx](../client/src/pages/InvoiceDetailsPage.test.tsx) و[PaymentReceiptPrintPage.test.tsx](../client/src/pages/PaymentReceiptPrintPage.test.tsx)).
+  - الجذر: `check-i18n.js` (`7884` عميل / `40` موبايل)، `verify-tenant-isolation.js` (`118` متحكمًا)، و`check-version-sync.cjs` (`11/11` عند `v2.0.0`).
+- **المتبقي:** دفع الالتزام إلى المستودع ثم ترقية الديمو والتحقق البصري لطباعة إيصال القبض `#6` وشاشة الفاتورة `#7`، وبعدها الانتقال إلى **المرحلة 27 (تكامل الأجهزة والأنظمة الخارجية)**.
+
 **2026-12-13 — توحيد حقيقة التسوية المالية متعددة القنوات، وإعادة تصميم تفاصيل الفاتورة، وإصلاح تذييل وتقسيم صفحات PDF/الطباعة (بعد اختبار الديمو `faaf322`).**
 
 - **ملخص الإصلاحات المنفّذة:**

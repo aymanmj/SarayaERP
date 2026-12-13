@@ -12,6 +12,7 @@ import {
   totalInvoiceAdjustment,
   netPaidAmount,
 } from '../billing/invoice-snapshot';
+import { computeInvoiceSettlementSummary } from '../billing/invoice-settlement-summary.util';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
 import { tafqeetArabic } from '../common/utils/tafqeet.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
@@ -720,13 +721,44 @@ export class CashierService {
         invoice: {
           include: {
             patient: { select: { id: true, fullName: true, mrn: true } },
+            insuranceProvider: { select: { id: true, name: true } },
             adjustments: {
               where: { status: 'POSTED' },
-              select: { delta: true },
+              select: { status: true, delta: true, insuranceDelta: true },
             },
             refunds: {
               where: { status: 'EXECUTED' },
-              select: { amount: true },
+              select: { status: true, amount: true },
+            },
+            claims: {
+              select: {
+                paidAmount: true,
+                status: true,
+                receipts: {
+                  select: {
+                    amount: true,
+                    refunds: {
+                      where: { status: 'POSTED' },
+                      select: { status: true, amount: true },
+                    },
+                  },
+                },
+              },
+            },
+            insuranceSettlementAllocations: {
+              select: {
+                amount: true,
+                refunds: {
+                  select: {
+                    amount: true,
+                    refund: { select: { status: true } },
+                  },
+                },
+              },
+            },
+            insuranceClaimWriteOffs: {
+              where: { status: 'POSTED' },
+              select: { status: true, amount: true },
             },
             encounter: { select: { id: true, type: true } },
           },
@@ -744,10 +776,20 @@ export class CashierService {
     const totalAmountDec = Money.sumDecimal(inv.totalAmount, correction);
     const discountAmountDec = Money.decimal(inv.discountAmount ?? 0);
     const netPaidDec = netPaidAmount(inv);
-    const remainingAmountDec = Money.subtractDecimal(
-      Money.subtractDecimal(totalAmountDec, discountAmountDec),
-      netPaidDec,
-    );
+    const settlementSummary = computeInvoiceSettlementSummary({
+      totalAmount: inv.totalAmount,
+      discountAmount: inv.discountAmount,
+      paidAmount: inv.paidAmount,
+      patientShare: inv.patientShare,
+      insuranceShare: inv.insuranceShare,
+      claimStatus: inv.claimStatus,
+      status: inv.status,
+      adjustments: inv.adjustments,
+      refunds: inv.refunds,
+      claims: inv.claims,
+      insuranceSettlementAllocations: inv.insuranceSettlementAllocations,
+      insuranceClaimWriteOffs: inv.insuranceClaimWriteOffs,
+    });
     const fixedPayment = Money.toFixed(Money.fromPrisma(payment.amount), 3);
     const [rawDinar, dirhamPart] = fixedPayment.split('.');
     const dinarPart = rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -767,6 +809,8 @@ export class CashierService {
         paidAt: payment.paidAt,
         reference: payment.reference ?? null,
         cashierName: payment.cashier?.fullName ?? null,
+        isDepositApplication: Boolean(payment.isDepositApplication),
+        isGatewayPayment: Boolean(payment.requestKey?.startsWith('gateway:')),
         amountInWords,
         dinarPart,
         dirhamPart,
@@ -781,10 +825,20 @@ export class CashierService {
         discountAmount: Money.toDb(discountAmountDec),
         paidAmount: Money.toDb(netPaidDec),
         refundedAmount: Money.toDb(refunded),
-        remainingAmount: Money.toDb(remainingAmountDec),
+        remainingAmount: Money.toDb(settlementSummary.totalRemaining),
+        insuranceShare: Money.toDb(settlementSummary.effectiveInsuranceShare),
+        patientShare: Money.toDb(settlementSummary.effectivePatientShare),
+        insuranceSettledAmount: Money.toDb(settlementSummary.insuranceSettled),
+        insuranceWrittenOffAmount: Money.toDb(
+          settlementSummary.insuranceWrittenOff,
+        ),
+        totalCollectedAmount: Money.toDb(settlementSummary.totalCollected),
+        claimStatus: inv.claimStatus ?? null,
+        insuranceProviderName: inv.insuranceProvider?.name ?? null,
         currency: inv.currency,
         createdAt: inv.createdAt,
       },
+      settlementSummary,
       patient: inv.patient,
       encounter: inv.encounter,
     };

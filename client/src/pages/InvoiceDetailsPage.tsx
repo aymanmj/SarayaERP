@@ -87,6 +87,7 @@ type PaymentLite = {
   reference: string | null;
   paidAt: string | null;
   isDepositApplication?: boolean;
+  isGatewayPayment?: boolean;
   cashier?: { id: number; fullName: string } | null;
 };
 
@@ -219,15 +220,23 @@ function statusLabel(status: InvoiceStatus) {
   }
 }
 
-function paymentMethodLabel(method: string, isDepositApplication?: boolean) {
-  if (isDepositApplication) return "تطبيق أمانة / عربون";
+function paymentMethodLabel(
+  method: string,
+  isDepositApplication?: boolean,
+  isGatewayPayment?: boolean,
+  reference?: string | null,
+) {
+  if (isDepositApplication) return "تطبيق أمانة";
+  if (isGatewayPayment || reference?.startsWith("sb_txn_")) {
+    return "دفع إلكتروني";
+  }
   switch (method) {
     case "CASH":
-      return "نقدي (الخزينة)";
+      return "نقدي";
     case "CARD":
       return "بطاقة مصرفية";
     case "TRANSFER":
-      return "حوالة / إيداع مصرفي";
+      return "تحويل بنكي";
     case "INSURANCE":
       return "تسوية تأمينية";
     case "ONLINE":
@@ -1019,8 +1028,13 @@ export default function InvoiceDetailsPage() {
                       {formatDateTime(p.paidAt)}
                     </td>
                     <td className="px-4 py-2.5">
-                      <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-semibold">
-                        {paymentMethodLabel(p.method, p.isDepositApplication)}
+                      <span className="inline-block whitespace-nowrap px-2.5 py-0.5 rounded-md bg-slate-800 text-slate-200 border border-slate-700 text-[11px] font-semibold">
+                        {paymentMethodLabel(
+                          p.method,
+                          p.isDepositApplication,
+                          p.isGatewayPayment,
+                          p.reference,
+                        )}
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-slate-300">

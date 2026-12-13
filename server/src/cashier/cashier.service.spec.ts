@@ -518,6 +518,46 @@ describe('CashierService', () => {
       expect(receipt.invoice.refundedAmount).toBe(20);
       expect(receipt.invoice.remainingAmount).toBe(65.25);
 
+      db.payment.findFirst.mockResolvedValue({
+        id: 6,
+        amount: '36.000',
+        method: PaymentMethod.TRANSFER,
+        paidAt: new Date('2026-12-11T07:50:00Z'),
+        reference: 'sb_txn_5058d35b262f5debae8e75d8da8ed703',
+        requestKey: 'gateway:12',
+        isDepositApplication: false,
+        cashier: { id: 1, fullName: 'Admins' },
+        invoice: {
+          id: 7,
+          status: InvoiceStatus.PAID,
+          totalAmount: '360.000',
+          discountAmount: '0.000',
+          paidAmount: '36.000',
+          patientShare: '36.000',
+          insuranceShare: '324.000',
+          claimStatus: 'PAID',
+          currency: 'LYD',
+          createdAt: new Date('2026-12-11T07:48:00Z'),
+          insuranceProvider: { id: 2, name: 'شركة ليبيا للتأمين' },
+          adjustments: [],
+          refunds: [],
+          claims: [],
+          insuranceSettlementAllocations: [],
+          insuranceClaimWriteOffs: [],
+          patient: { id: 4, fullName: 'خالد الغرياني', mrn: 'MRN-2026-1004' },
+          encounter: { id: 7, type: 'OPD' },
+        },
+      });
+
+      const settledReceipt = await service.getPaymentReceipt(1, 6);
+      expect(settledReceipt.payment.isGatewayPayment).toBe(true);
+      expect(settledReceipt.invoice.remainingAmount).toBe(0);
+      expect(settledReceipt.invoice.insuranceSettledAmount).toBe(324);
+      expect(settledReceipt.invoice.totalCollectedAmount).toBe(360);
+      expect(settledReceipt.invoice.insuranceProviderName).toBe(
+        'شركة ليبيا للتأمين',
+      );
+
       db.cashierShiftClosing.findFirst.mockResolvedValue(null);
       db.payment.findMany.mockResolvedValue([
         { id: 1, method: PaymentMethod.CASH, amount: '100.250' },

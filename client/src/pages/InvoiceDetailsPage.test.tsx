@@ -72,9 +72,10 @@ describe("InvoiceDetailsPage (Multi-channel settlement ledger & governance accor
           {
             id: 14,
             amount: "36.000",
-            method: "CASH",
-            reference: "POS-14",
+            method: "TRANSFER",
+            reference: "sb_txn_5058d35b262f5debae8e75d8da8ed703",
             paidAt: "2026-12-11T08:15:00.000Z",
+            isGatewayPayment: true,
             cashier: { id: 2, fullName: "أحمد الكاشير" },
           },
         ],
@@ -157,6 +158,7 @@ describe("InvoiceDetailsPage (Multi-channel settlement ledger & governance accor
     expect(screen.getByText("CLM-2026-005")).toBeInTheDocument();
     expect(screen.getByText("ERA-WIRE-991")).toBeInTheDocument();
     expect(screen.getByText("أحمد الكاشير")).toBeInTheDocument();
+    expect(screen.getByText("دفع إلكتروني")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /إيصال #14/ })).toBeInTheDocument();
 
     // Governance panels collapsed by default

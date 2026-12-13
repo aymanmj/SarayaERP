@@ -205,12 +205,19 @@ export class CashierController {
         : `فاتورة خدمات طبية #${receiptData.invoice.id}`);
     const paymentMethodLabels: Record<string, string> = {
       CASH: 'نقدًا',
-      CARD: 'بطاقة ائتمان',
+      CARD: 'بطاقة مصرفية',
+      TRANSFER: 'تحويل بنكي',
       BANK_TRANSFER: 'تحويل بنكي',
       INSURANCE: 'تأمين',
       OTHER: 'أخرى',
     };
     const methodKey = String(receiptData.payment.method || '').toUpperCase();
+    const resolvedMethod = receiptData.payment.isDepositApplication
+      ? 'تطبيق أمانة / عربون'
+      : receiptData.payment.isGatewayPayment ||
+          String(receiptData.payment.reference || '').startsWith('sb_txn_')
+        ? 'دفع إلكتروني (بوابة الدفع)'
+        : paymentMethodLabels[methodKey] || receiptData.payment.method;
 
     // 3. Prepare Data for Template
     const pdfData = {
@@ -222,8 +229,7 @@ export class CashierController {
       purpose,
       cashierName: receiptData.payment.cashierName || '',
       currency: paymentCurrency,
-      paymentMethod:
-        paymentMethodLabels[methodKey] || receiptData.payment.method,
+      paymentMethod: resolvedMethod,
       paymentDate: receiptData.payment.paidAt,
       reference: receiptData.payment.reference,
 
@@ -247,8 +253,12 @@ export class CashierController {
           receiptData.invoice.discountAmount ?? 0,
         ),
       ),
-      paidAmount: receiptData.invoice.paidAmount,
-      remainingAmount: receiptData.invoice.remainingAmount,
+      paidAmount:
+        receiptData.settlementSummary?.totalCollected ??
+        receiptData.invoice.paidAmount,
+      remainingAmount:
+        receiptData.settlementSummary?.totalRemaining ??
+        receiptData.invoice.remainingAmount,
 
       organization,
       currentDateTime: new Date(),
