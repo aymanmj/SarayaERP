@@ -61,13 +61,9 @@ const NursingPatientDetailsPage = lazy(
 const HousekeepingPage = lazy(() => import("../pages/HousekeepingPage"));
 
 const LabWorklistPage = lazy(() => import("../pages/LabWorklistPage"));
-const LabReportPrintPage = lazy(() => import("../pages/LabReportPrintPage"));
 
 const RadiologyWorklistPage = lazy(
   () => import("../pages/RadiologyWorklistPage"),
-);
-const RadiologyReportPrintPage = lazy(
-  () => import("../pages/RadiologyReportPrintPage"),
 );
 
 const PharmacyWorklistPage = lazy(() => import("../pages/PharmacyWorklistPage"));
@@ -157,14 +153,6 @@ export const ClinicalRoutes = (
         </FeatureRoute>
       }
     />
-    <Route
-      path="/lab/encounters/:id/print"
-      element={
-        <FeatureRoute feature="LAB" moduleLabel="مختبر التحاليل">
-          <LabReportPrintPage />
-        </FeatureRoute>
-      }
-    />
 
     {/* Radiology */}
     <Route
@@ -172,14 +160,6 @@ export const ClinicalRoutes = (
       element={
         <FeatureRoute feature="RADIOLOGY" moduleLabel="الأشعة والتصوير الطبي">
           <RadiologyWorklistPage />
-        </FeatureRoute>
-      }
-    />
-    <Route
-      path="/radiology/orders/:id/print"
-      element={
-        <FeatureRoute feature="RADIOLOGY" moduleLabel="الأشعة والتصوير الطبي">
-          <RadiologyReportPrintPage />
         </FeatureRoute>
       }
     />

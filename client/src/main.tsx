@@ -20,6 +20,7 @@ import { Toaster } from "sonner";
 import { useAuthStore } from "./stores/authStore";
 import { useThemeStore } from "./stores/themeStore";
 import { ProtectedRoute } from "./components/ProtectedRoute";
+import { FeatureRoute } from "./components/FeatureRoute";
 import { MainLayout } from "./layout/MainLayout";
 import { NetworkStatusBanner } from "./components/NetworkStatusBanner";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
@@ -52,6 +53,8 @@ const InvoicePrintCleanPage = lazy(() => import("./pages/InvoicePrintCleanPage")
 const InvoicePrintPDFPage = lazy(() => import("./pages/InvoicePrintPDFPage"));
 const PaymentReceiptPrintPage = lazy(() => import("./pages/PaymentReceiptPrintPage"));
 const DischargePaperPrintPage = lazy(() => import("./pages/DischargePaperPrintPage"));
+const LabReportPrintPage = lazy(() => import("./pages/LabReportPrintPage"));
+const RadiologyReportPrintPage = lazy(() => import("./pages/RadiologyReportPrintPage"));
 
 // --- Component Loader ---
 // eslint-disable-next-line react-refresh/only-export-components
@@ -100,6 +103,24 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
 
               {/* Protected Routes */}
               <Route element={<ProtectedRoute />}>
+                {/* Clinical Print Routes - Protected & Licensed, Outside MainLayout */}
+                <Route
+                  path="/lab/encounters/:id/print"
+                  element={
+                    <FeatureRoute feature="LAB" moduleLabel="مختبر التحاليل">
+                      <LabReportPrintPage />
+                    </FeatureRoute>
+                  }
+                />
+                <Route
+                  path="/radiology/orders/:id/print"
+                  element={
+                    <FeatureRoute feature="RADIOLOGY" moduleLabel="الأشعة والتصوير الطبي">
+                      <RadiologyReportPrintPage />
+                    </FeatureRoute>
+                  }
+                />
+
                 <Route element={<MainLayout />}>
                   {/* Dashboard */}
                   <Route path="/" element={<DashboardPage />} />

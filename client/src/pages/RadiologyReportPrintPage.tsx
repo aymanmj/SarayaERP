@@ -142,7 +142,7 @@ export default function RadiologyReportPrintPage() {
       </div>
 
       <div
-        className="saraya-print-sheet w-[210mm] max-w-full min-h-[297mm] print:min-h-0 p-[15mm] shadow-2xl print:shadow-none relative flex flex-col"
+        className="saraya-print-sheet w-[210mm] max-w-full min-h-[297mm] print:block print:w-full print:min-h-0 p-[15mm] print:p-0 shadow-2xl print:shadow-none relative flex flex-col"
         style={{
           backgroundColor: "#ffffff",
           color: "#0f172a",
@@ -162,7 +162,7 @@ export default function RadiologyReportPrintPage() {
         {/* Header (conditionally rendered) */}
         {org?.printHeaderFooter !== false ? (
           <header
-            className="flex justify-between items-center pb-4 mb-6"
+            className="print-header flex justify-between items-center pb-4 mb-6"
             style={{ borderBottom: "2px solid #0f766e" }}
           >
             <div className="flex items-center gap-3">
@@ -318,7 +318,7 @@ export default function RadiologyReportPrintPage() {
 
         {/* Footer */}
         <footer
-          className="mt-12 pt-4 flex justify-between items-end"
+          className="print-footer saraya-print-avoid-break mt-12 pt-4 flex justify-between items-end"
           style={{ borderTop: "1.5px solid #cbd5e1" }}
         >
           <div className="text-xs space-y-1" style={{ color: "#334155" }}>
@@ -348,8 +348,10 @@ export default function RadiologyReportPrintPage() {
 
       <style>{`
         @media print {
-            body { background: white; margin: 0; padding: 0; }
+            html, body { background: white !important; margin: 0 !important; padding: 0 !important; }
             .print\\:hidden { display: none !important; }
+            .saraya-print-canvas { display: block !important; background: white !important; padding: 0 !important; overflow: visible !important; }
+            .saraya-print-sheet { display: block !important; width: 100% !important; min-height: 0 !important; padding: 0 !important; box-shadow: none !important; }
             @page { size: A4 portrait; margin: 8mm; }
         }
       `}</style>

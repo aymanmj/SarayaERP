@@ -38,20 +38,17 @@
 
     .page-container {
       width: 100%;
-      padding: 24px 32px 18px 32px;
+      padding: 14px 24px 8px 24px;
       position: relative;
-      display: flex;
-      flex-direction: column;
-      min-height: 270mm;
-      justify-content: space-between;
+      display: block;
     }
 
     .top-ribbon {
-      height: 5px;
+      height: 4px;
       width: 100%;
       background: linear-gradient(90deg, #0f766e 0%, #14b8a6 55%, #0f172a 100%);
       border-radius: 99px;
-      margin-bottom: 18px;
+      margin-bottom: 10px;
     }
 
     .theme-credit .top-ribbon {
@@ -79,10 +76,10 @@
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      padding-bottom: 16px;
+      padding-bottom: 10px;
       border-bottom: 2px solid var(--border-soft);
-      margin-bottom: 18px;
-      gap: 18px;
+      margin-bottom: 12px;
+      gap: 14px;
       position: relative;
       z-index: 1;
     }
@@ -201,8 +198,8 @@
     .info-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      margin-bottom: 18px;
+      gap: 10px;
+      margin-bottom: 12px;
       position: relative;
       z-index: 1;
     }
@@ -212,7 +209,7 @@
       border: 1px solid var(--border);
       border-right: 4px solid var(--primary);
       border-radius: 8px;
-      padding: 12px 15px;
+      padding: 9px 12px;
     }
 
     .theme-credit .info-card {
@@ -222,11 +219,11 @@
     }
 
     .info-card-title {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 800;
       color: var(--primary-dark);
-      padding-bottom: 6px;
-      margin-bottom: 8px;
+      padding-bottom: 4px;
+      margin-bottom: 5px;
       border-bottom: 1px solid var(--border-soft);
       display: flex;
       justify-content: space-between;
@@ -246,8 +243,8 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 2.5px 0;
-      font-size: 10.5px;
+      padding: 2px 0;
+      font-size: 10px;
       gap: 8px;
     }
 
@@ -271,7 +268,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       overflow: hidden;
-      margin-bottom: 18px;
+      margin-bottom: 12px;
       position: relative;
       z-index: 1;
     }
@@ -279,9 +276,9 @@
     thead th {
       background: var(--primary);
       color: #ffffff;
-      font-size: 10.5px;
+      font-size: 10px;
       font-weight: 700;
-      padding: 9px 11px;
+      padding: 7px 9px;
       letter-spacing: 0;
     }
 
@@ -294,8 +291,8 @@
     th.col-total, td.col-total { width: 16%; text-align: left; }
 
     tbody td {
-      padding: 8px 11px;
-      font-size: 10.5px;
+      padding: 5.5px 9px;
+      font-size: 10px;
       border-bottom: 1px solid var(--border-soft);
       color: var(--ink-2);
       font-variant-numeric: tabular-nums;
@@ -338,13 +335,22 @@
       margin-top: 2px;
     }
 
+    /* Closing block: Totals + Terms + Signature + QR must never split across pages */
+    .closing-block {
+      break-inside: avoid;
+      page-break-inside: avoid;
+      margin-top: 8px;
+      position: relative;
+      z-index: 1;
+    }
+
     /* Summary & Totals */
     .summary-section {
       display: grid;
-      grid-template-columns: 1.3fr 1fr;
-      gap: 18px;
+      grid-template-columns: 1.25fr 1fr;
+      gap: 14px;
       align-items: start;
-      margin-bottom: 18px;
+      margin-bottom: 10px;
       position: relative;
       z-index: 1;
     }
@@ -353,43 +359,46 @@
       background: #ffffff;
       border: 1px dashed var(--border);
       border-radius: 8px;
-      padding: 12px 15px;
+      padding: 9px 12px;
     }
 
     .notes-title {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 800;
       color: var(--ink-2);
-      margin-bottom: 5px;
+      margin-bottom: 4px;
     }
 
     .notes-list {
       margin: 0;
-      padding: 0 15px 0 0;
+      padding: 0 14px 0 0;
       color: var(--muted);
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 500;
-      line-height: 1.75;
+      line-height: 1.6;
     }
 
     .totals-box {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 13px 15px;
+      padding: 10px 13px;
     }
 
     .total-line {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 3.5px 0;
-      font-size: 10.5px;
+      padding: 2.5px 0;
+      font-size: 10px;
       color: var(--muted);
       font-weight: 600;
     }
 
     .total-line.discount { color: var(--danger); }
+    .total-line.settled .amount { color: #047857; }
+    .total-line.remaining-zero .amount { color: #047857; }
+    .total-line.remaining-due .amount { color: #b45309; }
 
     .total-line .amount {
       font-weight: 700;
@@ -399,8 +408,8 @@
     }
 
     .grand-total {
-      margin-top: 9px;
-      padding: 9px 12px;
+      margin-top: 7px;
+      padding: 7px 10px;
       background: var(--primary-tint);
       border: 1.5px solid #99f6e4;
       border-radius: 7px;
@@ -415,7 +424,7 @@
     }
 
     .grand-label {
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 800;
       color: var(--primary-dark);
     }
@@ -424,7 +433,7 @@
 
     .grand-sub {
       display: block;
-      font-size: 9px;
+      font-size: 8.5px;
       font-weight: 600;
       color: var(--primary);
     }
@@ -432,7 +441,7 @@
     .theme-credit .grand-sub { color: var(--danger); }
 
     .grand-amount {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 800;
       color: var(--primary-dark);
       font-variant-numeric: tabular-nums;
@@ -442,20 +451,19 @@
     .theme-credit .grand-amount { color: var(--danger); }
 
     .tafqeet-line {
-      margin-top: 8px;
-      font-size: 10px;
+      margin-top: 6px;
+      font-size: 9.5px;
       font-weight: 700;
       color: var(--ink-2);
       background: #ffffff;
       border: 1px solid var(--border-soft);
       border-radius: 6px;
-      padding: 5px 9px;
+      padding: 4px 8px;
       text-align: center;
     }
 
-    /* Footer */
+    /* Signature & QR Row */
     .bottom-area {
-      margin-top: auto;
       position: relative;
       z-index: 1;
     }
@@ -464,23 +472,23 @@
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
-      padding-top: 10px;
+      padding-top: 8px;
       border-top: 1px solid var(--border-soft);
     }
 
     .sig-box {
-      width: 175px;
+      width: 170px;
       text-align: center;
     }
 
     .sig-line {
       border-bottom: 1.5px dashed var(--border);
-      height: 32px;
-      margin-bottom: 5px;
+      height: 22px;
+      margin-bottom: 4px;
     }
 
     .sig-label {
-      font-size: 10px;
+      font-size: 9.5px;
       font-weight: 700;
       color: var(--muted);
     }
@@ -489,32 +497,20 @@
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 3px;
+      gap: 2px;
     }
 
     .qr-img {
-      width: 68px;
-      height: 68px;
+      width: 54px;
+      height: 54px;
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 3px;
+      padding: 2px;
       background: #ffffff;
     }
 
     .qr-cap {
-      font-size: 8.5px;
-      font-weight: 600;
-      color: var(--muted);
-    }
-
-    .sys-footer {
-      margin-top: 10px;
-      padding-top: 7px;
-      border-top: 1px solid var(--border-soft);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 9px;
+      font-size: 8px;
       font-weight: 600;
       color: var(--muted);
     }
@@ -681,9 +677,6 @@
               <td class="col-num">{{inc @index}}</td>
               <td class="col-desc">
                 {{serviceName}}
-                {{#if createdAt}}
-                <span class="item-datetime">{{formatDateTime createdAt}}</span>
-                {{/if}}
               </td>
               <td class="col-qty">{{quantity}}</td>
               <td class="col-price">{{formatMoney unitPrice}}</td>
@@ -694,86 +687,107 @@
         </tbody>
       </table>
 
-      <section class="summary-section">
-        <div class="notes-box">
-          <div class="notes-title">الشروط والأحكام (Terms &amp; Conditions)</div>
-          <ul class="notes-list">
-            <li>تُعتبر هذه الفاتورة سندًا رسميًا صادرًا عن {{hospitalName}}.</li>
-            <li>يرجى مراجعة قسم الحسابات خلال 3 أيام عمل في حال وجود أي ملاحظة.</li>
-            <li>يخضع استرداد المبالغ لسياسة الاسترجاع المعتمدة وخلال مدة أقصاها 14 يومًا.</li>
-            <li>مستند إلكتروني موثّق بالرمز المربع ومعتمد دون الحاجة لختم يدوي.</li>
-          </ul>
-        </div>
-
-        <div class="totals-box">
-          <div class="total-line">
-            <span>المجموع الفرعي (Subtotal)</span>
-            <span class="amount">{{formatCurrency subTotal currency}}</span>
+      <div class="closing-block">
+        <section class="summary-section">
+          <div class="notes-box">
+            <div class="notes-title">الشروط والأحكام (Terms &amp; Conditions)</div>
+            <ul class="notes-list">
+              <li>تُعتبر هذه الفاتورة سندًا رسميًا صادرًا عن {{hospitalName}}.</li>
+              <li>يرجى مراجعة قسم الحسابات خلال 3 أيام عمل في حال وجود أي ملاحظة.</li>
+              <li>يخضع استرداد المبالغ لسياسة الاسترجاع المعتمدة وخلال مدة أقصاها 14 يومًا.</li>
+              <li>مستند إلكتروني موثّق بالرمز المربع ومعتمد دون الحاجة لختم يدوي.</li>
+            </ul>
           </div>
 
-          {{#if (gt discountAmount 0)}}
-          <div class="total-line discount">
-            <span>الخصم (Discount)</span>
-            <span class="amount">-{{formatCurrency discountAmount currency}}</span>
-          </div>
-          {{/if}}
+          <div class="totals-box">
+            <div class="total-line">
+              <span>المجموع الفرعي (Subtotal)</span>
+              <span class="amount">{{formatCurrency subTotal currency}}</span>
+            </div>
 
-          {{#if isInsured}}
-          <div class="total-line">
-            <span>حصة التأمين (Insurance Share)</span>
-            <span class="amount">{{formatCurrency insuranceShare currency}}</span>
-          </div>
-          <div class="total-line">
-            <span>حصة المريض (Patient Share)</span>
-            <span class="amount">{{formatCurrency patientShare currency}}</span>
-          </div>
-          {{/if}}
+            {{#if (gt discountAmount 0)}}
+            <div class="total-line discount">
+              <span>الخصم (Discount)</span>
+              <span class="amount">-{{formatCurrency discountAmount currency}}</span>
+            </div>
+            {{/if}}
 
-          <div class="total-line">
-            <span>المبلغ المدفوع (Paid)</span>
-            <span class="amount">{{formatCurrency paidAmount currency}}</span>
-          </div>
-          <div class="total-line">
-            <span>المتبقي (Remaining)</span>
-            <span class="amount">{{formatCurrency remainingAmount currency}}</span>
-          </div>
+            {{#if hasAdjustment}}
+            <div class="total-line">
+              <span>التسويات والتصحيحات (Adjustments)</span>
+              <span class="amount">{{formatCurrency adjustmentAmount currency}}</span>
+            </div>
+            {{/if}}
 
-          <div class="grand-total">
-            <div class="grand-label">الإجمالي الكلي<span class="grand-sub">Net Total</span></div>
-            <div class="grand-amount">{{formatCurrency netAmount currency}}</div>
+            {{#if isInsured}}
+            <div class="total-line">
+              <span>حصة التأمين (Insurance Share)</span>
+              <span class="amount">{{formatCurrency insuranceShare currency}}</span>
+            </div>
+            <div class="total-line">
+              <span>حصة المريض (Patient Share)</span>
+              <span class="amount">{{formatCurrency patientShare currency}}</span>
+            </div>
+            <div class="total-line settled">
+              <span>مدفوع المريض (Patient Paid)</span>
+              <span class="amount">{{formatCurrency paidAmount currency}}</span>
+            </div>
+            {{#if hasInsuranceSettled}}
+            <div class="total-line settled">
+              <span>مسوّى التأمين (Insurance Settled)</span>
+              <span class="amount">{{formatCurrency insuranceSettled currency}}</span>
+            </div>
+            {{/if}}
+            {{#if hasInsuranceWrittenOff}}
+            <div class="total-line">
+              <span>شطب تعاقدي (Write-off)</span>
+              <span class="amount">{{formatCurrency insuranceWrittenOff currency}}</span>
+            </div>
+            {{/if}}
+            {{else}}
+            <div class="total-line settled">
+              <span>المبلغ المدفوع (Paid)</span>
+              <span class="amount">{{formatCurrency paidAmount currency}}</span>
+            </div>
+            {{/if}}
+
+            <div class="total-line {{#if hasRemaining}}remaining-due{{else}}remaining-zero{{/if}}">
+              <span>المتبقي الفعلي (Remaining)</span>
+              <span class="amount">{{formatCurrency remainingAmount currency}}</span>
+            </div>
+
+            <div class="grand-total">
+              <div class="grand-label">الإجمالي الكلي<span class="grand-sub">Net Total</span></div>
+              <div class="grand-amount">{{formatCurrency netAmount currency}}</div>
+            </div>
+
+            {{#if amountInWords}}
+            <div class="tafqeet-line">{{amountInWords}}</div>
+            {{/if}}
           </div>
+        </section>
 
-          {{#if amountInWords}}
-          <div class="tafqeet-line">{{amountInWords}}</div>
-          {{/if}}
-        </div>
-      </section>
-    </div>
-
-    <div class="bottom-area">
-      <div class="sig-qr-row">
-        <div class="sig-box">
-          <div class="sig-line"></div>
-          <div class="sig-label">توقيع الخزينة / أمين الصندوق</div>
-        </div>
-        <div class="qr-wrap">
-          {{#if qrCode}}
-            <img src="{{qrCode}}" class="qr-img" alt="QR Code" />
-          {{else}}
-            <div style="height: 68px;"></div>
-          {{/if}}
-          <div class="qr-cap">التحقق الإلكتروني &nbsp;·&nbsp; <span dir="ltr">#{{invoiceId}}</span></div>
-        </div>
-        <div class="sig-box">
-          <div class="sig-line"></div>
-          <div class="sig-label">ختم المؤسسة المعتمد</div>
+        <div class="bottom-area">
+          <div class="sig-qr-row">
+            <div class="sig-box">
+              <div class="sig-line"></div>
+              <div class="sig-label">توقيع الخزينة / أمين الصندوق</div>
+            </div>
+            <div class="qr-wrap">
+              {{#if qrCode}}
+                <img src="{{qrCode}}" class="qr-img" alt="QR Code" />
+              {{else}}
+                <div style="height: 54px;"></div>
+              {{/if}}
+              <div class="qr-cap">التحقق الإلكتروني &nbsp;·&nbsp; <span dir="ltr">#{{invoiceId}}</span></div>
+            </div>
+            <div class="sig-box">
+              <div class="sig-line"></div>
+              <div class="sig-label">ختم المؤسسة المعتمد</div>
+            </div>
+          </div>
         </div>
       </div>
-
-      <footer class="sys-footer">
-        <span>صادر عن نظام السرايا الطبي &nbsp;•&nbsp; Generated by Saraya Medical System</span>
-        <span dir="ltr">{{formatDateTime currentDateTime}}</span>
-      </footer>
     </div>
   </div>
 </body>

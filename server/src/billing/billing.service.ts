@@ -34,6 +34,7 @@ import type { MoneyValue } from '../common/utils/money.util';
 import { PriceListsService } from '../price-lists/price-lists.service';
 import { PatientDepositService } from './patient-deposit.service';
 import { CreateInterimInvoiceDto } from './dto/patient-deposit.dto';
+import { computeInvoiceSettlementSummary } from './invoice-settlement-summary.util';
 
 // ✅ تعريف نوع البيانات للمصفوفة لتجنب خطأ TS2345
 type CalculationDetail = CoverageResult & { chargeId: number };
@@ -439,7 +440,55 @@ export class BillingService {
             },
           },
         },
-        payments: { orderBy: { id: 'desc' } },
+        insuranceProvider: { select: { id: true, name: true } },
+        payments: {
+          orderBy: { id: 'desc' },
+          include: { cashier: { select: { id: true, fullName: true } } },
+        },
+        adjustments: { where: { status: 'POSTED' }, orderBy: { id: 'desc' } },
+        refunds: { where: { status: 'EXECUTED' }, orderBy: { id: 'desc' } },
+        claims: {
+          orderBy: { id: 'desc' },
+          include: {
+            batch: {
+              select: {
+                id: true,
+                batchNumber: true,
+                status: true,
+                provider: { select: { id: true, name: true } },
+              },
+            },
+            receipts: {
+              orderBy: { id: 'desc' },
+              include: {
+                eraLineItem: {
+                  select: {
+                    id: true,
+                    paidAmount: true,
+                    adjustmentAmount: true,
+                    eraId: true,
+                  },
+                },
+                refunds: { where: { status: 'POSTED' } },
+              },
+            },
+          },
+        },
+        insuranceSettlementAllocations: {
+          orderBy: { id: 'desc' },
+          include: {
+            settlement: {
+              select: { id: true, bankReference: true, createdAt: true },
+            },
+            refunds: {
+              include: { refund: { select: { status: true } } },
+            },
+          },
+        },
+        insuranceClaimWriteOffs: {
+          where: { status: 'POSTED' },
+          orderBy: { id: 'desc' },
+        },
         financialYear: true,
         financialPeriod: true,
         returns: true,
@@ -478,6 +527,110 @@ export class BillingService {
       inv.patientShare,
       inv.paidAmount,
     );
+    const settlementSummary = computeInvoiceSettlementSummary({
+      totalAmount: inv.totalAmount,
+      discountAmount: inv.discountAmount,
+      paidAmount: inv.paidAmount,
+      patientShare: inv.patientShare,
+      insuranceShare: inv.insuranceShare,
+      claimStatus: inv.claimStatus,
+      status: inv.status,
+      adjustments: inv.adjustments,
+      refunds: inv.refunds,
+      claims: inv.claims,
+      insuranceSettlementAllocations: inv.insuranceSettlementAllocations,
+      insuranceClaimWriteOffs: inv.insuranceClaimWriteOffs,
+    });
+
+    const sanitizedClaims = (inv.claims ?? []).map((claim) => {
+      const receipts = (claim.receipts ?? []).map((receipt) => {
+        const refundedAmount = Money.sumDecimal(
+          ...(receipt.refunds ?? []).map((ref) => ref.amount),
+        );
+        const netReceiptAmount = Money.decimal(receipt.amount).minus(
+          refundedAmount,
+        );
+        return {
+          id: receipt.id,
+          amount: Money.toDbString(receipt.amount),
+          netAmount: Money.toDbString(
+            netReceiptAmount.isNegative() ? 0 : netReceiptAmount,
+          ),
+          adjustmentAmount: Money.toDbString(receipt.adjustmentAmount),
+          reason: receipt.reason ?? null,
+          createdAt: receipt.createdAt,
+          eraLineItem: receipt.eraLineItem
+            ? {
+                id: receipt.eraLineItem.id,
+                eraId: receipt.eraLineItem.eraId,
+                paidAmount: Money.toDbString(receipt.eraLineItem.paidAmount),
+                adjustmentAmount: Money.toDbString(
+                  receipt.eraLineItem.adjustmentAmount,
+                ),
+              }
+            : null,
+        };
+      });
+      const receiptsTotal = Money.sumDecimal(
+        ...receipts.map((receipt) => receipt.netAmount),
+      );
+      return {
+        id: claim.id,
+        claimNumber: claim.claimNumber,
+        status: claim.status,
+        claimedAmount: Money.toDbString(claim.claimedAmount),
+        paidAmount:
+          claim.paidAmount !== null && claim.paidAmount !== undefined
+            ? Money.toDbString(claim.paidAmount)
+            : null,
+        adjustmentAmount:
+          claim.adjustmentAmount !== null &&
+          claim.adjustmentAmount !== undefined
+            ? Money.toDbString(claim.adjustmentAmount)
+            : null,
+        submittedAt: claim.submittedAt,
+        paidAt: claim.paidAt,
+        batchNumber: claim.batch?.batchNumber ?? null,
+        providerName:
+          claim.batch?.provider?.name ?? inv.insuranceProvider?.name ?? null,
+        receiptsTotal: Money.toDbString(receiptsTotal),
+        receipts,
+      };
+    });
+
+    const insuranceSettlements = (inv.insuranceSettlementAllocations ?? []).map(
+      (allocation) => {
+        const refundedDec = Money.sumDecimal(
+          ...(allocation.refunds ?? [])
+            .filter((line) => line.refund?.status === 'POSTED')
+            .map((line) => line.amount),
+        );
+        const netDec = Money.decimal(allocation.amount).minus(refundedDec);
+        return {
+          id: allocation.id,
+          settlementId: allocation.settlement.id,
+          bankReference: allocation.settlement.bankReference,
+          settledAt: allocation.settlement.createdAt,
+          allocatedAmount: Money.toDbString(allocation.amount),
+          refundedAmount: Money.toDbString(refundedDec),
+          netAllocatedAmount: Money.toDbString(
+            netDec.isNegative() ? 0 : netDec,
+          ),
+        };
+      },
+    );
+
+    const insuranceWriteOffs = (inv.insuranceClaimWriteOffs ?? []).map(
+      (wo) => ({
+        id: wo.id,
+        amount: Money.toDbString(wo.amount),
+        category: wo.category,
+        reason: wo.reason,
+        createdAt: wo.createdAt,
+        reviewedAt: wo.reviewedAt,
+      }),
+    );
+
     return {
       invoice: {
         refundedAmount: Money.toDbString(adjusted.refunded),
@@ -493,6 +646,14 @@ export class BillingService {
         patientCredit: Money.toDbString(
           adjusted.balance.lt(0) ? adjusted.balance.negated() : 0,
         ),
+        claimStatus: inv.claimStatus,
+        insuranceProviderId: inv.insuranceProviderId,
+        insuranceProvider: inv.insuranceProvider ?? null,
+        insuranceSettledAmount: settlementSummary.insuranceSettled,
+        insuranceWrittenOffAmount: settlementSummary.insuranceWrittenOff,
+        insuranceRemainingAmount: settlementSummary.insuranceDue,
+        totalCollectedAmount: settlementSummary.totalCollected,
+        totalRemainingAmount: settlementSummary.totalRemaining,
         id: inv.id,
         status: inv.status,
         type: inv.type,
@@ -545,6 +706,10 @@ export class BillingService {
       charges,
       payments: inv.payments,
       creditNotes: inv.returns,
+      settlementSummary,
+      claims: sanitizedClaims,
+      insuranceSettlements,
+      insuranceWriteOffs,
     };
   }
 
@@ -590,7 +755,7 @@ export class BillingService {
         : {}),
     };
 
-    const [items, totalCount] = await this.prisma.$transaction([
+    const [rawItems, totalCount] = await this.prisma.$transaction([
       this.prisma.invoice.findMany({
         where,
         skip,
@@ -600,10 +765,78 @@ export class BillingService {
           patient: { select: { id: true, fullName: true, mrn: true } },
           encounter: { select: { id: true, type: true } },
           returns: { select: { id: true } },
+          insuranceProvider: { select: { id: true, name: true } },
+          adjustments: {
+            where: { status: 'POSTED' },
+            select: { status: true, delta: true, insuranceDelta: true },
+          },
+          refunds: {
+            where: { status: 'EXECUTED' },
+            select: { status: true, amount: true },
+          },
+          claims: {
+            select: {
+              paidAmount: true,
+              status: true,
+              receipts: {
+                select: {
+                  amount: true,
+                  refunds: {
+                    where: { status: 'POSTED' },
+                    select: { status: true, amount: true },
+                  },
+                },
+              },
+            },
+          },
+          insuranceSettlementAllocations: {
+            select: {
+              amount: true,
+              refunds: {
+                select: {
+                  amount: true,
+                  refund: { select: { status: true } },
+                },
+              },
+            },
+          },
+          insuranceClaimWriteOffs: {
+            where: { status: 'POSTED' },
+            select: { status: true, amount: true },
+          },
         },
       }),
       this.prisma.invoice.count({ where }),
     ]);
+
+    const items = rawItems.map((rawItem) => {
+      const {
+        adjustments,
+        refunds,
+        claims,
+        insuranceSettlementAllocations,
+        insuranceClaimWriteOffs,
+        ...baseRow
+      } = rawItem;
+      const settlementSummary = computeInvoiceSettlementSummary({
+        totalAmount: baseRow.totalAmount,
+        discountAmount: baseRow.discountAmount,
+        paidAmount: baseRow.paidAmount,
+        patientShare: baseRow.patientShare,
+        insuranceShare: baseRow.insuranceShare,
+        claimStatus: baseRow.claimStatus,
+        status: baseRow.status,
+        adjustments,
+        refunds,
+        claims,
+        insuranceSettlementAllocations,
+        insuranceClaimWriteOffs,
+      });
+      return {
+        ...baseRow,
+        settlementSummary,
+      };
+    });
 
     return {
       items,

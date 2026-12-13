@@ -589,7 +589,7 @@ export function MainLayout() {
   }, [user?.fullName]);
 
   return (
-    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden print:h-auto print:w-auto print:overflow-visible print:bg-white">
+    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden print:block print:h-auto print:w-auto print:overflow-visible print:bg-white">
       {mobileMenuOpen && (
         <div
           className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 md:hidden print:hidden"
@@ -712,7 +712,7 @@ export function MainLayout() {
         </div>
       </aside>
 
-      <main className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 relative print:h-auto print:overflow-visible print:bg-white">
+      <main className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 relative print:block print:h-auto print:overflow-visible print:bg-white">
         {isReadOnly && (
           <div
             data-testid="license-read-only-banner"

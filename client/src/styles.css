@@ -99,8 +99,8 @@ html[lang="en"] body {
     color-scheme: light !important;
   }
 
-  /* إخفاء واجهات النظام الرئيسية في الطباعة */
-  header:not(.print-header),
+  /* إخفاء واجهات النظام الرئيسية في الطباعة دون لمس ترويسة وتذييل مستندات الطباعة */
+  header:not(.print-header):not(.saraya-print-sheet header),
   nav,
   aside,
   .sidebar,
@@ -110,8 +110,20 @@ html[lang="en"] body {
   .app-sidebar,
   .app-nav,
   .main-layout,
-  footer:not(.print-footer) {
+  footer:not(.print-footer):not(.saraya-print-sheet footer) {
     display: none !important;
+  }
+
+  .saraya-print-sheet header,
+  .saraya-print-sheet footer,
+  .print-header,
+  .print-footer {
+    display: flex !important;
+  }
+
+  .saraya-print-avoid-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 
   /* إخفاء الأزرار والأدوات التي لا تُطبع */

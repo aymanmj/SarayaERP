@@ -255,11 +255,10 @@ export default function LabReportPrintPage() {
       </div>
 
       <div
-        className="saraya-print-sheet w-[210mm] max-w-full min-h-[297mm] print:min-h-0 shadow-2xl print:shadow-none relative flex flex-col justify-between"
+        className="saraya-print-sheet w-[210mm] max-w-full min-h-[297mm] print:min-h-0 shadow-2xl print:shadow-none relative flex flex-col justify-between px-8 py-6 print:block print:w-full print:p-0"
         style={{
           backgroundColor: "#ffffff",
           color: "#0f172a",
-          padding: "28px 36px 24px 36px",
           direction: "ltr",
           fontFamily: "'Cairo', 'Noto Sans Arabic', system-ui, sans-serif",
         }}
@@ -267,20 +266,20 @@ export default function LabReportPrintPage() {
         <div>
           {/* Top Brand Ribbon */}
           <div
+            className="mb-3 print:mb-2"
             style={{
               height: "5px",
               width: "100%",
               background:
                 "linear-gradient(90deg, #0f172a 0%, #0f766e 60%, #14b8a6 100%)",
               borderRadius: "9999px",
-              marginBottom: "16px",
             }}
           />
 
           {/* Bilingual Clinical Header */}
           {org?.printHeaderFooter !== false ? (
             <header
-              className="flex justify-between items-center gap-4 pb-4 mb-4"
+              className="print-header flex justify-between items-center gap-4 pb-3 mb-3 print:pb-2 print:mb-2.5"
               style={{ borderBottom: "2px solid #0f766e" }}
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -648,7 +647,7 @@ export default function LabReportPrintPage() {
 
         {/* Footer & Signature */}
         <footer
-          className="mt-6 pt-3 flex justify-between items-end"
+          className="print-footer saraya-print-avoid-break mt-5 pt-3 print:mt-3 print:pt-2 flex justify-between items-end"
           style={{ borderTop: "1.5px solid #cbd5e1" }}
         >
           <div style={{ fontSize: "9.5px", color: "#334155", lineHeight: 1.6 }}>
@@ -684,8 +683,10 @@ export default function LabReportPrintPage() {
 
       <style>{`
         @media print {
-          body { background: #ffffff !important; margin: 0; padding: 0; }
+          html, body { background: #ffffff !important; margin: 0 !important; padding: 0 !important; }
           .print\\:hidden { display: none !important; }
+          .saraya-print-canvas { display: block !important; background: #ffffff !important; padding: 0 !important; overflow: visible !important; }
+          .saraya-print-sheet { display: block !important; width: 100% !important; min-height: 0 !important; box-shadow: none !important; padding: 0 !important; }
           @page { size: A4 portrait; margin: 8mm; }
         }
       `}</style>

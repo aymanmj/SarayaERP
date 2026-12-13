@@ -414,7 +414,16 @@ describe('BillingService', () => {
       });
 
       expect(result).toBeDefined();
-      expect(result.items).toEqual(mockInvoices);
+      expect(result.items).toHaveLength(2);
+      expect(result.items[0]).toHaveProperty('id', 1);
+      expect(result.items[0]).toHaveProperty(
+        'settlementSummary.effectiveNetTotal',
+        '100.000',
+      );
+      expect(result.items[0]).toHaveProperty(
+        'settlementSummary.totalRemaining',
+        '100.000',
+      );
       expect(result.meta.totalCount).toBe(2);
     });
 

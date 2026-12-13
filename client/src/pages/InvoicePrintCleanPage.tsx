@@ -177,7 +177,7 @@ export default function InvoicePrintCleanPage() {
 
   if (!data) return null;
 
-  const { invoice, patient, encounter, charges, payments } = data;
+  const { invoice, patient, encounter, charges, payments, settlementSummary } = data;
    
   const pharmacyMap = (data as any).pharmacyMap || {};
   const isCreditNote = invoice.type === "CREDIT_NOTE";
@@ -186,17 +186,47 @@ export default function InvoicePrintCleanPage() {
   const chargeGroups = isInpatient ? groupInvoiceCharges(charges as any[]) : [];
 
   // حساب المجاميع بدقة مكتبة الأموال (Money) دون فقدان عشري
-  const subTotalDec = Money.sumDecimal(
-    ...(charges as ChargeLite[]).map((c) => Money.decimal(c.totalAmount ?? 0)),
+  const subTotalDec = settlementSummary
+    ? Money.decimal(settlementSummary.grossTotal ?? 0)
+    : Money.sumDecimal(
+        ...(charges as ChargeLite[]).map((c) => Money.decimal(c.totalAmount ?? 0)),
+      );
+  const discountDec = Money.decimal(
+    settlementSummary?.discountAmount ?? invoice.discountAmount ?? 0,
   );
-  const discountDec = Money.decimal(invoice.discountAmount ?? 0);
-  const netTotalDec = subTotalDec.minus(discountDec);
-  const paidDec = Money.decimal(invoice.paidAmount ?? 0);
-  const remainingDec = netTotalDec.minus(paidDec);
+  const netTotalDec = settlementSummary
+    ? Money.decimal(settlementSummary.effectiveNetTotal ?? 0)
+    : subTotalDec.minus(discountDec);
+  const paidDec = Money.decimal(
+    settlementSummary?.patientNetPaid ?? invoice.paidAmount ?? 0,
+  );
+  const insuranceShareDec = Money.decimal(
+    settlementSummary?.effectiveInsuranceShare ?? invoice.insuranceShare ?? 0,
+  );
+  const patientShareDec = Money.decimal(
+    settlementSummary?.effectivePatientShare ?? invoice.patientShare ?? 0,
+  );
+  const insuranceSettledDec = settlementSummary
+    ? Money.decimal(settlementSummary.insuranceSettled ?? 0)
+    : insuranceShareDec.gt(0) && invoice.claimStatus === "PAID"
+      ? insuranceShareDec
+      : Money.decimal(0);
+  const insuranceWrittenOffDec = Money.decimal(
+    settlementSummary?.insuranceWrittenOff ?? 0,
+  );
+  const isInsuredInvoice =
+    settlementSummary?.isInsured ?? insuranceShareDec.gt(0);
+  const remainingDec = settlementSummary
+    ? Money.decimal(settlementSummary.totalRemaining ?? 0)
+    : netTotalDec.minus(paidDec).minus(insuranceSettledDec);
   const subTotal = Money.toDbString(subTotalDec);
   const discount = Money.toDbString(discountDec);
   const netTotal = Money.toDbString(netTotalDec);
   const paid = Money.toDbString(paidDec);
+  const insuranceSettled = Money.toDbString(insuranceSettledDec);
+  const insuranceWrittenOff = Money.toDbString(insuranceWrittenOffDec);
+  const insuranceShare = Money.toDbString(insuranceShareDec);
+  const patientShare = Money.toDbString(patientShareDec);
   const remaining = Money.toDbString(remainingDec);
   const amountInWordsText =
     tafqeetArabic(netTotal, { currency: invoice.currency || "LYD" }) ||
@@ -216,7 +246,7 @@ export default function InvoicePrintCleanPage() {
         )}
 
         {/* Header */}
-        <header className="relative bg-gradient-to-r from-emerald-50 via-white to-slate-50 border-b-2 border-emerald-700 pb-6 mb-6">
+        <header className="print-header relative bg-gradient-to-r from-emerald-50 via-white to-slate-50 border-b-2 border-emerald-700 pb-6 mb-6">
           <div style={{ height: 5, width: "100%", background: "linear-gradient(90deg, #0f766e, #14b8a6, #0f172a)" }} />
           <div className="relative z-10 px-8 pt-6">
             <div className="flex justify-between items-start gap-6">
@@ -553,7 +583,7 @@ export default function InvoicePrintCleanPage() {
           </div>
 
           {/* Totals & Tafqeet Section */}
-          <div className="flex flex-col md:flex-row justify-between items-stretch gap-4 mb-8 relative z-10">
+          <div className="saraya-print-avoid-break flex flex-col md:flex-row justify-between items-stretch gap-4 mb-8 relative z-10">
             <div className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col justify-center">
               <div className="text-[11px] font-bold text-slate-500 mb-1">
                 {t("treasury.print.amountInWordsLabel", "المبلغ بالحروف:")}
@@ -562,7 +592,7 @@ export default function InvoicePrintCleanPage() {
                 {amountInWordsText}
               </div>
             </div>
-            <div className="w-full md:w-[300px] bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
+            <div className="w-full md:w-[320px] bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
               {discountDec.gt(0) && (
                 <div className="flex justify-between text-sm text-rose-600 mb-2">
                   <span>{t("treasury.print.discount", "الخصم:")}</span>
@@ -582,15 +612,50 @@ export default function InvoicePrintCleanPage() {
                 </span>
               </div>
 
+              {isInsuredInvoice && (
+                <>
+                  <div className="flex justify-between text-xs text-slate-600 py-0.5">
+                    <span>حصة التأمين:</span>
+                    <span className="font-mono font-bold">{formatMoney(insuranceShare)}</span>
+                  </div>
+                  <div className="flex justify-between text-xs text-slate-600 py-0.5">
+                    <span>حصة المريض:</span>
+                    <span className="font-mono font-bold">{formatMoney(patientShare)}</span>
+                  </div>
+                </>
+              )}
+
               <div className="flex justify-between text-sm text-emerald-600 pt-1">
-                <span>{t("treasury.print.paid", "تم دفع:")}</span>
+                <span>
+                  {isInsuredInvoice
+                    ? "مدفوع المريض:"
+                    : t("treasury.print.paid", "تم دفع:")}
+                </span>
                 <span className="font-mono font-bold">{formatMoney(paid)}</span>
               </div>
+
+              {insuranceSettledDec.gt(0) && (
+                <div className="flex justify-between text-sm text-emerald-700 pt-1">
+                  <span>مسوّى التأمين:</span>
+                  <span className="font-mono font-bold">
+                    {formatMoney(insuranceSettled)}
+                  </span>
+                </div>
+              )}
+
+              {insuranceWrittenOffDec.gt(0) && (
+                <div className="flex justify-between text-xs text-amber-700 pt-1">
+                  <span>شطب تعاقدي:</span>
+                  <span className="font-mono font-bold">
+                    {formatMoney(insuranceWrittenOff)}
+                  </span>
+                </div>
+              )}
 
               <div className="flex justify-between text-sm text-slate-900 pt-1 border-t border-slate-200 mt-2">
                 <span>{t("treasury.print.remaining", "المتبقي:")}</span>
                 <span
-                  className={`font-mono font-bold ${remainingDec.gt("0.001") ? "text-rose-600" : "text-slate-400"}`}
+                  className={`font-mono font-bold ${remainingDec.gt("0.001") ? "text-rose-600" : "text-emerald-700"}`}
                 >
                   {formatMoney(remaining)}
                 </span>
@@ -599,7 +664,7 @@ export default function InvoicePrintCleanPage() {
           </div>
 
           {/* Signatures */}
-          <div className="flex justify-between items-end mt-auto pt-10 border-t border-slate-200 relative z-10">
+          <div className="saraya-print-avoid-break flex justify-between items-end mt-auto pt-10 border-t border-slate-200 relative z-10">
             <div className="text-center w-1/3">
               <div className="h-px bg-slate-400 mb-2 w-32 mx-auto"></div>
               <div className="text-[10px] text-slate-500 font-bold uppercase">
@@ -616,7 +681,7 @@ export default function InvoicePrintCleanPage() {
         </main>
 
         {/* Footer */}
-        <footer className="mt-auto relative z-10 bg-gradient-to-r from-slate-50 to-emerald-50 border-t border-slate-200 text-center px-8 py-5">
+        <footer className="print-footer saraya-print-avoid-break mt-auto relative z-10 bg-gradient-to-r from-slate-50 to-emerald-50 border-t border-slate-200 text-center px-8 py-5">
           <div
             className="text-xs text-slate-600 mb-3 italic bg-white p-2.5 rounded-lg border border-slate-300"
             style={{ fontFamily: "'Cairo', sans-serif" }}

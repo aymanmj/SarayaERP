@@ -234,7 +234,7 @@ export default function DischargePaperPrintPage() {
         <div className="p-6 print:px-2 print:py-1 flex-1 flex flex-col">
           {/* Header */}
           <header
-            className="flex items-start justify-between pb-3 mb-3 gap-4"
+            className="print-header flex items-start justify-between pb-3 mb-3 gap-4"
             style={{ borderBottom: "2px solid #0f766e" }}
           >
             <div className="flex items-center gap-3">
@@ -578,7 +578,7 @@ export default function DischargePaperPrintPage() {
 
           {/* Footer */}
           <footer
-            className="mt-4 pt-2 flex items-center justify-between text-[10px] saraya-print-avoid-break"
+            className="print-footer mt-4 pt-2 flex items-center justify-between text-[10px] saraya-print-avoid-break"
             style={{ borderTop: "1px solid #cbd5e1", color: "#475569" }}
           >
             <span>

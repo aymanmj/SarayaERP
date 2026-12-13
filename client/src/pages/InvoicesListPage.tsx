@@ -26,6 +26,27 @@ import {
 } from "../components/ui/SarayaPrimitives";
 
 // --- Types ---
+export interface InvoiceSettlementSummaryDto {
+  grossTotal: string;
+  discountAmount: string;
+  adjustmentTotal: string;
+  effectiveNetTotal: string;
+  effectivePatientShare: string;
+  effectiveInsuranceShare: string;
+  patientGrossPaid: string;
+  patientRefunded: string;
+  patientNetPaid: string;
+  patientDue: string;
+  patientCredit: string;
+  insuranceSettled: string;
+  insuranceWrittenOff: string;
+  insuranceDue: string;
+  totalCollected: string;
+  totalSettledOrWrittenOff: string;
+  totalRemaining: string;
+  isInsured: boolean;
+}
+
 interface InvoiceListItem {
   id: number;
   status: string;
@@ -39,7 +60,62 @@ interface InvoiceListItem {
   createdAt: string;
   patient: { id: number; fullName: string; mrn: string };
   encounter: { id: number; type: string };
+  insuranceProvider?: { id: number; name: string } | null;
+  settlementSummary?: InvoiceSettlementSummaryDto;
   returns?: { id: number }[];
+}
+
+function resolveRowFinancials(inv: InvoiceListItem) {
+  if (inv.settlementSummary) {
+    return {
+      isInsured: inv.settlementSummary.isInsured,
+      patientNetPaid: Money.decimal(inv.settlementSummary.patientNetPaid || 0),
+      effectiveInsuranceShare: Money.decimal(
+        inv.settlementSummary.effectiveInsuranceShare || 0,
+      ),
+      insuranceSettled: Money.decimal(inv.settlementSummary.insuranceSettled || 0),
+      insuranceWrittenOff: Money.decimal(
+        inv.settlementSummary.insuranceWrittenOff || 0,
+      ),
+      patientDue: Money.decimal(inv.settlementSummary.patientDue || 0),
+      insuranceDue: Money.decimal(inv.settlementSummary.insuranceDue || 0),
+      totalCollected: Money.decimal(inv.settlementSummary.totalCollected || 0),
+      totalRemaining: Money.decimal(inv.settlementSummary.totalRemaining || 0),
+    };
+  }
+
+  const netRaw = Money.decimal(inv.totalAmount || 0).minus(
+    Money.decimal(inv.discountAmount || 0),
+  );
+  const net = netRaw.gt(0) ? netRaw : Money.decimal(0);
+  const insShare = Money.decimal(inv.insuranceShare || 0);
+  const rawPatShare = Money.decimal(inv.patientShare || 0);
+  const patShare =
+    insShare.isZero() && rawPatShare.isZero() && net.gt(0) ? net : rawPatShare;
+  const patPaid = Money.decimal(inv.paidAmount || 0);
+  const insSettled =
+    insShare.gt(0) && inv.claimStatus === "PAID" ? insShare : Money.decimal(0);
+  const patDueRaw = patShare.minus(patPaid);
+  const insDueRaw = insShare.minus(insSettled);
+  const isCancelled = inv.status === "CANCELLED";
+  const patientDue =
+    isCancelled || !patDueRaw.gt(0) ? Money.decimal(0) : patDueRaw;
+  const insuranceDue =
+    isCancelled || !insDueRaw.gt(0) ? Money.decimal(0) : insDueRaw;
+  const totalCollected = patPaid.plus(insSettled);
+  const totalRemaining = isCancelled ? Money.decimal(0) : patientDue.plus(insuranceDue);
+
+  return {
+    isInsured: insShare.gt(0),
+    patientNetPaid: patPaid,
+    effectiveInsuranceShare: insShare,
+    insuranceSettled: insSettled,
+    insuranceWrittenOff: Money.decimal(0),
+    patientDue,
+    insuranceDue,
+    totalCollected,
+    totalRemaining,
+  };
 }
 
 interface PaginationMeta {
@@ -64,7 +140,8 @@ const statusKeys: Record<string, string> = {
 
 export default function InvoicesListPage() {
   const { t, i18n } = useTranslation();
-  const isRtl = i18n.dir() === "rtl";
+  const isRtl =
+    (typeof i18n?.dir === "function" ? i18n.dir() : "rtl") === "rtl";
   const navigate = useNavigate();
 
   // دالة طباعة PDF بطريقة تتجنب حظر النوافذ المنبثقة
@@ -147,7 +224,9 @@ export default function InvoicesListPage() {
 
   const pageKpis = useMemo(() => {
     const pageTotal = Money.sumPosted(...invoices.map((inv) => inv.totalAmount || 0));
-    const pagePaid = Money.sumPosted(...invoices.map((inv) => inv.paidAmount || 0));
+    const pagePaid = Money.sumPosted(
+      ...invoices.map((inv) => resolveRowFinancials(inv).totalCollected),
+    );
     return {
       pageTotal: pageTotal.toFixed(3),
       pagePaid: pagePaid.toFixed(3),
@@ -294,12 +373,9 @@ export default function InvoicesListPage() {
               ) : (
                 invoices.map((inv) => {
                   const hasReturns = Boolean(inv.returns && inv.returns.length > 0);
-                  const hasInsurance = Money.decimal(inv.insuranceShare || 0).gt(0);
-                  const net = Money.decimal(inv.totalAmount || 0).minus(
-                    Money.decimal(inv.discountAmount || 0),
-                  );
-                  const rem = net.minus(Money.decimal(inv.paidAmount || 0));
-                  const due = rem.gt(0) ? rem : Money.decimal(0);
+                  const fin = resolveRowFinancials(inv);
+                  const hasInsurance = fin.isInsured;
+                  const due = fin.totalRemaining;
 
                   return (
                     <tr key={inv.id} className="hover:bg-white/[0.02] transition-colors">
@@ -354,27 +430,54 @@ export default function InvoicesListPage() {
                       <td className="px-5 py-3.5 text-center">
                         <div
                           dir="ltr"
-                          className="text-emerald-400 font-mono tabular-nums font-semibold"
+                          className={`font-mono tabular-nums font-semibold ${
+                            fin.totalCollected.gt(0)
+                              ? "text-emerald-400"
+                              : "text-slate-400"
+                          }`}
                         >
-                          {formatMoney(inv.paidAmount, false)}
+                          {formatMoney(fin.totalCollected.toFixed(3), false)}
                         </div>
                         {hasInsurance && (
-                          <div
-                            dir="ltr"
-                            className="inline-block mt-1 px-2 py-0.5 rounded-full bg-purple-900/30 text-purple-400 border border-purple-500/30 text-[10px] font-medium tabular-nums"
-                          >
-                            I: {formatMoney(inv.insuranceShare, false)} (
-                            {inv.claimStatus || "PENDING"})
+                          <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]">
+                            <span
+                              dir="ltr"
+                              className="px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 border border-slate-700 font-mono tabular-nums"
+                              title="مدفوع المريض"
+                            >
+                              مريض: {formatMoney(fin.patientNetPaid.toFixed(3), false)}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className={`px-1.5 py-0.5 rounded border font-mono tabular-nums ${
+                                fin.insuranceDue.lte("0.001")
+                                  ? "bg-emerald-900/25 text-emerald-300 border-emerald-500/30"
+                                  : "bg-purple-900/30 text-purple-300 border-purple-500/30"
+                              }`}
+                              title={inv.insuranceProvider?.name || "التأمين الصحي"}
+                            >
+                              تأمين: {formatMoney(fin.effectiveInsuranceShare.toFixed(3), false)} (
+                              {fin.insuranceDue.lte("0.001")
+                                ? "مسوّى"
+                                : inv.claimStatus || "PENDING"}
+                              )
+                            </span>
                           </div>
                         )}
                       </td>
                       <td
                         dir="ltr"
                         className={`px-5 py-3.5 text-center font-mono tabular-nums font-bold ${
-                          due.gt(0) ? "text-amber-400" : "text-slate-500"
+                          due.gt("0.001") ? "text-amber-400" : "text-emerald-400"
                         }`}
                       >
-                        {formatMoney(due.toFixed(3), false)}
+                        <div>{formatMoney(due.toFixed(3), false)}</div>
+                        {due.gt("0.001") && hasInsurance && (
+                          <div className="text-[10px] font-normal text-slate-400 mt-0.5">
+                            مريض {formatMoney(fin.patientDue.toFixed(3), false)} · تأمين{" "}
+                            {formatMoney(fin.insuranceDue.toFixed(3), false)}
+                          </div>
+                        )}
                       </td>
                       <td className="px-5 py-3.5 text-center">
                         <div className="flex justify-center gap-2">

@@ -251,31 +251,17 @@ export class BillingController {
       printHeaderFooter: hospital?.printHeaderFooter ?? true,
     };
 
-    const insuranceShareDec = Money.decimal(
-      invoiceData.invoice.effectiveInsuranceShare ??
-        invoiceData.invoice.insuranceShare ??
-        0,
-    );
-    const patientShareDec = Money.decimal(
-      invoiceData.invoice.effectivePatientShare ??
-        invoiceData.invoice.patientShare ??
-        0,
-    );
-    const totalAmountDec = Money.decimal(invoiceData.invoice.totalAmount ?? 0);
-    const discountAmountDec = Money.decimal(
-      invoiceData.invoice.discountAmount ?? 0,
-    );
-    const paidAmountDec = Money.decimal(
-      invoiceData.invoice.netPaidAmount ?? invoiceData.invoice.paidAmount ?? 0,
-    );
-    const netAmountDec = Money.subtractDecimal(
-      totalAmountDec,
-      discountAmountDec,
-    );
-    const remainingAmountDec = Money.subtractDecimal(
-      netAmountDec,
-      paidAmountDec,
-    );
+    const summary = invoiceData.settlementSummary;
+    const insuranceShareDec = Money.decimal(summary.effectiveInsuranceShare);
+    const patientShareDec = Money.decimal(summary.effectivePatientShare);
+    const totalAmountDec = Money.decimal(summary.grossTotal);
+    const discountAmountDec = Money.decimal(summary.discountAmount);
+    const paidAmountDec = Money.decimal(summary.patientNetPaid);
+    const netAmountDec = Money.decimal(summary.effectiveNetTotal);
+    const insuranceSettledDec = Money.decimal(summary.insuranceSettled);
+    const insuranceWrittenOffDec = Money.decimal(summary.insuranceWrittenOff);
+    const totalCollectedDec = Money.decimal(summary.totalCollected);
+    const remainingAmountDec = Money.decimal(summary.totalRemaining);
     const currency = invoiceData.invoice.currency || 'LYD';
     const rawStatus = String(invoiceData.invoice.status || '');
     const statusMap: Record<string, string> = {
@@ -296,6 +282,9 @@ export class BillingController {
     const chargeGroups = isInpatient
       ? groupInvoiceCharges(invoiceData.charges)
       : [];
+    const insuranceProviderLabel = summary.isInsured
+      ? invoiceData.invoice.insuranceProvider?.name || 'تأمين صحي'
+      : 'نقدي (مريض)';
 
     // 3. Prepare Data for Template
     const pdfData = {
@@ -328,8 +317,8 @@ export class BillingController {
       // Patient data (flat structure for template)
       patientName: String(invoiceData.patient.fullName || ''),
       mrn: String(invoiceData.patient.mrn || ''),
-      isInsured: insuranceShareDec.gt(0),
-      insuranceProvider: insuranceShareDec.gt(0) ? 'تأمين صحي' : 'نقدي (مريض)',
+      isInsured: summary.isInsured,
+      insuranceProvider: insuranceProviderLabel,
 
       // Items data
       items: invoiceData.charges.map((c) => ({
@@ -342,13 +331,21 @@ export class BillingController {
       })),
       chargeGroups,
 
-      // Totals (passing both subTotal & totalAmount to keep template contract consistent)
+      // Totals (passing canonical settlement summary to keep template contract consistent)
       subTotal: Money.toDb(totalAmountDec),
       totalAmount: Money.toDb(totalAmountDec),
       discountAmount: Money.toDb(discountAmountDec),
+      adjustmentAmount: summary.adjustmentTotal,
+      hasAdjustment: !Money.decimal(summary.adjustmentTotal).isZero(),
       netAmount: Money.toDb(netAmountDec),
       paidAmount: Money.toDb(paidAmountDec),
+      insuranceSettled: Money.toDb(insuranceSettledDec),
+      hasInsuranceSettled: insuranceSettledDec.gt(0),
+      insuranceWrittenOff: Money.toDb(insuranceWrittenOffDec),
+      hasInsuranceWrittenOff: insuranceWrittenOffDec.gt(0),
+      totalCollected: Money.toDb(totalCollectedDec),
       remainingAmount: Money.toDb(remainingAmountDec),
+      hasRemaining: remainingAmountDec.gt('0.001'),
       insuranceShare: Money.toDb(insuranceShareDec),
       patientShare: Money.toDb(patientShareDec),
       amountInWords: tafqeetArabic(netAmountDec, { currency }),

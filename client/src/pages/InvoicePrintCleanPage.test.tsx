@@ -213,4 +213,100 @@ describe("InvoicePrintCleanPage (Money precision & strict CSP)", () => {
     expect(screen.getByText(/المبلغ بالحروف/)).toBeInTheDocument();
     expect(screen.getByText(/دينار ليبي/)).toBeInTheDocument();
   });
+
+  it("displays settled insurance share and 0.000 remaining from settlementSummary", async () => {
+    const mockedGet = vi.mocked(apiClient.get);
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url === "/settings/organization") {
+        return {
+          data: {
+            id: 1,
+            displayName: "مستشفى السرايا الدولي",
+            address: "طرابلس",
+            phone: "0910000000",
+          },
+        };
+      }
+      if (url === "/billing/invoices/7/print") {
+        return {
+          data: {
+            invoice: {
+              id: 7,
+              status: "PAID",
+              totalAmount: "360.000",
+              discountAmount: "0.000",
+              paidAmount: "36.000",
+              currency: "LYD",
+              createdAt: "2026-12-11T08:00:00.000Z",
+              type: "INVOICE",
+              insuranceShare: "324.000",
+              patientShare: "36.000",
+              claimStatus: "PAID",
+            },
+            patient: {
+              id: 4,
+              fullName: "خالد عبد السلام الغرياني",
+              mrn: "MRN-2026-1004",
+            },
+            encounter: { id: 7, type: "OPD" },
+            charges: [
+              {
+                id: 1,
+                quantity: 1,
+                unitPrice: "360.000",
+                totalAmount: "360.000",
+                createdAt: "2026-12-11T08:00:00.000Z",
+                serviceItem: { id: 1, name: "تحاليل مخبرية", code: "LAB-7" },
+              },
+            ],
+            payments: [],
+            settlementSummary: {
+              grossTotal: "360.000",
+              discountAmount: "0.000",
+              adjustmentTotal: "0.000",
+              patientAdjustmentDelta: "0.000",
+              insuranceAdjustmentDelta: "0.000",
+              effectiveNetTotal: "360.000",
+              effectivePatientShare: "36.000",
+              effectiveInsuranceShare: "324.000",
+              patientGrossPaid: "36.000",
+              patientRefunded: "0.000",
+              patientNetPaid: "36.000",
+              patientDue: "0.000",
+              patientCredit: "0.000",
+              insuranceSettled: "324.000",
+              insuranceWrittenOff: "0.000",
+              insuranceDue: "0.000",
+              totalCollected: "360.000",
+              totalSettledOrWrittenOff: "360.000",
+              totalRemaining: "0.000",
+              isInsured: true,
+            },
+          },
+        };
+      }
+      throw new Error(`Unexpected GET ${url}`);
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/invoices/7/print"]}>
+          <Routes>
+            <Route
+              path="/invoices/:id/print"
+              element={<InvoicePrintCleanPage />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("خالد عبد السلام الغرياني")).toBeInTheDocument();
+    expect(screen.getByText("مسوّى التأمين:")).toBeInTheDocument();
+    expect(screen.getByText("0.000")).toBeInTheDocument();
+  });
 });

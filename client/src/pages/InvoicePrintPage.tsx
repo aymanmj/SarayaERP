@@ -210,7 +210,7 @@ export default function InvoicePrintPage() {
 
   if (!data) return null;
 
-  const { invoice, patient, encounter, charges, payments, pharmacyMap } = data;
+  const { invoice, patient, encounter, charges, payments, pharmacyMap, settlementSummary } = data;
   const isCreditNote = invoice.type === "CREDIT_NOTE";
   const isInpatient = encounter?.type === "IPD";
   const latestPayment =
@@ -218,23 +218,45 @@ export default function InvoicePrintPage() {
   const chargeGroups = isInpatient ? groupInvoiceCharges(charges as any[]) : [];
 
   // حساب المجاميع بدقة Money
-  const subTotalDec = Money.sumDecimal(
-    ...charges.map(
-      (c: { totalAmount?: string | number | null }) => c.totalAmount ?? 0,
-    ),
-  );
+  const subTotalDec = settlementSummary
+    ? Money.decimal(settlementSummary.grossTotal ?? 0)
+    : Money.sumDecimal(
+        ...charges.map(
+          (c: { totalAmount?: string | number | null }) => c.totalAmount ?? 0,
+        ),
+      );
   const subTotal = Money.toDbString(subTotalDec);
-  const discountDec = Money.decimal(invoice.discountAmount ?? 0);
+  const discountDec = Money.decimal(
+    settlementSummary?.discountAmount ?? invoice.discountAmount ?? 0,
+  );
   const discount = Money.toDbString(discountDec);
   const hasDiscount = discountDec.gt(0);
-  const netTotalDec = subTotalDec.minus(discountDec);
+  const netTotalDec = settlementSummary
+    ? Money.decimal(settlementSummary.effectiveNetTotal ?? 0)
+    : subTotalDec.minus(discountDec);
   const netTotal = Money.toDbString(netTotalDec);
-  const paidDec = Money.decimal(invoice.paidAmount ?? 0);
+  const paidDec = Money.decimal(
+    settlementSummary?.patientNetPaid ?? invoice.paidAmount ?? 0,
+  );
   const paid = Money.toDbString(paidDec);
-  const remainingDec = netTotalDec.minus(paidDec);
+  const insuranceShareDec = Money.decimal(
+    settlementSummary?.effectiveInsuranceShare ?? invoice.insuranceShare ?? 0,
+  );
+  const insuranceSettledDec = settlementSummary
+    ? Money.decimal(settlementSummary.insuranceSettled ?? 0)
+    : insuranceShareDec.gt(0) && invoice.claimStatus === "PAID"
+      ? insuranceShareDec
+      : Money.decimal(0);
+  const insuranceWrittenOffDec = Money.decimal(
+    settlementSummary?.insuranceWrittenOff ?? 0,
+  );
+  const remainingDec = settlementSummary
+    ? Money.decimal(settlementSummary.totalRemaining ?? 0)
+    : netTotalDec.minus(paidDec).minus(insuranceSettledDec);
   const remaining = Money.toDbString(remainingDec);
   const hasRemaining = remainingDec.gt("0.001");
-  const hasInsurance = Money.decimal(invoice.insuranceShare ?? 0).gt(0);
+  const hasInsurance =
+    settlementSummary?.isInsured ?? insuranceShareDec.gt(0);
   const amountInWordsText =
     tafqeetArabic(netTotal, { currency: invoice.currency || "LYD" }) ||
     invoice.amountInWords ||
@@ -581,14 +603,36 @@ export default function InvoicePrintPage() {
           </div>
 
           <div className="flex justify-between text-sm text-emerald-600 pt-1">
-            <span>{t("treasury.print.paid", "تم دفع:")}</span>
+            <span>
+              {hasInsurance
+                ? "مدفوع المريض:"
+                : t("treasury.print.paid", "تم دفع:")}
+            </span>
             <span className="font-mono font-bold">{formatMoney(paid)}</span>
           </div>
+
+          {insuranceSettledDec.gt(0) && (
+            <div className="flex justify-between text-sm text-emerald-700 pt-1">
+              <span>مسوّى التأمين:</span>
+              <span className="font-mono font-bold">
+                {formatMoney(Money.toDbString(insuranceSettledDec))}
+              </span>
+            </div>
+          )}
+
+          {insuranceWrittenOffDec.gt(0) && (
+            <div className="flex justify-between text-xs text-amber-700 pt-1">
+              <span>شطب تعاقدي:</span>
+              <span className="font-mono font-bold">
+                {formatMoney(Money.toDbString(insuranceWrittenOffDec))}
+              </span>
+            </div>
+          )}
 
           <div className="flex justify-between text-sm text-slate-900 pt-1 border-t border-slate-200 mt-2">
             <span>{t("treasury.print.remaining", "المتبقي:")}</span>
             <span
-              className={`font-mono font-bold ${hasRemaining ? "text-rose-600" : "text-slate-400"}`}
+              className={`font-mono font-bold ${hasRemaining ? "text-rose-600" : "text-emerald-700"}`}
             >
               {formatMoney(remaining)}
             </span>
