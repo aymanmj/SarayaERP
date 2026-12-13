@@ -55,6 +55,7 @@ export async function withSupplementUpgrade(
         '_prisma_migrations',
         'SupplementReversal',
         'SupplementResultDelivery',
+        'DischargeSummary',
       ].map((table) => `--exclude-table-data=public."${table}"`),
     ]);
     sql(

@@ -64,6 +64,7 @@ export function rehearseOffsetUpgrade() {
         'SupplementReversal',
         'SupplementResultDelivery',
         'NationalAppealSupplement',
+        'DischargeSummary',
         ...Object.keys(projected),
       ].map((table) => `--exclude-table-data=public."${table}"`),
     ]);
