@@ -418,18 +418,18 @@ export default function PaymentReceiptPage() {
           >
             <div style={{ minWidth: 72, borderRight: "1px solid #0f172a", textAlign: "center" }}>
               <div style={{ fontSize: 10, fontWeight: 700, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: "2px 8px" }}>
-                درهم
-              </div>
-              <div style={{ fontSize: 16, fontWeight: 800, color: "#0f766e", padding: "4px 10px" }}>
-                {dirhamPart}
-              </div>
-            </div>
-            <div style={{ minWidth: 72, textAlign: "center" }}>
-              <div style={{ fontSize: 10, fontWeight: 700, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: "2px 8px" }}>
                 دينار
               </div>
               <div style={{ fontSize: 16, fontWeight: 800, color: "#0f766e", padding: "4px 10px" }}>
                 {dinarPart}
+              </div>
+            </div>
+            <div style={{ minWidth: 72, textAlign: "center" }}>
+              <div style={{ fontSize: 10, fontWeight: 700, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: "2px 8px" }}>
+                درهم
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#0f766e", padding: "4px 10px" }}>
+                {dirhamPart}
               </div>
             </div>
           </div>

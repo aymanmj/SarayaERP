@@ -308,5 +308,6 @@ describe("InvoicePrintCleanPage (Money precision & strict CSP)", () => {
     expect(await screen.findByText("خالد عبد السلام الغرياني")).toBeInTheDocument();
     expect(screen.getByText("مسوّى التأمين:")).toBeInTheDocument();
     expect(screen.getByText("0.000")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /طباعة الفاتورة/ })).toBeInTheDocument();
   });
 });

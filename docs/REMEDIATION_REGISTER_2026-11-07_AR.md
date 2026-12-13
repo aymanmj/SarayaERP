@@ -1,5 +1,16 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-13 — تصحيح ترتيب خانتَي الدينار والدرهم في الإيصالات ومواءمة معاينة طباعة الفاتورة (`InvoicePrintCleanPage`) مع التصميم المعتمد بخط `Cairo`.**
+
+- **ملخص الإصلاحات المنفّذة:**
+  - **تبديل موضع خانتَي الدينار والدرهم:** وضع خانة **`دينار`** يسارًا وخانة **`درهم`** يمينًا في دفتر الإيصال داخل [PaymentReceiptPrintPage.tsx](../client/src/pages/PaymentReceiptPrintPage.tsx) ([PaymentReceiptPrintPage.test.tsx](../client/src/pages/PaymentReceiptPrintPage.test.tsx)) و[PaymentReceiptPage.tsx](../client/src/pages/PaymentReceiptPage.tsx) وقالب PDF [payment-receipt-modern.hbs](../server/src/pdf/templates/payment-receipt-modern.hbs).
+  - **إعادة بناء صفحة معاينة طباعة الفاتورة ([InvoicePrintCleanPage.tsx](../client/src/pages/InvoicePrintCleanPage.tsx) و[InvoicePrintCleanPage.test.tsx](../client/src/pages/InvoicePrintCleanPage.test.tsx)):** توحيد التصميم مع [`invoice-modern.hbs`](../server/src/pdf/templates/invoice-modern.hbs) بخط `Cairo` وإزالة الإيموجي والهوامش المتضخمة، وإضافة شريط أزرار شاشة (`رجوع` / `طباعة الفاتورة` مخفي في `@media print`) دون تشغيل `window.print()` تلقائيًا، وحماية الإجماليات والتواقيع والتذييل داخل `saraya-print-avoid-break` وصفحة A4 متماسكة مع حقيقة التسوية التأمينية الكاملة.
+- **الأدلة الآلية المنفّذة بعد آخر تعديل:**
+  - العميل: `eslint` (`0` أخطاء و`0` تحذيرات)، `npm run build` (`4226` وحدة)، و`npx vitest run` الكامل (**`95/95` ملفًا، `397/397` اختبارًا**).
+  - الخادم: `npm run build:protected` وفحص توليد PDF حي من `Bytenode` (`invoice-modern`: **`123,404 bytes`, `%PDF-`, `pages=1`**؛ `payment-receipt-modern`: **`83,532 bytes`, `%PDF-`, `pages=1`**).
+  - الجذر: `check-i18n.js` (`7884` عميل / `40` موبايل)، `verify-tenant-isolation.js` (`118` متحكمًا)، و`check-version-sync.cjs` (`11/11` عند `v2.0.0`).
+- **المتبقي:** دفع الالتزام إلى المستودع وترقية الديمو للتحقق البصري لـ`/payments/6/receipt/print` و`/invoices/7/print`، ثم الانطلاق إلى **المرحلة 27 (تكامل الأجهزة والأنظمة الخارجية)**.
+
 **2026-12-13 — استكمال حقيقة التسوية على إيصال القبض (`getPaymentReceipt`) وتمييز الدفع الإلكتروني وإصلاح الطباعة المباشرة للإيصال (بعد اختبار الديمو `d901d80`).**
 
 - **ملخص الإصلاحات المنفّذة:**

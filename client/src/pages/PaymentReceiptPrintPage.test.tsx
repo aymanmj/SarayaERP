@@ -178,5 +178,7 @@ describe("PaymentReceiptPrintPage (Libyan Dinar/Dirham Ledger & Tafqeet)", () =>
     expect(screen.getByText(/324\.000/)).toBeInTheDocument();
     expect(screen.getByText(/^0\.000\s*LYD$/)).toBeInTheDocument();
     expect(container.querySelector(".saraya-print-canvas .r-actions.no-print")).not.toBeNull();
+    const ledgerText = screen.getByTestId("dinar-dirham-ledger").textContent || "";
+    expect(ledgerText.indexOf("دينار")).toBeLessThan(ledgerText.indexOf("درهم"));
   });
 });

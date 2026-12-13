@@ -1,90 +1,42 @@
+// src/pages/InvoicePrintCleanPage.tsx
+
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { useParams } from "react-router-dom";
-import { apiClient } from "../api/apiClient";
+import { useNavigate, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { ArrowRight, Printer } from "lucide-react";
+import { apiClient } from "../api/apiClient";
 import { Money, formatMoney as formatOfficialMoney } from "../utils/money";
 import { tafqeetArabic } from "../utils/tafqeet";
 import { groupInvoiceCharges } from "../utils/invoiceGrouping";
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-type OrganizationSettings = {
-  id: number;
-  displayName: string;
-  legalName: string;
-  address: string;
-  phone: string;
-  email: string;
-  logo?: string;
-  taxNumber?: string;
-  commercialRegister?: string;
-};
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-type EncounterStatus = "OPEN" | "CLOSED" | "CANCELLED";
-type EncounterType = "OPD" | "ER" | "IPD";
-
-type Patient = {
-  id: number;
-  fullName: string;
-  mrn: string;
-  gender?: "MALE" | "FEMALE" | "OTHER" | null;
-  dateOfBirth?: string | null;
-};
-
-type BillingPayment = {
-  id: number;
-  amount: string;
-  method: string;
-  paidAt: string;
-  reference?: string | null;
-};
-
-type ServiceItemLite = {
-  id: number;
-  name: string;
-  code?: string | null;
-};
+import type { InvoiceSettlementSummaryDto } from "./InvoicesListPage";
 
 type ChargeLite = {
   id: number;
-  quantity: number;
-  unitPrice: string;
-  totalAmount: string;
-  createdAt: string;
-  serviceItem: ServiceItemLite;
-};
-
-type InvoiceLite = {
-  id: number;
-  status: string;
-  totalAmount: string;
-  discountAmount: string;
-  paidAmount: string;
-  remainingAmount: string;
-  currency: string;
-  createdAt: string;
-  type: string;
-  originalInvoiceId?: number;
-  insuranceShare?: string;
-};
-
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-type InvoicePrintData = {
-  invoice: InvoiceLite;
-  patient: Patient;
-  encounter: {
+  quantity: number | string;
+  unitPrice: string | number;
+  totalAmount: string | number;
+  createdAt?: string | null;
+  serviceItem: {
     id: number;
-    type: EncounterType;
-  } | null;
-  charges: ChargeLite[];
-  payments: BillingPayment[];
+    name: string;
+    code?: string | null;
+    type?: string | null;
+  };
 };
+
+function formatDate(iso?: string | null) {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("ar-LY-u-nu-latn", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+}
 
 function formatDateTime(iso?: string | null) {
   if (!iso) return "—";
-  const d = new Date(iso);
-  return d.toLocaleString("ar-LY", {
+  return new Date(iso).toLocaleString("ar-LY-u-nu-latn", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -93,21 +45,17 @@ function formatDateTime(iso?: string | null) {
   });
 }
 
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-function formatDate(iso?: string | null) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  return d.toLocaleDateString("ar-LY", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
 function formatMoney(val: number | string | null | undefined) {
-  return formatOfficialMoney(val, false);
+  return formatOfficialMoney(val ?? 0, false);
 }
 
+function formatQuantity(qty: number | string | null | undefined) {
+  if (qty === null || qty === undefined || qty === "") return "0";
+  const num = Number(qty);
+  if (!Number.isFinite(num)) return String(qty);
+  if (Number.isInteger(num)) return String(num);
+  return num.toFixed(2).replace(/\.?0+$/, "");
+}
 
 const statusKeys: Record<string, string> = {
   DRAFT: "treasury.common.draft",
@@ -118,18 +66,16 @@ const statusKeys: Record<string, string> = {
 };
 
 export default function InvoicePrintCleanPage() {
-  const { t, i18n } = useTranslation();
-  const isRtl = i18n.language === "ar";
-
+  const { t } = useTranslation();
+  const navigate = useNavigate();
   const { id } = useParams();
   const invoiceId = Number(id);
 
-  const { data: orgSettings, isLoading: orgLoading } = useQuery({
+  const { data: orgSettings } = useQuery({
     queryKey: ["organizationSettings"],
     queryFn: async () => {
       try {
         const res = await apiClient.get("/settings/organization");
-        console.log("Organization settings fetched:", res.data);
         return res.data;
       } catch (error) {
         console.error("Error fetching organization settings:", error);
@@ -142,7 +88,11 @@ export default function InvoicePrintCleanPage() {
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ["invoicePrint", invoiceId],
     queryFn: async () => {
-      if (!invoiceId) throw new Error(t("treasury.shifts.toast.loadError", "رقم الفاتورة غير صحيح"));
+      if (!invoiceId) {
+        throw new Error(
+          t("treasury.shifts.toast.loadError", "رقم الفاتورة غير صحيح"),
+        );
+      }
       const res = await apiClient.get(`/billing/invoices/${invoiceId}/print`);
       return res.data;
     },
@@ -150,42 +100,38 @@ export default function InvoicePrintCleanPage() {
     retry: 1,
   });
 
-  React.useEffect(() => {
-    if (isLoading || isError || !data) return;
-    const timer = window.setTimeout(() => {
-      window.print();
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [isLoading, isError, data]);
-
   if (isLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-rose-500 font-bold">
-        <div className="text-center">{t("treasury.print.loading", "جاري تحميل الفاتورة...")}</div>
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 text-slate-700 font-bold">
+        <div>{t("treasury.print.loading", "جاري تحميل الفاتورة...")}</div>
       </div>
     );
   }
 
   if (isError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 text-rose-500 font-bold">
-        { }
-        {(error as any)?.message || t("treasury.print.error", "تعذر تحميل الفاتورة")}
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 text-rose-600 font-bold">
+        {(error as any)?.message ||
+          t("treasury.print.error", "تعذر تحميل الفاتورة")}
       </div>
     );
   }
 
   if (!data) return null;
 
-  const { invoice, patient, encounter, charges, payments, settlementSummary } = data;
-   
+  const { invoice, patient, encounter, charges, payments } = data;
+  const settlementSummary = data.settlementSummary as
+    | InvoiceSettlementSummaryDto
+    | undefined;
   const pharmacyMap = (data as any).pharmacyMap || {};
   const isCreditNote = invoice.type === "CREDIT_NOTE";
   const isInpatient = encounter?.type === "IPD";
-  const latestPayment = Array.isArray(payments) && payments.length > 0 ? payments[0] : null;
-  const chargeGroups = isInpatient ? groupInvoiceCharges(charges as any[]) : [];
+  const latestPayment =
+    Array.isArray(payments) && payments.length > 0 ? payments[0] : null;
+  const chargeGroups = isInpatient
+    ? groupInvoiceCharges(charges as any[])
+    : [];
 
-  // حساب المجاميع بدقة مكتبة الأموال (Money) دون فقدان عشري
   const subTotalDec = settlementSummary
     ? Money.decimal(settlementSummary.grossTotal ?? 0)
     : Money.sumDecimal(
@@ -193,6 +139,9 @@ export default function InvoicePrintCleanPage() {
       );
   const discountDec = Money.decimal(
     settlementSummary?.discountAmount ?? invoice.discountAmount ?? 0,
+  );
+  const adjustmentDec = Money.decimal(
+    settlementSummary?.adjustmentTotal ?? invoice.adjustmentAmount ?? 0,
   );
   const netTotalDec = settlementSummary
     ? Money.decimal(settlementSummary.effectiveNetTotal ?? 0)
@@ -219,8 +168,10 @@ export default function InvoicePrintCleanPage() {
   const remainingDec = settlementSummary
     ? Money.decimal(settlementSummary.totalRemaining ?? 0)
     : netTotalDec.minus(paidDec).minus(insuranceSettledDec);
+
   const subTotal = Money.toDbString(subTotalDec);
   const discount = Money.toDbString(discountDec);
+  const adjustment = Money.toDbString(adjustmentDec);
   const netTotal = Money.toDbString(netTotalDec);
   const paid = Money.toDbString(paidDec);
   const insuranceSettled = Money.toDbString(insuranceSettledDec);
@@ -228,521 +179,957 @@ export default function InvoicePrintCleanPage() {
   const insuranceShare = Money.toDbString(insuranceShareDec);
   const patientShare = Money.toDbString(patientShareDec);
   const remaining = Money.toDbString(remainingDec);
+  const currency = invoice.currency || "LYD";
   const amountInWordsText =
-    tafqeetArabic(netTotal, { currency: invoice.currency || "LYD" }) ||
-    invoice.amountInWords ||
+    tafqeetArabic(netTotal, { currency }) || invoice.amountInWords || "";
+
+  const orgNameAr =
+    orgSettings?.displayNameAr?.trim() ||
+    orgSettings?.legalNameAr?.trim() ||
+    orgSettings?.displayName?.trim() ||
+    orgSettings?.legalName?.trim() ||
+    t("treasury.print.orgDefaultName", "المستشفى المركزي");
+  const orgNameEnRaw =
+    orgSettings?.displayNameEn?.trim() ||
+    orgSettings?.legalNameEn?.trim() ||
     "";
+  const orgNameEn =
+    orgNameEnRaw && orgNameEnRaw.trim() !== orgNameAr.trim() ? orgNameEnRaw : "";
+  const logoSrc = orgSettings?.logoUrl || orgSettings?.logo || null;
+  const insuranceProviderLabel = isInsuredInvoice
+    ? invoice.insuranceProvider?.name ||
+      t("treasury.print.insured", "تأمين صحي")
+    : t("treasury.print.cashPatient", "نقدي (مريض)");
+
+  const statusText = t(
+    statusKeys[invoice.status] || invoice.status,
+    invoice.status,
+  ) as string;
 
   return (
-    <div className="saraya-print-canvas min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex justify-center py-8 print:py-0">
-      <div className="saraya-print-sheet w-[210mm] min-h-[297mm] print:min-h-0 bg-white shadow-2xl rounded-2xl overflow-hidden flex flex-col">
-        {/* Watermark */}
-        {isCreditNote && (
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0 opacity-10">
-            <div className="text-[120px] font-black text-rose-600 -rotate-45 border-8 border-rose-600 px-10 rounded-3xl">
-              مرتجع / RETURN
-            </div>
-          </div>
-        )}
+    <div
+      className={`saraya-print-canvas ${isCreditNote ? "ipc-credit" : ""}`}
+      dir="rtl"
+      style={{
+        backgroundColor: "#e2e8f0",
+        minHeight: "100vh",
+        padding: "16px 12px 28px",
+        color: "#0f172a",
+        fontFamily: "'Cairo', 'Noto Sans Arabic', system-ui, -apple-system, sans-serif",
+      }}
+    >
+      <style>{`
+        @page {
+          size: A4 portrait;
+          margin: 8mm;
+        }
+
+        .ipc-actions {
+          width: 210mm;
+          max-width: 100%;
+          margin: 0 auto 12px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 10px;
+          padding: 10px 16px;
+          background: #ffffff;
+          border: 1px solid #cbd5e1;
+          border-radius: 12px;
+          box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+        }
+        .ipc-btn-back {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 7px 14px;
+          border-radius: 8px;
+          border: 1px solid #cbd5e1;
+          background: #ffffff;
+          color: #0f172a;
+          font-size: 13px;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .ipc-btn-print {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 7px 18px;
+          border-radius: 8px;
+          border: none;
+          background: #0f766e;
+          color: #ffffff;
+          font-size: 13px;
+          font-weight: 800;
+          cursor: pointer;
+        }
+
+        .ipc-sheet {
+          width: 210mm;
+          max-width: 100%;
+          margin: 0 auto;
+          background: #ffffff;
+          color: #0f172a;
+          padding: 18px 26px 14px;
+          border-radius: 12px;
+          box-shadow: 0 12px 30px rgba(15, 23, 42, 0.1);
+          position: relative;
+          font-size: 11px;
+          line-height: 1.5;
+        }
+
+        .ipc-ribbon {
+          height: 4px;
+          width: 100%;
+          background: linear-gradient(90deg, #0f766e 0%, #14b8a6 55%, #0f172a 100%);
+          border-radius: 99px;
+          margin-bottom: 10px;
+        }
+        .ipc-credit .ipc-ribbon {
+          background: linear-gradient(90deg, #be123c 0%, #f43f5e 60%, #0f172a 100%);
+        }
+
+        .ipc-watermark {
+          position: absolute;
+          top: 42%;
+          left: 50%;
+          transform: translate(-50%, -50%) rotate(-28deg);
+          font-size: 84px;
+          font-weight: 800;
+          color: rgba(190, 18, 60, 0.06);
+          border: 5px solid rgba(190, 18, 60, 0.08);
+          padding: 12px 48px;
+          border-radius: 20px;
+          pointer-events: none;
+          z-index: 0;
+        }
+
+        .ipc-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          gap: 14px;
+          padding-bottom: 10px;
+          margin-bottom: 12px;
+          border-bottom: 2px solid #e2e8f0;
+          position: relative;
+          z-index: 1;
+        }
+        .ipc-brand {
+          display: flex;
+          align-items: flex-start;
+          gap: 11px;
+        }
+        .ipc-logo {
+          width: 44px;
+          height: 44px;
+          border-radius: 10px;
+          object-fit: contain;
+          border: 1px solid #e2e8f0;
+          background: #ffffff;
+          padding: 2px;
+          flex-shrink: 0;
+        }
+        .ipc-org-ar {
+          font-size: 19px;
+          font-weight: 800;
+          color: #115e59;
+          margin: 0;
+          line-height: 1.25;
+        }
+        .ipc-credit .ipc-org-ar { color: #be123c; }
+        .ipc-org-en {
+          font-size: 10.5px;
+          font-weight: 700;
+          color: #1e293b;
+          letter-spacing: 0.4px;
+          text-transform: uppercase;
+          margin: 2px 0 4px;
+          text-align: right;
+        }
+        .ipc-org-contact {
+          font-size: 10px;
+          font-weight: 500;
+          color: #475569;
+          margin: 0;
+        }
+
+        .ipc-meta {
+          text-align: left;
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .ipc-title-ar {
+          font-size: 22px;
+          font-weight: 800;
+          color: #0f172a;
+          margin: 0;
+          line-height: 1.2;
+        }
+        .ipc-credit .ipc-title-ar { color: #be123c; }
+        .ipc-title-en {
+          font-size: 10px;
+          font-weight: 700;
+          color: #0f766e;
+          letter-spacing: 1.3px;
+          text-transform: uppercase;
+        }
+        .ipc-credit .ipc-title-en { color: #be123c; }
+        .ipc-badges {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .ipc-doc-id {
+          background: #0f172a;
+          color: #ffffff;
+          padding: 2.5px 10px;
+          border-radius: 6px;
+          font-size: 12px;
+          font-weight: 700;
+          direction: ltr;
+        }
+        .ipc-credit .ipc-doc-id { background: #be123c; }
+        .ipc-status-pill {
+          background: #f1f5f9;
+          color: #1e293b;
+          border: 1px solid #cbd5e1;
+          padding: 2px 9px;
+          border-radius: 99px;
+          font-size: 10px;
+          font-weight: 700;
+        }
+        .ipc-status-pill.paid {
+          background: #dcfce7;
+          color: #166534;
+          border-color: #86efac;
+        }
+
+        .ipc-info-grid {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+          margin-bottom: 12px;
+          position: relative;
+          z-index: 1;
+        }
+        .ipc-info-card {
+          background: #f8fafc;
+          border: 1px solid #cbd5e1;
+          border-right: 4px solid #0f766e;
+          border-radius: 8px;
+          padding: 9px 12px;
+        }
+        .ipc-credit .ipc-info-card {
+          background: #fff1f2;
+          border-color: #fecdd3;
+          border-right-color: #be123c;
+        }
+        .ipc-card-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          font-size: 10.5px;
+          font-weight: 800;
+          color: #115e59;
+          padding-bottom: 4px;
+          margin-bottom: 5px;
+          border-bottom: 1px solid #e2e8f0;
+        }
+        .ipc-credit .ipc-card-head { color: #be123c; }
+        .ipc-card-en {
+          font-size: 9px;
+          font-weight: 600;
+          color: #475569;
+        }
+        .ipc-info-row {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 2px 0;
+          font-size: 10px;
+          gap: 8px;
+        }
+        .ipc-lbl { color: #475569; font-weight: 600; }
+        .ipc-val { color: #0f172a; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+        .ipc-table {
+          width: 100%;
+          border-collapse: separate;
+          border-spacing: 0;
+          border: 1px solid #cbd5e1;
+          border-radius: 8px;
+          overflow: hidden;
+          margin-bottom: 12px;
+          position: relative;
+          z-index: 1;
+        }
+        .ipc-table thead th {
+          background: #0f766e;
+          color: #ffffff;
+          font-size: 10px;
+          font-weight: 700;
+          padding: 7px 9px;
+        }
+        .ipc-credit .ipc-table thead th { background: #be123c; }
+        .ipc-table tbody td {
+          padding: 5.5px 9px;
+          font-size: 10px;
+          border-bottom: 1px solid #e2e8f0;
+          color: #1e293b;
+          font-variant-numeric: tabular-nums;
+          vertical-align: middle;
+        }
+        .ipc-table tbody tr:nth-child(even) td { background: #f8fafc; }
+        .ipc-table tbody tr:last-child td { border-bottom: none; }
+        .ipc-table tfoot td {
+          background: #f8fafc;
+          border-top: 1.5px solid #cbd5e1;
+          padding: 6px 9px;
+          font-size: 10px;
+          font-weight: 700;
+        }
+        .ipc-group-row td {
+          background: #e6f4f1 !important;
+          color: #115e59 !important;
+          font-weight: 800;
+          border-top: 1px solid #99f6e4;
+          border-bottom: 1px solid #99f6e4;
+        }
+
+        .ipc-summary {
+          display: grid;
+          grid-template-columns: 1.25fr 1fr;
+          gap: 14px;
+          align-items: start;
+          margin-bottom: 10px;
+        }
+        .ipc-notes-box {
+          background: #ffffff;
+          border: 1px dashed #cbd5e1;
+          border-radius: 8px;
+          padding: 9px 12px;
+        }
+        .ipc-notes-title {
+          font-size: 10.5px;
+          font-weight: 800;
+          color: #1e293b;
+          margin-bottom: 4px;
+        }
+        .ipc-notes-list {
+          margin: 0;
+          padding: 0 14px 0 0;
+          color: #475569;
+          font-size: 9.5px;
+          line-height: 1.6;
+        }
+        .ipc-totals-box {
+          background: #f8fafc;
+          border: 1px solid #cbd5e1;
+          border-radius: 8px;
+          padding: 10px 13px;
+        }
+        .ipc-tline {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 2.5px 0;
+          font-size: 10px;
+          font-weight: 600;
+          color: #475569;
+        }
+        .ipc-tamt {
+          font-weight: 700;
+          color: #1e293b;
+          font-variant-numeric: tabular-nums;
+          direction: ltr;
+        }
+        .ipc-grand {
+          margin-top: 7px;
+          padding: 7px 10px;
+          background: #f0fdfa;
+          border: 1.5px solid #99f6e4;
+          border-radius: 7px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+        }
+        .ipc-credit .ipc-grand {
+          background: #fff1f2;
+          border-color: #fecdd3;
+        }
+        .ipc-tafqeet {
+          margin-top: 6px;
+          font-size: 9.5px;
+          font-weight: 700;
+          color: #1e293b;
+          background: #ffffff;
+          border: 1px solid #e2e8f0;
+          border-radius: 6px;
+          padding: 4px 8px;
+          text-align: center;
+        }
+        .ipc-sigs {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-end;
+          padding-top: 8px;
+          border-top: 1px solid #e2e8f0;
+          margin-top: 6px;
+        }
+        .ipc-sig-box {
+          width: 175px;
+          text-align: center;
+        }
+        .ipc-sig-line {
+          border-bottom: 1.5px dashed #cbd5e1;
+          height: 22px;
+          margin-bottom: 4px;
+        }
+        .ipc-sig-lbl {
+          font-size: 9.5px;
+          font-weight: 700;
+          color: #475569;
+        }
+        .ipc-footer {
+          margin-top: 8px;
+          padding-top: 6px;
+          border-top: 1px solid #cbd5e1;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          font-size: 9px;
+          font-weight: 600;
+          color: #475569;
+        }
+
+        @media print {
+          .ipc-actions, .no-print { display: none !important; }
+          .saraya-print-canvas {
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            min-height: auto !important;
+          }
+          .ipc-sheet {
+            width: 100% !important;
+            padding: 4px 6px !important;
+            box-shadow: none !important;
+            border-radius: 0 !important;
+          }
+        }
+      `}</style>
+
+      {/* Screen-only Action Bar */}
+      <div className="ipc-actions no-print print:hidden">
+        <button
+          type="button"
+          className="ipc-btn-back"
+          onClick={() => navigate(-1)}
+        >
+          <ArrowRight className="w-4 h-4" />
+          <span>رجوع</span>
+        </button>
+        <button
+          type="button"
+          className="ipc-btn-print"
+          onClick={() => window.print()}
+        >
+          <Printer className="w-4 h-4" />
+          <span>طباعة الفاتورة</span>
+        </button>
+      </div>
+
+      <div className="ipc-sheet saraya-print-sheet">
+        {isCreditNote && <div className="ipc-watermark">إشعار دائن</div>}
+        <div className="ipc-ribbon" />
 
         {/* Header */}
-        <header className="print-header relative bg-gradient-to-r from-emerald-50 via-white to-slate-50 border-b-2 border-emerald-700 pb-6 mb-6">
-          <div style={{ height: 5, width: "100%", background: "linear-gradient(90deg, #0f766e, #14b8a6, #0f172a)" }} />
-          <div className="relative z-10 px-8 pt-6">
-            <div className="flex justify-between items-start gap-6">
-              {/* Organization Info */}
-              <div className="text-right space-y-2">
-                <h1
-                  className="text-3xl font-extrabold text-emerald-900"
-                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
-                >
-                  {orgSettings?.displayNameAr ||
-                    orgSettings?.legalNameAr ||
-                    orgSettings?.displayName ||
-                    orgSettings?.legalName ||
-                    t("treasury.print.orgDefaultName", "المستشفى المركزي")}
-                </h1>
-                {orgSettings?.displayNameEn &&
-                  orgSettings.displayNameEn.trim() !==
-                    (orgSettings.displayNameAr || orgSettings.displayName || "").trim() && (
-                    <div
-                      className="text-xs font-bold text-slate-700 uppercase"
-                      style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: "0.5px" }}
-                    >
-                      {orgSettings.displayNameEn}
-                    </div>
-                  )}
-                <div
-                  className="text-sm text-slate-600 max-w-[400px] leading-relaxed"
-                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
-                >
-                  {orgSettings?.address || t("treasury.print.orgDefaultAddress", "العنوان الرئيسي للمنشأة")}
+        <header className="print-header ipc-header">
+          <div className="ipc-brand">
+            {logoSrc ? (
+              <img src={logoSrc} className="ipc-logo" alt="Logo" />
+            ) : (
+              <svg
+                width="42"
+                height="42"
+                viewBox="0 0 44 44"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                style={{ flexShrink: 0 }}
+              >
+                <rect width="44" height="44" rx="11" fill="#0f766e" />
+                <rect
+                  x="4"
+                  y="4"
+                  width="36"
+                  height="36"
+                  rx="8"
+                  stroke="rgba(255,255,255,0.28)"
+                  strokeWidth="1.2"
+                />
+                <path
+                  d="M19 11H25V19H33V25H25V33H19V25H11V19H19V11Z"
+                  fill="#ffffff"
+                />
+              </svg>
+            )}
+            <div>
+              <h1 className="ipc-org-ar">{orgNameAr}</h1>
+              {orgNameEn && (
+                <div className="ipc-org-en" dir="ltr">
+                  {orgNameEn}
                 </div>
-                <div className="flex flex-wrap gap-4 text-sm text-slate-500">
-                  <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded-lg">
-                    <span>📞</span>
-                    <span className="font-medium">
-                      {orgSettings?.phone || "123456789"}
+              )}
+              <p className="ipc-org-contact">
+                {orgSettings?.address ||
+                  t("treasury.print.orgDefaultAddress", "العنوان الرئيسي للمنشأة")}
+                {orgSettings?.phone && (
+                  <>
+                    {" "}
+                    &nbsp;|&nbsp;{" "}
+                    <span dir="ltr" style={{ unicodeBidi: "isolate" }}>
+                      {orgSettings.phone}
                     </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded-lg">
-                    <span>✉️</span>
-                    <span className="font-medium">
-                      {orgSettings?.email || "info@hospital.com"}
-                    </span>
-                  </div>
-                  {orgSettings?.taxNumber && (
-                    <div className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 rounded-lg">
-                      <span>🏢</span>
-                      <span className="font-medium">
-                        {t("treasury.print.taxNumber", "الرقم الضريبي:")} {orgSettings.taxNumber}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Logo & Document Title */}
-              <div className="text-left flex flex-col items-end">
-                {orgSettings?.logo ? (
-                  <img
-                    src={orgSettings.logo}
-                    alt="Logo"
-                    className="w-20 h-20 object-contain mb-2"
-                  />
-                ) : (
-                  <div className="w-20 h-20 bg-emerald-100 rounded-lg flex items-center justify-center mb-2">
-                    <span className="text-2xl text-emerald-600">🏥</span>
-                  </div>
+                  </>
                 )}
-                <div
-                  className="text-3xl font-extrabold text-slate-900 mb-1"
-                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
-                >
-                  {isCreditNote
-                    ? t("treasury.print.creditNote", "إشعار دائن")
-                    : isInpatient
-                      ? t("treasury.print.inpatientInvoice", "فاتورة إيواء")
-                      : t("treasury.print.taxInvoice", "فاتورة")}
-                </div>
-                <div
-                  className="text-xs text-emerald-700 font-bold uppercase tracking-wider mb-2"
-                  style={{ fontFamily: "'Cairo', sans-serif" }}
-                >
-                  {isCreditNote
-                    ? "CREDIT NOTE"
-                    : isInpatient
-                      ? "INPATIENT INVOICE"
-                      : "INVOICE"}
-                </div>
-                <div className="text-xs text-slate-400 font-mono bg-slate-100 px-2 py-1 rounded inline-block">
-                  {t("treasury.print.reference", "المرجع:")} #{invoice.id}
-                </div>
-              </div>
+                {orgSettings?.email && (
+                  <>
+                    {" "}
+                    &nbsp;|&nbsp;{" "}
+                    <span dir="ltr" style={{ unicodeBidi: "isolate" }}>
+                      {orgSettings.email}
+                    </span>
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="ipc-meta">
+            <h2 className="ipc-title-ar">
+              {isCreditNote
+                ? t("treasury.print.creditNote", "إشعار دائن")
+                : isInpatient
+                  ? t("treasury.print.inpatientInvoice", "فاتورة إيواء")
+                  : t("treasury.print.taxInvoice", "فاتورة")}
+            </h2>
+            <div className="ipc-title-en">
+              {isCreditNote
+                ? "CREDIT NOTE"
+                : isInpatient
+                  ? "INPATIENT INVOICE"
+                  : "INVOICE"}
+            </div>
+            <div className="ipc-badges">
+              <span
+                className={`ipc-status-pill ${invoice.status === "PAID" ? "paid" : ""}`}
+              >
+                {statusText}
+              </span>
+              <span className="ipc-doc-id">#{invoice.id}</span>
             </div>
           </div>
         </header>
 
-        {/* Content */}
-        <main className="flex-grow px-8 pb-8 relative z-10">
-          {/* Grid Info */}
-          <div className="grid grid-cols-2 gap-6 mb-8 text-sm">
-            <div className="bg-slate-50/50 p-4 rounded-lg border border-slate-200">
-              <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider mb-3 border-b border-slate-200 pb-1">
-                {t("treasury.print.patientInfo", "بيانات المريض (Patient Info)")}
-              </div>
-              <div className="space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t("treasury.print.patientName", "الاسم:")}</span>
-                  <span className="font-bold text-slate-900">
-                    {patient?.fullName || "—"}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t("treasury.print.mrn", "رقم الملف:")}</span>
-                  <span className="font-mono text-slate-700 font-semibold">
-                    {patient?.mrn || "—"}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t("treasury.print.insuranceProvider", "الجهة الضامنة:")}</span>
-                  <span className="text-slate-900">
-                    {Money.decimal(invoice.insuranceShare ?? 0).gt(0)
-                      ? t("treasury.print.insured", "تأمين")
-                      : t("treasury.print.cashPatient", "نقدي (مريض)")}
-                  </span>
-                </div>
-              </div>
+        {/* Info Cards */}
+        <section className="ipc-info-grid">
+          <div className="ipc-info-card">
+            <div className="ipc-card-head">
+              <span>تفاصيل المستند</span>
+              <span className="ipc-card-en">Document Info</span>
             </div>
-
-            <div className="bg-slate-50/50 p-4 rounded-lg border border-slate-200">
-              <div className="text-[10px] text-slate-400 uppercase font-bold tracking-wider mb-3 border-b border-slate-200 pb-1">
-                {t("treasury.print.invoiceDetails", "تفاصيل الفاتورة (Invoice Details)")}
-              </div>
-              <div className="space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t("treasury.print.date", "التاريخ:")}</span>
-                  <span className="font-medium text-slate-900 font-mono">
-                    {formatDateTime(invoice.createdAt)}
-                  </span>
-                </div>
-                {encounter?.admissionDate && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t("treasury.print.admissionDate", "ت. الدخول:")}</span>
-                    <span className="font-medium text-slate-900 font-mono">
-                      {formatDateTime(encounter.admissionDate)}
-                    </span>
-                  </div>
-                )}
-                {encounter?.dischargeDate && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t("treasury.print.dischargeDate", "ت. الخروج:")}</span>
-                    <span className="font-medium text-slate-900 font-mono">
-                      {formatDateTime(encounter.dischargeDate)}
-                    </span>
-                  </div>
-                )}
-                {latestPayment && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t("treasury.print.latestReceipt", "إيصال رقم:")}</span>
-                    <span className="font-mono font-bold text-slate-800">
-                      #{latestPayment.id}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-slate-500">{t("treasury.print.status", "الحالة:")}</span>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                      invoice.status === "PAID"
-                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                        : invoice.status === "DRAFT"
-                          ? "bg-amber-50 text-amber-700 border-amber-200"
-                          : "bg-slate-100 text-slate-700 border-slate-200"
-                    }`}
-                  >
-                    {t(statusKeys[invoice.status] || invoice.status, invoice.status) as string}
-                  </span>
-                </div>
-                {invoice.originalInvoiceId && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">{t("treasury.print.originalInvoice", "فاتورة أصلية:")}</span>
-                    <span className="font-mono font-bold text-slate-700">
-                      #{invoice.originalInvoiceId}
-                    </span>
-                  </div>
-                )}
-              </div>
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">تاريخ الإصدار</span>
+              <span className="ipc-val" dir="ltr">
+                {formatDate(invoice.createdAt)}
+              </span>
             </div>
+            {encounter?.admissionDate && (
+              <div className="ipc-info-row">
+                <span className="ipc-lbl">ت. الدخول</span>
+                <span className="ipc-val" dir="ltr">
+                  {formatDateTime(encounter.admissionDate)}
+                </span>
+              </div>
+            )}
+            {encounter?.dischargeDate && (
+              <div className="ipc-info-row">
+                <span className="ipc-lbl">ت. الخروج</span>
+                <span className="ipc-val" dir="ltr">
+                  {formatDateTime(encounter.dischargeDate)}
+                </span>
+              </div>
+            )}
+            {latestPayment && (
+              <div className="ipc-info-row">
+                <span className="ipc-lbl">إيصال رقم</span>
+                <span className="ipc-val" dir="ltr">
+                  #{latestPayment.id}
+                </span>
+              </div>
+            )}
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">حالة التسديد</span>
+              <span className="ipc-val">{statusText}</span>
+            </div>
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">العملة المعتمدة</span>
+              <span className="ipc-val" dir="ltr">
+                {currency}
+              </span>
+            </div>
+            {invoice.originalInvoiceId && (
+              <div className="ipc-info-row">
+                <span className="ipc-lbl">الفاتورة الأصلية</span>
+                <span className="ipc-val" dir="ltr">
+                  #{invoice.originalInvoiceId}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Main Table */}
-          <div className="mb-8 relative z-10">
-            <table
-              dir={isRtl ? "rtl" : "ltr"}
-              className="w-full text-sm border-collapse table-fixed"
-            >
-              <thead>
-                <tr className="bg-slate-900 text-white">
-                  <th className="py-2 px-4 text-right font-bold w-[48px] rounded-tr-md">
-                    #
-                  </th>
-                  <th className="py-2 px-4 text-right font-bold">
-                    {t("treasury.print.desc", "البيان / Description")}
-                  </th>
-                  <th className="py-2 px-4 text-center font-bold w-[88px]">
-                    {t("treasury.print.qty", "الكمية")}
-                  </th>
-                  <th className="py-2 px-4 text-right font-bold w-[120px]">
-                    {t("treasury.print.unitPrice", "سعر الوحدة")}
-                  </th>
-                  <th className="py-2 px-4 text-right font-bold w-[120px] rounded-tl-md">
-                    {t("treasury.print.total", "الإجمالي")}
-                  </th>
-                </tr>
-              </thead>
+          <div className="ipc-info-card">
+            <div className="ipc-card-head">
+              <span>بيانات المريض</span>
+              <span className="ipc-card-en">Patient Details</span>
+            </div>
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">اسم المريض</span>
+              <span className="ipc-val">{patient?.fullName || "—"}</span>
+            </div>
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">رقم الملف (MRN)</span>
+              <span className="ipc-val" dir="ltr">
+                {patient?.mrn || "—"}
+              </span>
+            </div>
+            {encounter?.wardName && (
+              <div className="ipc-info-row">
+                <span className="ipc-lbl">الجناح / الإيواء</span>
+                <span className="ipc-val">{encounter.wardName}</span>
+              </div>
+            )}
+            <div className="ipc-info-row">
+              <span className="ipc-lbl">الجهة الضامنة</span>
+              <span className="ipc-val">{insuranceProviderLabel}</span>
+            </div>
+          </div>
+        </section>
 
-              <tbody className="divide-y divide-slate-100">
-                {isInpatient && chargeGroups.length > 0 ? (
-                  chargeGroups.map((group) => (
-                    <React.Fragment key={group.type}>
-                      <tr style={{ background: "#e6f4f1" }}>
-                        <td
-                          colSpan={4}
-                          className="py-2 px-4 font-extrabold text-teal-900 border-y border-teal-200"
+        {/* Items Table */}
+        <table className="ipc-table">
+          <thead>
+            <tr>
+              <th style={{ width: "6%", textAlign: "center" }}>#</th>
+              <th style={{ width: "52%", textAlign: "right" }}>
+                البيان والخدمة الطبية (Description)
+              </th>
+              <th style={{ width: "10%", textAlign: "center" }}>الكمية</th>
+              <th style={{ width: "16%", textAlign: "left" }}>
+                السعر ({currency})
+              </th>
+              <th style={{ width: "16%", textAlign: "left" }}>
+                الإجمالي ({currency})
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {isInpatient && chargeGroups.length > 0
+              ? chargeGroups.map((group) => (
+                  <React.Fragment key={group.type}>
+                    <tr className="ipc-group-row">
+                      <td colSpan={4}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                          }}
                         >
-                          <div className="flex justify-between items-center">
-                            <span>{group.labelAr}</span>
-                            <span dir="ltr" className="text-[11px] font-bold opacity-80">
-                              {group.labelEn}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="py-2 px-4 text-right font-extrabold font-mono text-teal-900 border-y border-teal-200">
-                          {formatMoney(group.groupTotal)}
-                        </td>
-                      </tr>
-                      {group.items.map((c: any, idx: number) => {
-                        const items = pharmacyMap[c.id] ?? [];
-                        return (
-                          <React.Fragment key={c.id}>
-                            <tr className="odd:bg-white even:bg-slate-50/50">
-                              <td className="py-2 px-4 text-right text-slate-500 border-l border-slate-100 font-mono">
-                                {idx + 1}
-                              </td>
-                              <td className="py-2 px-4 text-right font-medium text-slate-800">
-                                <div>{c.serviceItem.name}</div>
-                                <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono mt-0.5">
-                                  {c.createdAt && <span>{formatDateTime(c.createdAt)}</span>}
-                                  {c.serviceItem.code && <span>• {c.serviceItem.code}</span>}
-                                </div>
-                              </td>
-                              <td className="py-2 px-4 text-center text-slate-600 font-mono">
-                                {c.quantity}
-                              </td>
-                              <td className="py-2 px-4 text-right text-slate-600 font-mono">
-                                {formatMoney(c.unitPrice)}
-                              </td>
-                              <td className="py-2 px-4 text-right text-slate-900 font-bold font-mono border-r border-slate-100">
-                                {formatMoney(c.totalAmount)}
-                              </td>
-                            </tr>
-                            {items.length > 0 && (
-                              <tr>
-                                <td
-                                  colSpan={5}
-                                  className="bg-slate-50 p-0 border-x border-slate-100"
-                                >
-                                  {/* nested pharmacy table */}
-                                </td>
-                              </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </React.Fragment>
-                  ))
-                ) : (
-                  charges.map((c: any, idx: number) => {
-                    const items = pharmacyMap[c.id] ?? [];
-                    return (
-                      <React.Fragment key={c.id}>
-                        <tr className="odd:bg-white even:bg-slate-50/50">
-                          <td className="py-2 px-4 text-right text-slate-500 border-l border-slate-100 font-mono">
-                            {idx + 1}
-                          </td>
-                          <td className="py-2 px-4 text-right font-medium text-slate-800">
-                            {c.serviceItem.name}
-                            {c.serviceItem.code && (
-                              <span className="text-xs text-slate-400 block mt-0.5 font-mono">
-                                {c.serviceItem.code}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2 px-4 text-center text-slate-600 font-mono">
-                            {c.quantity}
-                          </td>
-                          <td className="py-2 px-4 text-right text-slate-600 font-mono">
-                            {formatMoney(c.unitPrice)}
-                          </td>
-                          <td className="py-2 px-4 text-right text-slate-900 font-bold font-mono border-r border-slate-100">
-                            {formatMoney(c.totalAmount)}
-                          </td>
-                        </tr>
-
-                        {items.length > 0 && (
+                          <span>{group.labelAr}</span>
+                          <span
+                            dir="ltr"
+                            style={{ fontSize: "9px", fontWeight: 700 }}
+                          >
+                            {group.labelEn}
+                          </span>
+                        </div>
+                      </td>
+                      <td style={{ textAlign: "left", direction: "ltr" }}>
+                        {formatMoney(group.groupTotal)}
+                      </td>
+                    </tr>
+                    {group.items.map((c: any, idx: number) => {
+                      const subItems = pharmacyMap[c.id] ?? [];
+                      return (
+                        <React.Fragment key={c.id}>
                           <tr>
                             <td
-                              colSpan={5}
-                              className="bg-slate-50 p-0 border-x border-slate-100"
+                              style={{
+                                textAlign: "center",
+                                color: "#475569",
+                                fontWeight: 600,
+                              }}
                             >
-                              {/* ...nested pharmacy table (كما في كودك) */}
+                              {idx + 1}
+                            </td>
+                            <td style={{ fontWeight: 600 }}>
+                              <div>{c.serviceItem.name}</div>
+                              {(c.createdAt || c.serviceItem.code) && (
+                                <div
+                                  dir="ltr"
+                                  style={{
+                                    fontSize: "8.5px",
+                                    color: "#475569",
+                                    textAlign: "right",
+                                  }}
+                                >
+                                  {c.createdAt ? formatDateTime(c.createdAt) : ""}
+                                  {c.serviceItem.code
+                                    ? ` · ${c.serviceItem.code}`
+                                    : ""}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ textAlign: "center" }} dir="ltr">
+                              {formatQuantity(c.quantity)}
+                            </td>
+                            <td style={{ textAlign: "left" }} dir="ltr">
+                              {formatMoney(c.unitPrice)}
+                            </td>
+                            <td
+                              style={{ textAlign: "left", fontWeight: 700 }}
+                              dir="ltr"
+                            >
+                              {formatMoney(c.totalAmount)}
                             </td>
                           </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })
-                )}
-              </tbody>
+                          {subItems.length > 0 && (
+                            <tr>
+                              <td colSpan={5} style={{ padding: 0 }} />
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </React.Fragment>
+                ))
+              : (charges as ChargeLite[]).map((c, idx) => (
+                  <tr key={c.id}>
+                    <td
+                      style={{
+                        textAlign: "center",
+                        color: "#475569",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {idx + 1}
+                    </td>
+                    <td style={{ fontWeight: 600 }}>
+                      <span>{c.serviceItem.name}</span>
+                      {c.serviceItem.code && (
+                        <span
+                          dir="ltr"
+                          style={{
+                            fontSize: "9px",
+                            color: "#64748b",
+                            marginRight: "6px",
+                          }}
+                        >
+                          ({c.serviceItem.code})
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ textAlign: "center" }} dir="ltr">
+                      {formatQuantity(c.quantity)}
+                    </td>
+                    <td style={{ textAlign: "left" }} dir="ltr">
+                      {formatMoney(c.unitPrice)}
+                    </td>
+                    <td
+                      style={{ textAlign: "left", fontWeight: 700 }}
+                      dir="ltr"
+                    >
+                      {formatMoney(c.totalAmount)}
+                    </td>
+                  </tr>
+                ))}
+          </tbody>
+        </table>
 
-              {/* ==> تذكّر: عدد الأعمدة هنا يجب أن يساوي عدد أعمدة ال thead (5 أعمدة) */}
-              <tfoot className="border-t-2 border-slate-900">
-                <tr className="bg-slate-50">
-                  {/* نستخدم colSpan=3 ثم خانتين للمسمى والمبلغ => 3+1+1 = 5 أعمدة */}
-                  <td colSpan={3}></td>
-                  <td className="py-2 px-4 text-right font-bold text-slate-600">
-                    {t("treasury.print.summaryTotal", "المجموع:")}
-                  </td>
-                  <td className="py-2 px-4 text-right font-bold font-mono text-slate-800">
-                    {formatMoney(subTotal)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-
-          {/* Totals & Tafqeet Section */}
-          <div className="saraya-print-avoid-break flex flex-col md:flex-row justify-between items-stretch gap-4 mb-8 relative z-10">
-            <div className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col justify-center">
-              <div className="text-[11px] font-bold text-slate-500 mb-1">
-                {t("treasury.print.amountInWordsLabel", "المبلغ بالحروف:")}
+        {/* Closing Block */}
+        <div className="saraya-print-avoid-break">
+          <section className="ipc-summary">
+            <div className="ipc-notes-box">
+              <div className="ipc-notes-title">
+                الشروط والأحكام (Terms &amp; Conditions)
               </div>
-              <div className="text-sm font-bold text-slate-900 leading-relaxed">
-                {amountInWordsText}
-              </div>
+              <ul className="ipc-notes-list">
+                <li>تُعتبر هذه الفاتورة سندًا رسميًا صادرًا عن {orgNameAr}.</li>
+                <li>
+                  يرجى مراجعة قسم الحسابات خلال 3 أيام عمل في حال وجود أي ملاحظة.
+                </li>
+                <li>
+                  يخضع استرداد المبالغ لسياسة الاسترجاع المعتمدة وخلال مدة أقصاها 14
+                  يومًا.
+                </li>
+                <li>مستند إلكتروني معتمد صادر من نظام السرايا الطبي.</li>
+              </ul>
+              {amountInWordsText && (
+                <div className="ipc-tafqeet">
+                  <span style={{ color: "#475569", fontWeight: 600 }}>
+                    {t("treasury.print.amountInWordsLabel", "المبلغ بالحروف:")}{" "}
+                  </span>
+                  {amountInWordsText}
+                </div>
+              )}
             </div>
-            <div className="w-full md:w-[320px] bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
+
+            <div className="ipc-totals-box">
+              <div className="ipc-tline">
+                <span>المجموع الفرعي (Subtotal)</span>
+                <span className="ipc-tamt">{formatMoney(subTotal)}</span>
+              </div>
+
               {discountDec.gt(0) && (
-                <div className="flex justify-between text-sm text-rose-600 mb-2">
-                  <span>{t("treasury.print.discount", "الخصم:")}</span>
-                  <span className="font-mono font-bold">
+                <div className="ipc-tline" style={{ color: "#be123c" }}>
+                  <span>الخصم (Discount)</span>
+                  <span className="ipc-tamt" style={{ color: "#be123c" }}>
                     -{formatMoney(discount)}
                   </span>
                 </div>
               )}
 
-              <div className="flex justify-between text-base font-black text-slate-900 border-b-2 border-slate-900 pb-2 mb-2">
-                <span>{t("treasury.print.netTotal", "الصـافـي:")}</span>
-                <span className="font-mono">
-                  {formatMoney(netTotal)}{" "}
-                  <span className="text-xs font-normal text-slate-500">
-                    {invoice.currency}
-                  </span>
-                </span>
-              </div>
+              {!adjustmentDec.isZero() && (
+                <div className="ipc-tline">
+                  <span>التسويات والتصحيحات (Adjustments)</span>
+                  <span className="ipc-tamt">{formatMoney(adjustment)}</span>
+                </div>
+              )}
 
               {isInsuredInvoice && (
                 <>
-                  <div className="flex justify-between text-xs text-slate-600 py-0.5">
-                    <span>حصة التأمين:</span>
-                    <span className="font-mono font-bold">{formatMoney(insuranceShare)}</span>
+                  <div className="ipc-tline">
+                    <span>حصة التأمين (Insurance Share)</span>
+                    <span className="ipc-tamt">
+                      {formatMoney(insuranceShare)}
+                    </span>
                   </div>
-                  <div className="flex justify-between text-xs text-slate-600 py-0.5">
-                    <span>حصة المريض:</span>
-                    <span className="font-mono font-bold">{formatMoney(patientShare)}</span>
+                  <div className="ipc-tline">
+                    <span>حصة المريض (Patient Share)</span>
+                    <span className="ipc-tamt">
+                      {formatMoney(patientShare)}
+                    </span>
                   </div>
                 </>
               )}
 
-              <div className="flex justify-between text-sm text-emerald-600 pt-1">
+              <div className="ipc-tline">
                 <span>
                   {isInsuredInvoice
-                    ? "مدفوع المريض:"
-                    : t("treasury.print.paid", "تم دفع:")}
+                    ? "مدفوع المريض (Patient Paid)"
+                    : t("treasury.print.paid", "المبلغ المدفوع (Paid)")}
                 </span>
-                <span className="font-mono font-bold">{formatMoney(paid)}</span>
+                <span className="ipc-tamt" style={{ color: "#047857" }}>
+                  {formatMoney(paid)}
+                </span>
               </div>
 
               {insuranceSettledDec.gt(0) && (
-                <div className="flex justify-between text-sm text-emerald-700 pt-1">
+                <div className="ipc-tline">
                   <span>مسوّى التأمين:</span>
-                  <span className="font-mono font-bold">
+                  <span className="ipc-tamt" style={{ color: "#047857" }}>
                     {formatMoney(insuranceSettled)}
                   </span>
                 </div>
               )}
 
               {insuranceWrittenOffDec.gt(0) && (
-                <div className="flex justify-between text-xs text-amber-700 pt-1">
+                <div className="ipc-tline">
                   <span>شطب تعاقدي:</span>
-                  <span className="font-mono font-bold">
+                  <span className="ipc-tamt" style={{ color: "#b45309" }}>
                     {formatMoney(insuranceWrittenOff)}
                   </span>
                 </div>
               )}
 
-              <div className="flex justify-between text-sm text-slate-900 pt-1 border-t border-slate-200 mt-2">
-                <span>{t("treasury.print.remaining", "المتبقي:")}</span>
+              <div className="ipc-tline">
+                <span>المتبقي الفعلي (Remaining)</span>
                 <span
-                  className={`font-mono font-bold ${remainingDec.gt("0.001") ? "text-rose-600" : "text-emerald-700"}`}
+                  className="ipc-tamt"
+                  style={{
+                    color: remainingDec.gt("0.001") ? "#b45309" : "#047857",
+                  }}
                 >
                   {formatMoney(remaining)}
                 </span>
               </div>
-            </div>
-          </div>
 
-          {/* Signatures */}
-          <div className="saraya-print-avoid-break flex justify-between items-end mt-auto pt-10 border-t border-slate-200 relative z-10">
-            <div className="text-center w-1/3">
-              <div className="h-px bg-slate-400 mb-2 w-32 mx-auto"></div>
-              <div className="text-[10px] text-slate-500 font-bold uppercase">
-                {t("treasury.print.cashier", "المحاسب (Cashier)")}
+              <div className="ipc-grand">
+                <div>
+                  <div
+                    style={{
+                      fontSize: "11.5px",
+                      fontWeight: 800,
+                      color: isCreditNote ? "#be123c" : "#115e59",
+                    }}
+                  >
+                    الإجمالي الكلي
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "8.5px",
+                      fontWeight: 600,
+                      color: isCreditNote ? "#be123c" : "#0f766e",
+                    }}
+                  >
+                    Net Total ({currency})
+                  </div>
+                </div>
+                <div
+                  style={{
+                    fontSize: "15px",
+                    fontWeight: 800,
+                    color: isCreditNote ? "#be123c" : "#115e59",
+                    direction: "ltr",
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {formatMoney(netTotal)}
+                </div>
               </div>
             </div>
-            <div className="text-center w-1/3">
-              <div className="h-px bg-slate-400 mb-2 w-32 mx-auto"></div>
-              <div className="text-[10px] text-slate-500 font-bold uppercase">
-                {t("treasury.print.receiver", "المستلم (Receiver)")}
+          </section>
+
+          <div className="ipc-sigs">
+            <div className="ipc-sig-box">
+              <div className="ipc-sig-line" />
+              <div className="ipc-sig-lbl">
+                {t("treasury.print.cashier", "توقيع الخزينة / أمين الصندوق")}
+              </div>
+            </div>
+            <div className="ipc-sig-box">
+              <div className="ipc-sig-line" />
+              <div className="ipc-sig-lbl">
+                {t("treasury.print.receiver", "ختم المؤسسة المعتمد")}
               </div>
             </div>
           </div>
-        </main>
 
-        {/* Footer */}
-        <footer className="print-footer saraya-print-avoid-break mt-auto relative z-10 bg-gradient-to-r from-slate-50 to-emerald-50 border-t border-slate-200 text-center px-8 py-5">
-          <div
-            className="text-xs text-slate-600 mb-3 italic bg-white p-2.5 rounded-lg border border-slate-300"
-            style={{ fontFamily: "'Cairo', sans-serif" }}
-          >
-            {t("treasury.print.certifiedVersion", "نسخة إلكترونية معتمدة")}
-          </div>
-
-          <div
-            className="flex justify-between items-center text-[10px] text-slate-600"
-            style={{ fontFamily: "'Cairo', sans-serif" }}
-          >
-            <div className="flex items-center gap-1.5">
-              <span>صادر عن نظام السرايا الطبي •</span>
-              <span className="font-bold text-emerald-700">Generated by Saraya Medical System</span>
-            </div>
-            <div className="flex items-center gap-4">
-              <span>{new Date().toLocaleString("ar-LY")}</span>
-              <span>•</span>
-              <span>{t("treasury.print.pageCount", "صفحة 1 من 1")}</span>
-            </div>
-          </div>
-        </footer>
+          <footer className="print-footer ipc-footer">
+            <span>
+              صادر عن نظام السرايا الطبي &nbsp;•&nbsp; Generated by Saraya Medical
+              System
+            </span>
+            <span dir="ltr">{formatDateTime(new Date().toISOString())}</span>
+          </footer>
+        </div>
       </div>
-
-      <style>{`
-
-        
-        @media print {
-          @page {
-            size: A4;
-            margin: 10mm;
-          }
-          body {
-            background: white !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-          .min-h-screen {
-            min-height: auto !important;
-            background: white !important;
-          }
-          .bg-gradient-to-br {
-            background: white !important;
-          }
-          .shadow-2xl {
-            box-shadow: none !important;
-          }
-          .rounded-2xl {
-            border-radius: 0 !important;
-          }
-          .border {
-            border-color: #e2e8f0 !important;
-          }
-          .border-b-2 {
-            border-bottom: 2px solid #10b981 !important;
-          }
-          .border-t {
-            border-top: 1px solid #e2e8f0 !important;
-          }
-        }
-      `}</style>
     </div>
   );
 }

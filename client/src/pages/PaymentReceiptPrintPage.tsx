@@ -450,6 +450,7 @@ export default function PaymentReceiptPrintPage() {
             }}
           >
             <div
+              data-testid="dinar-dirham-ledger"
               style={{
                 display: "inline-flex",
                 border: "1.5px solid #0f172a",
@@ -475,7 +476,7 @@ export default function PaymentReceiptPrintPage() {
                     padding: "2px 8px",
                   }}
                 >
-                  درهم
+                  دينار
                 </div>
                 <div
                   style={{
@@ -485,7 +486,7 @@ export default function PaymentReceiptPrintPage() {
                     padding: "3px 8px",
                   }}
                 >
-                  {dirhamPart}
+                  {dinarPart}
                 </div>
               </div>
               <div style={{ minWidth: 68, textAlign: "center" }}>
@@ -498,7 +499,7 @@ export default function PaymentReceiptPrintPage() {
                     padding: "2px 8px",
                   }}
                 >
-                  دينار
+                  درهم
                 </div>
                 <div
                   style={{
@@ -508,7 +509,7 @@ export default function PaymentReceiptPrintPage() {
                     padding: "3px 8px",
                   }}
                 >
-                  {dinarPart}
+                  {dirhamPart}
                 </div>
               </div>
             </div>
