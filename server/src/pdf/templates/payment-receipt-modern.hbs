@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>إيصال قبض #{{paymentId}}</title>
+  <style>
+    {{{cairoFontsCss}}}
+
+    :root {
+      --primary: #0f766e;
+      --primary-dark: #115e59;
+      --primary-tint: #f0fdfa;
+      --ink: #0f172a;
+      --ink-2: #334155;
+      --muted: #64748b;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --surface: #f8fafc;
+    }
+
+    * { box-sizing: border-box; letter-spacing: 0; }
+
+    @page {
+      size: A4;
+      margin: 12mm;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: 'Cairo', 'Noto Sans Arabic', Tahoma, Arial, sans-serif;
+      font-size: 11.5px;
+      line-height: 1.6;
+      color: var(--ink);
+      background: #ffffff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .receipt-sheet {
+      width: 100%;
+      min-height: 265mm;
+      display: flex;
+      flex-direction: column;
+      border: 1.5px solid var(--ink);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+
+    .top-bar {
+      height: 5px;
+      width: 100%;
+      background: linear-gradient(90deg, #0f766e, #14b8a6, #0f172a);
+    }
+
+    .sheet-body {
+      padding: 18px 22px;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+    }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid var(--primary);
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+      gap: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-logo {
+      width: 54px;
+      height: 54px;
+      object-fit: contain;
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 3px;
+      background: #ffffff;
+    }
+
+    .org-ar {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--ink);
+    }
+
+    .org-en {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--primary-dark);
+      text-transform: uppercase;
+      margin-top: 2px;
+    }
+
+    .org-contact {
+      font-size: 9.5px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .doc-meta {
+      text-align: left;
+    }
+
+    .doc-title-ar {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 800;
+      color: var(--primary-dark);
+    }
+
+    .doc-title-en {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--primary);
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+
+    .doc-no {
+      display: inline-block;
+      background: var(--ink);
+      color: #ffffff;
+      padding: 2px 10px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      direction: ltr;
+    }
+
+    .ledger-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      background: var(--primary-tint);
+      border: 1.5px solid #99f6e4;
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+
+    .ledger-box {
+      display: flex;
+      border: 1.5px solid var(--ink);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #ffffff;
+      direction: ltr;
+    }
+
+    .ledger-col {
+      min-width: 78px;
+      text-align: center;
+      border-right: 1px solid var(--ink);
+    }
+
+    .ledger-col:last-child { border-right: none; }
+
+    .ledger-col-head {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      font-size: 9.5px;
+      font-weight: 800;
+      color: var(--ink-2);
+      padding: 3px 10px;
+    }
+
+    .ledger-col-val {
+      font-size: 17px;
+      font-weight: 800;
+      color: var(--primary-dark);
+      padding: 5px 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .method-meta {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--ink-2);
+    }
+
+    .voucher-table {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+
+    .voucher-table th,
+    .voucher-table td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-soft);
+      font-size: 11.5px;
+      text-align: right;
+    }
+
+    .voucher-table th {
+      width: 150px;
+      background: var(--surface);
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .voucher-table td {
+      color: var(--ink);
+      font-weight: 700;
+    }
+
+    .voucher-table tr:last-child th,
+    .voucher-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .summary-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 16px;
+    }
+
+    .summary-head {
+      background: var(--primary);
+      color: #ffffff;
+      padding: 7px 12px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+
+    .summary-cell {
+      padding: 8px 12px;
+      border-left: 1px solid var(--border-soft);
+      text-align: center;
+    }
+
+    .summary-cell:last-child { border-left: none; }
+    .summary-lbl { font-size: 9.5px; color: var(--muted); font-weight: 600; }
+    .summary-val { font-size: 12px; color: var(--ink); font-weight: 800; direction: ltr; margin-top: 2px; }
+
+    .notes {
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 10px;
+      color: var(--muted);
+      text-align: center;
+      margin-bottom: 16px;
+    }
+
+    .sig-row {
+      margin-top: auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    .sig-box {
+      width: 170px;
+      text-align: center;
+    }
+
+    .sig-line {
+      border-bottom: 1.5px dashed var(--border);
+      height: 30px;
+      margin-bottom: 5px;
+    }
+
+    .sig-lbl { font-size: 10px; font-weight: 700; color: var(--muted); }
+    .sig-name { font-size: 10.5px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+
+    .qr-wrap { text-align: center; }
+    .qr-img { width: 62px; height: 62px; border: 1px solid var(--border); border-radius: 6px; padding: 2px; background: #fff; }
+    .qr-cap { font-size: 8.5px; color: var(--muted); margin-top: 2px; }
+
+    .footer {
+      margin-top: 12px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-soft);
+      display: flex;
+      justify-content: space-between;
+      font-size: 9px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="receipt-sheet">
+    <div class="top-bar"></div>
+    <div class="sheet-body">
+      <header class="header">
+        <div class="brand">
+          {{#if organization.logoUrl}}
+            <img src="{{organization.logoUrl}}" class="brand-logo" alt="Logo" />
+          {{else}}
+            <svg width="42" height="42" viewBox="0 0 44 44" fill="none" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+              <rect width="44" height="44" rx="11" fill="#0f766e"/>
+              <path d="M19 11H25V19H33V25H25V33H19V25H11V19H19V11Z" fill="#ffffff"/>
+            </svg>
+          {{/if}}
+          <div>
+            <h1 class="org-ar">{{organization.displayName}}</h1>
+            {{#if organization.displayNameEn}}
+              <div class="org-en" dir="ltr" style="text-align: right;">{{organization.displayNameEn}}</div>
+            {{/if}}
+            <div class="org-contact">
+              {{organization.address}}
+              {{#if organization.phone}} &nbsp;|&nbsp; <span dir="ltr">{{organization.phone}}</span>{{/if}}
+            </div>
+          </div>
+        </div>
+        <div class="doc-meta">
+          <h2 class="doc-title-ar">إيصال قبض</h2>
+          <div class="doc-title-en">PAYMENT RECEIPT</div>
+          <div class="doc-no">NO. #{{paymentId}}</div>
+        </div>
+      </header>
+
+      <section class="ledger-strip">
+        <div class="ledger-box">
+          <div class="ledger-col">
+            <div class="ledger-col-head">درهم</div>
+            <div class="ledger-col-val">{{dirhamPart}}</div>
+          </div>
+          <div class="ledger-col">
+            <div class="ledger-col-head">دينار</div>
+            <div class="ledger-col-val">{{dinarPart}}</div>
+          </div>
+        </div>
+        <div style="text-align:center;">
+          <div style="font-size:10px;color:#0f766e;font-weight:700;">المبلغ المقبوض</div>
+          <div style="font-size:20px;font-weight:800;color:#0f172a;direction:ltr;">{{formatCurrency amount currency}}</div>
+        </div>
+        <div class="method-meta">
+          <div>{{paymentMethod}}</div>
+          <div style="font-size:10px;color:#64748b;" dir="ltr">{{formatDateTime paymentDate}}</div>
+          {{#if reference}}
+            <div style="font-size:9.5px;color:#64748b;" dir="ltr">Ref: {{reference}}</div>
+          {{/if}}
+        </div>
+      </section>
+
+      <table class="voucher-table">
+        <tbody>
+          <tr>
+            <th>رقم الملف (MRN):</th>
+            <td dir="ltr" style="text-align:right;">{{patient.mrn}}</td>
+          </tr>
+          <tr>
+            <th>استلمت من:</th>
+            <td>{{patient.fullName}}</td>
+          </tr>
+          <tr>
+            <th>بالحروف:</th>
+            <td>{{amountInWords}}</td>
+          </tr>
+          <tr>
+            <th>وذلك عن:</th>
+            <td>{{purpose}}</td>
+          </tr>
+          <tr>
+            <th>اسم المستلم وتوقيعه:</th>
+            <td>{{#if cashierName}}{{cashierName}}{{else}}أمين الخزينة{{/if}}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <section class="summary-card">
+        <div class="summary-head">ملخص حساب الفاتورة #{{invoiceId}}</div>
+        <div class="summary-grid">
+          <div class="summary-cell">
+            <div class="summary-lbl">الإجمالي</div>
+            <div class="summary-val">{{formatCurrency totalAmount currency}}</div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-lbl">الصافي</div>
+            <div class="summary-val">{{formatCurrency netAmount currency}}</div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-lbl">المدفوع</div>
+            <div class="summary-val" style="color:#059669;">{{formatCurrency paidAmount currency}}</div>
+          </div>
+          <div class="summary-cell">
+            <div class="summary-lbl">المتبقي</div>
+            <div class="summary-val">{{formatCurrency remainingAmount currency}}</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="notes">
+        هذا الإيصال سند قبض مالي معتمد للدفعة المذكورة ولا يُعتبر فاتورة خدمات مفصلة.
+      </div>
+
+      <div class="sig-row">
+        <div class="sig-box">
+          <div class="sig-line"></div>
+          <div class="sig-lbl">اسم المستلم وتوقيعه (الكاشير)</div>
+          {{#if cashierName}}<div class="sig-name">{{cashierName}}</div>{{/if}}
+        </div>
+        <div class="qr-wrap">
+          {{#if qrCode}}
+            <img src="{{qrCode}}" class="qr-img" alt="QR Code" />
+          {{/if}}
+          <div class="qr-cap">#{{paymentId}}</div>
+        </div>
+        <div class="sig-box">
+          <div class="sig-line"></div>
+          <div class="sig-lbl">توقيع الدافع / المريض</div>
+        </div>
+      </div>
+
+      <footer class="footer">
+        <span>صادر عن نظام السرايا الطبي &nbsp;•&nbsp; Generated by Saraya Medical System</span>
+        <span dir="ltr">{{formatDateTime currentDateTime}}</span>
+      </footer>
+    </div>
+  </div>
+</body>
+</html>

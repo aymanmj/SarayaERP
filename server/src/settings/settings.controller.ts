@@ -33,9 +33,17 @@ export class SettingsController {
       select: {
         id: true,
         name: true,
+        nameAr: true,
+        nameEn: true,
         displayName: true,
+        displayNameAr: true,
+        displayNameEn: true,
         legalName: true,
+        legalNameAr: true,
+        legalNameEn: true,
         addressLine1: true,
+        addressLine1Ar: true,
+        addressLine1En: true,
         addressLine2: true,
         city: true,
         phone: true,
@@ -108,8 +116,32 @@ export class SettingsController {
     return {
       id: hospital.id,
       displayName: hospital.displayName ?? hospital.name,
+      displayNameAr:
+        hospital.displayNameAr ??
+        hospital.nameAr ??
+        hospital.displayName ??
+        hospital.name,
+      displayNameEn:
+        hospital.displayNameEn ??
+        hospital.nameEn ??
+        hospital.displayName ??
+        hospital.name,
       legalName: hospital.legalName ?? hospital.name,
-      address: [hospital.addressLine1, hospital.addressLine2, hospital.city]
+      legalNameAr:
+        hospital.legalNameAr ??
+        hospital.legalName ??
+        hospital.nameAr ??
+        hospital.name,
+      legalNameEn:
+        hospital.legalNameEn ??
+        hospital.legalName ??
+        hospital.nameEn ??
+        hospital.name,
+      address: [
+        hospital.addressLine1Ar ?? hospital.addressLine1,
+        hospital.addressLine2,
+        hospital.city,
+      ]
         .filter(Boolean)
         .join(' - '),
       phone: hospital.phone ?? '',

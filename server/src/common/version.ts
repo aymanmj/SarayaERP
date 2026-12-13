@@ -1,6 +1,6 @@
 export const DEFAULT_APP_VERSION = '2.0.0';
 export const DEFAULT_SCHEMA_MIGRATION_HEAD =
-  '20261213030000_claim_batch_system_adjudicator';
+  '20261213050000_discharge_summary_libyan_fields';
 
 export const APP_VERSION: string =
   (process.env.APP_VERSION || process.env.npm_package_version || '').trim() ||

@@ -828,6 +828,7 @@ export default function InsuranceClaimsPage() {
             <FileText className="w-4 h-4" /> {t("insuranceClaims.filter.status", "حالة المطالبة")}
           </label>
           <select
+            data-testid="insurance-status-filter"
             className="bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm w-56 focus:border-sky-500 outline-none transition-colors"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -934,6 +935,8 @@ export default function InsuranceClaimsPage() {
                   <FileText className="w-4 h-4" /> {t("insuranceClaims.rcm.createBatchBtn", "إنشاء مطالبات RCM للمحدد")}
                 </button>
                 <button
+                  type="button"
+                  data-testid="claims-submit-selected"
                   onClick={() => handleUpdateStatus("SUBMITTED")}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-sm rounded-xl font-bold shadow-lg transition-colors flex items-center gap-2"
                 >
@@ -962,6 +965,8 @@ export default function InsuranceClaimsPage() {
                   <CheckCircle2 className="w-4 h-4" /> {t("insuranceClaims.settlement.title")}
                 </button>
                 {statusFilter === "SUBMITTED" && !selectedHasSettlement && <button
+                  type="button"
+                  data-testid="claims-reject-selected"
                   onClick={() => setShowRejectModal(true)}
                   className="px-4 py-2 bg-rose-900/50 hover:bg-rose-900/80 border border-rose-500/30 text-rose-300 hover:text-white text-sm rounded-xl font-bold transition-colors flex items-center gap-2"
                 >
@@ -1047,6 +1052,7 @@ export default function InsuranceClaimsPage() {
                   <td className="px-4 py-3 text-center">
                     <input
                       type="checkbox"
+                      data-testid={`claim-checkbox-${c.id}`}
                       aria-label={t("insuranceClaims.settlement.selectInvoice", { id: c.id })}
                       className="rounded border-slate-700 bg-slate-950 text-sky-500 focus:ring-sky-500/20"
                       checked={selectedIds.includes(c.id)}
@@ -1576,7 +1582,7 @@ export default function InsuranceClaimsPage() {
 
       {/* Reject Modal */}
       {showRejectModal && (
-        <div className="fixed inset-0 bg-slate-950/80 flex items-center justify-center z-50 p-4 backdrop-blur-sm animate-in fade-in">
+        <div data-testid="claims-reject-modal" className="fixed inset-0 bg-slate-950/80 flex items-center justify-center z-50 p-4 backdrop-blur-sm animate-in fade-in">
           <div className="bg-slate-900 border border-rose-500/30 rounded-2xl p-0 w-full max-w-md shadow-[0_0_40px_-10px_rgba(225,29,72,0.3)] animate-in zoom-in-95 overflow-hidden">
             <div className="p-5 border-b border-slate-800 bg-slate-900/50 flex items-center gap-3">
               <div className="p-2 bg-rose-500/20 text-rose-400 rounded-xl">
@@ -1593,6 +1599,7 @@ export default function InsuranceClaimsPage() {
               
               <label className="block text-xs font-bold text-slate-400 mb-2">{t("insuranceClaims.rejectModal.reasonLabel", "سبب الرفض (إلزامي)")}</label>
               <textarea
+                data-testid="claims-reject-reason"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-sm focus:border-rose-500 focus:ring-1 focus:ring-rose-500 outline-none text-slate-100 min-h-[120px] resize-none"
                 placeholder={t("insuranceClaims.rejectModal.placeholder", "أدخل الرمز أو التبرير (مثال: الخدمة غير مشمولة بالوثيقة)...")}
                 value={rejectionReason}
@@ -1608,6 +1615,8 @@ export default function InsuranceClaimsPage() {
                 {t("common.cancel", "إلغاء التراجع")}
               </button>
               <button
+                type="button"
+                data-testid="claims-confirm-reject"
                 onClick={handleRejectSubmit}
                 disabled={!rejectionReason.trim()}
                 className="px-6 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold rounded-xl shadow-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"

@@ -51,6 +51,7 @@ const NotFoundPage = lazy(() => import("./pages/NotFoundPage"));
 const InvoicePrintCleanPage = lazy(() => import("./pages/InvoicePrintCleanPage"));
 const InvoicePrintPDFPage = lazy(() => import("./pages/InvoicePrintPDFPage"));
 const PaymentReceiptPrintPage = lazy(() => import("./pages/PaymentReceiptPrintPage"));
+const DischargePaperPrintPage = lazy(() => import("./pages/DischargePaperPrintPage"));
 
 // --- Component Loader ---
 // eslint-disable-next-line react-refresh/only-export-components
@@ -92,6 +93,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
               <Route path="/invoices/:id/print" element={<InvoicePrintCleanPage />} />
               <Route path="/invoices/:id/pdf" element={<InvoicePrintPDFPage />} />
               <Route path="/payments/:id/receipt/print" element={<PaymentReceiptPrintPage />} />
+              <Route path="/discharge-summary/:admissionId/print" element={<DischargePaperPrintPage />} />
 
               {/* Patient Portal Routes */}
               {PortalRoutes}

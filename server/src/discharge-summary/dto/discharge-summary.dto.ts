@@ -35,6 +35,10 @@ export class CreateDischargeSummaryDto {
   @IsNotEmpty()
   hospitalCourse: string;
 
+  @IsString()
+  @IsOptional()
+  consultantName?: string;
+
   @IsOptional()
   proceduresPerformed?: any;
 
@@ -59,6 +63,10 @@ export class CreateDischargeSummaryDto {
   @IsString()
   @IsOptional()
   followUpDoctor?: string;
+
+  @IsString()
+  @IsOptional()
+  sickLeave?: string;
 
   @IsString()
   @IsOptional()

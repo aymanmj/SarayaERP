@@ -256,7 +256,11 @@ export default function AdmissionsPage() {
   }
 
   return (
-    <div className="flex flex-col h-full text-slate-100 p-4 md:p-6 space-y-6" dir={isRtl ? "rtl" : "ltr"}>
+    <div
+      data-testid="admissions-page"
+      className="flex flex-col h-full text-slate-100 p-4 md:p-6 space-y-6"
+      dir={isRtl ? "rtl" : "ltr"}
+    >
       {/* Header */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900/60 p-5 rounded-2xl border border-slate-700/50 shadow-sm backdrop-blur-xl">
         <div>
@@ -354,6 +358,7 @@ export default function AdmissionsPage() {
                     <Search className={`absolute ${isRtl ? 'left-3' : 'right-3'} top-2.5 w-5 h-5 text-slate-500`} />
                     <input
                       type="text"
+                      data-testid="admission-patient-search"
                       placeholder={t("admissions.wizard.form.searchPlaceholder")}
                       value={patientSearch}
                       onChange={(e) => {
@@ -372,6 +377,7 @@ export default function AdmissionsPage() {
                         filteredPatients.map(p => (
                           <div
                             key={p.id}
+                            data-testid={`admission-patient-option-${p.id}`}
                             onClick={() => {
                               setFormData(prev => ({...prev, patientId: p.id.toString()}));
                               setPatientSearch(p.fullName);
@@ -441,7 +447,7 @@ export default function AdmissionsPage() {
               <div className="space-y-5">
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-2">{t("admissions.wizard.form.admittingDoctor")} <span className="text-rose-500">*</span></label>
-                  <select name="admittingDoctorId" value={formData.admittingDoctorId} onChange={handleChange} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-sky-500 appearance-none">
+                  <select name="admittingDoctorId" data-testid="admission-doctor-select" value={formData.admittingDoctorId} onChange={handleChange} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-slate-100 focus:outline-none focus:border-sky-500 appearance-none">
                     <option value="">{t("admissions.wizard.form.selectDoctor")}</option>
                     {doctors.map(d => <option key={d.id} value={d.id}>{d.fullName}</option>)}
                   </select>
@@ -452,7 +458,7 @@ export default function AdmissionsPage() {
                     <div className="w-full">
                         <h4 className="text-sm font-semibold text-sky-400 mb-1">{t("admissions.wizard.form.primaryPhysician")}</h4>
                         <p className="text-xs text-slate-400 mb-3">{t("admissions.wizard.form.primaryPhysicianDesc")}</p>
-                        <select name="primaryPhysicianId" value={formData.primaryPhysicianId} onChange={handleChange} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-sky-500 appearance-none">
+                        <select name="primaryPhysicianId" data-testid="admission-primary-physician-select" value={formData.primaryPhysicianId} onChange={handleChange} className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2 text-slate-100 focus:outline-none focus:border-sky-500 appearance-none">
                           <option value="">{t("admissions.wizard.form.selectDoctor")}</option>
                           {doctors.map(d => <option key={d.id} value={d.id}>{d.fullName}</option>)}
                         </select>
@@ -481,6 +487,7 @@ export default function AdmissionsPage() {
                 {wards.map(ward => (
                   <button
                     key={ward.id}
+                    data-testid={`admission-ward-${ward.id}`}
                     onClick={() => setFormData(prev => ({ ...prev, wardId: ward.id.toString(), bedId: "" }))}
                     className={`px-4 py-2 rounded-xl whitespace-nowrap text-sm font-medium transition-all ${
                       formData.wardId === ward.id.toString() 
@@ -509,6 +516,7 @@ export default function AdmissionsPage() {
                             return (
                               <div
                                 key={bed.id}
+                                data-testid={`bed-card-${bed.id}`}
                                 onClick={() => {
                                   if (bed.status === "AVAILABLE") {
                                     setFormData(prev => ({ ...prev, bedId: bed.id.toString() }));
@@ -633,6 +641,8 @@ export default function AdmissionsPage() {
             
             {step < 4 ? (
               <button
+                type="button"
+                data-testid="admission-wizard-next"
                 onClick={nextStep}
                 className="flex items-center gap-2 px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold shadow-lg shadow-sky-500/20 transition-all"
               >
@@ -640,6 +650,8 @@ export default function AdmissionsPage() {
               </button>
             ) : (
               <button
+                type="button"
+                data-testid="submit-admission"
                 onClick={handleAdmission}
                 disabled={submitting}
                 className="flex items-center gap-2 px-8 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-500/20 transition-all"

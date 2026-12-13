@@ -1,10 +1,16 @@
 export interface HospitalIdentityRecord {
   name?: string | null;
   nameAr?: string | null;
+  nameEn?: string | null;
   displayName?: string | null;
   displayNameAr?: string | null;
+  displayNameEn?: string | null;
+  legalName?: string | null;
+  legalNameAr?: string | null;
+  legalNameEn?: string | null;
   addressLine1?: string | null;
   addressLine1Ar?: string | null;
+  addressLine1En?: string | null;
   addressLine2?: string | null;
   city?: string | null;
 }
@@ -20,6 +26,8 @@ export function resolveHospitalDisplayName(
   const candidates =
     lang === 'en'
       ? [
+          hospital.displayNameEn,
+          hospital.nameEn,
           hospital.displayName,
           hospital.name,
           hospital.displayNameAr,

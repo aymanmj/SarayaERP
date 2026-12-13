@@ -56,6 +56,7 @@ export interface LabValueCheck {
   unit: string;
   patientId: number;
   patientAge?: number;
+  patientAgeDays?: number;
   gender?: Gender;
 }
 
@@ -64,6 +65,7 @@ export interface VitalValueCheck {
   value: number;
   patientId: number;
   patientAge?: number;
+  patientAgeDays?: number;
 }
 
 // ======================== Service ========================
@@ -309,6 +311,53 @@ export class CDSSService {
   // ======================== 4. Critical Lab Values ========================
 
   /**
+   * Computes exact age in whole calendar years (UTC) and elapsed days.
+   */
+  private computePatientAge(
+    birth: Date | null | undefined,
+    today = new Date(),
+  ): { ageYears?: number; ageDays?: number } {
+    if (!birth || birth > today) return {};
+    let ageYears = today.getUTCFullYear() - birth.getUTCFullYear();
+    const birthday = new Date(birth);
+    birthday.setUTCFullYear(today.getUTCFullYear());
+    birthday.setUTCHours(0, 0, 0, 0);
+    if (today < birthday) ageYears--;
+    const ageDays = Math.floor(
+      (today.getTime() - birth.getTime()) / 86_400_000,
+    );
+    return {
+      ageYears: Math.max(0, ageYears),
+      ageDays: Math.max(0, ageDays),
+    };
+  }
+
+  /**
+   * Ordered ageGroup precedence from most specific to least specific fallback.
+   * General (ageGroup = null) rules always follow after this list.
+   */
+  private resolveAgeGroupPrecedence(
+    ageYears?: number,
+    ageDays?: number,
+  ): string[] {
+    if (ageDays != null && ageDays >= 0) {
+      if (ageDays <= 28) return ['NEONATE', 'INFANT', 'CHILD'];
+      if (ageDays < 365) return ['INFANT', 'CHILD'];
+      const effectiveYears = ageYears ?? Math.floor(ageDays / 365);
+      if (effectiveYears < 18) return ['CHILD'];
+      if (effectiveYears >= 65) return ['ELDERLY', 'ADULT'];
+      return ['ADULT'];
+    }
+    if (ageYears != null && ageYears >= 0) {
+      if (ageYears === 0) return ['INFANT', 'CHILD'];
+      if (ageYears < 18) return ['CHILD'];
+      if (ageYears >= 65) return ['ELDERLY', 'ADULT'];
+      return ['ADULT'];
+    }
+    return [];
+  }
+
+  /**
    * فحص القيم الحرجة لنتائج المختبر
    */
   async checkLabCriticalValue(
@@ -318,28 +367,34 @@ export class CDSSService {
       where: { labTestCode: input.testCode, isActive: true },
     });
     if (!rules.length) return null;
-    const ageGroup =
-      input.patientAge == null || input.patientAge < 0
-        ? undefined
-        : input.patientAge >= 18
-          ? 'ADULT'
-          : 'CHILD';
-    const unit = input.unit.trim();
-    const applicable = rules.filter(
-      (rule) =>
-        unit &&
-        rule.unit.trim() === unit &&
-        (rule.ageGroup === null || rule.ageGroup === ageGroup) &&
-        (rule.gender === null || rule.gender === input.gender),
+
+    const precedence = this.resolveAgeGroupPrecedence(
+      input.patientAge,
+      input.patientAgeDays,
     );
-    // A rule is more specific only if it covers every dimension of the other.
+    const unit = input.unit.trim();
+    const applicable = rules.filter((rule) => {
+      if (!unit || rule.unit.trim() !== unit) return false;
+      if (rule.gender !== null && rule.gender !== input.gender) return false;
+      if (rule.ageGroup === null) return true;
+      return precedence.includes(rule.ageGroup.toUpperCase());
+    });
+
+    const rankAge = (ageGroup: string | null) =>
+      ageGroup === null
+        ? precedence.length
+        : precedence.indexOf(ageGroup.toUpperCase());
+    const rankGender = (gender: Gender | null) => (gender !== null ? 0 : 1);
+
+    // Pareto frontier: keep rules not strictly dominated on (ageRank, genderRank).
     const candidates = applicable.filter(
       (rule) =>
         !applicable.some(
           (other) =>
-            (rule.ageGroup === null || other.ageGroup === rule.ageGroup) &&
-            (rule.gender === null || other.gender === rule.gender) &&
-            (rule.ageGroup !== other.ageGroup || rule.gender !== other.gender),
+            rankAge(other.ageGroup) <= rankAge(rule.ageGroup) &&
+            rankGender(other.gender) <= rankGender(rule.gender) &&
+            (rankAge(other.ageGroup) < rankAge(rule.ageGroup) ||
+              rankGender(other.gender) < rankGender(rule.gender)),
         ),
     );
     if (candidates.length !== 1) {
@@ -369,12 +424,12 @@ export class CDSSService {
     // فحص القيم الحرجة
     if (rule.panicLow != null && value < Number(rule.panicLow)) {
       severity = CDSSAlertSeverity.CRITICAL;
-      message = `PANIC LOW: ${rule.labTestName} = ${value} ${rule.unit} (Critical < ${rule.panicLow})`;
+      message = `PANIC LOW: ${rule.labTestName} = ${value} ${rule.unit} (Critical < ${String(rule.panicLow)})`;
       messageAr = `قيمة حرجة منخفضة جداً: ${rule.labTestName} = ${value} ${rule.unit}`;
       isPanic = true;
     } else if (rule.panicHigh != null && value > Number(rule.panicHigh)) {
       severity = CDSSAlertSeverity.CRITICAL;
-      message = `PANIC HIGH: ${rule.labTestName} = ${value} ${rule.unit} (Critical > ${rule.panicHigh})`;
+      message = `PANIC HIGH: ${rule.labTestName} = ${value} ${rule.unit} (Critical > ${String(rule.panicHigh)})`;
       messageAr = `قيمة حرجة مرتفعة جداً: ${rule.labTestName} = ${value} ${rule.unit}`;
       isPanic = true;
     } else if (rule.criticalLow != null && value < Number(rule.criticalLow)) {
@@ -398,6 +453,7 @@ export class CDSSService {
         testCode: input.testCode,
         testName: rule.labTestName,
         ruleId: rule.id,
+        ageGroup: rule.ageGroup,
         value,
         unit: rule.unit,
         isPanic,
@@ -415,25 +471,59 @@ export class CDSSService {
   async checkVitalCriticalValue(
     input: VitalValueCheck,
   ): Promise<CDSSAlertResult | null> {
-    const rule = await this.prisma.vitalCriticalValue.findFirst({
+    const rules = await this.prisma.vitalCriticalValue.findMany({
       where: {
         vitalType: input.vitalType,
         isActive: true,
       },
     });
+    if (!rules.length) return null;
 
-    if (!rule) return null;
+    const precedence = this.resolveAgeGroupPrecedence(
+      input.patientAge,
+      input.patientAgeDays,
+    );
+    const applicable = rules.filter(
+      (rule) =>
+        rule.ageGroup === null ||
+        precedence.includes(rule.ageGroup.toUpperCase()),
+    );
+    if (!applicable.length) return null;
+
+    const rankAge = (ageGroup: string | null) =>
+      ageGroup === null
+        ? precedence.length
+        : precedence.indexOf(ageGroup.toUpperCase());
+    const minRank = Math.min(...applicable.map((r) => rankAge(r.ageGroup)));
+    const candidates = applicable.filter(
+      (r) => rankAge(r.ageGroup) === minRank,
+    );
+    if (candidates.length !== 1) {
+      return {
+        type: CDSSAlertType.VITAL_CRITICAL,
+        severity: CDSSAlertSeverity.HIGH,
+        message: `Manual review required for vital ${input.vitalType}: ambiguous vital-sign rule`,
+        messageAr: `يلزم مراجعة قياس ${input.vitalType} يدويًا لتعدد القواعد المطبقة للفئة العمرية`,
+        context: {
+          vitalType: input.vitalType,
+          value: input.value,
+          reason: 'AMBIGUOUS_RULE',
+        },
+        requiresOverride: false,
+      };
+    }
+    const [rule] = candidates;
 
     const value = input.value;
     let severity: CDSSAlertSeverity = CDSSAlertSeverity.INFO;
     let message = '';
     let messageAr = '';
 
-    if (rule.criticalLow && value < Number(rule.criticalLow)) {
+    if (rule.criticalLow != null && value < Number(rule.criticalLow)) {
       severity = CDSSAlertSeverity.CRITICAL;
       message = `Critical LOW ${rule.vitalName}: ${value} ${rule.unit}`;
       messageAr = `${rule.vitalName} منخفض بشكل حرج: ${value} ${rule.unit}`;
-    } else if (rule.criticalHigh && value > Number(rule.criticalHigh)) {
+    } else if (rule.criticalHigh != null && value > Number(rule.criticalHigh)) {
       severity = CDSSAlertSeverity.CRITICAL;
       message = `Critical HIGH ${rule.vitalName}: ${value} ${rule.unit}`;
       messageAr = `${rule.vitalName} مرتفع بشكل حرج: ${value} ${rule.unit}`;
@@ -449,6 +539,8 @@ export class CDSSService {
       context: {
         vitalType: input.vitalType,
         vitalName: rule.vitalName,
+        ruleId: rule.id,
+        ageGroup: rule.ageGroup,
         value,
         unit: rule.unit,
         action: rule.action,
@@ -1364,22 +1456,14 @@ export class CDSSService {
       select: { dateOfBirth: true, gender: true },
     });
     if (!patient) throw new NotFoundException('المريض غير موجود في المنشأة');
-    const birth = patient.dateOfBirth;
-    const today = new Date();
-    let patientAge: number | undefined;
-    if (birth && birth <= today) {
-      patientAge = today.getUTCFullYear() - birth.getUTCFullYear();
-      const birthday = new Date(birth);
-      birthday.setUTCFullYear(today.getUTCFullYear());
-      birthday.setUTCHours(0, 0, 0, 0);
-      if (today < birthday) patientAge--;
-    }
+    const { ageYears, ageDays } = this.computePatientAge(patient.dateOfBirth);
     const alert = await this.checkLabCriticalValue({
       testCode: input.testCode,
       value: input.value,
       unit: input.unit,
       patientId: input.patientId,
-      patientAge,
+      patientAge: ageYears,
+      patientAgeDays: ageDays,
       gender: patient.gender ?? undefined,
     });
 
@@ -1416,6 +1500,13 @@ export class CDSSService {
     respRate?: number;
     o2Sat?: number;
   }): Promise<{ alerts: CDSSAlertResult[]; savedCount: number }> {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: input.patientId, hospitalId: input.hospitalId },
+      select: { dateOfBirth: true },
+    });
+    if (!patient) throw new NotFoundException('المريض غير موجود في المنشأة');
+    const { ageYears, ageDays } = this.computePatientAge(patient.dateOfBirth);
+
     const alerts: CDSSAlertResult[] = [];
     let savedCount = 0;
 
@@ -1435,6 +1526,8 @@ export class CDSSService {
           vitalType: check.type,
           value: check.value,
           patientId: input.patientId,
+          patientAge: ageYears,
+          patientAgeDays: ageDays,
         });
 
         if (alert) {

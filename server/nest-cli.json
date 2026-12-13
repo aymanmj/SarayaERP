@@ -10,6 +10,10 @@
         "outDir": "dist"
       },
       {
+        "include": "**/*.woff2",
+        "outDir": "dist"
+      },
+      {
         "include": "**/*.key",
         "outDir": "dist"
       }

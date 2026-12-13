@@ -13,6 +13,7 @@ import {
   netPaidAmount,
 } from '../billing/invoice-snapshot';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
+import { tafqeetArabic } from '../common/utils/tafqeet.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
 import {
@@ -80,6 +81,11 @@ export type PaymentReceiptDto = {
     method: PaymentMethod;
     paidAt: Date;
     reference: string | null;
+    cashierName?: string | null;
+    amountInWords?: string;
+    dinarPart?: string;
+    dirhamPart?: string;
+    purpose?: string;
   } | null;
   invoice: {
     id: number;
@@ -710,6 +716,7 @@ export class CashierService {
     const payment = await this.prisma.payment.findFirst({
       where: { id: paymentId, hospitalId },
       include: {
+        cashier: { select: { id: true, fullName: true } },
         invoice: {
           include: {
             patient: { select: { id: true, fullName: true, mrn: true } },
@@ -741,6 +748,16 @@ export class CashierService {
       Money.subtractDecimal(totalAmountDec, discountAmountDec),
       netPaidDec,
     );
+    const fixedPayment = Money.toFixed(Money.fromPrisma(payment.amount), 3);
+    const [rawDinar, dirhamPart] = fixedPayment.split('.');
+    const dinarPart = rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const amountInWords = tafqeetArabic(Money.fromPrisma(payment.amount), {
+      currency: inv.currency || 'LYD',
+    });
+    const purpose =
+      inv.encounter?.type === 'IPD'
+        ? `فاتورة إيواء #${inv.id}`
+        : `فاتورة خدمات طبية #${inv.id}`;
 
     return {
       payment: {
@@ -749,6 +766,11 @@ export class CashierService {
         method: payment.method,
         paidAt: payment.paidAt,
         reference: payment.reference ?? null,
+        cashierName: payment.cashier?.fullName ?? null,
+        amountInWords,
+        dinarPart,
+        dirhamPart,
+        purpose,
       },
       invoice: {
         id: inv.id,

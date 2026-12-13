@@ -203,9 +203,12 @@ describe('CashierController', () => {
     await controller.downloadPaymentReceiptPdf(5, user as any, res as any);
 
     expect(pdfService.generatePdf).toHaveBeenCalledWith(
-      'booking-receipt-modern',
+      'payment-receipt-modern',
       expect.objectContaining({
         paymentId: 5,
+        dinarPart: '25',
+        dirhamPart: '000',
+        purpose: 'فاتورة خدمات طبية #11',
         patient: expect.objectContaining({ fullName: 'Ahmed' }) as unknown,
         organization: expect.objectContaining({
           displayName: 'Saraya Hospital',

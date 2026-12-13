@@ -34,6 +34,7 @@ import type { PaymentReceiptDto } from './cashier.service';
 import { PdfService } from '../pdf/pdf.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { Money } from '../common/utils/money.util';
+import { tafqeetArabic } from '../common/utils/tafqeet.util';
 import {
   resolveHospitalAddress,
   resolveHospitalDisplayName,
@@ -167,25 +168,68 @@ export class CashierController {
       where: { id: user.hospitalId },
     });
 
+    const displayNameAr = resolveHospitalDisplayName(hospital, 'ar');
+    const displayNameEnRaw = resolveHospitalDisplayName(hospital, 'en');
+    const displayNameEn =
+      displayNameEnRaw &&
+      displayNameEnRaw.trim() &&
+      displayNameEnRaw.trim() !== displayNameAr.trim()
+        ? displayNameEnRaw.trim()
+        : '';
+
     const organization = {
-      displayName: resolveHospitalDisplayName(hospital, 'ar'),
+      displayName: displayNameAr,
+      displayNameEn,
+      logoUrl: hospital?.logoUrl || '',
       address: resolveHospitalAddress(hospital, 'ar'),
       phone: hospital?.phone || '',
       email: hospital?.email || '',
     };
 
+    const paymentCurrency = receiptData.invoice.currency || 'LYD';
+    const fixedPayment = Money.toFixed(receiptData.payment.amount ?? 0, 3);
+    const [rawDinar, fallbackDirham] = fixedPayment.split('.');
+    const dinarPart =
+      receiptData.payment.dinarPart ||
+      rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const dirhamPart = receiptData.payment.dirhamPart || fallbackDirham;
+    const amountInWords =
+      receiptData.payment.amountInWords ||
+      tafqeetArabic(Money.decimal(receiptData.payment.amount ?? 0), {
+        currency: paymentCurrency,
+      });
+    const purpose =
+      receiptData.payment.purpose ||
+      (receiptData.encounter?.type === 'IPD'
+        ? `فاتورة إيواء #${receiptData.invoice.id}`
+        : `فاتورة خدمات طبية #${receiptData.invoice.id}`);
+    const paymentMethodLabels: Record<string, string> = {
+      CASH: 'نقدًا',
+      CARD: 'بطاقة ائتمان',
+      BANK_TRANSFER: 'تحويل بنكي',
+      INSURANCE: 'تأمين',
+      OTHER: 'أخرى',
+    };
+    const methodKey = String(receiptData.payment.method || '').toUpperCase();
+
     // 3. Prepare Data for Template
     const pdfData = {
       paymentId: receiptData.payment.id,
       amount: receiptData.payment.amount,
-      currency: receiptData.invoice.currency,
-      paymentMethod: receiptData.payment.method,
+      dinarPart,
+      dirhamPart,
+      amountInWords,
+      purpose,
+      cashierName: receiptData.payment.cashierName || '',
+      currency: paymentCurrency,
+      paymentMethod:
+        paymentMethodLabels[methodKey] || receiptData.payment.method,
       paymentDate: receiptData.payment.paidAt,
       reference: receiptData.payment.reference,
 
       patient: {
-        fullName: receiptData.patient.fullName,
-        mrn: receiptData.patient.mrn,
+        fullName: receiptData.patient?.fullName || '—',
+        mrn: receiptData.patient?.mrn || '—',
       },
 
       encounter: {
@@ -212,7 +256,7 @@ export class CashierController {
 
     // 4. Generate PDF
     const buffer = await this.pdfService.generatePdf(
-      'booking-receipt-modern',
+      'payment-receipt-modern',
       pdfData,
     );
 

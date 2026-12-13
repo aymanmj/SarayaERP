@@ -4,6 +4,7 @@ import { apiClient } from '../api/apiClient';
 import { useQuery } from '@tanstack/react-query';
 import { Loader2, Download } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { formatMoney } from '../utils/money';
 
 export default function InvoicePrintPDFPage() {
   const { t, i18n } = useTranslation();
@@ -80,7 +81,10 @@ export default function InvoicePrintPDFPage() {
   const isCreditNote = invoice.type === "CREDIT_NOTE";
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-8">
+    <div
+      className="saraya-print-sheet min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-8"
+      dir={isRtl ? "rtl" : "ltr"}
+    >
       <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full">
         {/* Header */}
         <div className="text-center mb-8">
@@ -88,7 +92,7 @@ export default function InvoicePrintPDFPage() {
             <Download className="w-10 h-10 text-emerald-600" />
           </div>
           <h1 className="text-2xl font-bold text-slate-900 mb-2">
-            {isCreditNote ? "إشعار دائن" : "فاتورة ضريبية"}
+            {isCreditNote ? "إشعار دائن" : t("treasury.print.taxInvoice", "فاتورة")}
           </h1>
           <p className="text-slate-600">
             المرجع: #{invoice.id}
@@ -115,10 +119,7 @@ export default function InvoicePrintPDFPage() {
             <div className="flex justify-between">
               <span className="text-slate-500">المبلغ:</span>
               <span className="font-bold text-emerald-600">
-                {Number(invoice.totalAmount).toLocaleString('ar-LY', {
-                  minimumFractionDigits: 3,
-                  maximumFractionDigits: 3
-                })} {invoice.currency}
+                {formatMoney(invoice.totalAmount, false)} {invoice.currency}
               </span>
             </div>
           </div>

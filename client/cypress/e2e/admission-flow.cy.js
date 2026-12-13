@@ -24,7 +24,7 @@ describe("Admission workflow", () => {
       ],
     }).as("loadBeds");
 
-    cy.intercept("GET", "**/api/patients?limit=100*", {
+    cy.intercept("GET", "**/api/patients?limit=1000*", {
       statusCode: 200,
       body: {
         items: [{ id: 501, fullName: "Ahmed Ali", mrn: "MRN-501" }],
@@ -47,8 +47,10 @@ describe("Admission workflow", () => {
         admissionType: "ELECTIVE",
         priority: "MEDIUM",
         admissionReason: "دخول إيواء عبر نظام الإيواء",
+        primaryDiagnosis: "",
         isEmergency: false,
         isolationRequired: false,
+        isolationType: "NONE",
       });
 
       req.reply({
@@ -63,13 +65,25 @@ describe("Admission workflow", () => {
     cy.wait(["@loadBeds", "@loadPatients", "@loadDoctors"]);
 
     cy.getByTestId("admissions-page").should("be.visible");
-    cy.getByTestId("admission-patient-select").select("501");
+    // Step 1: Patient search & selection
+    cy.getByTestId("admission-patient-search").type("Ahmed");
+    cy.getByTestId("admission-patient-option-501").click();
+    cy.getByTestId("admission-wizard-next").click();
+
+    // Step 2: Medical team selection
     cy.getByTestId("admission-doctor-select").select("77");
+    cy.getByTestId("admission-primary-physician-select").select("77");
+    cy.getByTestId("admission-wizard-next").click();
+
+    // Step 3: Ward & available bed selection
+    cy.getByTestId("admission-ward-1").click();
     cy.getByTestId("bed-card-100").click();
-    cy.getByTestId("admission-selected-bed").should("contain", "B-01");
+    cy.getByTestId("admission-wizard-next").click();
+
+    // Step 4: Review & confirm admission
     cy.getByTestId("submit-admission").click();
 
     cy.wait("@createAdmission");
-    cy.contains("تم إجراء الدخول وحجز السرير بنجاح.").should("be.visible");
+    cy.contains("تم الدخول بنجاح.").should("be.visible");
   });
 });

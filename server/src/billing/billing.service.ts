@@ -426,8 +426,20 @@ export class BillingService {
     const invoice = await this.prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {
-        encounter: { include: { patient: true } },
-        payments: true,
+        encounter: {
+          include: {
+            patient: true,
+            admission: {
+              select: {
+                id: true,
+                actualAdmissionDate: true,
+                dischargeDate: true,
+                ward: { select: { name: true } },
+              },
+            },
+          },
+        },
+        payments: { orderBy: { id: 'desc' } },
         financialYear: true,
         financialPeriod: true,
         returns: true,
@@ -456,7 +468,8 @@ export class BillingService {
       quantity: number;
       unitPrice: MoneyValue;
       totalAmount: MoneyValue;
-      serviceItem: { name: string; code: string | null };
+      createdAt?: Date | string;
+      serviceItem: { name: string; code: string | null; type?: string | null };
     }[] = readInvoiceSnapshot(inv.lineSnapshot)?.lines ?? liveCharges;
     const adjusted = await adjustmentBalance(
       this.prisma,
@@ -518,6 +531,15 @@ export class BillingService {
         id: inv.encounter.id,
         type: inv.encounter.type,
         status: inv.encounter.status,
+        admissionDate:
+          inv.encounter.admission?.actualAdmissionDate ??
+          inv.encounter.admissionDate ??
+          null,
+        dischargeDate:
+          inv.encounter.admission?.dischargeDate ??
+          inv.encounter.dischargeDate ??
+          null,
+        wardName: inv.encounter.admission?.ward?.name ?? null,
       },
       patient: inv.encounter.patient,
       charges,
@@ -602,6 +624,7 @@ export class BillingService {
     const payment = await this.prisma.payment.findFirst({
       where: { id: paymentId, hospitalId },
       include: {
+        cashier: { select: { id: true, fullName: true } },
         invoice: { include: { encounter: { include: { patient: true } } } },
       },
     });
@@ -611,6 +634,13 @@ export class BillingService {
       throw new NotFoundException('الدفعة لا تتبع هذه المنشأة.');
     const invoice = payment.invoice;
     const encounter = invoice.encounter;
+    const fixedAmount = Money.toFixed(Money.fromPrisma(payment.amount), 3);
+    const [rawDinar, dirhamPart] = fixedAmount.split('.');
+    const dinarPart = rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const purpose =
+      encounter?.type === 'IPD'
+        ? `فاتورة إيواء #${invoice.id}`
+        : `فاتورة خدمات طبية #${invoice.id}`;
     return {
       payment: {
         id: payment.id,
@@ -618,6 +648,10 @@ export class BillingService {
         amountInWords: tafqeetArabic(Money.fromPrisma(payment.amount), {
           currency: invoice.currency || 'LYD',
         }),
+        dinarPart,
+        dirhamPart,
+        purpose,
+        cashierName: payment.cashier?.fullName ?? null,
         method: payment.method,
         reference: payment.reference,
         paidAt: payment.paidAt,

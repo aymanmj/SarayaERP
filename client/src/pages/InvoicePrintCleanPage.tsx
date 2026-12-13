@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next";
 import { useParams } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
 import { useQuery } from "@tanstack/react-query";
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-import { Loader2 } from "lucide-react";
+import { Money, formatMoney as formatOfficialMoney } from "../utils/money";
+import { tafqeetArabic } from "../utils/tafqeet";
+import { groupInvoiceCharges } from "../utils/invoiceGrouping";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 type OrganizationSettings = {
@@ -104,11 +105,7 @@ function formatDate(iso?: string | null) {
 }
 
 function formatMoney(val: number | string | null | undefined) {
-  const num = Number(val ?? 0);
-  return num.toLocaleString("ar-LY", {
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
-  });
+  return formatOfficialMoney(val, false);
 }
 
 
@@ -153,6 +150,14 @@ export default function InvoicePrintCleanPage() {
     retry: 1,
   });
 
+  React.useEffect(() => {
+    if (isLoading || isError || !data) return;
+    const timer = window.setTimeout(() => {
+      window.print();
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [isLoading, isError, data]);
+
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-rose-500 font-bold">
@@ -172,26 +177,35 @@ export default function InvoicePrintCleanPage() {
 
   if (!data) return null;
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { invoice, patient, encounter, charges, payments } = data;
    
   const pharmacyMap = (data as any).pharmacyMap || {};
   const isCreditNote = invoice.type === "CREDIT_NOTE";
+  const isInpatient = encounter?.type === "IPD";
+  const latestPayment = Array.isArray(payments) && payments.length > 0 ? payments[0] : null;
+  const chargeGroups = isInpatient ? groupInvoiceCharges(charges as any[]) : [];
 
-  // حساب المجاميع
-  const subTotal = charges.reduce(
-     
-    (sum: number, c: any) => sum + Number(c.totalAmount ?? 0),
-    0,
+  // حساب المجاميع بدقة مكتبة الأموال (Money) دون فقدان عشري
+  const subTotalDec = Money.sumDecimal(
+    ...(charges as ChargeLite[]).map((c) => Money.decimal(c.totalAmount ?? 0)),
   );
-  const discount = Number(invoice.discountAmount ?? 0);
-  const netTotal = subTotal - discount;
-  const paid = Number(invoice.paidAmount ?? 0);
-  const remaining = netTotal - paid;
+  const discountDec = Money.decimal(invoice.discountAmount ?? 0);
+  const netTotalDec = subTotalDec.minus(discountDec);
+  const paidDec = Money.decimal(invoice.paidAmount ?? 0);
+  const remainingDec = netTotalDec.minus(paidDec);
+  const subTotal = Money.toDbString(subTotalDec);
+  const discount = Money.toDbString(discountDec);
+  const netTotal = Money.toDbString(netTotalDec);
+  const paid = Money.toDbString(paidDec);
+  const remaining = Money.toDbString(remainingDec);
+  const amountInWordsText =
+    tafqeetArabic(netTotal, { currency: invoice.currency || "LYD" }) ||
+    invoice.amountInWords ||
+    "";
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex justify-center py-8">
-      <div className="w-[210mm] min-h-[297mm] bg-white shadow-2xl rounded-2xl overflow-hidden flex flex-col">
+      <div className="saraya-print-sheet w-[210mm] min-h-[297mm] bg-white shadow-2xl rounded-2xl overflow-hidden flex flex-col">
         {/* Watermark */}
         {isCreditNote && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0 opacity-10">
@@ -202,22 +216,35 @@ export default function InvoicePrintCleanPage() {
         )}
 
         {/* Header */}
-        <header className="relative bg-gradient-to-r from-emerald-50 via-white to-slate-50 border-b-2 border-emerald-600 pb-8 mb-6">
-          <div className="relative z-10 px-8 pt-8">
-            <div className="flex justify-between items-start">
+        <header className="relative bg-gradient-to-r from-emerald-50 via-white to-slate-50 border-b-2 border-emerald-700 pb-6 mb-6">
+          <div style={{ height: 5, width: "100%", background: "linear-gradient(90deg, #0f766e, #14b8a6, #0f172a)" }} />
+          <div className="relative z-10 px-8 pt-6">
+            <div className="flex justify-between items-start gap-6">
               {/* Organization Info */}
-              <div className="text-right space-y-3">
+              <div className="text-right space-y-2">
                 <h1
-                  className="text-4xl font-bold text-slate-900 tracking-tight"
-                  style={{ fontFamily: "Tajawal, sans-serif" }}
+                  className="text-3xl font-extrabold text-emerald-900"
+                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
                 >
-                  {orgSettings?.displayName ||
+                  {orgSettings?.displayNameAr ||
+                    orgSettings?.legalNameAr ||
+                    orgSettings?.displayName ||
                     orgSettings?.legalName ||
                     t("treasury.print.orgDefaultName", "المستشفى المركزي")}
                 </h1>
+                {orgSettings?.displayNameEn &&
+                  orgSettings.displayNameEn.trim() !==
+                    (orgSettings.displayNameAr || orgSettings.displayName || "").trim() && (
+                    <div
+                      className="text-xs font-bold text-slate-700 uppercase"
+                      style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: "0.5px" }}
+                    >
+                      {orgSettings.displayNameEn}
+                    </div>
+                  )}
                 <div
-                  className="text-base text-slate-600 max-w-[400px] leading-relaxed"
-                  style={{ fontFamily: "Tajawal, sans-serif" }}
+                  className="text-sm text-slate-600 max-w-[400px] leading-relaxed"
+                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
                 >
                   {orgSettings?.address || t("treasury.print.orgDefaultAddress", "العنوان الرئيسي للمنشأة")}
                 </div>
@@ -259,16 +286,24 @@ export default function InvoicePrintCleanPage() {
                   </div>
                 )}
                 <div
-                  className="text-4xl font-bold text-emerald-900 uppercase tracking-wider mb-2"
-                  style={{ fontFamily: "Tajawal, sans-serif" }}
+                  className="text-3xl font-extrabold text-slate-900 mb-1"
+                  style={{ fontFamily: "'Cairo', sans-serif", letterSpacing: 0 }}
                 >
-                  {isCreditNote ? t("treasury.print.creditNote", "إشعار دائن") : t("treasury.print.taxInvoice", "فاتورة ضريبية")}
+                  {isCreditNote
+                    ? t("treasury.print.creditNote", "إشعار دائن")
+                    : isInpatient
+                      ? t("treasury.print.inpatientInvoice", "فاتورة إيواء")
+                      : t("treasury.print.taxInvoice", "فاتورة")}
                 </div>
                 <div
-                  className="text-sm text-emerald-600 font-medium uppercase tracking-wider mb-2"
-                  style={{ fontFamily: "Tajawal, sans-serif" }}
+                  className="text-xs text-emerald-700 font-bold uppercase tracking-wider mb-2"
+                  style={{ fontFamily: "'Cairo', sans-serif" }}
                 >
-                  {isCreditNote ? "Credit Note" : "Tax Invoice"}
+                  {isCreditNote
+                    ? "CREDIT NOTE"
+                    : isInpatient
+                      ? "INPATIENT INVOICE"
+                      : "INVOICE"}
                 </div>
                 <div className="text-xs text-slate-400 font-mono bg-slate-100 px-2 py-1 rounded inline-block">
                   {t("treasury.print.reference", "المرجع:")} #{invoice.id}
@@ -302,7 +337,9 @@ export default function InvoicePrintCleanPage() {
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t("treasury.print.insuranceProvider", "الجهة الضامنة:")}</span>
                   <span className="text-slate-900">
-                    {invoice.insuranceShare > 0 ? t("treasury.print.insured", "تأمين") : t("treasury.print.cashPatient", "نقدي (مريض)")}
+                    {Money.decimal(invoice.insuranceShare ?? 0).gt(0)
+                      ? t("treasury.print.insured", "تأمين")
+                      : t("treasury.print.cashPatient", "نقدي (مريض)")}
                   </span>
                 </div>
               </div>
@@ -319,6 +356,30 @@ export default function InvoicePrintCleanPage() {
                     {formatDateTime(invoice.createdAt)}
                   </span>
                 </div>
+                {encounter?.admissionDate && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{t("treasury.print.admissionDate", "ت. الدخول:")}</span>
+                    <span className="font-medium text-slate-900 font-mono">
+                      {formatDateTime(encounter.admissionDate)}
+                    </span>
+                  </div>
+                )}
+                {encounter?.dischargeDate && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{t("treasury.print.dischargeDate", "ت. الخروج:")}</span>
+                    <span className="font-medium text-slate-900 font-mono">
+                      {formatDateTime(encounter.dischargeDate)}
+                    </span>
+                  </div>
+                )}
+                {latestPayment && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">{t("treasury.print.latestReceipt", "إيصال رقم:")}</span>
+                    <span className="font-mono font-bold text-slate-800">
+                      #{latestPayment.id}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-500">{t("treasury.print.status", "الحالة:")}</span>
                   <span
@@ -372,47 +433,107 @@ export default function InvoicePrintCleanPage() {
               </thead>
 
               <tbody className="divide-y divide-slate-100">
-                { }
-                {charges.map((c: any, idx: number) => {
-                  const items = pharmacyMap[c.id] ?? [];
-                  return (
-                    <React.Fragment key={c.id}>
-                      <tr className="odd:bg-white even:bg-slate-50/50">
-                        <td className="py-2 px-4 text-right text-slate-500 border-l border-slate-100 font-mono">
-                          {idx + 1}
-                        </td>
-                        <td className="py-2 px-4 text-right font-medium text-slate-800">
-                          {c.serviceItem.name}
-                          {c.serviceItem.code && (
-                            <span className="text-xs text-slate-400 block mt-0.5 font-mono">
-                              {c.serviceItem.code}
+                {isInpatient && chargeGroups.length > 0 ? (
+                  chargeGroups.map((group) => (
+                    <React.Fragment key={group.type}>
+                      <tr style={{ background: "#e6f4f1" }}>
+                        <td
+                          colSpan={4}
+                          className="py-2 px-4 font-extrabold text-teal-900 border-y border-teal-200"
+                        >
+                          <div className="flex justify-between items-center">
+                            <span>{group.labelAr}</span>
+                            <span dir="ltr" className="text-[11px] font-bold opacity-80">
+                              {group.labelEn}
                             </span>
-                          )}
+                          </div>
                         </td>
-                        <td className="py-2 px-4 text-center text-slate-600 font-mono">
-                          {c.quantity}
-                        </td>
-                        <td className="py-2 px-4 text-right text-slate-600 font-mono">
-                          {formatMoney(c.unitPrice)}
-                        </td>
-                        <td className="py-2 px-4 text-right text-slate-900 font-bold font-mono border-r border-slate-100">
-                          {formatMoney(c.totalAmount)}
+                        <td className="py-2 px-4 text-right font-extrabold font-mono text-teal-900 border-y border-teal-200">
+                          {formatMoney(group.groupTotal)}
                         </td>
                       </tr>
-
-                      {items.length > 0 && (
-                        <tr>
-                          <td
-                            colSpan={5}
-                            className="bg-slate-50 p-0 border-x border-slate-100"
-                          >
-                            {/* ...nested pharmacy table (كما في كودك) */}
+                      {group.items.map((c: any, idx: number) => {
+                        const items = pharmacyMap[c.id] ?? [];
+                        return (
+                          <React.Fragment key={c.id}>
+                            <tr className="odd:bg-white even:bg-slate-50/50">
+                              <td className="py-2 px-4 text-right text-slate-500 border-l border-slate-100 font-mono">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2 px-4 text-right font-medium text-slate-800">
+                                <div>{c.serviceItem.name}</div>
+                                <div className="flex items-center gap-2 text-[11px] text-slate-400 font-mono mt-0.5">
+                                  {c.createdAt && <span>{formatDateTime(c.createdAt)}</span>}
+                                  {c.serviceItem.code && <span>• {c.serviceItem.code}</span>}
+                                </div>
+                              </td>
+                              <td className="py-2 px-4 text-center text-slate-600 font-mono">
+                                {c.quantity}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-600 font-mono">
+                                {formatMoney(c.unitPrice)}
+                              </td>
+                              <td className="py-2 px-4 text-right text-slate-900 font-bold font-mono border-r border-slate-100">
+                                {formatMoney(c.totalAmount)}
+                              </td>
+                            </tr>
+                            {items.length > 0 && (
+                              <tr>
+                                <td
+                                  colSpan={5}
+                                  className="bg-slate-50 p-0 border-x border-slate-100"
+                                >
+                                  {/* nested pharmacy table */}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </React.Fragment>
+                  ))
+                ) : (
+                  charges.map((c: any, idx: number) => {
+                    const items = pharmacyMap[c.id] ?? [];
+                    return (
+                      <React.Fragment key={c.id}>
+                        <tr className="odd:bg-white even:bg-slate-50/50">
+                          <td className="py-2 px-4 text-right text-slate-500 border-l border-slate-100 font-mono">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2 px-4 text-right font-medium text-slate-800">
+                            {c.serviceItem.name}
+                            {c.serviceItem.code && (
+                              <span className="text-xs text-slate-400 block mt-0.5 font-mono">
+                                {c.serviceItem.code}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-4 text-center text-slate-600 font-mono">
+                            {c.quantity}
+                          </td>
+                          <td className="py-2 px-4 text-right text-slate-600 font-mono">
+                            {formatMoney(c.unitPrice)}
+                          </td>
+                          <td className="py-2 px-4 text-right text-slate-900 font-bold font-mono border-r border-slate-100">
+                            {formatMoney(c.totalAmount)}
                           </td>
                         </tr>
-                      )}
-                    </React.Fragment>
-                  );
-                })}
+
+                        {items.length > 0 && (
+                          <tr>
+                            <td
+                              colSpan={5}
+                              className="bg-slate-50 p-0 border-x border-slate-100"
+                            >
+                              {/* ...nested pharmacy table (كما في كودك) */}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
+                )}
               </tbody>
 
               {/* ==> تذكّر: عدد الأعمدة هنا يجب أن يساوي عدد أعمدة ال thead (5 أعمدة) */}
@@ -431,10 +552,18 @@ export default function InvoicePrintCleanPage() {
             </table>
           </div>
 
-          {/* Totals Section */}
-          <div className="flex justify-end mb-8 relative z-10">
-            <div className="w-[300px] bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
-              {discount > 0 && (
+          {/* Totals & Tafqeet Section */}
+          <div className="flex flex-col md:flex-row justify-between items-stretch gap-4 mb-8 relative z-10">
+            <div className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-4 flex flex-col justify-center">
+              <div className="text-[11px] font-bold text-slate-500 mb-1">
+                {t("treasury.print.amountInWordsLabel", "المبلغ بالحروف:")}
+              </div>
+              <div className="text-sm font-bold text-slate-900 leading-relaxed">
+                {amountInWordsText}
+              </div>
+            </div>
+            <div className="w-full md:w-[300px] bg-white border border-slate-200 rounded-lg p-4 shadow-sm">
+              {discountDec.gt(0) && (
                 <div className="flex justify-between text-sm text-rose-600 mb-2">
                   <span>{t("treasury.print.discount", "الخصم:")}</span>
                   <span className="font-mono font-bold">
@@ -461,7 +590,7 @@ export default function InvoicePrintCleanPage() {
               <div className="flex justify-between text-sm text-slate-900 pt-1 border-t border-slate-200 mt-2">
                 <span>{t("treasury.print.remaining", "المتبقي:")}</span>
                 <span
-                  className={`font-mono font-bold ${remaining > 0.001 ? "text-rose-600" : "text-slate-400"}`}
+                  className={`font-mono font-bold ${remainingDec.gt("0.001") ? "text-rose-600" : "text-slate-400"}`}
                 >
                   {formatMoney(remaining)}
                 </span>
@@ -487,21 +616,21 @@ export default function InvoicePrintCleanPage() {
         </main>
 
         {/* Footer */}
-        <footer className="mt-auto relative z-10 bg-gradient-to-r from-slate-50 to-emerald-50 border-t border-slate-200 text-center px-8 py-6">
+        <footer className="mt-auto relative z-10 bg-gradient-to-r from-slate-50 to-emerald-50 border-t border-slate-200 text-center px-8 py-5">
           <div
-            className="text-sm text-slate-600 mb-4 italic bg-white p-3 rounded-lg border border-slate-500"
-            style={{ fontFamily: "Tajawal, sans-serif" }}
+            className="text-xs text-slate-600 mb-3 italic bg-white p-2.5 rounded-lg border border-slate-300"
+            style={{ fontFamily: "'Cairo', sans-serif" }}
           >
             {t("treasury.print.certifiedVersion", "نسخة إلكترونية معتمدة")}
           </div>
 
           <div
-            className="flex justify-between items-center text-[10px] text-slate-500 uppercase tracking-wider"
-            style={{ fontFamily: "Tajawal, sans-serif" }}
+            className="flex justify-between items-center text-[10px] text-slate-600"
+            style={{ fontFamily: "'Cairo', sans-serif" }}
           >
-            <div className="flex items-center gap-2">
-              <span>Powered by</span>
-              <span className="font-bold text-emerald-600">Saraya ERP</span>
+            <div className="flex items-center gap-1.5">
+              <span>صادر عن نظام السرايا الطبي •</span>
+              <span className="font-bold text-emerald-700">Generated by Saraya Medical System</span>
             </div>
             <div className="flex items-center gap-4">
               <span>{new Date().toLocaleString("ar-LY")}</span>
@@ -549,19 +678,6 @@ export default function InvoicePrintCleanPage() {
           }
         }
       `}</style>
-
-      <script
-        dangerouslySetInnerHTML={{
-          __html: `
-        // Auto-print when page loads
-        window.onload = function() {
-          setTimeout(() => {
-            window.print();
-          }, 500);
-        };
-        `,
-        }}
-      />
     </div>
   );
 }

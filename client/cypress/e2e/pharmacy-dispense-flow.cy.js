@@ -64,15 +64,20 @@ describe("Pharmacy dispense workflow", () => {
       ],
     }).as("loadPharmacyStock");
 
+    cy.intercept("POST", "**/api/pharmacy/prescriptions/301/verify", {
+      statusCode: 200,
+      body: { id: 301, pharmacistVerificationStatus: "VERIFIED" },
+    }).as("verifyPrescription");
+
     cy.intercept("POST", "**/api/pharmacy/prescriptions/301/dispense-pay", (req) => {
       expect(req.body).to.deep.equal({
         paymentMethod: "CARD",
-        amountPaid: 30,
+        amountPaid: 24,
         items: [
           {
             prescriptionItemId: 901,
             quantity: 2,
-            dispensedDrugItemId: 7002,
+            dispensedDrugItemId: 7001,
           },
         ],
         notes: "صرف مباشر (POS)",
@@ -90,10 +95,17 @@ describe("Pharmacy dispense workflow", () => {
     cy.getByTestId("pharmacy-page").should("be.visible");
     cy.getByTestId("dispense-prescription-301").click();
     cy.getByTestId("pharmacy-dispense-modal").should("be.visible");
-    cy.getByTestId("dispense-product-901").select("7002");
-    cy.getByTestId("dispense-qty-901").type("{selectall}2");
+
+    // CAP03 invariant: prescribed product and quantity are locked in direct dispense
+    cy.getByTestId("dispense-product-901").should("be.disabled").and("have.value", "7001");
+    cy.getByTestId("dispense-qty-901").should("have.value", "2").and("have.attr", "readonly");
+
+    // CAP03 Five Rights: pharmacist verification must precede dispensing
+    cy.getByTestId("pharmacy-verify-prescription").click();
+    cy.wait("@verifyPrescription");
+
     cy.getByTestId("pharmacy-payment-method").select("CARD");
-    cy.getByTestId("pharmacy-amount-paid").clear().type("30");
+    cy.getByTestId("pharmacy-amount-paid").should("have.value", "24.000");
     cy.getByTestId("pharmacy-confirm-dispense").click();
 
     cy.wait("@dispenseAndPay");

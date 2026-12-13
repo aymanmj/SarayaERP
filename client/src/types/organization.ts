@@ -3,7 +3,11 @@
 export type OrganizationSettings = {
   id: number;
   displayName: string;
+  displayNameAr?: string | null;
+  displayNameEn?: string | null;
   legalName: string;
+  legalNameAr?: string | null;
+  legalNameEn?: string | null;
   address: string;
   phone: string;
   email: string;

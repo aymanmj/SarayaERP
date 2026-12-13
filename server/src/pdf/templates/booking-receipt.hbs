@@ -13,15 +13,18 @@
     }
 
     body {
-      font-family: 'Cairo', sans-serif;
-      font-size: 13px; /* Slightly larger base font for legibility */
+      font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+      font-size: 13px;
       color: var(--text);
       line-height: 1.4;
+      letter-spacing: 0;
       margin: 0;
       padding: 0;
       background: white;
       -webkit-print-color-adjust: exact;
     }
+
+    {{{cairoFontsCss}}}
 
     * { box-sizing: border-box; }
 
@@ -42,10 +45,9 @@
 
     .hospital-title {
       font-size: 20px;
-      font-weight: 900;
+      font-weight: 800;
       margin: 0 0 5px 0;
-      text-transform: uppercase;
-      letter-spacing: -0.5px;
+      letter-spacing: 0;
     }
 
     .hospital-contact {
@@ -241,7 +243,7 @@
       </div>
       
       <div class="system-info">
-        Printed: {{printDate}} | Saraya ERP
+        Printed: {{printDate}} | Saraya Medical System
       </div>
     </div>
 

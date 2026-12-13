@@ -6,6 +6,7 @@ import PrintLayout from "../components/print/PrintLayout";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { Money, formatMoney as formatMoneyUtil } from "../utils/money";
+import { tafqeetArabic } from "../utils/tafqeet";
 
 type EncounterType = "OPD" | "ER" | "IPD";
 
@@ -29,7 +30,11 @@ type Payment = {
   paidAt: string;
   reference: string | null;
   cashierId?: number;
-  cashierName?: string;
+  cashierName?: string | null;
+  amountInWords?: string;
+  dinarPart?: string;
+  dirhamPart?: string;
+  purpose?: string;
 };
 
 type Invoice = {
@@ -152,10 +157,23 @@ export default function PaymentReceiptPage() {
   const netTotal = Money.decimal(invoice.totalAmount ?? 0)
     .minus(Money.decimal(invoice.discountAmount ?? 0))
     .toFixed(3);
+  const fixedPayment = Money.toFixed(payment.amount ?? 0, 3);
+  const [rawDinar, fallbackDirham] = fixedPayment.split(".");
+  const dinarPart =
+    payment.dinarPart || rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const dirhamPart = payment.dirhamPart || fallbackDirham;
+  const amountInWords =
+    payment.amountInWords ||
+    tafqeetArabic(fixedPayment, { currency: invoice.currency || "LYD" });
+  const purpose =
+    payment.purpose ||
+    (encounter?.type === "IPD"
+      ? `فاتورة إيواء #${invoice.id}`
+      : `فاتورة خدمات طبية #${invoice.id}`);
 
   return (
     <PrintLayout
-      title="إيصال دفعة"
+      title="إيصال قبض"
       subtitle="PAYMENT RECEIPT"
       documentId={payment.id}
       showWatermark={true}
@@ -377,19 +395,56 @@ export default function PaymentReceiptPage() {
         <div className="receipt-success-subtitle">نشكرك لثقتكم بنا</div>
       </div>
 
-      {/* ─── Amount Box ─── */}
+      {/* ─── Amount Box & Dinar/Dirham Ledger ─── */}
       <div className="receipt-amount-box">
-        <div>
-          <span className="receipt-amount-value">
-            <span dir="ltr">{formatMoney(payment.amount)}</span>
-          </span>
-          <span className="receipt-amount-currency" dir="ltr">&nbsp;{invoice.currency}</span>
-        </div>
-        <div>
-          <span className="receipt-amount-method">
-            {getPaymentMethodLabel(payment.method)} •{" "}
-            {formatDateTime(payment.paidAt)}
-          </span>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 16,
+            flexWrap: "wrap",
+          }}
+        >
+          <div
+            style={{
+              display: "inline-flex",
+              border: "1.5px solid #0f172a",
+              borderRadius: 6,
+              overflow: "hidden",
+              background: "white",
+              direction: "ltr",
+            }}
+          >
+            <div style={{ minWidth: 72, borderRight: "1px solid #0f172a", textAlign: "center" }}>
+              <div style={{ fontSize: 10, fontWeight: 700, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: "2px 8px" }}>
+                درهم
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#0f766e", padding: "4px 10px" }}>
+                {dirhamPart}
+              </div>
+            </div>
+            <div style={{ minWidth: 72, textAlign: "center" }}>
+              <div style={{ fontSize: 10, fontWeight: 700, background: "#f8fafc", borderBottom: "1px solid #cbd5e1", padding: "2px 8px" }}>
+                دينار
+              </div>
+              <div style={{ fontSize: 16, fontWeight: 800, color: "#0f766e", padding: "4px 10px" }}>
+                {dinarPart}
+              </div>
+            </div>
+          </div>
+          <div>
+            <span className="receipt-amount-value">
+              <span dir="ltr">{formatMoney(payment.amount)}</span>
+            </span>
+            <span className="receipt-amount-currency" dir="ltr">&nbsp;{invoice.currency}</span>
+          </div>
+          <div>
+            <span className="receipt-amount-method">
+              {getPaymentMethodLabel(payment.method)} •{" "}
+              {formatDateTime(payment.paidAt)}
+            </span>
+          </div>
         </div>
         {payment.reference && (
           <div
@@ -405,6 +460,34 @@ export default function PaymentReceiptPage() {
             </strong>
           </div>
         )}
+      </div>
+
+      {/* ─── Official Libyan Voucher Rows ─── */}
+      <div className="receipt-section" style={{ marginBottom: 16 }}>
+        <table className="receipt-table">
+          <tbody>
+            <tr>
+              <th>رقم الملف (MRN)</th>
+              <td style={{ fontFamily: "monospace" }}>{patient?.mrn || "—"}</td>
+            </tr>
+            <tr>
+              <th>استلمت من</th>
+              <td>{patient?.fullName || "—"}</td>
+            </tr>
+            <tr>
+              <th>بالحروف</th>
+              <td>{amountInWords}</td>
+            </tr>
+            <tr>
+              <th>وذلك عن</th>
+              <td>{purpose}</td>
+            </tr>
+            <tr>
+              <th>اسم المستلم وتوقيعه</th>
+              <td>{payment.cashierName || "أمين الخزينة"}</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
       {/* ─── Patient & Invoice Info ─── */}
@@ -533,7 +616,7 @@ export default function PaymentReceiptPage() {
 
       {/* ─── Footer Notes ─── */}
       <div className="receipt-footer-notes">
-        <div>• هذا الإيصال دليل على الدفعة ولا يعتبر فاتورة ضريبية</div>
+        <div>• هذا الإيصال دليل على الدفعة ولا يعتبر فاتورة</div>
         <div>• يرجى الاحتفاظ به للمراجعة والمطالبة</div>
       </div>
 

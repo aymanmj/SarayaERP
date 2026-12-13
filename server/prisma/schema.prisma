@@ -5580,8 +5580,9 @@ model DischargeSummary {
   lengthOfStay  Int // in days
 
   // Clinical Summary
-  admissionDiagnosis  String @db.Text
-  dischargeDiagnosis  String @db.Text
+  admissionDiagnosis  String  @db.Text
+  dischargeDiagnosis  String  @db.Text
+  consultantName      String?
   proceduresPerformed Json? // [{name, date, notes}]
   consultations       Json? // [{specialty, doctor, findings}]
 
@@ -5594,6 +5595,7 @@ model DischargeSummary {
   followUpInstructions String?   @db.Text
   followUpDate         DateTime?
   followUpDoctor       String?
+  sickLeave            String?   @db.Text
   activityRestrictions String?   @db.Text
   dietInstructions     String?   @db.Text
 

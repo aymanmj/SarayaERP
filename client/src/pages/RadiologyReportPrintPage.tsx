@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
+import { Printer } from "lucide-react";
 import type { OrganizationSettings } from "../types/organization";
 import { formatDate } from "@/lib/utils";
 
@@ -85,39 +86,108 @@ export default function RadiologyReportPrintPage() {
       <div className="p-10 text-center text-red-500">Report Not Found</div>
     );
 
+  const orgNameAr =
+    org?.displayNameAr?.trim() ||
+    org?.legalNameAr?.trim() ||
+    org?.displayName?.trim() ||
+    "";
+  const orgNameEn =
+    org?.displayNameEn?.trim() ||
+    org?.legalNameEn?.trim() ||
+    org?.displayName?.trim() ||
+    "";
+  const showDistinctEn =
+    Boolean(orgNameEn) && orgNameEn.trim() !== orgNameAr.trim();
+
   return (
-    <div className="min-h-screen bg-slate-800 p-8 flex justify-center overflow-auto">
+    <div
+      className="min-h-screen p-6 md:p-8 flex justify-center overflow-auto print:bg-white print:p-0"
+      style={{ backgroundColor: "#e2e8f0" }}
+    >
       <div
-        className="bg-white text-black w-[210mm] min-h-[297mm] p-[15mm] shadow-2xl relative flex flex-col"
-        style={{ direction: "ltr" }}
+        className="saraya-print-sheet w-[210mm] min-h-[297mm] p-[15mm] shadow-2xl print:shadow-none relative flex flex-col"
+        style={{
+          backgroundColor: "#ffffff",
+          color: "#0f172a",
+          direction: "ltr",
+          fontFamily: "'Cairo', 'Noto Sans Arabic', system-ui, sans-serif",
+        }}
       >
-        {/* Header */}
+        <div
+          style={{
+            height: "5px",
+            width: "100%",
+            background: "linear-gradient(90deg, #0f172a 0%, #0f766e 60%, #14b8a6 100%)",
+            borderRadius: "9999px",
+            marginBottom: "16px",
+          }}
+        />
         {/* Header (conditionally rendered) */}
         {org?.printHeaderFooter !== false ? (
-          <header className="flex justify-between items-center border-b-2 border-black pb-4 mb-6">
-            <div className="flex flex-col">
-              <h1 className="text-2xl font-bold uppercase tracking-wider">
-                {org?.displayName}
-              </h1>
-              <span className="text-sm text-gray-600">{org?.address}</span>
-              <span className="text-sm text-gray-600">{org?.phone}</span>
+          <header
+            className="flex justify-between items-center pb-4 mb-6"
+            style={{ borderBottom: "2px solid #0f766e" }}
+          >
+            <div className="flex items-center gap-3">
+              {org?.logoUrl && (
+                <img
+                  src={org.logoUrl}
+                  alt="Logo"
+                  className="h-14 w-14 object-contain rounded-lg p-1"
+                  style={{ border: "1px solid #cbd5e1", backgroundColor: "#ffffff" }}
+                />
+              )}
+              <div className="flex flex-col">
+                {orgNameAr && (
+                  <h1
+                    dir="rtl"
+                    style={{
+                      fontSize: "18px",
+                      fontWeight: 800,
+                      color: "#115e59",
+                      margin: 0,
+                      textAlign: "left",
+                      letterSpacing: 0,
+                    }}
+                  >
+                    {orgNameAr}
+                  </h1>
+                )}
+                {showDistinctEn && (
+                  <div
+                    style={{
+                      fontSize: "13px",
+                      fontWeight: 800,
+                      color: "#0f172a",
+                      letterSpacing: "0.4px",
+                      textTransform: "uppercase",
+                    }}
+                  >
+                    {orgNameEn}
+                  </div>
+                )}
+                <span style={{ fontSize: "11px", color: "#334155" }}>
+                  {org?.address}
+                  {org?.address && org?.phone ? " • " : ""}
+                  {org?.phone && <bdi dir="ltr">{org.phone}</bdi>}
+                </span>
+              </div>
             </div>
-            {org?.logoUrl && (
-              <img
-                src={org.logoUrl}
-                alt="Logo"
-                className="h-20 w-20 object-contain"
-              />
-            )}
+            <div className="text-right">
+              <div style={{ fontSize: "18px", fontWeight: 800, color: "#115e59" }}>
+                RADIOLOGY REPORT
+              </div>
+              <div dir="rtl" style={{ fontSize: "13px", fontWeight: 700, color: "#1e293b", letterSpacing: 0 }}>
+                تقرير الأشعة والتصوير الطبي
+              </div>
+            </div>
           </header>
         ) : (
-          <div style={{ height: "150px" }} /> // Spacer
+          <div style={{ height: "130px" }} />
         )}
 
         {/* Title */}
-        <div className="text-center mb-8">
-          <h2 className="text-2xl font-bold underline">RADIOLOGY REPORT</h2>
-        </div>
+        <div className="hidden" />
 
         {/* Patient Info */}
         <section className="grid grid-cols-2 gap-x-8 gap-y-4 text-sm mb-8 border border-gray-300 p-4 rounded">
@@ -165,7 +235,14 @@ export default function RadiologyReportPrintPage() {
         </section>
 
         {/* Study Name */}
-        <div className="mb-6 bg-gray-100 p-2 rounded border-l-4 border-black flex items-center justify-between">
+        <div
+          className="mb-6 p-3 rounded flex items-center justify-between"
+          style={{
+            backgroundColor: "#e6f4f1",
+            borderLeft: "4px solid #0f766e",
+            color: "#115e59",
+          }}
+        >
           <div>
             <span className="font-bold text-lg">{data.study.name}</span>
             {data.study.bodyPart && (
@@ -203,11 +280,17 @@ export default function RadiologyReportPrintPage() {
         </div>
 
         {/* Footer */}
-        <footer className="mt-12 pt-4 border-t border-gray-300 flex justify-between items-end">
-          <div className="text-xs text-gray-500 space-y-1">
-            <div>Generated by Saraya ERP • {new Date().toLocaleString()}</div>
+        <footer
+          className="mt-12 pt-4 flex justify-between items-end"
+          style={{ borderTop: "1.5px solid #cbd5e1" }}
+        >
+          <div className="text-xs space-y-1" style={{ color: "#334155" }}>
+            <div>
+              <strong style={{ color: "#0f172a" }}>صادر عن نظام السرايا الطبي</strong>
+              {" • "}Generated by Saraya Medical System • {new Date().toLocaleString()}
+            </div>
             {data.signatureHash && (
-              <div className="font-mono text-[10px] text-gray-600">
+              <div className="font-mono text-[10px]" style={{ color: "#475569" }}>
                 SHA-256: {data.signatureHash.slice(0, 32)}…
               </div>
             )}
@@ -227,11 +310,14 @@ export default function RadiologyReportPrintPage() {
 
         {/* Print Button */}
         <button
+          type="button"
           onClick={() => window.print()}
-          className="print:hidden absolute top-4 right-[-80px] bg-blue-600 text-white p-3 rounded-full shadow-lg hover:bg-blue-500 transition"
+          className="print:hidden fixed bottom-6 right-6 px-4 py-3 rounded-full shadow-lg flex items-center gap-2 font-bold cursor-pointer"
+          style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
           title="Print Report"
         >
-          🖨️
+          <Printer className="w-5 h-5" />
+          <span>طباعة التقرير</span>
         </button>
       </div>
 

@@ -24,6 +24,7 @@ describe('CDSSService', () => {
       findFirst: jest.fn(),
     },
     labCriticalValue: { findMany: jest.fn() },
+    vitalCriticalValue: { findMany: jest.fn() },
     labOrderResult: {
       findFirst: jest.fn(),
     },
@@ -138,6 +139,190 @@ describe('CDSSService', () => {
       ).toMatchObject({ context: { reason: 'NO_MATCHING_RULE' } });
       expect(await cdssService.checkLabCriticalValue(input)).toMatchObject({
         context: { reason: 'AMBIGUOUS_RULE' },
+      });
+    });
+
+    it('prioritizes NEONATE -> INFANT -> CHILD and ELDERLY -> ADULT for lab critical rules', async () => {
+      const neonateRule = {
+        ...general,
+        id: 10,
+        ageGroup: 'NEONATE',
+        criticalHigh: 15,
+      };
+      const infantRule = {
+        ...general,
+        id: 11,
+        ageGroup: 'INFANT',
+        criticalHigh: 12,
+      };
+      const adultRule = {
+        ...general,
+        id: 12,
+        ageGroup: 'ADULT',
+        criticalHigh: 18,
+      };
+      const elderlyRule = {
+        ...general,
+        id: 13,
+        ageGroup: 'ELDERLY',
+        criticalHigh: 9,
+      };
+
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        general,
+        child,
+        infantRule,
+        neonateRule,
+      ]);
+      // 10-day-old neonate prefers NEONATE rule (criticalHigh=15 -> value 10 is normal -> null)
+      expect(
+        await cdssService.checkLabCriticalValue({
+          ...input,
+          patientAge: 0,
+          patientAgeDays: 10,
+        }),
+      ).toBeNull();
+      // 120-day-old infant chooses INFANT rule (criticalHigh=12 -> value 13 alerts with ruleId 11)
+      expect(
+        await cdssService.checkLabCriticalValue({
+          ...input,
+          patientAge: 0,
+          patientAgeDays: 120,
+          value: 13,
+        }),
+      ).toMatchObject({ context: { ruleId: 11, ageGroup: 'INFANT' } });
+
+      // Falls back to CHILD when NEONATE/INFANT rules do not exist
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        general,
+        child,
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          ...input,
+          patientAge: 0,
+          patientAgeDays: 10,
+        }),
+      ).toMatchObject({ context: { ruleId: 2, ageGroup: 'CHILD' } });
+
+      // Elderly (>=65) chooses ELDERLY over ADULT
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        general,
+        adultRule,
+        elderlyRule,
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          ...input,
+          patientAge: 72,
+        }),
+      ).toMatchObject({ context: { ruleId: 13, ageGroup: 'ELDERLY' } });
+    });
+  });
+
+  describe('vital sign age-group safety', () => {
+    const adultHr = {
+      id: 20,
+      vitalType: 'HR',
+      vitalName: 'Heart Rate',
+      criticalLow: 40,
+      criticalHigh: 130,
+      unit: 'bpm',
+      ageGroup: 'ADULT',
+      action: 'Notify physician',
+      isActive: true,
+    };
+    const neonateHr = {
+      ...adultHr,
+      id: 21,
+      criticalLow: 90,
+      criticalHigh: 180,
+      ageGroup: 'NEONATE',
+    };
+    const tempLowZero = {
+      id: 22,
+      vitalType: 'TEMP',
+      vitalName: 'Temperature',
+      criticalLow: 0,
+      criticalHigh: 40,
+      unit: 'C',
+      ageGroup: null,
+      action: 'Warming protocol',
+      isActive: true,
+    };
+
+    it('applies age-specific HR thresholds for neonate vs adult and honors criticalLow=0', async () => {
+      mockPrismaService.vitalCriticalValue.findMany.mockResolvedValue([
+        adultHr,
+        neonateHr,
+      ]);
+
+      // HR 150 is normal for a 5-day-old neonate, critical for an adult
+      expect(
+        await cdssService.checkVitalCriticalValue({
+          vitalType: 'HR',
+          value: 150,
+          patientId: 1,
+          patientAge: 0,
+          patientAgeDays: 5,
+        }),
+      ).toBeNull();
+
+      expect(
+        await cdssService.checkVitalCriticalValue({
+          vitalType: 'HR',
+          value: 150,
+          patientId: 1,
+          patientAge: 35,
+        }),
+      ).toMatchObject({
+        type: CDSSAlertType.VITAL_CRITICAL,
+        context: { ruleId: 20, ageGroup: 'ADULT' },
+      });
+
+      mockPrismaService.vitalCriticalValue.findMany.mockResolvedValue([
+        tempLowZero,
+      ]);
+      expect(
+        await cdssService.checkVitalCriticalValue({
+          vitalType: 'TEMP',
+          value: -0.5,
+          patientId: 1,
+        }),
+      ).toMatchObject({
+        type: CDSSAlertType.VITAL_CRITICAL,
+        context: { ruleId: 22 },
+      });
+    });
+
+    it('scopes checkVitalsAndAlert to hospitalId and computes patient age', async () => {
+      mockPrismaService.patient.findFirst.mockResolvedValueOnce(null);
+      await expect(
+        cdssService.checkVitalsAndAlert({
+          hospitalId: 7,
+          patientId: 99,
+          encounterId: 5,
+          pulse: 150,
+        }),
+      ).rejects.toThrow('المريض غير موجود في المنشأة');
+
+      mockPrismaService.patient.findFirst.mockResolvedValueOnce({
+        dateOfBirth: new Date('1985-01-01T00:00:00.000Z'),
+      });
+      mockPrismaService.vitalCriticalValue.findMany.mockResolvedValue([
+        adultHr,
+        neonateHr,
+      ]);
+      const res = await cdssService.checkVitalsAndAlert({
+        hospitalId: 7,
+        patientId: 1,
+        encounterId: 5,
+        pulse: 150,
+      });
+      expect(res.savedCount).toBe(1);
+      expect(res.alerts[0].context).toMatchObject({
+        ruleId: 20,
+        ageGroup: 'ADULT',
       });
     });
   });

@@ -25,6 +25,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { PatientDepositService } from './patient-deposit.service';
 import { AuditInTransaction } from '../audit/audit.decorator';
 import { Money } from '../common/utils/money.util';
+import { tafqeetArabic } from '../common/utils/tafqeet.util';
+import { groupInvoiceCharges } from './invoice-grouping.util';
 import {
   resolveHospitalAddress,
   resolveHospitalDisplayName,
@@ -241,20 +243,31 @@ export class BillingController {
 
     const hospitalInfo = {
       name: resolveHospitalDisplayName(hospital, 'ar'),
+      nameEn: resolveHospitalDisplayName(hospital, 'en'),
       address: resolveHospitalAddress(hospital, 'ar'),
       phone: hospital?.phone || '',
       email: hospital?.email || '',
-      printHeaderFooter: hospital?.printHeaderFooter ?? true, // ✅
+      logoUrl: hospital?.logoUrl || '',
+      printHeaderFooter: hospital?.printHeaderFooter ?? true,
     };
 
     const insuranceShareDec = Money.decimal(
-      invoiceData.invoice.insuranceShare ?? 0,
+      invoiceData.invoice.effectiveInsuranceShare ??
+        invoiceData.invoice.insuranceShare ??
+        0,
+    );
+    const patientShareDec = Money.decimal(
+      invoiceData.invoice.effectivePatientShare ??
+        invoiceData.invoice.patientShare ??
+        0,
     );
     const totalAmountDec = Money.decimal(invoiceData.invoice.totalAmount ?? 0);
     const discountAmountDec = Money.decimal(
       invoiceData.invoice.discountAmount ?? 0,
     );
-    const paidAmountDec = Money.decimal(invoiceData.invoice.paidAmount ?? 0);
+    const paidAmountDec = Money.decimal(
+      invoiceData.invoice.netPaidAmount ?? invoiceData.invoice.paidAmount ?? 0,
+    );
     const netAmountDec = Money.subtractDecimal(
       totalAmountDec,
       discountAmountDec,
@@ -263,43 +276,82 @@ export class BillingController {
       netAmountDec,
       paidAmountDec,
     );
+    const currency = invoiceData.invoice.currency || 'LYD';
+    const rawStatus = String(invoiceData.invoice.status || '');
+    const statusMap: Record<string, string> = {
+      PAID: 'مدفوعة بالكامل · PAID',
+      PARTIALLY_PAID: 'مدفوعة جزئياً · PARTIALLY PAID',
+      ISSUED: 'صادرة · ISSUED',
+      DRAFT: 'مسودة · DRAFT',
+      CANCELLED: 'ملغاة · CANCELLED',
+    };
+    const distinctEnName =
+      hospitalInfo.nameEn &&
+      hospitalInfo.nameEn.trim() &&
+      hospitalInfo.nameEn.trim() !== hospitalInfo.name.trim()
+        ? hospitalInfo.nameEn.trim()
+        : '';
+    const isInpatient = invoiceData.encounter?.type === 'IPD';
+    const latestReceipt = invoiceData.payments?.[0] ?? null;
+    const chargeGroups = isInpatient
+      ? groupInvoiceCharges(invoiceData.charges)
+      : [];
 
     // 3. Prepare Data for Template
     const pdfData = {
       // Organization data (flat structure for template)
       hospitalName: String(hospitalInfo.name || ''),
+      hospitalNameEn: distinctEnName,
+      logoUrl: hospitalInfo.logoUrl,
       address: String(hospitalInfo.address || ''),
       phone: String(hospitalInfo.phone || ''),
       email: String(hospitalInfo.email || ''),
+      printHeaderFooter: hospitalInfo.printHeaderFooter,
 
       invoiceId: Number(invoiceData.invoice.id),
       invoiceType: String(invoiceData.invoice.type || ''),
+      isInpatient,
+      admissionDate: invoiceData.encounter?.admissionDate || null,
+      dischargeDate: invoiceData.encounter?.dischargeDate || null,
+      wardName: invoiceData.encounter?.wardName || null,
+      latestReceiptId: latestReceipt?.id ?? null,
+      latestReceiptDate: latestReceipt?.paidAt ?? null,
       originalInvoiceId: invoiceData.invoice.originalInvoiceId
         ? Number(invoiceData.invoice.originalInvoiceId)
         : null,
       invoiceDate: new Date(invoiceData.invoice.createdAt),
-      status: String(invoiceData.invoice.status || ''),
+      status: rawStatus,
+      statusLabel: statusMap[rawStatus] || rawStatus,
+      isPaid: rawStatus === 'PAID',
+      currency,
 
       // Patient data (flat structure for template)
       patientName: String(invoiceData.patient.fullName || ''),
       mrn: String(invoiceData.patient.mrn || ''),
-      insuranceProvider: insuranceShareDec.gt(0) ? 'تأمين' : 'نقدي (مريض)',
+      isInsured: insuranceShareDec.gt(0),
+      insuranceProvider: insuranceShareDec.gt(0) ? 'تأمين صحي' : 'نقدي (مريض)',
 
       // Items data
       items: invoiceData.charges.map((c) => ({
         serviceName: String(c.serviceItem.name || ''),
         code: c.serviceItem.code ? String(c.serviceItem.code) : null,
+        createdAt: c.createdAt ?? null,
         quantity: Number(c.quantity || 0),
         unitPrice: Money.toUnitDb(c.unitPrice ?? 0),
         totalAmount: Money.toDb(c.totalAmount ?? 0),
       })),
+      chargeGroups,
 
-      // Totals
+      // Totals (passing both subTotal & totalAmount to keep template contract consistent)
+      subTotal: Money.toDb(totalAmountDec),
       totalAmount: Money.toDb(totalAmountDec),
       discountAmount: Money.toDb(discountAmountDec),
       netAmount: Money.toDb(netAmountDec),
       paidAmount: Money.toDb(paidAmountDec),
       remainingAmount: Money.toDb(remainingAmountDec),
+      insuranceShare: Money.toDb(insuranceShareDec),
+      patientShare: Money.toDb(patientShareDec),
+      amountInWords: tafqeetArabic(netAmountDec, { currency }),
 
       currentDateTime: new Date(),
     };

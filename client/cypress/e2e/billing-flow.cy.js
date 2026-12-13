@@ -32,6 +32,16 @@ describe("Cashier workflow", () => {
       ],
     }).as("loadCashierWorklist");
 
+    cy.intercept("GET", "**/api/payment-gateway/available*", {
+      statusCode: 200,
+      body: [],
+    }).as("loadAvailableGateways");
+
+    cy.intercept("GET", "**/api/payment-gateway/invoices/*/transactions*", {
+      statusCode: 200,
+      body: [],
+    }).as("loadGatewayTx");
+
     cy.intercept("POST", "**/api/cashier/invoices/1201/payments", (req) => {
       expect(req.body).to.deep.equal({
         amount: 200,
@@ -58,7 +68,7 @@ describe("Cashier workflow", () => {
     cy.getByTestId("cashier-page").should("be.visible");
     cy.getByTestId("cashier-invoice-row-1201").click();
     cy.getByTestId("cashier-payment-amount").clear().type("200");
-    cy.getByTestId("cashier-payment-method").select("CARD");
+    cy.getByTestId("cashier-channel-manual-CARD").click();
     cy.getByTestId("cashier-payment-reference").type("POS-7788");
     cy.getByTestId("cashier-submit-payment").click();
 

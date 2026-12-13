@@ -19,14 +19,20 @@ export const DischargeSummaryBuilderPage = () => {
   const [formData, setFormData] = useState({
     admissionDiagnosis: '',
     dischargeDiagnosis: '',
+    consultantName: '',
     hospitalCourse: '',
     significantFindings: '',
     followUpInstructions: '',
     followUpDate: '',
+    followUpDoctor: '',
+    sickLeave: '',
     activityRestrictions: '',
     dietInstructions: '',
     warningSignsToWatch: '',
   });
+  const [procedures, setProcedures] = useState<
+    Array<{ name: string; date: string; notes: string }>
+  >([]);
 
   useEffect(() => {
     if (admissionId) loadDraft();
@@ -41,14 +47,27 @@ export const DischargeSummaryBuilderPage = () => {
         setFormData({
           admissionDiagnosis: res.data.admissionDiagnosis || '',
           dischargeDiagnosis: res.data.dischargeDiagnosis || '',
+          consultantName: res.data.consultantName || '',
           hospitalCourse: res.data.hospitalCourse || '',
           significantFindings: res.data.significantFindings || '',
           followUpInstructions: res.data.followUpInstructions || '',
           followUpDate: res.data.followUpDate ? new Date(res.data.followUpDate).toISOString().split('T')[0] : '',
+          followUpDoctor: res.data.followUpDoctor || '',
+          sickLeave: res.data.sickLeave || '',
           activityRestrictions: res.data.activityRestrictions || '',
           dietInstructions: res.data.dietInstructions || '',
           warningSignsToWatch: res.data.warningSignsToWatch || '',
         });
+        const rawProcedures = Array.isArray(res.data.proceduresPerformed)
+          ? res.data.proceduresPerformed
+          : [];
+        setProcedures(
+          rawProcedures.map((p: any) => ({
+            name: String(p?.name || ''),
+            date: p?.date ? String(p.date).split('T')[0] : '',
+            notes: String(p?.notes || ''),
+          })),
+        );
       }
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     } catch (e: any) {
@@ -63,8 +82,16 @@ export const DischargeSummaryBuilderPage = () => {
     try {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const isNew = summary.isDraft;
+      const cleanedProcedures = procedures
+        .filter((p) => p.name.trim().length > 0)
+        .map((p) => ({
+          name: p.name.trim(),
+          date: p.date || '',
+          notes: p.notes.trim(),
+        }));
       const payload = {
         ...formData,
+        proceduresPerformed: cleanedProcedures,
         dischargeMedications: summary.dischargeMedications || [],
         admissionId: Number(admissionId),
         encounterId: summary.encounterId,
@@ -123,10 +150,10 @@ export const DischargeSummaryBuilderPage = () => {
              </button>
              <button
                type="button"
-               onClick={() => window.print()}
+               onClick={() => navigate(`/discharge-summary/${admissionId}/print`)}
                className="px-4 py-2 border border-slate-700 bg-slate-800 text-slate-200 rounded-lg hover:bg-slate-700 transition cursor-pointer"
              >
-               🖨️ {t("dischargeSummary.printBtn", "طباعة ملخص الخروج")}
+               🖨️ {t("dischargeSummary.printPaperBtn", "ورقة الخروج (A4)")}
              </button>
              {!isSigned && (
                <button onClick={() => handleSave(false)} className="px-4 py-2 bg-sky-600 text-white rounded-lg hover:bg-sky-500 transition shadow cursor-pointer">
@@ -183,6 +210,20 @@ export const DischargeSummaryBuilderPage = () => {
               </div>
 
               <div>
+                <label className="block text-sm text-slate-400 mb-1">
+                  {t("dischargeSummary.consultantName", "الاستشاري (Consultant)")}
+                </label>
+                <input
+                  type="text"
+                  value={formData.consultantName}
+                  onChange={e => setFormData({...formData, consultantName: e.target.value})}
+                  disabled={isSigned}
+                  placeholder={t("dischargeSummary.consultantPlaceholder", "د. الاستشاري المسؤول")}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
                 <label className="block text-sm text-slate-400 mb-1">{t("dischargeSummary.hospitalCourse")}</label>
                 <textarea 
                   value={formData.hospitalCourse} 
@@ -201,6 +242,101 @@ export const DischargeSummaryBuilderPage = () => {
                   disabled={isSigned}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 outline-none focus:border-sky-500" rows={3} 
                 />
+              </div>
+
+              {/* Operations / Procedures */}
+              <div className="pt-2 border-t border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-semibold text-slate-300">
+                    {t("dischargeSummary.operationsTitle", "العمليات والإجراءات (Operations)")}
+                  </label>
+                  {!isSigned && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProcedures((prev) => [
+                          ...prev,
+                          { name: '', date: '', notes: '' },
+                        ])
+                      }
+                      className="text-xs px-2.5 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white cursor-pointer"
+                    >
+                      + {t("dischargeSummary.addOperation", "إضافة عملية")}
+                    </button>
+                  )}
+                </div>
+                {procedures.length === 0 && (
+                  <p className="text-xs text-slate-500 italic">
+                    {t("dischargeSummary.noOperations", "لا توجد عمليات مسجلة")}
+                  </p>
+                )}
+                <div className="space-y-2">
+                  {procedures.map((proc, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-950 p-2.5 rounded-lg border border-slate-800"
+                    >
+                      <input
+                        type="text"
+                        value={proc.name}
+                        disabled={isSigned}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setProcedures((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, name: val } : item,
+                            ),
+                          );
+                        }}
+                        placeholder={t("dischargeSummary.operationName", "اسم العملية / الإجراء")}
+                        className="sm:col-span-5 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-sm outline-none focus:border-sky-500"
+                      />
+                      <input
+                        type="date"
+                        value={proc.date}
+                        disabled={isSigned}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setProcedures((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, date: val } : item,
+                            ),
+                          );
+                        }}
+                        className="sm:col-span-3 bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs outline-none focus:border-sky-500"
+                      />
+                      <input
+                        type="text"
+                        value={proc.notes}
+                        disabled={isSigned}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setProcedures((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, notes: val } : item,
+                            ),
+                          );
+                        }}
+                        placeholder={t("dischargeSummary.operationNotes", "ملاحظات")}
+                        className="sm:col-span-3 bg-slate-900 border border-slate-700 rounded px-2.5 py-1.5 text-xs outline-none focus:border-sky-500"
+                      />
+                      {!isSigned && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProcedures((prev) =>
+                              prev.filter((_, i) => i !== idx),
+                            )
+                          }
+                          className="sm:col-span-1 text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
+                          title="حذف"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -237,6 +373,35 @@ export const DischargeSummaryBuilderPage = () => {
                       onChange={e => setFormData({...formData, followUpDate: e.target.value})}
                       disabled={isSigned}
                       className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 outline-none focus:border-emerald-500" 
+                    />
+                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                 <div>
+                    <label className="block text-sm text-slate-400 mb-1">
+                      {t("dischargeSummary.followupDoctor", "طبيب المتابعة (Next Appointment Doctor)")}
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.followUpDoctor}
+                      onChange={e => setFormData({...formData, followUpDoctor: e.target.value})}
+                      disabled={isSigned}
+                      placeholder={t("dischargeSummary.followupDoctorPlaceholder", "مراجعة طبيب الحالة")}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 outline-none focus:border-emerald-500"
+                    />
+                 </div>
+                 <div>
+                    <label className="block text-sm text-slate-400 mb-1">
+                      {t("dischargeSummary.sickLeave", "الراحة الطبية (Sick Leave)")}
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.sickLeave}
+                      onChange={e => setFormData({...formData, sickLeave: e.target.value})}
+                      disabled={isSigned}
+                      placeholder={t("dischargeSummary.sickLeavePlaceholder", "مثال: أسبوعان / تُمنح المريضة راحة طبية لمدة 14 يومًا")}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 outline-none focus:border-emerald-500"
                     />
                  </div>
               </div>

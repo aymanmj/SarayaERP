@@ -26,11 +26,17 @@ describe("Insurance claims workflow", () => {
               mrn: "MRN-4501",
               insuranceMemberId: "INS-001",
             },
+            insuranceProviderId: 11,
             insuranceProvider: { name: "National Insurance" },
           },
         ],
       });
     }).as("loadPendingClaims");
+
+    cy.intercept("GET", "**/api/insurance/claims/settlements*", {
+      statusCode: 200,
+      body: [],
+    }).as("loadUnallocatedSettlements");
 
     cy.intercept("POST", "**/api/insurance/claims/update-status", (req) => {
       expect(req.body).to.deep.equal({
@@ -84,6 +90,7 @@ describe("Insurance claims workflow", () => {
                 mrn: "MRN-4502",
                 insuranceMemberId: "INS-002",
               },
+              insuranceProviderId: 11,
               insuranceProvider: { name: "National Insurance" },
             },
           ],
@@ -97,6 +104,11 @@ describe("Insurance claims workflow", () => {
         body: [],
       });
     });
+
+    cy.intercept("GET", "**/api/insurance/claims/settlements*", {
+      statusCode: 200,
+      body: [],
+    }).as("loadSubmittedSettlements");
 
     cy.intercept("POST", "**/api/insurance/claims/update-status", (req) => {
       expect(req.body).to.deep.equal({

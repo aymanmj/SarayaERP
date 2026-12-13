@@ -1,3 +1,22 @@
+const ALL_FEATURES = [
+  "LAB",
+  "RADIOLOGY",
+  "PHARMACY",
+  "RECEPTION",
+  "BILLING",
+  "CDSS_ENGINE",
+  "FHIR_INTEGRATION",
+  "API_GATEWAY",
+  "ADVANCED_ANALYTICS",
+  "TELEMETRY",
+  "HR",
+  "ASSETS",
+  "ACCOUNTS",
+  "OBGYN",
+  "INSURANCE_INTEGRATION",
+  "PAYMENT_GATEWAY",
+];
+
 const defaultUser = {
   id: 1,
   fullName: "Cypress Test User",
@@ -5,11 +24,12 @@ const defaultUser = {
   hospitalId: 1,
   roles: ["ADMIN"],
   permissions: [
-    "admissions.manage",
-    "billing.collect",
-    "pharmacy.dispense",
-    "nursing.execute",
-    "insurance.claims.manage",
+    "admissions:manage",
+    "cashier:manage",
+    "billing:invoice:cancel",
+    "pharmacy:manage",
+    "nursing:manage",
+    "insurance:claims:manage",
   ],
 };
 
@@ -17,9 +37,14 @@ const defaultLicense = {
   isValid: true,
   machineId: "cypress-machine",
   hospitalName: "Saraya Test Hospital",
-  plan: "enterprise",
+  plan: "ENTERPRISE",
   maxUsers: 500,
-  modules: ["CLINICAL", "FINANCE", "PHARMACY", "NURSING", "INSURANCE"],
+  modules: ALL_FEATURES,
+};
+
+const defaultFeatures = {
+  edition: "ENTERPRISE",
+  features: ALL_FEATURES,
 };
 
 Cypress.Commands.add("getByTestId", (testId, ...args) => {
@@ -29,11 +54,17 @@ Cypress.Commands.add("getByTestId", (testId, ...args) => {
 Cypress.Commands.add("visitAuthenticated", (path, options = {}) => {
   const user = { ...defaultUser, ...(options.user || {}) };
   const license = { ...defaultLicense, ...(options.license || {}) };
+  const features = { ...defaultFeatures, ...(options.features || {}) };
 
   cy.intercept("GET", "**/api/license/status*", {
     statusCode: 200,
     body: license,
   }).as("licenseStatus");
+
+  cy.intercept("GET", "**/api/license/features*", {
+    statusCode: 200,
+    body: features,
+  }).as("licenseFeatures");
 
   cy.visit(path, {
     onBeforeLoad(win) {
@@ -47,5 +78,5 @@ Cypress.Commands.add("visitAuthenticated", (path, options = {}) => {
     },
   });
 
-  cy.wait("@licenseStatus");
+  cy.wait(["@licenseStatus", "@licenseFeatures"]);
 });

@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateDischargeSummaryDto,
@@ -12,6 +13,23 @@ import {
 @Injectable()
 export class DischargeSummaryService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private mapDeliveryProcedureName(method: string): string {
+    switch (method) {
+      case 'CS_ELECTIVE':
+        return 'Elective Caesarean Section (ولادة قيصرية مجدولة)';
+      case 'CS_EMERGENCY':
+        return 'Emergency Caesarean Section (ولادة قيصرية طارئة)';
+      case 'NVD':
+        return 'Normal Vaginal Delivery (ولادة طبيعية)';
+      case 'ASSISTED_VACUUM':
+        return 'Vacuum-Assisted Delivery (ولادة بالشفط)';
+      case 'ASSISTED_FORCEPS':
+        return 'Forceps-Assisted Delivery (ولادة بالملقط)';
+      default:
+        return `Delivery Procedure (${method})`;
+    }
+  }
 
   /**
    * يجلب بيانات ملخص الخروج، وإذا لم يكن موجوداً، يقوم بإنشاء "مسودة" افتراضية
@@ -25,12 +43,22 @@ export class DischargeSummaryService {
       },
     });
 
-    if (existing) return existing;
-
-    // لم يتم إنشاء ملخص خروج بعد، سحب البيانات المبدئية كسياق للطبيب
     const admission = await this.prisma.admission.findUnique({
       where: { id: admissionId, hospitalId },
       include: {
+        patient: {
+          select: {
+            id: true,
+            fullName: true,
+            mrn: true,
+            gender: true,
+            dateOfBirth: true,
+          },
+        },
+        primaryPhysician: { select: { id: true, fullName: true } },
+        admittingDoctor: { select: { id: true, fullName: true } },
+        ward: { select: { name: true } },
+        department: { select: { name: true } },
         encounter: {
           include: {
             encounterDiagnoses: {
@@ -41,6 +69,12 @@ export class DischargeSummaryService {
                 items: { include: { product: true } },
               },
             },
+            surgeryCases: {
+              orderBy: { scheduledStart: 'asc' },
+            },
+            deliveryAdmission: {
+              include: { babies: true },
+            },
           },
         },
       },
@@ -48,23 +82,71 @@ export class DischargeSummaryService {
 
     if (!admission) throw new NotFoundException('حالة التنويم غير موجودة');
 
+    const defaultConsultant =
+      admission.primaryPhysician?.fullName ||
+      admission.admittingDoctor?.fullName ||
+      null;
+    const defaultDoctor =
+      admission.admittingDoctor?.fullName ||
+      admission.primaryPhysician?.fullName ||
+      null;
+
+    if (existing) {
+      return {
+        ...existing,
+        consultantName: existing.consultantName || defaultConsultant,
+        doctorName: existing.createdBy?.fullName || defaultDoctor,
+        patient: admission.patient ?? null,
+        wardName: admission.ward?.name ?? null,
+        departmentName: admission.department?.name ?? null,
+      };
+    }
+
     // استخراج التشخيصات لتكون بصياغة نصية مؤقتة
-    const diagnosesArray = admission.encounter.encounterDiagnoses.map((d) =>
-      d.diagnosisCode
-        ? `${d.diagnosisCode.code} - ${d.diagnosisCode.nameEn}`
-        : d.note || '',
+    const diagnosesArray = (admission.encounter?.encounterDiagnoses ?? []).map(
+      (d) =>
+        d.diagnosisCode
+          ? `${d.diagnosisCode.code} - ${d.diagnosisCode.nameEn}`
+          : d.note || '',
     );
-    const initialDiagnoses = diagnosesArray.join('\n');
+    const initialDiagnoses = diagnosesArray.filter(Boolean).join('\n');
 
     // افتراض بعض الأدوية كمسودة
-    const medsArray = admission.encounter.prescriptions.flatMap((p) =>
+    const medsArray = (admission.encounter?.prescriptions ?? []).flatMap((p) =>
       p.items.map((i) => {
         const doseStr = (i as any).dose || (i as any).dosage || '';
         const freqStr = (i as any).frequency || '';
         const durStr = (i as any).duration || '';
-        return `${i.product?.name ?? 'Unknown'} - ${doseStr} ${freqStr} for ${durStr}`;
+        return `${i.product?.name ?? 'Unknown'} - ${doseStr} ${freqStr} for ${durStr}`.trim();
       }),
     );
+
+    const procedureList: Array<{ name: string; date: string; notes: string }> =
+      (admission.encounter?.surgeryCases ?? []).map((sc) => ({
+        name: sc.surgeryName,
+        date: (sc.actualStart || sc.scheduledStart).toISOString(),
+        notes: sc.postOpDiagnosis || sc.surgeonNotes || '',
+      }));
+
+    const delivery = admission.encounter?.deliveryAdmission;
+    if (delivery) {
+      const babySummary = (delivery.babies ?? [])
+        .map((b) => {
+          const wt = b.weight ? `${b.weight.toString()} kg` : '';
+          return [b.gender, wt, b.status].filter(Boolean).join(' / ');
+        })
+        .filter(Boolean)
+        .join(' | ');
+      procedureList.push({
+        name: this.mapDeliveryProcedureName(String(delivery.deliveryMethod)),
+        date: (
+          delivery.deliverySignedAt ||
+          delivery.babies?.[0]?.birthTime ||
+          admission.actualAdmissionDate
+        ).toISOString(),
+        notes: [delivery.notes, babySummary].filter(Boolean).join(' — '),
+      });
+    }
 
     return {
       isDraft: true,
@@ -86,8 +168,16 @@ export class DischargeSummaryService {
           ),
       admissionDiagnosis: initialDiagnoses || 'لم يتم تسجيل تشخيص',
       dischargeDiagnosis: initialDiagnoses || '',
+      consultantName: defaultConsultant || '',
+      doctorName: defaultDoctor,
+      sickLeave: '',
       hospitalCourse: '',
+      proceduresPerformed: procedureList,
+      consultations: [],
       dischargeMedications: medsArray.map((m) => ({ text: m })),
+      patient: admission.patient ?? null,
+      wardName: admission.ward?.name ?? null,
+      departmentName: admission.department?.name ?? null,
     };
   }
 
@@ -109,19 +199,33 @@ export class DischargeSummaryService {
       throw new BadRequestException('رقم الزيارة لا يطابق سجل التنويم المحدد');
     }
 
-    // استخراج الحقول الخاصة بالعلاقات من الـ DTO، والباقي حقول نصية
-    const {
-      admissionId,
-      encounterId,
-      hospitalId,
-      followUpDate,
-      ...textFields
-    } = dto;
+    // انتقاء حقول DischargeSummary الصالحة فقط لضمان عدم تسرب حقول عرض إضافية لـ Prisma
+    const persistableFields = {
+      admissionDiagnosis: dto.admissionDiagnosis,
+      dischargeDiagnosis: dto.dischargeDiagnosis,
+      consultantName: dto.consultantName,
+      hospitalCourse: dto.hospitalCourse,
+      significantFindings: dto.significantFindings,
+      proceduresPerformed: dto.proceduresPerformed as
+        | Prisma.InputJsonValue
+        | undefined,
+      consultations: dto.consultations as Prisma.InputJsonValue | undefined,
+      dischargeMedications: dto.dischargeMedications as
+        | Prisma.InputJsonValue
+        | undefined,
+      followUpInstructions: dto.followUpInstructions,
+      followUpDoctor: dto.followUpDoctor,
+      sickLeave: dto.sickLeave,
+      activityRestrictions: dto.activityRestrictions,
+      dietInstructions: dto.dietInstructions,
+      patientEducation: dto.patientEducation,
+      warningSignsToWatch: dto.warningSignsToWatch,
+    };
 
     // Convert followUpDate from 'YYYY-MM-DD' string to full DateTime for Prisma
     const dateFields: Record<string, any> = {};
-    if (followUpDate) {
-      dateFields.followUpDate = new Date(followUpDate + 'T00:00:00.000Z');
+    if (dto.followUpDate) {
+      dateFields.followUpDate = new Date(dto.followUpDate + 'T00:00:00.000Z');
     }
 
     const computedFields = {
@@ -143,7 +247,7 @@ export class DischargeSummaryService {
       return this.prisma.dischargeSummary.update({
         where: { id: existing.id },
         data: {
-          ...textFields,
+          ...persistableFields,
           ...dateFields,
           ...computedFields,
         },
@@ -158,12 +262,12 @@ export class DischargeSummaryService {
 
     return this.prisma.dischargeSummary.create({
       data: {
-        ...textFields,
+        ...persistableFields,
         ...dateFields,
         ...computedFields,
-        admission: { connect: { id: admissionId } },
-        encounter: { connect: { id: encounterId } },
-        hospital: { connect: { id: hospitalId } },
+        admission: { connect: { id: dto.admissionId } },
+        encounter: { connect: { id: dto.encounterId } },
+        hospital: { connect: { id: dto.hospitalId } },
         createdBy: { connect: { id: userId } },
       },
     });
