@@ -1,3 +1,4 @@
+import { NATIONAL_MAX_ATTEMPTS } from './national-delivery';
 import { queueSupplementResult } from './supplement-reconciliation';
 import {
   BadRequestException,
@@ -81,6 +82,59 @@ function deterministicUuidV4(seed: string): string {
 /**
  * خدمة معالجة إشعارات التحويل الإلكتروني (ERA - Electronic Remittance Advice)
  */
+const eraDetails = {
+  insuranceProvider: { select: { id: true, name: true, code: true } },
+  lineItems: { orderBy: { id: 'asc' } },
+  supplement: {
+    select: {
+      _count: { select: { results: true } },
+      results: {
+        where: { deliveredAt: null },
+        orderBy: { sequence: 'asc' },
+        take: 1,
+        select: {
+          id: true,
+          sequence: true,
+          action: true,
+          amount: true,
+          attempts: true,
+          nextAttemptAt: true,
+        },
+      },
+    },
+  },
+} satisfies Prisma.ERATransactionInclude;
+
+function withDeliveryStatus({
+  supplement,
+  ...era
+}: Prisma.ERATransactionGetPayload<{ include: typeof eraDetails }>) {
+  if (!supplement) return era;
+  const first = supplement.results[0];
+  const total = supplement._count.results;
+  return {
+    ...era,
+    supplementDelivery: {
+      total,
+      status: first
+        ? first.attempts >= NATIONAL_MAX_ATTEMPTS &&
+          first.nextAttemptAt <= new Date()
+          ? 'STALLED'
+          : 'PENDING'
+        : total
+          ? 'DELIVERED'
+          : 'AWAITING_MATCH',
+      head: first
+        ? {
+            ...first,
+            amount: Money.toDbString(first.amount),
+            blocked: total - first.sequence,
+          }
+        : null,
+    },
+  };
+}
+
 @Injectable()
 export class EraProcessingService {
   private readonly logger = new Logger(EraProcessingService.name);
@@ -285,11 +339,62 @@ export class EraProcessingService {
     return era;
   }
 
+  async requeueSupplementResult(
+    hospitalId: number,
+    userId: number,
+    eraId: number,
+    resultId: string,
+    expectedNextAttemptAt: string,
+  ) {
+    const expected = new Date(expectedNextAttemptAt);
+    if (!Number.isFinite(expected.getTime()) || expected > new Date())
+      throw new ConflictException('لم تنتهِ مهلة تسليم النتيجة');
+    return this.prisma.$transaction(async (tx) => {
+      const head = await tx.supplementResultDelivery.findFirst({
+        where: {
+          supplement: { eraId, era: { hospitalId } },
+          deliveredAt: null,
+        },
+        orderBy: { sequence: 'asc' },
+        select: { id: true, sequence: true, attempts: true },
+      });
+      if (head?.id !== resultId)
+        throw new ConflictException('تغيرت النتيجة الأولى بانتظار التسليم');
+      const reset = await tx.supplementResultDelivery.updateMany({
+        where: {
+          id: resultId,
+          deliveredAt: null,
+          attempts: { gte: NATIONAL_MAX_ATTEMPTS },
+          nextAttemptAt: expected,
+        },
+        data: { attempts: 0, nextAttemptAt: new Date() },
+      });
+      if (!reset.count)
+        throw new ConflictException(
+          'تغيرت حالة التسليم أو لم تُستنفد المحاولات',
+        );
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'ERATransaction',
+        entityId: eraId,
+        action: 'REQUEUE_SUPPLEMENT_RESULT',
+        details: {
+          resultId,
+          sequence: head.sequence,
+          attempts: head.attempts,
+          expectedNextAttemptAt,
+        },
+      });
+      return { queued: true, resultId };
+    });
+  }
+
   async listEras(
     hospitalId: number,
     filters?: { providerId?: number; status?: string },
   ) {
-    return this.prisma.eRATransaction.findMany({
+    const rows = await this.prisma.eRATransaction.findMany({
       where: {
         hospitalId,
         ...(filters?.providerId
@@ -297,26 +402,21 @@ export class EraProcessingService {
           : {}),
         ...(filters?.status ? { status: filters.status } : {}),
       },
-      include: {
-        insuranceProvider: { select: { id: true, name: true, code: true } },
-        lineItems: { orderBy: { id: 'asc' } },
-      },
+      include: eraDetails,
       orderBy: [{ receivedAt: 'desc' }, { id: 'desc' }],
     });
+    return rows.map(withDeliveryStatus);
   }
 
   async getEraById(hospitalId: number, eraId: number) {
     const era = await this.prisma.eRATransaction.findFirst({
       where: { id: eraId, hospitalId },
-      include: {
-        insuranceProvider: { select: { id: true, name: true, code: true } },
-        lineItems: { orderBy: { id: 'asc' } },
-      },
+      include: eraDetails,
     });
     if (!era) {
       throw new NotFoundException('لم يتم العثور على ملف ERA');
     }
-    return era;
+    return withDeliveryStatus(era);
   }
 
   /**

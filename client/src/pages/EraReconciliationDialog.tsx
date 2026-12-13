@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { apiClient } from "../api/apiClient";
 import { useIdempotentPost } from "../hooks/useIdempotentPost";
+import { useAuth } from "../hooks/useAuth";
 import { Money } from "../utils/money";
 
 type EraLineItem = {
@@ -20,6 +21,19 @@ type EraLineItem = {
 };
 
 type EraTransaction = {
+  supplementDelivery?: {
+    total: number;
+    status: "AWAITING_MATCH" | "PENDING" | "STALLED" | "DELIVERED";
+    head: null | {
+      id: string;
+      action: "MATCHED" | "REVERSED" | "REFUNDED";
+      amount: string;
+      attempts: number;
+      nextAttemptAt: string;
+      sequence: number;
+      blocked: number;
+    };
+  };
   rawPayload?: {
     source?: string;
     appealNumber?: string;
@@ -48,9 +62,14 @@ function EraCard({
 }: {
   era: EraTransaction;
   busy: boolean;
-  onRun: (action: () => Promise<unknown>, onSuccess: () => void) => Promise<void>;
+  onRun: (action: () => Promise<unknown>, onSuccess: () => void, successKey?: string) => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { hasPermission } = useAuth();
+  const delivery = era.supplementDelivery;
+  const head = delivery?.head;
+  const [retryApproval, setRetryApproval] = useState("");
+  const retryKey = head ? head.id + "|" + head.nextAttemptAt : "";
   const url = `/rcm/claims/era/${era.id}/post`;
   const postHook = useIdempotentPost(url);
   const [bankRefDraft, setBankRefDraft] = useState<string | null>(null);
@@ -165,6 +184,36 @@ function EraCard({
           {era.status !== "RECONCILED" && <p>{t("insuranceClaims.nchicAppeal.matchSupplement", "ابدأ بالحركة الدائنة التي تحمل مرجع الحوالة ثم اختر بقية الحركات من الحساب نفسه. يلزم اعتماد مستقل عن مقدّم الطعن ومستوردي الحركات.")}</p>}
         </div>
       )}
+      {delivery && (
+        <div className={delivery.status === "STALLED" ? "rounded-lg border border-amber-700 p-3 text-amber-200" : "text-slate-300"}>
+          <p className="text-sm font-medium">{t("insuranceClaims.supplementDelivery." + delivery.status)}</p>
+          {head && <div className="mt-1 space-y-2 text-xs">
+            <p>#{head.sequence} · {t("insuranceClaims.supplementDelivery." + head.action)} · <bdi>{Money.toFixed(head.amount)} LYD</bdi></p>
+            <p>{t("insuranceClaims.supplementDelivery.attempts")} {head.attempts} · {t("insuranceClaims.supplementDelivery.blocked")} {head.blocked}</p>
+            {delivery.status === "PENDING" && head.attempts > 0 && <p>
+              {t("insuranceClaims.supplementDelivery.eligible")} <time dateTime={head.nextAttemptAt}>
+                {new Date(head.nextAttemptAt).toLocaleString(i18n.language)}
+              </time>
+            </p>}
+            <p>{t("insuranceClaims.supplementDelivery.reference")} <bdi className="break-all">{head.id}</bdi></p>
+            {delivery.status === "STALLED" && hasPermission("insurance:manage") && <>
+              <label className="flex gap-2">
+                <input type="checkbox" checked={retryApproval === retryKey} disabled={busy}
+                  onChange={event => setRetryApproval(event.target.checked ? retryKey : "")} />
+                {t("insuranceClaims.supplementDelivery.confirm")}
+              </label>
+              <button type="button" className={button} disabled={busy || retryApproval !== retryKey}
+                onClick={() => void onRun(
+                  () => apiClient.post(`/rcm/claims/era/${era.id}/supplement-results/${head.id}/retry`, {
+                    expectedNextAttemptAt: head.nextAttemptAt, confirmed: true,
+                  }),
+                  () => setRetryApproval(""),
+                  "insuranceClaims.supplementDelivery.queued",
+                )}>{t("insuranceClaims.supplementDelivery.retry")}</button>
+            </>}
+          </div>}
+        </div>
+      )}
       {era.rawPayload?.source !== "NCHIC_SUPPLEMENT" && era.status !== "RECONCILED" && !hasUnmatched && (
         <form
           className="space-y-2 border-t border-slate-800 pt-3 text-sm"
@@ -238,6 +287,8 @@ export function EraReconciliationDialog({
 }) {
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const [revision, setRevision] = useState(0);
+  const [stalledOnly, setStalledOnly] = useState(false);
   const [eras, setEras] = useState<EraTransaction[]>();
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -249,7 +300,9 @@ export function EraReconciliationDialog({
   const queryParams = providerId ? { providerId: String(providerId) } : undefined;
 
   useEffect(() => {
-    dialog.current?.showModal();
+    if (!dialog.current?.open) dialog.current?.showModal();
+    setFailed(false);
+    setEras(undefined);
     const abort = new AbortController();
     apiClient
       .get<EraTransaction[]>("/rcm/claims/era", {
@@ -262,11 +315,12 @@ export function EraReconciliationDialog({
       });
     return () => abort.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [providerId]);
+  }, [providerId, revision]);
 
   const handleRun = async (
     action: () => Promise<unknown>,
     onSuccess: () => void,
+    successKey = "insuranceClaims.era.saved",
   ) => {
     if (busy) return;
     setBusy(true);
@@ -289,7 +343,7 @@ export function EraReconciliationDialog({
       return;
     }
     onSuccess();
-    const successText = t("insuranceClaims.era.saved");
+    const successText = t(successKey);
     setFeedback({ kind: "success", text: successText });
     toast.success(successText);
     try {
@@ -304,6 +358,9 @@ export function EraReconciliationDialog({
       await onChange();
     }
   };
+
+  const stalled = eras?.filter(era => era.supplementDelivery?.status === "STALLED") ?? [];
+  const visible = stalledOnly && eras ? stalled : eras;
 
   return (
     <dialog
@@ -324,6 +381,16 @@ export function EraReconciliationDialog({
           {t("common.close")}
         </button>
       </header>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <button type="button" className={button} disabled={busy || (!eras && !failed)}
+          onClick={() => { setFeedback(null); setRevision(current => current + 1); }}>
+          {t("insuranceClaims.supplementDelivery.refresh")}
+        </button>
+        {(stalledOnly || stalled.length > 0) && <label className="flex gap-2 text-amber-200">
+          <input type="checkbox" checked={stalledOnly} onChange={event => setStalledOnly(event.target.checked)} />
+          {t("insuranceClaims.supplementDelivery.filter")} ({stalled.length})
+        </label>}
+      </div>
       {feedback && (
         <div
           role={feedback.kind === "error" ? "alert" : "status"}
@@ -346,14 +413,14 @@ export function EraReconciliationDialog({
       )}
       {failed ? (
         <p role="alert">{t("insuranceClaims.toast.loadFailed")}</p>
-      ) : eras ? (
-        eras.length === 0 ? (
+      ) : visible ? (
+        visible.length === 0 ? (
           <p className="text-sm text-slate-400">
-            {t("insuranceClaims.era.empty")}
+            {t(stalledOnly ? "insuranceClaims.supplementDelivery.empty" : "insuranceClaims.era.empty")}
           </p>
         ) : (
           <div className="space-y-4">
-            {eras.map((era) => (
+            {visible.map((era) => (
               <EraCard key={era.id} era={era} busy={busy} onRun={handleRun} />
             ))}
           </div>

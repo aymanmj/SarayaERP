@@ -23,6 +23,15 @@ const fd = fs.openSync(logPath, 'w');
 try {
   const args = [require.resolve('../server/node_modules/jest/bin/jest.js'), '--config', './test/jest-e2e.json', '--runInBand', '--detectOpenHandles'];
   if (testPath) args.push('--runTestsByPath', testPath);
+  const shard = process.env.SARAYA_REPAIR_E2E_SHARD;
+  if (shard) {
+    const [index, count] = shard.split('/').map(Number);
+    if (testPath || !/^[1-9]\d*\/[1-9]\d*$/.test(shard) ||
+        !Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index > count) {
+      throw new Error('Expected a valid Jest shard such as 2/4 and no test file');
+    }
+    args.push('--shard=' + shard);
+  }
   if (process.argv[4]) args.push('--testNamePattern=' + process.argv[4]);
   // Node 25+ exposes experimental browser storage; these tests use server APIs.
   const env = { ...process.env };

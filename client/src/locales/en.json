@@ -6887,6 +6887,25 @@
       "nchicSettledBanner": "Bank settlement disbursed via National Clearinghouse (NCHIC); transfer reference auto-filled.",
       "disbursementNumber": "Disbursement Ref"
     },
+    "supplementDelivery": {
+      "AWAITING_MATCH": "Awaiting the first bank match",
+      "PENDING": "Awaiting platform acknowledgement",
+      "STALLED": "Delivery to the platform has stalled",
+      "DELIVERED": "The platform acknowledged all recorded results",
+      "MATCHED": "Bank match",
+      "REVERSED": "Match reversal",
+      "REFUNDED": "Bank refund",
+      "attempts": "Attempts",
+      "blocked": "· Results waiting behind this one",
+      "reference": "Result ID",
+      "eligible": "Earliest retry or review",
+      "confirm": "I checked the result ID and verified that the connection is ready to resend it with the same ID",
+      "retry": "Requeue delivery",
+      "queued": "Result requeued, awaiting platform acknowledgement",
+      "refresh": "Refresh remittances",
+      "filter": "Only stalled results",
+      "empty": "No stalled results at this time"
+    },
     "nchicAppeal": {
       "matchSupplement": "Start with the credit bearing the transfer reference. Select any remaining credits from the same bank account. Approval must be independent of the appellant and all importers.",
       "pendingSupplement": "Supplemental appeal awaiting a decision or bank reconciliation",

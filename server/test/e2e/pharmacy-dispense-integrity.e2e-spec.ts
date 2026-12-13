@@ -1676,12 +1676,17 @@ describe('Pharmacy dispensing atomicity and exact money (PostgreSQL)', () => {
     };
     await create(payload, token).expect(403);
     await create({ ...payload, amount: 2 }).expect(400);
+    const competingPayload = { ...payload, requestId: randomUUID() };
     const [first, competing] = await Promise.all([
       create(payload),
-      create({ ...payload, requestId: randomUUID() }),
+      create(competingPayload),
     ]);
     expect([first.status, competing.status].sort()).toEqual([201, 400]);
     const pending = first.status === 201 ? first : competing;
+    const accepted = first.status === 201 ? payload : competingPayload;
+    expect((await create(accepted).expect(201)).body).toEqual(pending.body);
+    expect(pending.body).not.toHaveProperty('reversal');
+    await create({ ...accepted, reverseMatch: true }).expect(409);
     const { id } = pending.body as { id: number };
     const approval = {
       decision: 'POST',
@@ -1702,6 +1707,7 @@ describe('Pharmacy dispensing atomicity and exact money (PostgreSQL)', () => {
       review(id, approval).expect(201),
     ]);
     expect(replay.body).toEqual(posted.body);
+    expect(posted.body).not.toHaveProperty('reversal');
     const journal = await db.accountingEntry.findUniqueOrThrow({
       where: { id: (posted.body as { postingEntryId: number }).postingEntryId },
       include: { lines: true },
@@ -1745,10 +1751,13 @@ describe('Pharmacy dispensing atomicity and exact money (PostgreSQL)', () => {
       requestId: randomUUID(),
       amount: '0.666',
     }).expect(201);
-    await review((remainder.body as { id: number }).id, {
-      decision: 'REJECT',
-      note: 'Synthetic refund request rejected',
-    }).expect(201);
+    const rejectRemainder = () =>
+      review((remainder.body as { id: number }).id, {
+        decision: 'REJECT',
+        note: 'Synthetic refund request rejected',
+      }).expect(201);
+    const rejected = await rejectRemainder();
+    expect((await rejectRemainder()).body).toEqual(rejected.body);
     const replacement = await create({
       ...payload,
       requestId: randomUUID(),

@@ -394,13 +394,15 @@ export async function requestClaimReceiptRefund(
   )
     throw new BadRequestException('مبلغ الرد أو سببه أو معرفه غير صالح');
   const requestKey = `claim-refund:${hospitalId}:${invoiceId}:${input.requestId.toLowerCase()}`;
-  const previous = await tx.claimReceiptRefund.findUnique({
+  const existing = await tx.claimReceiptRefund.findUnique({
     where: { requestKey },
     include: { reversal: { select: { refundId: true } } },
   });
-  if (previous) {
+  if (existing) {
+    // Reversal evidence is for validation only. Replay the same scalar fields as create/update.
+    const { reversal, ...previous } = existing;
     if (
-      Boolean(previous.reversal) !== Boolean(input.reverseMatch) ||
+      Boolean(reversal) !== Boolean(input.reverseMatch) ||
       previous.requestedById !== userId ||
       previous.receiptId !== input.receiptId ||
       previous.reason !== reason ||
@@ -491,7 +493,7 @@ export async function reviewClaimReceiptRefund(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(27010, ${hospitalId}::integer)`;
   const locked = await lockRefundContext(tx, context);
   const { claim } = locked;
-  const refund = await tx.claimReceiptRefund.findFirst({
+  const existing = await tx.claimReceiptRefund.findFirst({
     where: {
       id: refundId,
       hospitalId,
@@ -499,13 +501,13 @@ export async function reviewClaimReceiptRefund(
     },
     include: { reversal: true },
   });
-  if (!refund) throw new NotFoundException('طلب رد تحصيل التأمين غير موجود');
+  if (!existing) throw new NotFoundException('طلب رد تحصيل التأمين غير موجود');
+  const { reversal: reverse, ...refund } = existing;
   if (refund.requestedById === userId)
     throw new ForbiddenException('مراجعة الرد تتطلب موظفًا آخر');
   const note = input.note.trim();
   const post = input.decision === 'POST';
   const rawReference = input.bankReference?.trim() ?? '';
-  const reverse = refund.reversal;
   if (reverse && (allocation || rawReference))
     throw new BadRequestException('العكس لا يتضمن تحويلاً مصرفيًا');
   if (reverse && post && reverse.matchedById === userId)

@@ -11,6 +11,7 @@ import {
   Query,
   UseGuards,
   ParseIntPipe,
+  ParseUUIDPipe,
   Logger,
 } from '@nestjs/common';
 import { ClaimService } from './claim.service';
@@ -740,6 +741,23 @@ export class ClaimController {
       providerId: parsedProviderId,
       status: status || undefined,
     });
+  }
+
+  @Post('era/:id/supplement-results/:resultId/retry')
+  @Permissions('insurance:manage')
+  retrySupplementResult(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('resultId', new ParseUUIDPipe({ version: '4' })) resultId: string,
+    @Body() input: RetrySettlementResultDto,
+  ) {
+    return this.eraService.requeueSupplementResult(
+      user.hospitalId,
+      user.sub,
+      id,
+      resultId,
+      input.expectedNextAttemptAt,
+    );
   }
 
   @ApiOperation({ summary: 'Get ERA details by ID' })

@@ -18,6 +18,8 @@ type TestResponse = {
   totalDenials: number;
   totalDeniedAmount: string;
 };
+import { withSupplementUpgrade } from '../support/supplement-upgrade';
+import { BatchSubmissionService } from '../../src/rcm/batch-submission.service';
 import { withNationalPartner } from '../support/nchic-partner';
 import { NationalClearinghouseConnectorService } from '../../src/rcm/national-clearinghouse-connector.service';
 import { registerAppBodyParsers } from '../../src/common/http/body-parsers.config';
@@ -5044,11 +5046,16 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       'PARTIALLY_APPROVED',
       'REJECTED',
       'SUPPLEMENT',
+      'HISTORICAL_MATCH',
+      'HISTORICAL_PENDING',
     ] as const)(
       'exchanges a real NCHIC batch (%s), retries lost ACKs and returns the approved correction to the payer',
       async (initialDecision) => {
         const multi = initialDecision === 'PARTIALLY_APPROVED';
-        const paidAppeal = initialDecision === 'SUPPLEMENT';
+        const historical =
+          initialDecision === 'HISTORICAL_MATCH' ||
+          initialDecision === 'HISTORICAL_PENDING';
+        const paidAppeal = initialDecision === 'SUPPLEMENT' || historical;
         const { uniqueSuffix, patient, svcItem, policyId, invoice, payerAId } =
           await prepareInsuredInvoice();
         const provider = await db.hospital.findUniqueOrThrow({
@@ -5486,6 +5493,81 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 bankReference: supplementRef,
                 confirmed: true,
               }).expect(409);
+              if (historical) {
+                const matched = initialDecision === 'HISTORICAL_MATCH';
+                if (matched) {
+                  const staff = await auth.createTestUser(
+                    'historical-matcher',
+                    'synthetic',
+                    { hospitalId, permissions: ['claims:update'] },
+                  );
+                  const single = await importCredit(supplementRef, '50.000');
+                  await post(single, extra.eraId, staff.accessToken).expect(
+                    201,
+                  );
+                  // Keep the source fixture out of the network while testing only the upgraded copy.
+                  await db.supplementResultDelivery.updateMany({
+                    where: { supplementId: extra.requestId },
+                    data: { nextAttemptAt: new Date(Date.now() + 3600000) },
+                  });
+                }
+                await withSupplementUpgrade(async (clone) => {
+                  const rows = await clone.supplementResultDelivery.findMany();
+                  expect(rows).toHaveLength(matched ? 1 : 0);
+                  const sender = new NationalClearinghouseConnectorService(
+                    clone as PrismaService,
+                    app.get(BatchSubmissionService),
+                  );
+                  await sender.deliverSupplementResults();
+                  if (matched) {
+                    const [first] = rows;
+                    expect(first).toMatchObject({
+                      supplementId: extra.requestId,
+                      sequence: 1,
+                      action: 'MATCHED',
+                      attempts: 0,
+                      deliveredAt: null,
+                    });
+                    expect(Money.toDbString(first.amount)).toBe('50.000');
+                    const delivered =
+                      await clone.supplementResultDelivery.findUniqueOrThrow({
+                        where: { id: first.id },
+                      });
+                    expect(delivered.attempts).toBe(1);
+                    expect(delivered.deliveredAt).toBeInstanceOf(Date);
+                    await sender.deliverSupplementResults();
+                    expect(
+                      await clone.supplementResultDelivery.findUniqueOrThrow({
+                        where: { id: first.id },
+                      }),
+                    ).toEqual(delivered);
+                  }
+                  const appeals = responseBody<
+                    {
+                      supplement: {
+                        results: {
+                          sequence: number;
+                          action: string;
+                          amount: string;
+                        }[];
+                      };
+                    }[]
+                  >(
+                    await remote
+                      .get('/payer/appeals')
+                      .auth(payerToken, { type: 'bearer' })
+                      .expect(200),
+                  );
+                  expect(
+                    appeals[0].supplement.results.map((r) => [
+                      r.sequence,
+                      r.action,
+                      Money.toDbString(r.amount),
+                    ]),
+                  ).toEqual(matched ? [[1, 'MATCHED', '50.000']] : []);
+                });
+                return;
+              }
               const credit = await importCredit(supplementRef, '29.999');
               const part = await importCredit('PART-' + randomUUID(), '20.001');
               await post(credit, extra.eraId).expect(400);
@@ -5580,12 +5662,13 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 receiptId: number,
                 amount: string,
                 reverseMatch = false,
+                requestId = randomUUID(),
               ) =>
                 request(app.getHttpServer())
                   .post(url)
                   .auth(adminToken, { type: 'bearer' })
                   .send({
-                    requestId: randomUUID(),
+                    requestId,
                     receiptId,
                     amount,
                     reverseMatch,
@@ -5609,11 +5692,26 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               await requestRefund(posted.receiptId!, '49.999', true).expect(
                 409,
               );
-              const reversal = responseBody<{ id: number }>(
-                await requestRefund(posted.receiptId!, '50.000', true).expect(
-                  201,
-                ),
+              const reversalKey = randomUUID();
+              const requestReversal = () =>
+                requestRefund(
+                  posted.receiptId!,
+                  '50.000',
+                  true,
+                  reversalKey,
+                ).expect(201);
+              const initialReversal = await requestReversal();
+              const reversal = responseBody<{ id: number }>(initialReversal);
+              expect((await requestReversal()).body).toEqual(
+                initialReversal.body,
               );
+              expect(initialReversal.body).not.toHaveProperty('reversal');
+              await requestRefund(
+                posted.receiptId!,
+                '50.000',
+                false,
+                reversalKey,
+              ).expect(409);
               await approve(reversal.id, adminToken).expect(403);
               await approve(reversal.id, reviewer.accessToken).expect(403);
               await approve(
@@ -5622,10 +5720,14 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 'FAKE-REF',
               ).expect(400);
               const reverse = () => approve(reversal.id, approver.accessToken);
+              const initialApproval = await reverse().expect(201);
               const reversed = responseBody<{ postingEntryId: number }>(
-                await reverse().expect(201),
+                initialApproval,
               );
-              await reverse().expect(201);
+              expect((await reverse().expect(201)).body).toEqual(
+                initialApproval.body,
+              );
+              expect(initialApproval.body).not.toHaveProperty('reversal');
               const mirror = await db.accountingEntry.findUniqueOrThrow({
                 where: { id: reversed.postingEntryId },
                 include: { lines: true },
@@ -5729,24 +5831,150 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               const first = await deliveries.findFirstOrThrow({
                 where: { supplementId: extra.requestId, sequence: 1 },
               });
-              await Promise.all([
-                sender.deliverSupplementResults(),
-                sender.deliverSupplementResults(),
-              ]);
-              expect(
-                (
-                  await deliveries.findUniqueOrThrow({
+              const resultRoute = 'era/' + extra.eraId + '/supplement-results/';
+              const retry = (
+                expectedNextAttemptAt: string,
+                token = adminToken,
+                id = first.id,
+              ) =>
+                localPost(
+                  resultRoute + id + '/retry',
+                  { confirmed: true, expectedNextAttemptAt },
+                  token,
+                );
+              const readEra = async () =>
+                responseBody<{
+                  supplementDelivery: {
+                    status: string;
+                    head: { nextAttemptAt: string };
+                  };
+                }>(
+                  await request(app.getHttpServer())
+                    .get('/rcm/claims/era/' + extra.eraId)
+                    .auth(adminToken, { type: 'bearer' })
+                    .expect(200),
+                );
+              const realFetch = global.fetch;
+              let attempts = 0;
+              let lostAck: unknown;
+              // Lose the first ACK after the actual platform commit. Keep the result
+              // endpoint offline for the next attempts, while OAuth remains reachable.
+              const outage = jest
+                .spyOn(global, 'fetch')
+                .mockImplementation(async (url, init) => {
+                  if (url !== peer.url + '/provider/supplement-results')
+                    return realFetch(url, init);
+                  attempts++;
+                  if (attempts === 1) {
+                    const result = await realFetch(url, init);
+                    if (!result.ok) throw new Error('Missing platform commit');
+                    lostAck = await result.json();
+                    throw new Error('Lost result acknowledgement');
+                  }
+                  return new Response('Unavailable', { status: 503 });
+                });
+              const expired = new Date(Date.now() - 60000);
+              try {
+                await Promise.all([
+                  sender.deliverSupplementResults(),
+                  sender.deliverSupplementResults(),
+                ]);
+                expect(attempts).toBe(1);
+                expect(lostAck).toMatchObject({
+                  acknowledged: true,
+                  requestId: first.id,
+                });
+                for (let i = 1; i < 5; i++) {
+                  await deliveries.update({
                     where: { id: first.id },
-                  })
-                ).deliveredAt,
-              ).not.toBeNull();
-              // Simulate a lost acknowledgement. The receiver must not notify the payer twice.
-              await deliveries.update({
-                where: { id: first.id },
-                data: { deliveredAt: null, nextAttemptAt: new Date(0) },
-              });
-              for (let i = 0; i < 4; i++)
+                    data: { nextAttemptAt: expired },
+                  });
+                  await sender.deliverSupplementResults();
+                }
+                expect(attempts).toBe(5);
+                const leased = await readEra();
+                expect(leased.supplementDelivery.status).toBe('PENDING');
+                await retry(
+                  leased.supplementDelivery.head.nextAttemptAt,
+                ).expect(409);
+                await deliveries.update({
+                  where: { id: first.id },
+                  data: { nextAttemptAt: expired },
+                });
                 await sender.deliverSupplementResults();
+                expect(attempts).toBe(5);
+              } finally {
+                outage.mockRestore();
+              }
+              expect(await readEra()).toMatchObject({
+                supplementDelivery: {
+                  status: 'STALLED',
+                  total: 4,
+                  head: {
+                    id: first.id,
+                    attempts: 5,
+                    blocked: 3,
+                    action: 'MATCHED',
+                    amount: '50.000',
+                  },
+                },
+              });
+              expect(
+                await deliveries.count({
+                  where: {
+                    supplementId: extra.requestId,
+                    sequence: { gt: 1 },
+                    attempts: 0,
+                  },
+                }),
+              ).toBe(3);
+              const expected = expired.toISOString();
+              const viewer = await auth.createTestUser(
+                'supplement-read',
+                'synthetic',
+                { hospitalId, permissions: ['claims:read'] },
+              );
+              await retry(expected, viewer.accessToken).expect(403);
+              await retry(expected, otherToken).expect(409);
+              const blocked = await deliveries.findFirstOrThrow({
+                where: { supplementId: extra.requestId, sequence: 2 },
+              });
+              await retry(expected, adminToken, blocked.id).expect(409);
+              await retry(new Date(0).toISOString()).expect(409);
+              await localPost(resultRoute + first.id + '/retry', {
+                confirmed: false,
+                expectedNextAttemptAt: expected,
+              }).expect(400);
+              const actions = await Promise.all([
+                retry(expected),
+                retry(expected),
+              ]);
+              expect(actions.map((r) => r.status).sort()).toEqual([201, 409]);
+              expect(
+                await db.auditLog.count({
+                  where: { hospitalId, action: 'REQUEUE_SUPPLEMENT_RESULT' },
+                }),
+              ).toBe(1);
+              expect(await readEra()).toMatchObject({
+                supplementDelivery: {
+                  status: 'PENDING',
+                  head: { id: first.id, attempts: 0 },
+                },
+              });
+              const restarted = new NationalClearinghouseConnectorService(
+                db,
+                app.get(BatchSubmissionService),
+              );
+              for (let i = 0; i < 4; i++)
+                await restarted.deliverSupplementResults();
+              expect(await readEra()).toMatchObject({
+                supplementDelivery: {
+                  status: 'DELIVERED',
+                  head: null,
+                  total: 4,
+                },
+              });
+              await retry(expected).expect(409);
               expect(
                 await deliveries.count({
                   where: {

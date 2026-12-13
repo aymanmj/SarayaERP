@@ -1,10 +1,13 @@
 param(
     [string]$LogPath = 'scratch/audit-20261106/isolated-e2e.log',
     [string]$TestPath = '',
-    [string]$TestNamePattern = ''
+    [string]$TestNamePattern = '',
+    [ValidatePattern('^[1-9][0-9]*/[1-9][0-9]*$')]
+    [string]$Shard
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Shard -and $TestPath) { throw 'Choose either a Jest shard or a single test file' }
 $repoPath = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $repoPath
 
@@ -22,6 +25,7 @@ foreach ($testContainerName in @('saraya-repair-postgres-v2-20261106', 'saraya-r
 }
 
 $testEnvironment = @{
+    SARAYA_REPAIR_E2E_SHARD = $Shard
     NODE_ENV = 'test'
     DATABASE_URL = 'postgresql://saraya_test:local_repair_test_only_20261106@127.0.0.1:15432/saraya_repair_test?schema=public'
     REDIS_HOST = '127.0.0.1'

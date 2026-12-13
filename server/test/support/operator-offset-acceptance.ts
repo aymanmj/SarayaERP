@@ -1,9 +1,7 @@
-import { run, psql, verifyIsolation } from './isolated-postgres';
-import { randomBytes } from 'node:crypto';
+import { run, psql } from './isolated-postgres';
+import { prepareMigration } from './migration-rehearsal';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { tmpdir } from 'node:os';
-import { performance } from 'node:perf_hooks';
 
 const repo = path.resolve(__dirname, '../../..');
 const scratch = path.join(repo, 'scratch', 'operator-offset-acceptance');
@@ -43,88 +41,11 @@ function controlSnapshot(container: string, database: string) {
 }
 
 export function rehearseOffsetUpgrade() {
-  const { url, container, sourceDatabase } = verifyIsolation();
-  const sql = (database: string, input: string) =>
-    psql(container, database, input);
-  const database = `saraya_offset_${randomBytes(8).toString('hex')}_test`;
-  url.pathname = `/${database}`;
-  // Keep the disposable Prisma tree outside the watched checkout on Windows.
-  const tempRoot = fs.realpathSync(tmpdir());
-  const work = fs.mkdtempSync(path.join(tempRoot, 'saraya-offset-migration-'));
-  const migrationRoot = path.join(repo, 'server', 'prisma');
-  const localMigrations = path.join(work, 'migrations');
+  const { url, container, sourceDatabase, database, dispose, upgrade } =
+    prepareMigration(historicalHead, upgradedHead);
+  const sql = (target: string, input: string) => psql(container, target, input);
   const args = ['exec', container];
-  let created = false;
-  const dispose = () => {
-    try {
-      if (created && /^saraya_offset_[0-9a-f]{16}_test$/.test(database))
-        run('docker', [
-          ...args,
-          'dropdb',
-          '-U',
-          'saraya_test',
-          '--if-exists',
-          database,
-        ]);
-    } finally {
-      const relative = path.relative(tempRoot, fs.realpathSync(work));
-      if (/^saraya-offset-migration-[a-zA-Z0-9]+$/.test(relative))
-        fs.rmSync(work, {
-          recursive: true,
-          force: true,
-          maxRetries: 5,
-          retryDelay: 150,
-        });
-    }
-  };
-  const migrate = () =>
-    run(
-      process.execPath,
-      [
-        path.join(repo, 'server/node_modules/prisma/build/index.js'),
-        'migrate',
-        'deploy',
-        '--schema',
-        path.join(work, 'schema.prisma'),
-      ],
-      undefined,
-      work,
-      { ...process.env, DATABASE_URL: url.toString() },
-    );
   try {
-    fs.mkdirSync(localMigrations);
-    fs.copyFileSync(
-      path.join(migrationRoot, 'schema.prisma'),
-      path.join(work, 'schema.prisma'),
-    );
-    fs.copyFileSync(
-      path.join(migrationRoot, 'migrations', 'migration_lock.toml'),
-      path.join(localMigrations, 'migration_lock.toml'),
-    );
-    for (const entry of fs.readdirSync(path.join(migrationRoot, 'migrations'), {
-      withFileTypes: true,
-    })) {
-      if (entry.isDirectory() && entry.name <= historicalHead)
-        fs.cpSync(
-          path.join(migrationRoot, 'migrations', entry.name),
-          path.join(localMigrations, entry.name),
-          { recursive: true },
-        );
-    }
-    run('docker', [
-      ...args,
-      'createdb',
-      '-U',
-      'saraya_test',
-      '--template=template0',
-      database,
-    ]);
-    created = true;
-    migrate();
-    const headSql =
-      'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name DESC LIMIT 1;';
-    if (sql(database, headSql).trim() !== historicalHead)
-      throw new Error('Unexpected historical migration head');
     const dump = run('docker', [
       ...args,
       'pg_dump',
@@ -167,14 +88,7 @@ export function rehearseOffsetUpgrade() {
     )
       .trim()
       .split('\n');
-    fs.cpSync(
-      path.join(migrationRoot, 'migrations', upgradedHead),
-      path.join(localMigrations, upgradedHead),
-      { recursive: true },
-    );
-    const start = performance.now();
-    migrate();
-    const upgradeMs = Math.round(performance.now() - start);
+    const upgradeMs = upgrade();
     const after = controlSnapshot(container, database);
     const upgradedPairs = sql(
       database,
@@ -186,10 +100,8 @@ export function rehearseOffsetUpgrade() {
       database,
       `SELECT "operationId",array_agg("noteId" ORDER BY "noteId") FROM "OperatorFeeOffsetMember" GROUP BY "operationId" ORDER BY "operationId";`,
     ).trim();
-    if (sql(database, headSql).trim() !== upgradedHead)
-      throw new Error('Unexpected upgraded migration head');
     return {
-      url: url.toString(),
+      url,
       dispose,
       before,
       after,
