@@ -1,14 +1,14 @@
 # ABAC & Tenant Isolation Coverage Report
 
-**Generated:** 2026-12-02
+**Generated:** 2026-12-07
 
 | Metric | Count | Percentage |
 |--------|-------|------------|
-| Total Controllers | 116 | — |
-| ABAC Guarded | 116 | 100% |
-| Tenant Isolated | 116 | 100% |
-| Exempt (Auth/Health/FHIR) | 13 | — |
-| **Effective ABAC Coverage** | **103/103** | **100%** |
+| Total Controllers | 118 | — |
+| ABAC Guarded | 118 | 100% |
+| Tenant Isolated | 118 | 100% |
+| Exempt (Auth/Health/FHIR) | 14 | — |
+| **Effective ABAC Coverage** | **104/104** | **100%** |
 
 ## Compliant Controllers
 
@@ -74,6 +74,7 @@
 | OrderSetsController | ✅ | ✅ |
 | PatientGovernanceController | ✅ | ✅ |
 | PatientsController | ✅ | ✅ |
+| PaymentGatewayController | ✅ | ✅ |
 | PayrollController | ✅ | ✅ |
 | PharmacyController | ✅ | ✅ |
 | PortalAppointmentsController | ✅ | ✅ |
@@ -134,6 +135,7 @@
 | FhirController | Pre-auth / Infrastructure |
 | HealthController | Pre-auth / Infrastructure |
 | LicenseController | Pre-auth / Infrastructure |
+| PaymentWebhookController | Pre-auth / Infrastructure |
 | PortalTelegramController | Pre-auth / Infrastructure |
 | SpecialtiesController | Pre-auth / Infrastructure |
 | TerminologyController | Pre-auth / Infrastructure |

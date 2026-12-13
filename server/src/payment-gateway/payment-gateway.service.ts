@@ -1146,14 +1146,70 @@ export class PaymentGatewayService {
     }
 
     if (parsed.amountStr && !Money.eq(parsed.amountStr, txRecord.amount)) {
-      await this.prisma.paymentTransaction.update({
-        where: { id: txRecord.id },
-        data: {
-          status: PaymentTransactionStatus.FAILED,
-          failureCode: 'WEBHOOK_AMOUNT_MISMATCH',
-          failureReason: 'مبلغ الإشعار لا يطابق قيمة المعاملة',
-          rawWebhookPayload: parsed.sanitizedPayload as Prisma.InputJsonValue,
-        },
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "id" FROM "PaymentTransaction"
+          WHERE "id" = ${txRecord.id} AND "hospitalId" = ${params.hospitalId}
+          FOR UPDATE
+        `;
+
+        const current = await tx.paymentTransaction.findFirst({
+          where: { id: txRecord.id, hospitalId: params.hospitalId },
+        });
+        if (!current) {
+          throw new NotFoundException('المعاملة المطابقة للإشعار غير موجودة');
+        }
+
+        if (
+          current.status === PaymentTransactionStatus.SUCCEEDED ||
+          current.paymentId != null
+        ) {
+          await appendChainedAuditInTransaction(tx, {
+            hospitalId: params.hospitalId,
+            userId: null,
+            clientName: provider,
+            action: 'PAYMENT_GATEWAY_CONFLICTING_WEBHOOK',
+            entity: 'PaymentTransaction',
+            entityId: current.id,
+            details: sanitizeAuditData({
+              reason: 'WEBHOOK_AMOUNT_MISMATCH_ON_SUCCEEDED',
+              invoiceId: current.invoiceId,
+              expectedAmount: Money.toDbString(current.amount),
+              receivedAmount: parsed.amountStr,
+              existingPaymentId: current.paymentId,
+              existingGatewayReference: current.gatewayReference,
+              incomingGatewayReference: parsed.gatewayReference ?? null,
+            }) as Prisma.InputJsonValue,
+          });
+          return;
+        }
+
+        await tx.paymentTransaction.update({
+          where: { id: current.id },
+          data: {
+            status: PaymentTransactionStatus.FAILED,
+            failureCode: 'WEBHOOK_AMOUNT_MISMATCH',
+            failureReason: 'مبلغ الإشعار لا يطابق قيمة المعاملة',
+            rawWebhookPayload: sanitizeGatewayPayload(
+              parsed.sanitizedPayload,
+            ) as Prisma.InputJsonValue,
+          },
+        });
+
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId: params.hospitalId,
+          userId: null,
+          clientName: provider,
+          action: 'PAYMENT_GATEWAY_WEBHOOK_AMOUNT_MISMATCH',
+          entity: 'PaymentTransaction',
+          entityId: current.id,
+          details: sanitizeAuditData({
+            invoiceId: current.invoiceId,
+            expectedAmount: Money.toDbString(current.amount),
+            receivedAmount: parsed.amountStr,
+            incomingGatewayReference: parsed.gatewayReference ?? null,
+          }) as Prisma.InputJsonValue,
+        });
       });
       throw new BadRequestException('عدم تطابق مبلغ الإشعار مع الفاتورة');
     }
@@ -1178,27 +1234,49 @@ export class PaymentGatewayService {
       };
     }
 
-    if (
-      parsed.isFailed &&
-      txRecord.status !== PaymentTransactionStatus.SUCCEEDED
-    ) {
-      const nextStatus = parsed.failureCode?.includes('EXPIRED')
-        ? PaymentTransactionStatus.EXPIRED
-        : PaymentTransactionStatus.FAILED;
-      await this.prisma.paymentTransaction.update({
-        where: { id: txRecord.id },
-        data: {
-          status: nextStatus,
-          failureCode: parsed.failureCode ?? 'GATEWAY_FAILED',
-          failureReason: parsed.failureReason ?? 'رفض العملية من البوابة',
-          rawWebhookPayload: parsed.sanitizedPayload as Prisma.InputJsonValue,
-        },
+    if (parsed.isFailed) {
+      const outcome = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "id" FROM "PaymentTransaction"
+          WHERE "id" = ${txRecord.id} AND "hospitalId" = ${params.hospitalId}
+          FOR UPDATE
+        `;
+
+        const current = await tx.paymentTransaction.findFirst({
+          where: { id: txRecord.id, hospitalId: params.hospitalId },
+        });
+        if (!current) {
+          throw new NotFoundException('المعاملة المطابقة للإشعار غير موجودة');
+        }
+
+        if (
+          current.status === PaymentTransactionStatus.SUCCEEDED ||
+          current.paymentId != null
+        ) {
+          return { status: current.status };
+        }
+
+        const nextStatus = parsed.failureCode?.includes('EXPIRED')
+          ? PaymentTransactionStatus.EXPIRED
+          : PaymentTransactionStatus.FAILED;
+        await tx.paymentTransaction.update({
+          where: { id: current.id },
+          data: {
+            status: nextStatus,
+            failureCode: parsed.failureCode ?? 'GATEWAY_FAILED',
+            failureReason: parsed.failureReason ?? 'رفض العملية من البوابة',
+            rawWebhookPayload: sanitizeGatewayPayload(
+              parsed.sanitizedPayload,
+            ) as Prisma.InputJsonValue,
+          },
+        });
+        return { status: nextStatus };
       });
       return {
         received: true,
         settled: false,
         transactionId: txRecord.id,
-        status: nextStatus,
+        status: outcome.status,
       };
     }
 
@@ -1278,6 +1356,7 @@ export class PaymentGatewayService {
           txRecord.paymentId != null
         ) {
           return {
+            blocked: false as const,
             transaction: txRecord,
             paymentId: txRecord.paymentId,
             idempotent: true,
@@ -1302,17 +1381,62 @@ export class PaymentGatewayService {
         );
 
         if (Money.gt(txRecord.amount, adjusted.balance)) {
-          await tx.paymentTransaction.update({
+          const alreadyBlocked =
+            txRecord.status === PaymentTransactionStatus.FAILED &&
+            txRecord.failureCode === 'OVERPAYMENT_BLOCKED' &&
+            txRecord.gatewayReference != null;
+
+          if (alreadyBlocked) {
+            return {
+              blocked: true as const,
+              transaction: txRecord,
+              invoiceId: invoice.id,
+              auditId: null as number | null,
+            };
+          }
+
+          const blockedTx = await tx.paymentTransaction.update({
             where: { id: txRecord.id },
             data: {
               status: PaymentTransactionStatus.FAILED,
               failureCode: 'OVERPAYMENT_BLOCKED',
-              failureReason: 'مبلغ المعاملة يتجاوز الرصيد المتبقي على الفاتورة',
+              failureReason:
+                'مبلغ المعاملة يتجاوز الرصيد المتبقي على الفاتورة — يتطلب مراجعة الخزينة والمصالحة أو الاسترداد',
+              gatewayReference:
+                txRecord.gatewayReference ?? params.gatewayReference,
+              ...(params.sanitizedPayload
+                ? {
+                    rawWebhookPayload: sanitizeGatewayPayload(
+                      params.sanitizedPayload,
+                    ) as Prisma.InputJsonValue,
+                  }
+                : {}),
             },
           });
-          throw new BadRequestException(
-            'مبلغ المعاملة يتجاوز المتبقي المستحق على الفاتورة',
-          );
+
+          const audit = await appendChainedAuditInTransaction(tx, {
+            hospitalId: params.hospitalId,
+            userId: params.actorUserId ?? txRecord.initiatedByUserId ?? null,
+            clientName: params.actorUserId == null ? txRecord.provider : null,
+            action: 'PAYMENT_GATEWAY_OVERPAYMENT_BLOCKED',
+            entity: 'PaymentTransaction',
+            entityId: blockedTx.id,
+            details: sanitizeAuditData({
+              invoiceId: invoice.id,
+              provider: txRecord.provider,
+              methodCode: txRecord.methodCode,
+              transactionAmount: Money.toDbString(txRecord.amount),
+              remainingBalance: Money.toDbString(adjusted.balance),
+              gatewayReference: blockedTx.gatewayReference,
+            }) as Prisma.InputJsonValue,
+          });
+
+          return {
+            blocked: true as const,
+            transaction: blockedTx,
+            invoiceId: invoice.id,
+            auditId: audit.id,
+          };
         }
 
         const paymentRequestKey = `gateway:${txRecord.id}`;
@@ -1422,6 +1546,7 @@ export class PaymentGatewayService {
         });
 
         return {
+          blocked: false as const,
           transaction: updatedTx,
           paymentId: payment.id,
           idempotent: false,
@@ -1431,6 +1556,25 @@ export class PaymentGatewayService {
       },
       { maxWait: 10000, timeout: 20000 },
     );
+
+    if (result.blocked) {
+      if (result.auditId !== null) {
+        publishCommittedCriticalAudit({
+          id: result.auditId,
+          hospitalId: params.hospitalId,
+          userId: params.actorUserId,
+          action: 'PAYMENT_GATEWAY_OVERPAYMENT_BLOCKED',
+          entity: 'PaymentTransaction',
+          entityId: result.transaction.id,
+        });
+      }
+      this.logger.warn(
+        `Overpayment blocked after provider confirmation for tx #${result.transaction.id} (invoice #${result.invoiceId})`,
+      );
+      throw new BadRequestException(
+        'مبلغ المعاملة يتجاوز المتبقي المستحق على الفاتورة',
+      );
+    }
 
     if (!result.idempotent) {
       if (result.auditId !== null) {

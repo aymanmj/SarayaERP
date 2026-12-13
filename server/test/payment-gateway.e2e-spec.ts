@@ -496,4 +496,130 @@ describe('PaymentGateway Isolated Integration (PostgreSQL + Redis)', () => {
       .set('Authorization', `Bearer ${cashierTokenB}`)
       .expect(404);
   });
+
+  it('6. Persists FAILED/OVERPAYMENT_BLOCKED and chained audit when invoice balance drops before webhook confirmation', async () => {
+    const patient = await prisma.patient.findFirstOrThrow({
+      where: { hospitalId: hospitalAId },
+    });
+    const encounter = await prisma.encounter.findFirstOrThrow({
+      where: { hospitalId: hospitalAId, patientId: patient.id },
+    });
+    const insuredInv = await prisma.invoice.create({
+      data: {
+        hospitalId: hospitalAId,
+        patientId: patient.id,
+        encounterId: encounter.id,
+        status: 'ISSUED',
+        totalAmount: '100.000',
+        patientShare: '25.000',
+        insuranceShare: '75.000',
+        paidAmount: '0.000',
+        currency: 'LYD',
+      },
+    });
+
+    const initRes = await request(app.getHttpServer())
+      .post('/api/payment-gateways/initiate')
+      .set('Authorization', `Bearer ${cashierTokenA}`)
+      .send({
+        invoiceId: insuredInv.id,
+        provider: PaymentGatewayProvider.SANDBOX_MOCK,
+        methodCode: 'SANDBOX_REDIRECT',
+        amount: 25,
+      })
+      .expect(201);
+
+    const initBody = initRes.body as { id: number; providerSessionId: string };
+
+    // Simulate another payment reducing the remaining patient share before the gateway webhook arrives
+    await prisma.invoice.update({
+      where: { id: insuredInv.id },
+      data: { paidAmount: '10.000', status: 'PARTIALLY_PAID' },
+    });
+
+    const webhookBody = {
+      outcome: 'SUCCEEDED',
+      providerSessionId: initBody.providerSessionId,
+      gatewayReference: `SBX-OVP-${initBody.id}`,
+      amount: '25.000',
+      currency: 'LYD',
+    };
+    const raw = JSON.stringify(webhookBody);
+    const sig = createHmac('sha256', webhookSecret).update(raw).digest('hex');
+
+    await request(app.getHttpServer())
+      .post(`/api/webhooks/payments/sandbox_mock/${hospitalAId}`)
+      .set('Content-Type', 'application/json')
+      .set('x-sandbox-signature', sig)
+      .send(raw)
+      .expect(400);
+
+    const persistedTx = await prisma.paymentTransaction.findUniqueOrThrow({
+      where: { id: initBody.id },
+    });
+    expect(persistedTx.status).toBe(PaymentTransactionStatus.FAILED);
+    expect(persistedTx.failureCode).toBe('OVERPAYMENT_BLOCKED');
+    expect(persistedTx.gatewayReference).toBe(`SBX-OVP-${initBody.id}`);
+    expect(persistedTx.paymentId).toBeNull();
+
+    const payments = await prisma.payment.count({
+      where: { invoiceId: insuredInv.id },
+    });
+    expect(payments).toBe(0);
+
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: {
+        hospitalId: hospitalAId,
+        action: 'PAYMENT_GATEWAY_OVERPAYMENT_BLOCKED',
+        entity: 'PaymentTransaction',
+        entityId: initBody.id,
+      },
+    });
+    expect(audit.entityId).toBe(initBody.id);
+  });
+
+  it('7. Protects already-SUCCEEDED transaction from conflicting amount mismatch webhook', async () => {
+    const settledTx = await prisma.paymentTransaction.findFirstOrThrow({
+      where: {
+        hospitalId: hospitalAId,
+        invoiceId: invoiceTwoId,
+        status: PaymentTransactionStatus.SUCCEEDED,
+      },
+    });
+
+    const conflictBody = {
+      outcome: 'SUCCEEDED',
+      providerSessionId: settledTx.providerSessionId,
+      gatewayReference: settledTx.gatewayReference,
+      amount: '10.000',
+      currency: 'LYD',
+    };
+    const raw = JSON.stringify(conflictBody);
+    const sig = createHmac('sha256', webhookSecret).update(raw).digest('hex');
+
+    await request(app.getHttpServer())
+      .post(`/api/webhooks/payments/sandbox_mock/${hospitalAId}`)
+      .set('Content-Type', 'application/json')
+      .set('x-sandbox-signature', sig)
+      .send(raw)
+      .expect(400);
+
+    const refreshed = await prisma.paymentTransaction.findUniqueOrThrow({
+      where: { id: settledTx.id },
+    });
+    expect(refreshed.status).toBe(PaymentTransactionStatus.SUCCEEDED);
+    expect(refreshed.paymentId).toBe(settledTx.paymentId);
+    expect(refreshed.failureCode).toBeNull();
+
+    const conflictAudit = await prisma.auditLog.findFirstOrThrow({
+      where: {
+        hospitalId: hospitalAId,
+        action: 'PAYMENT_GATEWAY_CONFLICTING_WEBHOOK',
+        entity: 'PaymentTransaction',
+        entityId: settledTx.id,
+      },
+    });
+    expect(conflictAudit.userId).toBeNull();
+    expect(conflictAudit.clientName).toBe(PaymentGatewayProvider.SANDBOX_MOCK);
+  });
 });

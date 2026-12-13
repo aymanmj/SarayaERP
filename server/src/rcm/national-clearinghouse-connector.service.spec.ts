@@ -269,6 +269,14 @@ describe('NationalClearinghouseConnectorService', () => {
     );
     expect(okRes.verified).toBe(true);
     expect(adjudicateMock).toHaveBeenCalledTimes(1);
+    expect(adjudicateMock).toHaveBeenCalledWith(
+      1,
+      5,
+      10,
+      expect.objectContaining({
+        requestId: deliveryId,
+      }),
+    );
 
     await expect(
       service.ingestClearinghouseAdjudicationCallback(
@@ -563,6 +571,11 @@ describe('NationalClearinghouseConnectorService', () => {
         create: jest.fn().mockResolvedValue({ id: 5 }),
       },
     };
+    const userFindFirst = jest
+      .fn()
+      .mockRejectedValue(
+        new Error('Automated webhooks must not pick an arbitrary user'),
+      );
     const prismaMock = {
       claimBatch: {
         findMany: jest
@@ -591,7 +604,7 @@ describe('NationalClearinghouseConnectorService', () => {
           ]),
       },
       user: {
-        findFirst: jest.fn().mockResolvedValue({ id: 42 }),
+        findFirst: userFindFirst,
       },
       $transaction: jest
         .fn()
@@ -648,7 +661,7 @@ describe('NationalClearinghouseConnectorService', () => {
     expect(firstRes).toMatchObject({ ok: true, verified: true });
     expect(adjudicateMock).toHaveBeenCalledWith(
       7,
-      42,
+      null,
       10,
       expect.objectContaining({
         requestId: deliveryId,
@@ -663,6 +676,16 @@ describe('NationalClearinghouseConnectorService', () => {
         ],
       }),
     );
+    expect(txMock.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'INGEST_CLEARINGHOUSE_ADJUDICATION_WEBHOOK',
+          userId: null,
+          clientName: 'NCHIC',
+        }) as unknown,
+      }),
+    );
+    expect(userFindFirst).not.toHaveBeenCalled();
 
     // Retry when batch is already CLOSED returns alreadyProcessed cleanly
     const retryRes = await service.ingestMachineWebhookEvent(
@@ -717,6 +740,11 @@ describe('NationalClearinghouseConnectorService', () => {
       },
     };
 
+    const userFindFirst = jest
+      .fn()
+      .mockRejectedValue(
+        new Error('Automated webhooks must not pick an arbitrary user'),
+      );
     const prismaMock = {
       preAuthorization: {
         findFirst: jest.fn().mockResolvedValue({
@@ -767,7 +795,7 @@ describe('NationalClearinghouseConnectorService', () => {
           .mockResolvedValueOnce([]),
       },
       user: {
-        findFirst: jest.fn().mockResolvedValue({ id: 99 }),
+        findFirst: userFindFirst,
       },
       $transaction: jest
         .fn()
@@ -875,7 +903,18 @@ describe('NationalClearinghouseConnectorService', () => {
       status: 'APPROVED',
       approvedAmount: '400.000',
       decisionReason: 'Approved within ceiling',
+      reviewedById: null,
     });
+    expect(txMock.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'INGEST_CLEARINGHOUSE_PREAUTH_DECISION_WEBHOOK',
+          userId: null,
+          clientName: 'NCHIC',
+        }) as unknown,
+      }),
+    );
+    expect(userFindFirst).not.toHaveBeenCalled();
 
     // Idempotent duplicate delivery + unmatched graceful ack
     const dupRes = await service.ingestMachineWebhookEvent(
@@ -1006,6 +1045,11 @@ describe('NationalClearinghouseConnectorService', () => {
       decisionReason: 'Approved earlier',
     };
 
+    const userFindFirst = jest
+      .fn()
+      .mockRejectedValue(
+        new Error('Automated webhooks must not pick an arbitrary user'),
+      );
     const prismaMock = {
       nationalClaimAppeal: {
         updateMany: jest.fn(({ data }: { data: Record<string, unknown> }) => {
@@ -1020,7 +1064,7 @@ describe('NationalClearinghouseConnectorService', () => {
         findMany: jest.fn().mockResolvedValue([preAuthRecord]),
       },
       user: {
-        findFirst: jest.fn().mockResolvedValue({ id: 99 }),
+        findFirst: userFindFirst,
       },
       $transaction: jest
         .fn()
@@ -1221,6 +1265,16 @@ describe('NationalClearinghouseConnectorService', () => {
     ];
     expect(preAuthExpiredCall[0].where).toEqual({ id: 31 });
     expect(preAuthExpiredCall[0].data.status).toBe('EXPIRED');
+    expect(txMock.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'INGEST_CLEARINGHOUSE_PREAUTH_EXPIRED_WEBHOOK',
+          userId: null,
+          clientName: 'NCHIC',
+        }) as unknown,
+      }),
+    );
+    expect(userFindFirst).not.toHaveBeenCalled();
   });
 
   it('builds rich multi-service & multi-diagnosis FHIR R4 Claim payload for NCHIC pre-auth dispatch using Money precision', async () => {
@@ -1586,6 +1640,11 @@ describe('NationalClearinghouseConnectorService', () => {
       },
     };
 
+    const userFindFirst = jest
+      .fn()
+      .mockRejectedValue(
+        new Error('Automated webhooks must not pick an arbitrary user'),
+      );
     const prismaMock = {
       claimBatch: {
         findMany: jest.fn().mockResolvedValue([
@@ -1605,7 +1664,7 @@ describe('NationalClearinghouseConnectorService', () => {
         ]),
       },
       user: {
-        findFirst: jest.fn().mockResolvedValue({ id: 9 }),
+        findFirst: userFindFirst,
       },
       $transaction: jest
         .fn()
@@ -1645,5 +1704,23 @@ describe('NationalClearinghouseConnectorService', () => {
       data: expect.objectContaining({ status: 'SUBMITTED' }) as unknown,
     });
     expect(adjudicateMock).toHaveBeenCalledTimes(1);
+    expect(adjudicateMock).toHaveBeenCalledWith(
+      1,
+      null,
+      10,
+      expect.objectContaining({
+        requestId: deliveryId,
+      }),
+    );
+    expect(txMock.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'INGEST_CLEARINGHOUSE_ADJUDICATION_WEBHOOK',
+          userId: null,
+          clientName: 'NCHIC',
+        }) as unknown,
+      }),
+    );
+    expect(userFindFirst).not.toHaveBeenCalled();
   });
 });

@@ -657,7 +657,7 @@ export class BatchSubmissionService {
    */
   async adjudicateBatchInClearinghouse(
     hospitalId: number,
-    userId: number,
+    userId: number | null,
     batchId: number,
     input: AdjudicateClaimBatchInput,
   ) {
@@ -682,17 +682,19 @@ export class BatchSubmissionService {
         async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(27008, ${hospitalId}::integer)`;
 
-          const activeUser = await tx.user.findFirst({
-            where: {
-              id: userId,
-              hospitalId,
-              isActive: true,
-              isDeleted: false,
-            },
-            select: { id: true },
-          });
-          if (!activeUser) {
-            throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          if (userId !== null) {
+            const activeUser = await tx.user.findFirst({
+              where: {
+                id: userId,
+                hospitalId,
+                isActive: true,
+                isDeleted: false,
+              },
+              select: { id: true },
+            });
+            if (!activeUser) {
+              throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+            }
           }
 
           const lockedBatch = await tx.$queryRaw<Array<{ id: number }>>`
@@ -965,6 +967,9 @@ export class BatchSubmissionService {
           await appendChainedAuditInTransaction(tx, {
             hospitalId,
             userId,
+            ...(userId === null
+              ? { clientName: input.nationalDecision?.source ?? 'NCHIC' }
+              : {}),
             entity: 'ClaimBatch',
             entityId: batch.id,
             action: 'ADJUDICATE_CLAIM_BATCH_CLEARINGHOUSE',

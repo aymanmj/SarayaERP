@@ -5234,6 +5234,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               delivered: 1,
               rows: [{ eventType: 'PREAUTH_DECISION', lastHttpStatus: 200 }],
             });
+            expect(
+              await db.preAuthorization.findUniqueOrThrow({
+                where: { id: pa.id },
+                select: { reviewedById: true },
+              }),
+            ).toEqual({ reviewedById: null });
+            expect(
+              await db.auditLog.findFirstOrThrow({
+                where: {
+                  hospitalId,
+                  entity: 'PreAuthorization',
+                  entityId: pa.id,
+                  action: 'INGEST_CLEARINGHOUSE_PREAUTH_DECISION_WEBHOOK',
+                },
+                orderBy: { id: 'desc' },
+              }),
+            ).toMatchObject({ userId: null, clientName: 'NCHIC' });
             expect(await eligibility()).toMatchObject({
               coverage: {
                 reservedAmount: multi ? '155.000' : '150.000',
@@ -5318,6 +5335,23 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
               eventType: 'CLAIM_BATCH_ADJUDICATED',
               lastHttpStatus: 200,
             });
+            expect(
+              await db.claimBatch.findUniqueOrThrow({
+                where: { id: batch.id },
+                select: { adjudicatedById: true },
+              }),
+            ).toEqual({ adjudicatedById: null });
+            expect(
+              await db.auditLog.findFirstOrThrow({
+                where: {
+                  hospitalId,
+                  entity: 'ClaimBatch',
+                  entityId: batch.id,
+                  action: 'INGEST_CLEARINGHOUSE_ADJUDICATION_WEBHOOK',
+                },
+                orderBy: { id: 'desc' },
+              }),
+            ).toMatchObject({ userId: null, clientName: 'NCHIC' });
             if (paidAppeal) {
               const original = await settle();
               expect(Money.toDbString(original.netPayableAmount)).toBe(
@@ -5612,6 +5646,11 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 },
               });
               await Promise.all([match().expect(201), match().expect(201)]);
+              // Keep sequence 1 out of the 60s background interval until the outage spy is installed.
+              await db.supplementResultDelivery.updateMany({
+                where: { supplementId: extra.requestId },
+                data: { nextAttemptAt: new Date(Date.now() + 3600000) },
+              });
               const updated = await current();
               expect(updated.status).toBe('PAID');
               expect(Money.toDbString(updated.paidAmount)).toBe('150.000');
@@ -5875,6 +5914,10 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
                 });
               const expired = new Date(Date.now() - 60000);
               try {
+                await deliveries.update({
+                  where: { id: first.id },
+                  data: { nextAttemptAt: expired },
+                });
                 await Promise.all([
                   sender.deliverSupplementResults(),
                   sender.deliverSupplementResults(),
@@ -6584,9 +6627,12 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
         isBillable: true,
       },
     });
-    const diag = await db.diagnosisCode.create({
-      data: {
-        code: `I20.${String(uniqueSuffix).slice(-2)}`,
+    const diagCode = `I20.${String(uniqueSuffix).slice(-2)}`;
+    const diag = await db.diagnosisCode.upsert({
+      where: { code: diagCode },
+      update: {},
+      create: {
+        code: diagCode,
         nameEn: 'Angina pectoris',
         icd10Code: 'I20.9',
       },

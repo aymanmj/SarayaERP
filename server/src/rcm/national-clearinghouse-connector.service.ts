@@ -1592,7 +1592,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
   private async applyClearinghouseAdjudication(
     hospitalId: number,
-    userId: number,
+    userId: number | null,
     batch: {
       id: number;
       batchNumber: string;
@@ -1694,6 +1694,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       await appendChainedAuditInTransaction(tx, {
         hospitalId,
         userId,
+        ...(userId === null ? { clientName: 'NCHIC' } : {}),
         entity: 'ClaimBatch',
         entityId: batch.id,
         action: auditAction,
@@ -1909,17 +1910,6 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         };
       }
 
-      const actingUser = await this.prisma.user.findFirst({
-        where: { hospitalId: preAuth.hospitalId, isActive: true },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!actingUser) {
-        throw new BadRequestException(
-          `لا يوجد مستخدم نشط داخل المنشأة (${preAuth.hospitalId}) لتحديث الموافقة المسبقة`,
-        );
-      }
-
       const approvedRaw =
         typeof payload?.approvedAmount === 'string' ||
         typeof payload?.approvedAmount === 'number'
@@ -1973,12 +1963,13 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             decisionReason,
             expiresAt: nextStatus === 'REJECTED' ? null : parsedExpiresAt,
             reviewedAt: new Date(),
-            reviewedById: actingUser.id,
+            reviewedById: null,
           },
         });
         await appendChainedAuditInTransaction(tx, {
           hospitalId: preAuth.hospitalId,
-          userId: actingUser.id,
+          userId: null,
+          clientName: 'NCHIC',
           entity: 'PreAuthorization',
           entityId: preAuth.id,
           action: 'INGEST_CLEARINGHOUSE_PREAUTH_DECISION_WEBHOOK',
@@ -2047,20 +2038,10 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       }
 
       const batch = matches[0];
-      const actingUser = await this.prisma.user.findFirst({
-        where: { hospitalId: batch.hospitalId, isActive: true },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!actingUser) {
-        throw new BadRequestException(
-          `لا يوجد مستخدم نشط داخل المنشأة (${batch.hospitalId}) لتقييد إشعار المقاصة`,
-        );
-      }
 
       return this.applyClearinghouseAdjudication(
         batch.hospitalId,
-        actingUser.id,
+        null,
         batch,
         headers,
         {
@@ -2151,17 +2132,6 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         };
       }
 
-      const actingUser = await this.prisma.user.findFirst({
-        where: { hospitalId: preAuth.hospitalId, isActive: true },
-        orderBy: { id: 'asc' },
-        select: { id: true },
-      });
-      if (!actingUser) {
-        throw new BadRequestException(
-          `لا يوجد مستخدم نشط داخل المنشأة (${preAuth.hospitalId}) لإنهاء صلاحية الموافقة`,
-        );
-      }
-
       await this.prisma.$transaction(async (tx) => {
         await tx.preAuthorization.update({
           where: { id: preAuth.id },
@@ -2174,7 +2144,8 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         });
         await appendChainedAuditInTransaction(tx, {
           hospitalId: preAuth.hospitalId,
-          userId: actingUser.id,
+          userId: null,
+          clientName: 'NCHIC',
           entity: 'PreAuthorization',
           entityId: preAuth.id,
           action: 'INGEST_CLEARINGHOUSE_PREAUTH_EXPIRED_WEBHOOK',

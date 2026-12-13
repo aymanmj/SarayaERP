@@ -814,4 +814,251 @@ describe('PaymentGatewayService', () => {
       }),
     ).rejects.toThrow(UnauthorizedException);
   });
+
+  it('persists FAILED/OVERPAYMENT_BLOCKED and chained audit even when rejecting after provider confirmation', async () => {
+    const configWithBank = {
+      id: 3,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      mode: PaymentGatewayMode.SANDBOX,
+      isActive: true,
+      settlementBankAccount: {
+        accountId: 405,
+        hospitalId: 1,
+        isActive: true,
+      },
+    };
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce({
+      id: 95,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: null,
+      configId: 3,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'LOCAL_CARD',
+      flowType: PaymentFlowType.REDIRECT,
+      amount: new Prisma.Decimal('80.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.PROCESSING,
+      idempotencyKey: 'gw_95',
+      gatewayReference: null,
+      initiatedByUserId: 9,
+      config: configWithBank,
+    });
+    mockTx.invoice.findFirst.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+    });
+    mockTx.invoice.findFirstOrThrow.mockResolvedValue({
+      id: 100,
+      hospitalId: 1,
+      patientId: 55,
+      encounterId: 88,
+      patientShare: new Prisma.Decimal('80.000'),
+      totalAmount: new Prisma.Decimal('80.000'),
+      discountAmount: new Prisma.Decimal(0),
+      paidAmount: new Prisma.Decimal('50.000'),
+      encounter: { hospitalId: 1, patientId: 55 },
+      prepaidPrescription: null,
+    });
+    mockTx.paymentTransaction.update.mockResolvedValueOnce({
+      id: 95,
+      hospitalId: 1,
+      invoiceId: 100,
+      paymentId: null,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'LOCAL_CARD',
+      flowType: PaymentFlowType.REDIRECT,
+      amount: new Prisma.Decimal('80.000'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.FAILED,
+      failureCode: 'OVERPAYMENT_BLOCKED',
+      gatewayReference: 'CARD-REF-95',
+    });
+
+    await expect(
+      service.settleSucceededTransaction({
+        hospitalId: 1,
+        txId: 95,
+        gatewayReference: 'CARD-REF-95',
+        actorUserId: null,
+        sanitizedPayload: { token: 'secret_should_redact', ok: true },
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    // Transaction callback completed normally without throwing inside $transaction
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1);
+    await expect(
+      prismaMock.$transaction.mock.results[0]?.value,
+    ).resolves.toMatchObject({
+      blocked: true,
+      invoiceId: 100,
+    });
+    expect(mockTx.paymentTransaction.update).toHaveBeenCalledWith({
+      where: { id: 95 },
+      data: expect.objectContaining({
+        status: PaymentTransactionStatus.FAILED,
+        failureCode: 'OVERPAYMENT_BLOCKED',
+        gatewayReference: 'CARD-REF-95',
+      }) as unknown,
+    });
+    expect(mockTx.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'PAYMENT_GATEWAY_OVERPAYMENT_BLOCKED',
+          entity: 'PaymentTransaction',
+          entityId: 95,
+          clientName: PaymentGatewayProvider.SANDBOX_MOCK,
+        }) as unknown,
+      }),
+    );
+    expect(mockTx.payment.create).not.toHaveBeenCalled();
+    expect(accountingMock.recordPaymentEntry).not.toHaveBeenCalled();
+    expect(eventEmitterMock.emit).not.toHaveBeenCalled();
+  });
+
+  it('preserves SUCCEEDED status on conflicting amount mismatch or late failure webhooks and marks non-succeeded mismatch as FAILED', async () => {
+    const whSecret = 'sbx_wh_sec_test';
+    const makeSignedBody = (payload: Record<string, unknown>) => {
+      const rawBody = JSON.stringify(payload);
+      const sig = createHmac('sha256', whSecret).update(rawBody).digest('hex');
+      return { rawBody, sig };
+    };
+
+    prismaMock.tenantPaymentConfig.findUnique.mockResolvedValue({
+      id: 1,
+      hospitalId: 1,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      mode: PaymentGatewayMode.SANDBOX,
+      isActive: true,
+      encryptedCredentials:
+        'enc:v2:k1:iv:tag:{"webhookSecret":"' + whSecret + '"}',
+    });
+
+    // 1. Conflicting amount mismatch on already-SUCCEEDED transaction
+    const succeededRow = {
+      id: 101,
+      hospitalId: 1,
+      invoiceId: 200,
+      paymentId: 701,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'SANDBOX_REDIRECT',
+      amount: new Prisma.Decimal('100.000'),
+      status: PaymentTransactionStatus.SUCCEEDED,
+      providerSessionId: 'sbx_101',
+      gatewayReference: 'SBX-REF-101',
+    };
+    prismaMock.paymentTransaction.findFirst.mockResolvedValueOnce(succeededRow);
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce(succeededRow);
+
+    const mismatch1 = makeSignedBody({
+      outcome: 'SUCCEEDED',
+      providerSessionId: 'sbx_101',
+      gatewayReference: 'SBX-REF-101-ALT',
+      amount: '50.000',
+      currency: 'LYD',
+    });
+
+    await expect(
+      service.handleWebhook({
+        providerParam: 'sandbox_mock',
+        hospitalId: 1,
+        rawBody: mismatch1.rawBody,
+        headers: { 'x-sandbox-signature': mismatch1.sig },
+        query: {},
+        body: JSON.parse(mismatch1.rawBody) as Record<string, unknown>,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(mockTx.paymentTransaction.update).not.toHaveBeenCalled();
+    expect(mockTx.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'PAYMENT_GATEWAY_CONFLICTING_WEBHOOK',
+          entityId: 101,
+          userId: null,
+          clientName: PaymentGatewayProvider.SANDBOX_MOCK,
+        }) as unknown,
+      }),
+    );
+
+    // 2. Late FAILED webhook on already-SUCCEEDED transaction does not downgrade it
+    prismaMock.paymentTransaction.findFirst.mockResolvedValueOnce(succeededRow);
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce(succeededRow);
+
+    const lateFail = makeSignedBody({
+      outcome: 'FAILED',
+      providerSessionId: 'sbx_101',
+      amount: '100.000',
+      currency: 'LYD',
+      failureCode: 'LATE_FAIL',
+    });
+
+    const lateRes = await service.handleWebhook({
+      providerParam: 'sandbox_mock',
+      hospitalId: 1,
+      rawBody: lateFail.rawBody,
+      headers: { 'x-sandbox-signature': lateFail.sig },
+      query: {},
+      body: JSON.parse(lateFail.rawBody) as Record<string, unknown>,
+    });
+
+    expect(lateRes).toMatchObject({
+      received: true,
+      settled: false,
+      transactionId: 101,
+      status: PaymentTransactionStatus.SUCCEEDED,
+    });
+    expect(mockTx.paymentTransaction.update).not.toHaveBeenCalled();
+
+    // 3. Amount mismatch on PROCESSING transaction marks FAILED/WEBHOOK_AMOUNT_MISMATCH
+    const processingRow = {
+      ...succeededRow,
+      id: 102,
+      paymentId: null,
+      status: PaymentTransactionStatus.PROCESSING,
+      providerSessionId: 'sbx_102',
+      gatewayReference: null,
+    };
+    prismaMock.paymentTransaction.findFirst.mockResolvedValueOnce(
+      processingRow,
+    );
+    mockTx.paymentTransaction.findFirst.mockResolvedValueOnce(processingRow);
+
+    const mismatch2 = makeSignedBody({
+      outcome: 'SUCCEEDED',
+      providerSessionId: 'sbx_102',
+      amount: '50.000',
+      currency: 'LYD',
+    });
+
+    await expect(
+      service.handleWebhook({
+        providerParam: 'sandbox_mock',
+        hospitalId: 1,
+        rawBody: mismatch2.rawBody,
+        headers: { 'x-sandbox-signature': mismatch2.sig },
+        query: {},
+        body: JSON.parse(mismatch2.rawBody) as Record<string, unknown>,
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    expect(mockTx.paymentTransaction.update).toHaveBeenCalledWith({
+      where: { id: 102 },
+      data: expect.objectContaining({
+        status: PaymentTransactionStatus.FAILED,
+        failureCode: 'WEBHOOK_AMOUNT_MISMATCH',
+      }) as unknown,
+    });
+    expect(mockTx.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'PAYMENT_GATEWAY_WEBHOOK_AMOUNT_MISMATCH',
+          entityId: 102,
+        }) as unknown,
+      }),
+    );
+  });
 });
