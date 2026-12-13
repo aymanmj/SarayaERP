@@ -1,9 +1,7 @@
-// src/pages/RevenueDepartmentPage.tsx
-
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
+import { Banknote, Building2, Download, Layers, Printer } from "lucide-react";
 import {
   PieChart,
   Pie,
@@ -15,9 +13,10 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  Legend,
 } from "recharts";
+import { apiClient } from "../api/apiClient";
+import { SarayaKpiCard, SarayaPageHeader } from "../components/ui/SarayaPrimitives";
+import { Money, formatMoney } from "../utils/money";
 
 interface ServiceTypeData {
   type: string;
@@ -56,6 +55,10 @@ const PRESETS = [
   { label: "هذا العام", value: "year" },
 ];
 
+function csvCell(v: unknown): string {
+  return `"${String(v ?? "").replace(/"/g, '""')}"`;
+}
+
 export default function RevenueDepartmentPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.dir() === "rtl";
@@ -83,92 +86,150 @@ export default function RevenueDepartmentPage() {
     };
   };
 
-  const loadData = async (p: string) => {
-    setLoading(true);
-    try {
-      const { from, to } = getDateRange(p);
-      const res = await apiClient.get<RevenueReport>(
-        "/reports/revenue-by-department",
-        { params: { from, to } }
-      );
-      setData(res.data);
-    } catch {
-      toast.error(t("treasury.revDept.toast.loadError", "فشل تحميل تقرير الإيرادات"));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    loadData(preset);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [preset]);
+    let cancelled = false;
+    async function loadData() {
+      setLoading(true);
+      try {
+        const { from, to } = getDateRange(preset);
+        const res = await apiClient.get<RevenueReport>(
+          "/reports/revenue-by-department",
+          { params: { from, to } },
+        );
+        if (!cancelled) setData(res.data);
+      } catch {
+        toast.error(
+          t("treasury.revDept.toast.loadError", "فشل تحميل تقرير الإيرادات"),
+        );
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void loadData();
+    return () => {
+      cancelled = true;
+    };
+  }, [preset, t]);
+
+  function exportCsv() {
+    if (!data) return;
+    const headers = ["الفئة", "البند", "العدد", "الإيراد (LYD)"];
+    const rows = [
+      ...data.byServiceType.map((s) => [
+        "نوع الخدمة",
+        s.label,
+        s.count,
+        Money.toFixed(s.revenue, 3),
+      ]),
+      ...data.bySpecialty.map((sp) => [
+        "التخصص الطبي",
+        sp.specialty,
+        sp.count,
+        Money.toFixed(sp.revenue, 3),
+      ]),
+    ];
+    const csv =
+      "\uFEFF" +
+      [headers, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `saraya-revenue-departments-${preset}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
-    <div className="p-6 text-slate-100 space-y-6" dir={isRtl ? "rtl" : "ltr"}>
-      {/* Header */}
-      <div className="flex justify-between items-center">
-        <div>
-          <h1 className="text-2xl font-bold">{t("treasury.revDept.title", "تقرير الإيرادات حسب القسم")}</h1>
-          <p className="text-slate-400 text-sm mt-1">
-            {t("treasury.revDept.subtitle", "تفصيل الإيرادات بحسب نوع الخدمة والتخصص الطبي")}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          {PRESETS.map((p) => (
-            <button
-              key={p.value}
-              onClick={() => setPreset(p.value)}
-              className={`px-4 py-2 rounded-xl text-sm font-bold transition-all ${
-                preset === p.value
-                  ? "bg-sky-600 text-white shadow-lg shadow-sky-900/30"
-                  : "bg-slate-800 text-slate-400 hover:text-white hover:bg-slate-700"
-              }`}
-            >
-              {t(`treasury.revDept.presets.${p.value}`, p.label)}
-            </button>
-          ))}
-        </div>
+    <div
+      className="p-4 md:p-6 text-slate-100 space-y-5 h-full overflow-y-auto print:bg-white print:text-black"
+      dir={isRtl ? "rtl" : "ltr"}
+    >
+      <div className="print:hidden">
+        <SarayaPageHeader
+          icon={<Building2 className="w-5 h-5" />}
+          title={t("treasury.revDept.title", "تقرير الإيرادات حسب القسم")}
+          subtitle={t(
+            "treasury.revDept.subtitle",
+            "تفصيل الإيرادات بحسب نوع الخدمة والتخصص الطبي",
+          )}
+          actions={
+            <>
+              <div className="flex gap-1.5">
+                {PRESETS.map((p) => (
+                  <button
+                    key={p.value}
+                    type="button"
+                    onClick={() => setPreset(p.value)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                      preset === p.value
+                        ? "bg-sky-600 text-slate-50 shadow-sm"
+                        : "bg-slate-950 border border-slate-800 text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    {t(`treasury.revDept.presets.${p.value}`, p.label)}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={exportCsv}
+                disabled={!data}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-700 bg-slate-950/60 hover:bg-slate-800 text-xs font-semibold text-slate-200 transition-colors disabled:opacity-50"
+              >
+                <Download className="w-4 h-4 text-emerald-400" />
+                تصدير CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-slate-50 transition-colors"
+              >
+                <Printer className="w-4 h-4" />
+                طباعة
+              </button>
+            </>
+          }
+        />
       </div>
 
       {loading ? (
-        <div className="flex items-center justify-center py-20 text-slate-500 animate-pulse">
+        <div className="flex items-center justify-center py-20 text-slate-400 text-sm">
           {t("treasury.revDept.loading", "جاري تحميل البيانات...")}
         </div>
       ) : data ? (
         <>
-          {/* Summary Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-              <div className="text-slate-400 text-sm mb-2">{t("treasury.revDept.totalRevenue", "إجمالي الإيرادات")}</div>
-              <div className="text-3xl font-bold text-emerald-400">
-                {data.total.revenue.toLocaleString()}{" "}
-                <span className="text-sm text-slate-500">{t("treasury.revDept.currency", "د.ل")}</span>
-              </div>
-            </div>
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-              <div className="text-slate-400 text-sm mb-2">{t("treasury.revDept.servicesCount", "عدد الخدمات")}</div>
-              <div className="text-3xl font-bold text-sky-400">
-                {data.total.count.toLocaleString()}
-              </div>
-            </div>
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
-              <div className="text-slate-400 text-sm mb-2">{t("treasury.revDept.specialtiesCount", "عدد التخصصات")}</div>
-              <div className="text-3xl font-bold text-purple-400">
-                {data.bySpecialty.length}
-              </div>
-            </div>
+            <SarayaKpiCard
+              label={t("treasury.revDept.totalRevenue", "إجمالي الإيرادات")}
+              value={formatMoney(data.total.revenue)}
+              accent="emerald"
+              icon={<Banknote className="w-5 h-5" />}
+            />
+            <SarayaKpiCard
+              label={t("treasury.revDept.servicesCount", "عدد الخدمات")}
+              value={data.total.count}
+              accent="sky"
+              icon={<Layers className="w-5 h-5" />}
+            />
+            <SarayaKpiCard
+              label={t("treasury.revDept.specialtiesCount", "عدد التخصصات")}
+              value={data.bySpecialty.length}
+              accent="purple"
+              icon={<Building2 className="w-5 h-5" />}
+            />
           </div>
 
-          {/* Charts Row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Pie Chart — Revenue by ServiceType */}
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6">
-              <h3 className="text-lg font-bold mb-4 text-slate-200 border-b border-slate-800 pb-2">
-                {t("treasury.revDept.serviceChart", "توزيع الإيرادات حسب نوع الخدمة")}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+              <h3 className="text-sm font-bold mb-4 text-slate-100 border-b border-slate-800 pb-2">
+                {t(
+                  "treasury.revDept.serviceChart",
+                  "توزيع الإيرادات حسب نوع الخدمة",
+                )}
               </h3>
               {data.byServiceType.length > 0 ? (
-                <ResponsiveContainer width="100%" height={320}>
+                <ResponsiveContainer width="100%" height={300}>
                   <PieChart>
                     <Pie
                       data={data.byServiceType}
@@ -176,10 +237,9 @@ export default function RevenueDepartmentPage() {
                       nameKey="label"
                       cx="50%"
                       cy="50%"
-                      innerRadius={70}
-                      outerRadius={120}
+                      innerRadius={65}
+                      outerRadius={110}
                       paddingAngle={3}
-                       
                       label={(props: any) =>
                         `${props.name} ${((props.percent || 0) * 100).toFixed(0)}%`
                       }
@@ -191,60 +251,39 @@ export default function RevenueDepartmentPage() {
                         />
                       ))}
                     </Pie>
-                    <Tooltip
-                      formatter={(value: number) =>
-                        `${value.toLocaleString()} {t("treasury.revDept.currency", "د.ل")}`
-                      }
-                      contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
-                        borderRadius: "12px",
-                      }}
-                    />
+                    <Tooltip formatter={(value: number) => formatMoney(value)} />
                   </PieChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="text-center text-slate-500 py-16">
+                <div className="text-center text-slate-400 py-16 text-sm">
                   {t("treasury.revDept.noData", "لا توجد بيانات للفترة المحددة")}
                 </div>
               )}
             </div>
 
-            {/* Bar Chart — Revenue by Specialty */}
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6">
-              <h3 className="text-lg font-bold mb-4 text-slate-200 border-b border-slate-800 pb-2">
-                {t("treasury.revDept.specialtyChart", "الإيرادات حسب التخصص الطبي")}
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+              <h3 className="text-sm font-bold mb-4 text-slate-100 border-b border-slate-800 pb-2">
+                {t(
+                  "treasury.revDept.specialtyChart",
+                  "الإيرادات حسب التخصص الطبي",
+                )}
               </h3>
               {data.bySpecialty.length > 0 ? (
-                <ResponsiveContainer width="100%" height={320} >
+                <ResponsiveContainer width="100%" height={300}>
                   <BarChart
                     data={data.bySpecialty.slice(0, 10)}
                     layout="vertical"
                     margin={{ right: 80 }}
                   >
-                    <CartesianGrid
-                      strokeDasharray="3 3"
-                      stroke="#334155"
-                      horizontal={false}
-                    />
-                    <XAxis type="number" stroke="#94a3b8" />
+                    <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                    <XAxis type="number" />
                     <YAxis
                       type="category"
                       dataKey="specialty"
                       width={120}
-                      stroke="#94a3b8"
                       tick={{ fontSize: 12 }}
                     />
-                    <Tooltip
-                      formatter={(value: number) =>
-                        `${value.toLocaleString()} {t("treasury.revDept.currency", "د.ل")}`
-                      }
-                      contentStyle={{
-                        backgroundColor: "#0f172a",
-                        borderColor: "#334155",
-                        borderRadius: "12px",
-                      }}
-                    />
+                    <Tooltip formatter={(value: number) => formatMoney(value)} />
                     <Bar
                       dataKey="revenue"
                       name={t("treasury.revDept.revenue", "الإيرادات")}
@@ -255,67 +294,51 @@ export default function RevenueDepartmentPage() {
                   </BarChart>
                 </ResponsiveContainer>
               ) : (
-                <div className="text-center text-slate-500 py-16">
+                <div className="text-center text-slate-400 py-16 text-sm">
                   {t("treasury.revDept.noData", "لا توجد بيانات للفترة المحددة")}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Details Tables */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Service Type Table */}
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800">
-                <h3 className="font-bold text-slate-200">
-                  {t("treasury.revDept.serviceTable", "تفصيل حسب نوع الخدمة")}
-                </h3>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 font-bold text-sm text-slate-100">
+                {t("treasury.revDept.serviceTable", "تفصيل حسب نوع الخدمة")}
               </div>
               <table className="w-full text-sm">
-                <thead className="bg-slate-800/50">
+                <thead className="bg-slate-950/60 border-b border-slate-800 text-xs text-slate-400">
                   <tr>
-                    <th className="px-6 py-3 text-right text-slate-400">
-                      {t("treasury.revDept.serviceType", "نوع الخدمة")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.count", "العدد")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.revenue", "الإيرادات")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.ratio", "النسبة")}
-                    </th>
+                    <th className="px-4 py-3 text-right">نوع الخدمة</th>
+                    <th className="px-4 py-3 text-center">العدد</th>
+                    <th className="px-4 py-3 text-center">الإيرادات</th>
+                    <th className="px-4 py-3 text-center">النسبة</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-800/60">
                   {data.byServiceType.map((item, i) => (
-                    <tr
-                      key={item.type}
-                      className="hover:bg-slate-800/30 transition"
-                    >
-                      <td className="px-6 py-3 font-bold flex items-center gap-2">
+                    <tr key={item.type} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-bold flex items-center gap-2 text-slate-100">
                         <span
-                          className="w-3 h-3 rounded-full inline-block"
+                          className="w-3 h-3 rounded-full inline-block shrink-0"
                           style={{
                             backgroundColor: COLORS[i % COLORS.length],
                           }}
                         />
                         {item.label}
                       </td>
-                      <td className="px-6 py-3 text-center text-slate-300">
-                        {item.count.toLocaleString()}
+                      <td className="px-4 py-3 text-center text-slate-300 font-mono">
+                        {item.count}
                       </td>
-                      <td className="px-6 py-3 text-center font-mono text-emerald-400">
-                        {item.revenue.toLocaleString()} {t("treasury.revDept.currency", "د.ل")}
+                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400">
+                        {formatMoney(item.revenue)}
                       </td>
-                      <td className="px-6 py-3 text-center text-slate-400">
+                      <td className="px-4 py-3 text-center text-slate-400 font-mono">
                         {data.total.revenue > 0
-                          ? (
-                              (item.revenue / data.total.revenue) *
-                              100
-                            ).toFixed(1)
-                          : 0}
+                          ? ((item.revenue / data.total.revenue) * 100).toFixed(
+                              1,
+                            )
+                          : "0.0"}
                         %
                       </td>
                     </tr>
@@ -324,58 +347,43 @@ export default function RevenueDepartmentPage() {
               </table>
             </div>
 
-            {/* Specialty Table */}
-            <div className="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-800">
-                <h3 className="font-bold text-slate-200">
-                  {t("treasury.revDept.specialtyTable", "تفصيل حسب التخصص")}
-                </h3>
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 font-bold text-sm text-slate-100">
+                {t("treasury.revDept.specialtyTable", "تفصيل حسب التخصص")}
               </div>
               <table className="w-full text-sm">
-                <thead className="bg-slate-800/50">
+                <thead className="bg-slate-950/60 border-b border-slate-800 text-xs text-slate-400">
                   <tr>
-                    <th className="px-6 py-3 text-right text-slate-400">
-                      {t("treasury.revDept.specialty", "التخصص")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.count", "العدد")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.revenue", "الإيرادات")}
-                    </th>
-                    <th className="px-6 py-3 text-center text-slate-400">
-                      {t("treasury.revDept.ratio", "النسبة")}
-                    </th>
+                    <th className="px-4 py-3 text-right">التخصص</th>
+                    <th className="px-4 py-3 text-center">العدد</th>
+                    <th className="px-4 py-3 text-center">الإيرادات</th>
+                    <th className="px-4 py-3 text-center">النسبة</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-slate-800/60">
                   {data.bySpecialty.map((item, i) => (
-                    <tr
-                      key={item.specialty}
-                      className="hover:bg-slate-800/30 transition"
-                    >
-                      <td className="px-6 py-3 font-bold flex items-center gap-2">
+                    <tr key={item.specialty} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-3 font-bold flex items-center gap-2 text-slate-100">
                         <span
-                          className="w-3 h-3 rounded-full inline-block"
+                          className="w-3 h-3 rounded-full inline-block shrink-0"
                           style={{
                             backgroundColor: COLORS[i % COLORS.length],
                           }}
                         />
                         {item.specialty}
                       </td>
-                      <td className="px-6 py-3 text-center text-slate-300">
-                        {item.count.toLocaleString()}
+                      <td className="px-4 py-3 text-center text-slate-300 font-mono">
+                        {item.count}
                       </td>
-                      <td className="px-6 py-3 text-center font-mono text-emerald-400">
-                        {item.revenue.toLocaleString()} {t("treasury.revDept.currency", "د.ل")}
+                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400">
+                        {formatMoney(item.revenue)}
                       </td>
-                      <td className="px-6 py-3 text-center text-slate-400">
+                      <td className="px-4 py-3 text-center text-slate-400 font-mono">
                         {data.total.revenue > 0
-                          ? (
-                              (item.revenue / data.total.revenue) *
-                              100
-                            ).toFixed(1)
-                          : 0}
+                          ? ((item.revenue / data.total.revenue) * 100).toFixed(
+                              1,
+                            )
+                          : "0.0"}
                         %
                       </td>
                     </tr>

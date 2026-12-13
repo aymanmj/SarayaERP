@@ -222,7 +222,13 @@ export function InventoryDashboardPage() {
 
         {/* Sidebar: Alerts & Pie Chart */}
         <div className="lg:col-span-1 space-y-5">
-          <InventoryAlertsWidget />
+          <InventoryAlertsWidget
+            warehouseId={
+              selectedWarehouseId === "all"
+                ? undefined
+                : Number(selectedWarehouseId)
+            }
+          />
 
           <div className="saraya-card bg-slate-900/60 border border-slate-800 rounded-2xl p-5 shadow-sm">
             <h3 className="text-base font-bold text-slate-100 mb-5">

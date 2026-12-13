@@ -21,9 +21,6 @@ const InventoryCountDetailsPage = lazy(() =>
     default: m.InventoryCountDetailsPage,
   })),
 );
-const InventoryCountPrintPage = lazy(
-  () => import("../pages/inventory/InventoryCountPrintPage"),
-);
 const WarehouseManagementPage = lazy(() =>
   import("../pages/inventory/WarehouseManagementPage").then((m) => ({
     default: m.WarehouseManagementPage,
@@ -113,7 +110,6 @@ export const InventoryRoutes = (
     {/* Inventory Counts */}
     <Route path="/inventory/counts" element={<InventoryCountListPage />} />
     <Route path="/inventory/counts/:id" element={<InventoryCountDetailsPage />} />
-    <Route path="/inventory/counts/:id/print" element={<InventoryCountPrintPage />} />
     
     {/* Material Requests */}
     <Route path="/inventory/material-requests" element={<MaterialRequestsPage />} />

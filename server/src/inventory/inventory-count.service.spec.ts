@@ -1,6 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { Prisma, StockTransactionType } from '@prisma/client';
+import { Prisma, ProductType, StockTransactionType } from '@prisma/client';
 import { AccountingService } from '../accounting/accounting.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InventoryCountService } from './inventory-count.service';
@@ -8,6 +8,12 @@ import { InventoryCountService } from './inventory-count.service';
 describe('InventoryCountService', () => {
   let service: InventoryCountService;
   const prisma = {
+    $transaction: jest.fn(),
+    $executeRaw: jest.fn(),
+    $queryRaw: jest.fn(),
+    user: {
+      findFirst: jest.fn(),
+    },
     warehouse: {
       findFirst: jest.fn(),
     },
@@ -20,6 +26,17 @@ describe('InventoryCountService', () => {
     inventoryCount: {
       count: jest.fn(),
       groupBy: jest.fn(),
+      create: jest.fn(),
+    },
+    inventoryCountLine: {
+      createMany: jest.fn(),
+    },
+    inventoryBatchRestriction: {
+      findMany: jest.fn().mockResolvedValue([]),
+    },
+    auditLog: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: 1 }),
     },
     stockTransaction: {
       findMany: jest.fn(),
@@ -158,5 +175,96 @@ describe('InventoryCountService', () => {
       value: 0,
       valueText: '0.000',
     });
+  });
+
+  it('evaluates lowStockCount per warehouse excluding quarantined batches', async () => {
+    prisma.productStock.findMany.mockResolvedValue([
+      {
+        id: 1,
+        warehouseId: 4,
+        warehouse: { id: 4, name: 'Pharmacy', isActive: true },
+        productId: 10,
+        quantity: new Prisma.Decimal('25.000'),
+        minStock: new Prisma.Decimal('20.000'),
+        batchNumber: 'B-QUAR',
+        expiryDate: null,
+        product: {
+          id: 10,
+          code: 'D-10',
+          name: 'Cefuroxime',
+          costPrice: new Prisma.Decimal('5.000'),
+          minStock: new Prisma.Decimal('20.000'),
+          isActive: true,
+        },
+      },
+    ]);
+    prisma.inventoryBatchRestriction.findMany.mockResolvedValue([
+      { productId: 10, batchNumber: 'B-QUAR' },
+    ]);
+    prisma.purchaseOrder.count.mockResolvedValue(0);
+    prisma.inventoryCount.count.mockResolvedValue(0);
+    prisma.inventoryCount.groupBy.mockResolvedValue([]);
+    prisma.stockTransaction.findMany.mockResolvedValue([]);
+
+    const result = await service.getDashboardStats(1);
+    expect(result.lowStockCount).toBe(1);
+    expect(result.lowStockItems[0]).toMatchObject({
+      name: 'Cefuroxime',
+      qty: 0,
+      limit: 20,
+      severity: 'OUT_OF_STOCK',
+    });
+  });
+
+  it('supports cycle-count scoping by productType and onlyControlled in createDraftCount', async () => {
+    prisma.$transaction.mockImplementation(
+      (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma),
+    );
+    prisma.$executeRaw.mockResolvedValue(1);
+    prisma.$queryRaw.mockResolvedValue([{ id: 4 }]);
+    prisma.user.findFirst.mockResolvedValue({ id: 9, hospitalId: 1 });
+    prisma.productStock.findMany.mockResolvedValue([
+      {
+        id: 12,
+        warehouseId: 4,
+        productId: 77,
+        batchNumber: 'CTRL-1',
+        expiryDate: null,
+        quantity: new Prisma.Decimal('8.000'),
+        version: 2,
+        product: {
+          id: 77,
+          hospitalId: 1,
+          costPrice: new Prisma.Decimal('15.0000'),
+          version: 3,
+        },
+      },
+    ]);
+    prisma.inventoryCount.create.mockResolvedValue({ id: 55, status: 'DRAFT' });
+    prisma.inventoryCountLine.createMany.mockResolvedValue({ count: 1 });
+
+    const created = await service.createDraftCount({
+      hospitalId: 1,
+      warehouseId: 4,
+      userId: 9,
+      type: 'SPOT_CHECK',
+      productType: ProductType.DRUG,
+      onlyControlled: true,
+      notes: 'Controlled cycle count',
+    });
+
+    expect(created).toEqual({ id: 55, status: 'DRAFT' });
+    expect(prisma.productStock.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          hospitalId: 1,
+          warehouseId: 4,
+          product: {
+            type: ProductType.DRUG,
+            isControlled: true,
+          },
+        },
+      }),
+    );
   });
 });

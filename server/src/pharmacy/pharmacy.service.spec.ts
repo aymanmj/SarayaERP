@@ -21,8 +21,7 @@ jest.mock('../cashier/cash-control', () => ({
 import { PrismaService } from '../prisma/prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AccountingService } from '../accounting/accounting.service';
-import type { Prisma } from '@prisma/client';
-import { PaymentMethod } from '@prisma/client';
+import { Prisma, PaymentMethod } from '@prisma/client';
 import { CDSSService } from '../cdss/cdss.service';
 
 describe('PharmacyService', () => {
@@ -912,6 +911,169 @@ describe('PharmacyService', () => {
       expect(verified).toEqual({
         id: 77,
         pharmacistVerificationStatus: 'VERIFIED',
+      });
+    });
+  });
+
+  // ==================================================
+  // 8. Package 1: True Pharmacy Stock & Scoped Transactions
+  // ==================================================
+  describe('getDrugStockList & getStockTransactionsReport', () => {
+    it('returns pharmacy warehouse dispensable stock separated from other warehouses and restricted/expired batches', async () => {
+      prisma.pharmacyWarehousePolicy.findUnique.mockResolvedValue({
+        hospitalId: 1,
+        warehouseId: 4,
+        warehouse: { id: 4, name: 'صيدلية العيادات', isActive: true },
+      });
+
+      prisma.product.findMany.mockResolvedValue([
+        {
+          id: 101,
+          code: 'DRG-101',
+          name: 'Paracetamol 500mg',
+          genericName: 'Paracetamol',
+          strength: '500mg',
+          form: 'Tablet',
+          sellPrice: new Prisma.Decimal('2.5000'),
+          costPrice: new Prisma.Decimal('1.2000'),
+          stockOnHand: new Prisma.Decimal('500.000'), // hospital-wide total across all warehouses
+          minStock: new Prisma.Decimal('20.000'),
+          maxStock: null,
+          isControlled: false,
+          controlledSchedule: null,
+        },
+      ]);
+
+      const futureDate = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
+      const pastDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
+
+      prisma.productStock.findMany.mockResolvedValue([
+        {
+          id: 1,
+          warehouseId: 4,
+          productId: 101,
+          quantity: new Prisma.Decimal('15.000'),
+          minStock: new Prisma.Decimal('20.000'),
+          batchNumber: 'B-OK',
+          expiryDate: futureDate,
+          unitCost: new Prisma.Decimal('1.2000'),
+          warehouse: { id: 4, name: 'صيدلية العيادات', isActive: true },
+        },
+        {
+          id: 2,
+          warehouseId: 4,
+          productId: 101,
+          quantity: new Prisma.Decimal('5.000'),
+          minStock: new Prisma.Decimal('20.000'),
+          batchNumber: 'B-QUAR',
+          expiryDate: futureDate,
+          unitCost: new Prisma.Decimal('1.2000'),
+          warehouse: { id: 4, name: 'صيدلية العيادات', isActive: true },
+        },
+        {
+          id: 3,
+          warehouseId: 4,
+          productId: 101,
+          quantity: new Prisma.Decimal('4.000'),
+          minStock: new Prisma.Decimal('20.000'),
+          batchNumber: 'B-EXP',
+          expiryDate: pastDate,
+          unitCost: new Prisma.Decimal('1.2000'),
+          warehouse: { id: 4, name: 'صيدلية العيادات', isActive: true },
+        },
+        {
+          id: 4,
+          warehouseId: 1,
+          productId: 101,
+          quantity: new Prisma.Decimal('476.000'),
+          minStock: new Prisma.Decimal('50.000'),
+          batchNumber: 'B-MAIN',
+          expiryDate: futureDate,
+          unitCost: new Prisma.Decimal('1.2000'),
+          warehouse: { id: 1, name: 'المخزن الرئيسي', isActive: true },
+        },
+      ]);
+
+      prisma.inventoryBatchRestriction.findMany.mockResolvedValue([
+        {
+          productId: 101,
+          batchNumber: 'B-QUAR',
+          status: 'QUARANTINED',
+          reason: 'Quality hold',
+        },
+      ]);
+
+      const list = await service.getDrugStockList(1);
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatchObject({
+        id: 101,
+        stockOnHand: 15, // ONLY pharmacy dispensable stock, NOT 500 hospital-wide
+        dispensableStock: 15,
+        pharmacyStock: 24, // 15 + 5 + 4 in pharmacy warehouse
+        restrictedStock: 5,
+        expiredStock: 4,
+        otherWarehousesStock: 476,
+        hospitalTotalStock: 500,
+        minStock: 20,
+        stockStatus: 'LOW_STOCK',
+        pharmacyWarehouseId: 4,
+        pharmacyWarehouseName: 'صيدلية العيادات',
+        pharmacyPolicyConfigured: true,
+      });
+      expect(list[0].batches).toHaveLength(3);
+    });
+
+    it('scopes getStockTransactionsReport to DRUG products and configured pharmacy warehouse by default', async () => {
+      prisma.pharmacyWarehousePolicy.findUnique.mockResolvedValue({
+        hospitalId: 1,
+        warehouseId: 4,
+      });
+      prisma.stockTransaction.findMany.mockResolvedValue([
+        {
+          id: 99,
+          createdAt: new Date('2026-12-10T10:00:00Z'),
+          type: 'OUT',
+          quantity: new Prisma.Decimal('3.000'),
+          unitCost: new Prisma.Decimal('2.5000'),
+          totalCost: new Prisma.Decimal('7.500'),
+          batchNumber: 'B-OK',
+          expiryDate: null,
+          notes: 'Dispense',
+          referenceType: 'PRESCRIPTION',
+          warehouse: { id: 4, name: 'صيدلية العيادات' },
+          product: {
+            id: 101,
+            code: 'DRG-101',
+            name: 'Paracetamol 500mg',
+            strength: '500mg',
+            form: 'Tablet',
+          },
+          createdBy: { id: 10, fullName: 'Pharmacist' },
+          dispenseRecordId: 55,
+        },
+      ]);
+
+      const txns = await service.getStockTransactionsReport({
+        hospitalId: 1,
+      });
+
+      const findManyArg = (
+        prisma.stockTransaction.findMany.mock.calls[0] as
+          | [{ where?: Record<string, unknown> }]
+          | undefined
+      )?.[0];
+      expect(findManyArg?.where).toMatchObject({
+        hospitalId: 1,
+        warehouseId: 4,
+        product: { type: 'DRUG' },
+      });
+      expect(txns[0]).toMatchObject({
+        id: 99,
+        quantity: 3,
+        signedQuantity: -3,
+        totalCost: 7.5,
+        totalCostText: '7.500',
+        warehouse: { id: 4, name: 'صيدلية العيادات' },
       });
     });
   });

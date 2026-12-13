@@ -79,6 +79,7 @@ const PatientsAgingPage = lazy(() => import("../pages/PatientsAgingPage"));
 const YearClosingPage = lazy(() => import("../pages/YearClosingPage"));
 
 const ReportsDashboardPage = lazy(() => import("../pages/ReportsDashboardPage"));
+const InventoryReportsHubPage = lazy(() => import("../pages/InventoryReportsHubPage"));
 
 export const FinanceRoutes = (
   <>
@@ -327,5 +328,9 @@ export const FinanceRoutes = (
 
     {/* Reporting */}
     <Route path="/reports" element={<ReportsDashboardPage />} />
+    <Route
+      path="/reports/inventory-pharmacy"
+      element={<InventoryReportsHubPage />}
+    />
   </>
 );

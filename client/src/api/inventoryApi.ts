@@ -149,6 +149,77 @@ export interface Warehouse {
   };
 }
 
+export interface LowStockAlertItem {
+  type: 'LOW_STOCK';
+  severity: 'OUT_OF_STOCK' | 'LOW_STOCK';
+  productId: number;
+  productCode: string | null;
+  productName: string;
+  productType: string | null;
+  warehouseId: number;
+  warehouseName: string;
+  currentStock: number;
+  minStock: number;
+  otherWarehousesStock: number;
+  suggestedAction: 'MATERIAL_REQUEST' | 'PURCHASE_REQUEST';
+  message: string;
+}
+
+export interface BatchAlertBaseItem {
+  stockId: number;
+  productId: number;
+  productCode: string | null;
+  productName: string;
+  productType: string;
+  warehouseId: number;
+  warehouseName: string;
+  batchNumber: string | null;
+  expiryDate: string | null;
+  quantity: number;
+  unitCost: number;
+  atRiskValue: number;
+  atRiskValueText: string;
+  restrictionStatus: InventoryBatchStatus | null;
+}
+
+export interface ExpiringSoonAlertItem extends BatchAlertBaseItem {
+  type: 'EXPIRY_SOON';
+  daysRemaining: number;
+}
+
+export interface ExpiredAlertItem extends BatchAlertBaseItem {
+  type: 'EXPIRED';
+  daysExpired: number;
+  message: string;
+}
+
+export interface RestrictedAlertItem extends BatchAlertBaseItem {
+  type: 'RESTRICTED';
+  restrictionStatus: 'QUARANTINED' | 'RECALLED';
+  restrictionReason: string;
+}
+
+export interface StockAlertsSummary {
+  lowStockCount: number;
+  outOfStockCount: number;
+  expiringSoonCount: number;
+  expiredCount: number;
+  restrictedCount: number;
+  expiringValueText: string;
+  expiredValueText: string;
+  restrictedValueText: string;
+  totalAtRiskValueText: string;
+  expiryDays: number;
+}
+
+export interface StockAlertsResponse {
+  lowStock: LowStockAlertItem[];
+  expiringSoon: ExpiringSoonAlertItem[];
+  expired: ExpiredAlertItem[];
+  restricted: RestrictedAlertItem[];
+  summary: StockAlertsSummary;
+}
+
 export interface StockAlert {
   productId: number;
   productName: string;
@@ -244,8 +315,20 @@ export const inventoryApi = {
   // ==========================================
   // Stock Alerts
   // ==========================================
-  getStockAlerts: async () => {
-    const { data } = await apiClient.get('/inventory/alerts');
+  getStockAlerts: async (params?: {
+    warehouseId?: number;
+    expiryDays?: number;
+    productType?: string;
+  }) => {
+    const query: Record<string, string | number> = {};
+    if (params?.warehouseId) query.warehouseId = params.warehouseId;
+    if (params?.expiryDays) query.expiryDays = params.expiryDays;
+    if (params?.productType && params.productType !== 'ALL') {
+      query.productType = params.productType;
+    }
+    const { data } = await apiClient.get<StockAlertsResponse>('/inventory/alerts', {
+      params: Object.keys(query).length > 0 ? query : undefined,
+    });
     return data;
   },
 

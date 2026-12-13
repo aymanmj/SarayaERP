@@ -10,12 +10,17 @@ import {
   InventoryCountStatus,
   InventoryCountType,
   Prisma,
+  ProductType,
   StockTransactionType,
 } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
 import { assertOwnedQuantity } from './material-transfer';
+import {
+  buildBatchRestrictionKey,
+  evaluateWarehouseLowStock,
+} from './stock-alert-rules.util';
 
 @Injectable()
 export class InventoryCountService {
@@ -61,10 +66,26 @@ export class InventoryCountService {
     userId: number;
     type: InventoryCountType;
     notes?: string;
+    productType?: ProductType;
+    onlyControlled?: boolean;
+    productIds?: number[];
   }) {
-    const { hospitalId, warehouseId, userId, type, notes } = params;
+    const {
+      hospitalId,
+      warehouseId,
+      userId,
+      type,
+      notes,
+      productType,
+      onlyControlled,
+      productIds,
+    } = params;
     if (!['FULL', 'QUARTERLY', 'SPOT_CHECK'].includes(type))
       throw new BadRequestException('نوع الجرد غير صالح');
+    const uniqueProductIds =
+      productIds && productIds.length > 0
+        ? Array.from(new Set(productIds))
+        : undefined;
     let committedAudit: Record<string, unknown> | null = null;
     const createdCount = await this.prisma.$transaction(
       async (tx) => {
@@ -75,7 +96,21 @@ export class InventoryCountService {
         await tx.$queryRaw`SELECT p.id FROM "Product" p WHERE p."hospitalId"=${hospitalId} AND EXISTS (SELECT 1 FROM "ProductStock" s WHERE s."productId"=p.id AND s."warehouseId"=${warehouseId}) ORDER BY p.id FOR UPDATE`;
         await tx.$queryRaw`SELECT id FROM "ProductStock" WHERE "warehouseId"=${warehouseId} AND "hospitalId"=${hospitalId} ORDER BY "productId",id FOR UPDATE`;
         const stocks = await tx.productStock.findMany({
-          where: { hospitalId, warehouseId },
+          where: {
+            hospitalId,
+            warehouseId,
+            ...(uniqueProductIds
+              ? { productId: { in: uniqueProductIds } }
+              : {}),
+            ...(productType || onlyControlled
+              ? {
+                  product: {
+                    ...(productType ? { type: productType } : {}),
+                    ...(onlyControlled ? { isControlled: true } : {}),
+                  },
+                }
+              : {}),
+          },
           include: { product: true },
           orderBy: { id: 'asc' },
         });
@@ -123,7 +158,13 @@ export class InventoryCountService {
           action: 'CREATE_INVENTORY_COUNT',
           entity: 'InventoryCount',
           entityId: count.id,
-          details: { warehouseId, lineCount: stocks.length },
+          details: {
+            warehouseId,
+            lineCount: stocks.length,
+            productType: productType ?? null,
+            onlyControlled: Boolean(onlyControlled),
+            scopedProductIdsCount: uniqueProductIds?.length ?? 0,
+          },
         };
         await appendChainedAuditInTransaction(tx, auditFields);
         committedAudit = auditFields;
@@ -140,6 +181,7 @@ export class InventoryCountService {
       include: {
         warehouse: { select: { id: true, name: true, isActive: true } },
         assignedTo: { select: { id: true, fullName: true } },
+        _count: { select: { lines: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -150,7 +192,15 @@ export class InventoryCountService {
       include: {
         lines: {
           include: {
-            product: { select: { id: true, name: true, code: true } },
+            product: {
+              select: {
+                id: true,
+                name: true,
+                code: true,
+                barcode: true,
+                isControlled: true,
+              },
+            },
           },
           orderBy: { id: 'asc' },
         },
@@ -494,24 +544,47 @@ export class InventoryCountService {
     const whereBase: Prisma.ProductStockWhereInput = {
       hospitalId,
       ...(warehouseId ? { warehouseId } : {}),
+      warehouse: { isActive: true },
       product: { hospitalId, isDeleted: false },
     };
 
-    const allStocks = await this.prisma.productStock.findMany({
-      where: whereBase,
-      include: {
-        product: {
-          select: {
-            id: true,
-            name: true,
-            costPrice: true,
-            minStock: true,
-            isActive: true,
+    const [allStocks, restrictions] = await Promise.all([
+      this.prisma.productStock.findMany({
+        where: whereBase,
+        include: {
+          warehouse: {
+            select: { id: true, name: true, isActive: true },
+          },
+          product: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              type: true,
+              costPrice: true,
+              minStock: true,
+              isActive: true,
+            },
           },
         },
-      },
-      orderBy: [{ quantity: 'asc' }, { id: 'asc' }],
-    });
+        orderBy: [{ quantity: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.inventoryBatchRestriction
+        ? this.prisma.inventoryBatchRestriction.findMany({
+            where: {
+              hospitalId,
+              status: { in: ['QUARANTINED', 'RECALLED'] },
+            },
+            select: { productId: true, batchNumber: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const restrictedKeys = new Set<string>();
+    for (const r of restrictions) {
+      const key = buildBatchRestrictionKey(r.productId, r.batchNumber);
+      if (key) restrictedKeys.add(key);
+    }
 
     // 1. Total Stock Value (WAC aggregated per product in scope using Money)
     const productTotals = new Map<
@@ -538,27 +611,21 @@ export class InventoryCountService {
     const totalValue = Money.fromPrisma(totalValueDecimal);
     const totalValueText = Money.toDbString(totalValueDecimal);
 
-    // 2. Low Stock Items (Top 5) using configured stock/product minStock (fallback 10)
-    const lowStockMatches = allStocks
-      .filter((s) => s.product.isActive)
-      .map((s) => {
-        const limit = s.minStock.gt(0)
-          ? s.minStock
-          : s.product.minStock.gt(0)
-            ? s.product.minStock
-            : new Prisma.Decimal(10);
-        return { stock: s, limit };
-      })
-      .filter(({ stock, limit }) => stock.quantity.lte(limit));
+    // 2. Low Stock Items (shared per-warehouse availability evaluation with monitorStockLevels)
+    const lowStockMatches = evaluateWarehouseLowStock({
+      stocks: allStocks,
+      restrictedKeys,
+      now: new Date(),
+    });
 
     const lowStockCount = lowStockMatches.length;
-    const lowStockDisplay = lowStockMatches
-      .slice(0, 5)
-      .map(({ stock, limit }) => ({
-        name: stock.product.name,
-        qty: Money.fromPrisma(stock.quantity),
-        limit: Money.fromPrisma(limit),
-      }));
+    const lowStockDisplay = lowStockMatches.slice(0, 5).map((m) => ({
+      name: m.productName,
+      qty: m.currentStock,
+      limit: m.minStock,
+      warehouseName: m.warehouseName,
+      severity: m.severity,
+    }));
 
     // 3. Pending Purchase Orders (Hospital-wide)
     const pendingOrders = await this.prisma.purchaseOrder.count({

@@ -6,6 +6,11 @@ import {
 } from './recall-supplier-receipt';
 import { changeBatchRestriction, usableStockWhere } from './stock-batch-safety';
 import {
+  buildBatchRestrictionKey,
+  evaluateWarehouseLowStock,
+  type RequiredWarehouseProduct,
+} from './stock-alert-rules.util';
+import {
   readRecallFollowup,
   readRecallContacts,
   recordRecallContact,
@@ -51,98 +56,292 @@ export class InventoryService {
     private accountingService: AccountingService,
   ) {}
 
-  // فحص تنبيهات المخزون (نقص الكمية + قرب انتهاء الصلاحية)
-  async monitorStockLevels(hospitalId: number) {
-    // 1. فحص المنتجات التي وصلت لحد الطلب
-    const lowStockProducts = await this.prisma.product.findMany({
-      where: {
-        hospitalId,
-        isActive: true,
-        isDeleted: false,
-        minStock: { gt: 0 },
-      },
-      select: {
-        id: true,
-        name: true,
-        stockOnHand: true,
-        minStock: true,
-      },
-    });
+  // فحص تنبيهات المخزون (نقص الكمية + قرب انتهاء الصلاحية + المنتهي + المحجور/المسحوب)
+  async monitorStockLevels(
+    hospitalId: number,
+    options?: {
+      warehouseId?: number;
+      expiryDays?: number;
+      productType?: ProductType;
+    },
+  ) {
+    const expiryDays = options?.expiryDays ?? 90;
+    if (!Number.isInteger(expiryDays) || expiryDays < 1 || expiryDays > 365) {
+      throw new BadRequestException(
+        'نافذة تنبيه الصلاحية يجب أن تكون بين 1 و 365 يوماً',
+      );
+    }
 
-    const lowStockAlerts = lowStockProducts
-      .filter((p) => p.stockOnHand.lte(p.minStock))
-      .map((p) => {
-        const currentStock = Money.fromPrisma(p.stockOnHand);
-        const minStock = Money.fromPrisma(p.minStock);
-        return {
-          type: 'LOW_STOCK',
-          productId: p.id,
-          productName: p.name,
-          currentStock,
-          minStock,
-          message: `الرصيد الحالي (${currentStock}) أقل من أو يساوي حد الطلب (${minStock})`,
-        };
+    const warehouseId = options?.warehouseId;
+    if (warehouseId !== undefined) {
+      const wh = await this.prisma.warehouse.findFirst({
+        where: { id: warehouseId, hospitalId },
+        select: { id: true },
       });
+      if (!wh) {
+        throw new NotFoundException('المخزن غير موجود ضمن هذه المنشأة');
+      }
+    }
 
-    // 2. فحص المواد قريبة انتهاء الصلاحية (خلال 3 أشهر)
-    const threeMonthsFromNow = new Date();
-    threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + 3);
+    const productType = options?.productType;
+    const now = new Date();
+    const nowMs = now.getTime();
+    const cutoffDate = new Date(nowMs + expiryDays * 24 * 60 * 60 * 1000);
 
-    const expiringBatches = await this.prisma.productStock.findMany({
-      where: {
-        hospitalId,
-        quantity: { gt: 0 },
-        expiryDate: {
-          lte: threeMonthsFromNow,
-          gte: new Date(),
+    const [allStocks, restrictions, policy] = await Promise.all([
+      this.prisma.productStock.findMany({
+        where: {
+          hospitalId,
+          warehouse: { isActive: true },
+          product: {
+            hospitalId,
+            isActive: true,
+            isDeleted: false,
+            ...(productType ? { type: productType } : {}),
+          },
         },
-      },
-      include: {
-        product: { select: { name: true } },
-        warehouse: { select: { name: true } },
-      },
+        include: {
+          product: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              type: true,
+              costPrice: true,
+              minStock: true,
+              isActive: true,
+            },
+          },
+          warehouse: {
+            select: {
+              id: true,
+              name: true,
+              isActive: true,
+            },
+          },
+        },
+        orderBy: [{ expiryDate: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.inventoryBatchRestriction.findMany({
+        where: {
+          hospitalId,
+          status: { in: ['QUARANTINED', 'RECALLED'] },
+        },
+        select: {
+          productId: true,
+          batchNumber: true,
+          status: true,
+          reason: true,
+        },
+      }),
+      this.prisma.pharmacyWarehousePolicy.findUnique({
+        where: { hospitalId },
+        include: {
+          warehouse: { select: { id: true, name: true, isActive: true } },
+        },
+      }),
+    ]);
+
+    const restrictedKeys = new Set<string>();
+    const restrictionInfo = new Map<
+      string,
+      { status: 'QUARANTINED' | 'RECALLED'; reason: string }
+    >();
+    for (const r of restrictions) {
+      const key = buildBatchRestrictionKey(r.productId, r.batchNumber);
+      if (key) {
+        restrictedKeys.add(key);
+        restrictionInfo.set(key, {
+          status: r.status as 'QUARANTINED' | 'RECALLED',
+          reason: r.reason,
+        });
+      }
+    }
+
+    let requiredWarehouseProducts: RequiredWarehouseProduct[] = [];
+    if (
+      policy?.warehouse?.isActive &&
+      (!warehouseId || warehouseId === policy.warehouseId) &&
+      (!productType || productType === ProductType.DRUG)
+    ) {
+      const activeDrugs = await this.prisma.product.findMany({
+        where: {
+          hospitalId,
+          type: ProductType.DRUG,
+          isActive: true,
+          isDeleted: false,
+        },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          type: true,
+          minStock: true,
+          isActive: true,
+        },
+      });
+      requiredWarehouseProducts = activeDrugs.map((drug) => ({
+        warehouseId: policy.warehouseId,
+        warehouseName: policy.warehouse.name,
+        product: drug,
+      }));
+    }
+
+    const allLowStock = evaluateWarehouseLowStock({
+      stocks: allStocks,
+      restrictedKeys,
+      now,
+      requiredWarehouseProducts,
     });
+    const lowStock = warehouseId
+      ? allLowStock.filter((item) => item.warehouseId === warehouseId)
+      : allLowStock;
 
-    const expiryAlerts = expiringBatches.map((b) => ({
-      type: 'EXPIRY_SOON',
-      productId: b.productId,
-      productName: b.product.name,
-      warehouseName: b.warehouse.name,
-      batchNumber: b.batchNumber,
-      expiryDate: b.expiryDate,
-      daysRemaining: Math.ceil(
-        (new Date(b.expiryDate!).getTime() - Date.now()) /
-          (1000 * 60 * 60 * 24),
-      ),
-    }));
+    const scopedStocks = warehouseId
+      ? allStocks.filter((s) => s.warehouseId === warehouseId)
+      : allStocks;
 
-    // 3. فحص المواد المنتهية الصلاحية (Expired)
-    const expiredBatches = await this.prisma.productStock.findMany({
-      where: {
-        hospitalId,
-        quantity: { gt: 0 },
-        expiryDate: { lt: new Date() },
-      },
-      include: {
-        product: { select: { name: true } },
-        warehouse: { select: { name: true } },
-      },
-    });
+    type BatchAlertBase = {
+      stockId: number;
+      productId: number;
+      productCode: string | null;
+      productName: string;
+      productType: ProductType;
+      warehouseId: number;
+      warehouseName: string;
+      batchNumber: string | null;
+      expiryDate: Date | null;
+      quantity: number;
+      unitCost: number;
+      atRiskValue: number;
+      atRiskValueText: string;
+      restrictionStatus: 'QUARANTINED' | 'RECALLED' | null;
+    };
 
-    const expiredAlerts = expiredBatches.map((b) => ({
-      type: 'EXPIRED',
-      productId: b.productId,
-      productName: b.product.name,
-      warehouseName: b.warehouse.name,
-      batchNumber: b.batchNumber,
-      expiryDate: b.expiryDate,
-      message: 'المنتج منتهي الصلاحية!',
-    }));
+    const expiringSoon: (BatchAlertBase & {
+      type: 'EXPIRY_SOON';
+      daysRemaining: number;
+    })[] = [];
+    const expired: (BatchAlertBase & {
+      type: 'EXPIRED';
+      daysExpired: number;
+      message: string;
+    })[] = [];
+    const restricted: (BatchAlertBase & {
+      type: 'RESTRICTED';
+      restrictionStatus: 'QUARANTINED' | 'RECALLED';
+      restrictionReason: string;
+    })[] = [];
+
+    const expiringValStrings: string[] = [];
+    const expiredValStrings: string[] = [];
+    const restrictedValStrings: string[] = [];
+    const totalAtRiskByStockId = new Map<number, string>();
+
+    for (const b of scopedStocks) {
+      const qtyDec = Money.decimal(b.quantity);
+      if (qtyDec.lte(0)) continue;
+
+      const effectiveCost = Money.gt(b.unitCost, 0)
+        ? b.unitCost
+        : b.product.costPrice;
+      const lineValueStr = Money.toDbString(
+        Money.multiply(effectiveCost, qtyDec),
+      );
+      const lineValueNum = Money.toDb(lineValueStr);
+      const rKey = buildBatchRestrictionKey(b.productId, b.batchNumber);
+      const rInfo = rKey ? (restrictionInfo.get(rKey) ?? null) : null;
+
+      const base: BatchAlertBase = {
+        stockId: b.id,
+        productId: b.productId,
+        productCode: b.product.code ?? null,
+        productName: b.product.name,
+        productType: b.product.type,
+        warehouseId: b.warehouseId,
+        warehouseName: b.warehouse.name,
+        batchNumber: b.batchNumber ?? null,
+        expiryDate: b.expiryDate ?? null,
+        quantity: Money.toDb(qtyDec),
+        unitCost: Money.toUnitDb(effectiveCost),
+        atRiskValue: lineValueNum,
+        atRiskValueText: lineValueStr,
+        restrictionStatus: rInfo?.status ?? null,
+      };
+
+      if (b.expiryDate) {
+        const expMs = new Date(b.expiryDate).getTime();
+        if (expMs < nowMs) {
+          const daysExpired = Math.max(
+            1,
+            Math.ceil((nowMs - expMs) / (1000 * 60 * 60 * 24)),
+          );
+          expired.push({
+            ...base,
+            type: 'EXPIRED',
+            daysExpired,
+            message: 'التشغيلة منتهية الصلاحية ويلزم حجرها أو إتلافها!',
+          });
+          expiredValStrings.push(lineValueStr);
+          totalAtRiskByStockId.set(b.id, lineValueStr);
+        } else if (expMs <= cutoffDate.getTime()) {
+          const daysRemaining = Math.max(
+            0,
+            Math.ceil((expMs - nowMs) / (1000 * 60 * 60 * 24)),
+          );
+          expiringSoon.push({
+            ...base,
+            type: 'EXPIRY_SOON',
+            daysRemaining,
+          });
+          expiringValStrings.push(lineValueStr);
+          totalAtRiskByStockId.set(b.id, lineValueStr);
+        }
+      }
+
+      if (rInfo) {
+        restricted.push({
+          ...base,
+          type: 'RESTRICTED',
+          restrictionStatus: rInfo.status,
+          restrictionReason: rInfo.reason,
+        });
+        restrictedValStrings.push(lineValueStr);
+        totalAtRiskByStockId.set(b.id, lineValueStr);
+      }
+    }
+
+    const expiringValueText = Money.toDbString(
+      Money.sumPosted(...expiringValStrings),
+    );
+    const expiredValueText = Money.toDbString(
+      Money.sumPosted(...expiredValStrings),
+    );
+    const restrictedValueText = Money.toDbString(
+      Money.sumPosted(...restrictedValStrings),
+    );
+    const totalAtRiskValueText = Money.toDbString(
+      Money.sumPosted(...totalAtRiskByStockId.values()),
+    );
 
     return {
-      lowStock: lowStockAlerts,
-      expiringSoon: expiryAlerts,
-      expired: expiredAlerts,
+      lowStock,
+      expiringSoon,
+      expired,
+      restricted,
+      summary: {
+        lowStockCount: lowStock.length,
+        outOfStockCount: lowStock.filter((i) => i.severity === 'OUT_OF_STOCK')
+          .length,
+        expiringSoonCount: expiringSoon.length,
+        expiredCount: expired.length,
+        restrictedCount: restricted.length,
+        expiringValueText,
+        expiredValueText,
+        restrictedValueText,
+        totalAtRiskValueText,
+        expiryDays,
+      },
     };
   }
 

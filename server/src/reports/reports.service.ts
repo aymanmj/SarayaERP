@@ -15,7 +15,7 @@ export class ReportsService {
 
   /**
    * 📊 الملخص المالي التنفيذي (Cash Flow)
-   * يحسب (صافي الإيرادات المحصلة فعلياً بعد خصم المرتجعات المنفّذة) مقابل (المصروفات المعتمدة) بدقة Money
+   * يحسب (صافي الإيرادات المحصلة فعلياً من المرضى وشركات التأمين بعد خصم المرتجعات المنفّذة/المعتمدة) مقابل (المصروفات المعتمدة) بدقة Money
    */
   async getFinancialSummary(hospitalId: number, year: number) {
     const months = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -25,8 +25,19 @@ export class ReportsService {
         const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
         const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
 
-        // 1. الإيرادات المحصلة فعلياً (من جدول Payments) ناقص المرتجعات المنفّذة (InvoiceRefund)
-        const [revenue, refunds, purchases, payroll] = await Promise.all([
+        const zeroSum = Promise.resolve({ _sum: { amount: null } });
+
+        // 1. الإيرادات المحصلة فعلياً من المرضى + تسويات ومقبوضات التأمين - المرتجعات
+        const [
+          revenue,
+          refunds,
+          settlements,
+          claimReceipts,
+          settlementRefunds,
+          claimReceiptRefunds,
+          purchases,
+          payroll,
+        ] = await Promise.all([
           this.prisma.payment.aggregate({
             where: {
               hospitalId,
@@ -42,6 +53,44 @@ export class ReportsService {
             },
             _sum: { amount: true },
           }),
+          this.prisma.insuranceSettlement?.aggregate
+            ? this.prisma.insuranceSettlement.aggregate({
+                where: {
+                  hospitalId,
+                  createdAt: { gte: startDate, lte: endDate },
+                },
+                _sum: { amount: true },
+              })
+            : zeroSum,
+          this.prisma.claimReceipt?.aggregate
+            ? this.prisma.claimReceipt.aggregate({
+                where: {
+                  hospitalId,
+                  createdAt: { gte: startDate, lte: endDate },
+                },
+                _sum: { amount: true },
+              })
+            : zeroSum,
+          this.prisma.insuranceSettlementRefund?.aggregate
+            ? this.prisma.insuranceSettlementRefund.aggregate({
+                where: {
+                  hospitalId,
+                  status: 'APPROVED',
+                  reviewedAt: { gte: startDate, lte: endDate },
+                },
+                _sum: { amount: true },
+              })
+            : zeroSum,
+          this.prisma.claimReceiptRefund?.aggregate
+            ? this.prisma.claimReceiptRefund.aggregate({
+                where: {
+                  hospitalId,
+                  status: 'APPROVED',
+                  reviewedAt: { gte: startDate, lte: endDate },
+                },
+                _sum: { amount: true },
+              })
+            : zeroSum,
           this.prisma.purchaseInvoice.aggregate({
             where: {
               hospitalId,
@@ -61,9 +110,25 @@ export class ReportsService {
           }),
         ]);
 
-        const totalRevenueDec = Money.subtractDecimal(
+        const patientRevenueDec = Money.subtractDecimal(
           revenue._sum.amount ?? 0,
           refunds._sum.amount ?? 0,
+        );
+        const insuranceGrossDec = Money.addDecimal(
+          settlements._sum.amount ?? 0,
+          claimReceipts._sum.amount ?? 0,
+        );
+        const insuranceRefundsDec = Money.addDecimal(
+          settlementRefunds._sum.amount ?? 0,
+          claimReceiptRefunds._sum.amount ?? 0,
+        );
+        const insuranceRevenueDec = Money.subtractDecimal(
+          insuranceGrossDec,
+          insuranceRefundsDec,
+        );
+        const totalRevenueDec = Money.addDecimal(
+          patientRevenueDec,
+          insuranceRevenueDec,
         );
         const totalExpenseDec = Money.addDecimal(
           purchases._sum.netAmount ?? 0,
@@ -80,8 +145,15 @@ export class ReportsService {
             timeZone: 'UTC',
           }),
           revenue: Money.toDb(totalRevenueDec),
+          patientRevenue: Money.toDb(patientRevenueDec),
+          insuranceRevenue: Money.toDb(insuranceRevenueDec),
           expense: Money.toDb(totalExpenseDec),
           profit: Money.toDb(profitDec),
+          revenueText: Money.toDbString(totalRevenueDec),
+          patientRevenueText: Money.toDbString(patientRevenueDec),
+          insuranceRevenueText: Money.toDbString(insuranceRevenueDec),
+          expenseText: Money.toDbString(totalExpenseDec),
+          profitText: Money.toDbString(profitDec),
         };
       }),
     );

@@ -1,129 +1,191 @@
-// src/components/inventory/InventoryAlertsWidget.tsx
-
-import { useEffect, useState } from "react";
-import { apiClient } from "../../api/apiClient";
+import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
-  ExclamationTriangleIcon,
-  ClockIcon,
-  XCircleIcon,
-} from "@heroicons/react/24/outline";
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Clock,
+  ShieldAlert,
+  XCircle,
+} from "lucide-react";
+import { inventoryApi } from "../../api/inventoryApi";
+import { formatMoney } from "../../utils/money";
 
-export function InventoryAlertsWidget() {
-  const [alerts, setAlerts] = useState<{
-     
-    lowStock: any[];
-     
-    expiringSoon: any[];
-     
-    expired: any[];
-  } | null>(null);
-  const [loading, setLoading] = useState(false);
+export function InventoryAlertsWidget({
+  warehouseId,
+}: {
+  warehouseId?: number;
+}) {
+  const { data: alerts, isLoading } = useQuery({
+    queryKey: ["stock-alerts-widget", warehouseId ?? "all"],
+    queryFn: () => inventoryApi.getStockAlerts({ warehouseId }),
+    staleTime: 60 * 1000,
+  });
 
-  useEffect(() => {
-    async function loadAlerts() {
-      try {
-        setLoading(true);
-        const res = await apiClient.get("/inventory/alerts");
-        setAlerts(res.data);
-      } catch (err) {
-        console.error("Failed to load alerts", err);
-      } finally {
-        setLoading(false);
-      }
-    }
-    loadAlerts();
-  }, []);
-
-  if (loading) return <div className="text-slate-400 text-xs p-4">جاري تحميل التنبيهات...</div>;
+  if (isLoading) {
+    return (
+      <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-400">
+        جاري تحميل تنبيهات المخزون...
+      </div>
+    );
+  }
   if (!alerts) return null;
 
+  const restricted = alerts.restricted ?? [];
   const totalAlerts =
     alerts.lowStock.length +
     alerts.expiringSoon.length +
-    alerts.expired.length;
+    alerts.expired.length +
+    restricted.length;
 
   if (totalAlerts === 0) {
     return (
-      <div className="bg-emerald-900/10 border border-emerald-800/30 p-4 rounded-2xl text-center">
-        <p className="text-emerald-400 text-sm font-bold">✅ حالة المخزون ممتازة</p>
-        <p className="text-slate-500 text-xs mt-1">لا توجد نواقص أو مواد منتهية الصلاحية.</p>
+      <div className="bg-emerald-500/10 border border-emerald-500/25 p-4 rounded-xl text-center space-y-1">
+        <div className="inline-flex items-center justify-center gap-1.5 text-emerald-400 text-sm font-bold">
+          <CheckCircle2 className="w-4 h-4" />
+          <span>حالة المخزون سليمة</span>
+        </div>
+        <p className="text-slate-400 text-xs">
+          لا توجد نواقص أو تشغيلات منتهية أو محجورة ضمن النطاق المحدد.
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
-      {/* 🔴 المواد المنتهية (الأخطر) */}
+    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3 shadow-sm">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-bold text-slate-100">
+            تنبيهات المخزون الحرجة
+          </h3>
+          {alerts.summary && (
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              إجمالي القيمة المعرضة:{" "}
+              <span className="font-mono font-bold text-amber-400">
+                {formatMoney(alerts.summary.totalAtRiskValueText)}
+              </span>
+            </p>
+          )}
+        </div>
+        <Link
+          to="/inventory/alerts"
+          className="inline-flex items-center gap-1 text-xs font-semibold text-sky-400 hover:text-sky-300"
+        >
+          <span>مركز التنبيهات</span>
+          <ArrowLeft className="w-3.5 h-3.5" />
+        </Link>
+      </div>
+
+      {/* Expired */}
       {alerts.expired.length > 0 && (
-        <div className="bg-rose-950/20 border border-rose-900/50 rounded-2xl p-4">
-          <h3 className="text-rose-400 text-sm font-bold flex items-center gap-2 mb-3">
-            <XCircleIcon className="w-5 h-5" />
-            مواد منتهية الصلاحية ({alerts.expired.length})
-          </h3>
-          <div className="space-y-2">
-            { }
-            {alerts.expired.map((item: any, idx) => (
-              <div key={idx} className="bg-rose-950/40 p-2 rounded-lg flex justify-between items-center text-xs">
-                <div>
-                  <span className="text-slate-200 block font-bold">{item.productName}</span>
-                  <span className="text-rose-300/70">Batch: {item.batchNumber}</span>
-                </div>
-                <div className="text-left">
-                  <span className="text-rose-500 block font-bold">منتهي</span>
-                  <span className="text-slate-500">{new Date(item.expiryDate).toLocaleDateString("en-GB")}</span>
-                </div>
+        <div className="bg-rose-500/10 border border-rose-500/25 rounded-xl p-3 space-y-2">
+          <h4 className="text-rose-400 text-xs font-bold flex items-center gap-1.5">
+            <XCircle className="w-4 h-4 shrink-0" />
+            منتهية الصلاحية ({alerts.expired.length})
+          </h4>
+          {alerts.expired.slice(0, 3).map((item) => (
+            <div
+              key={item.stockId}
+              className="bg-slate-950/60 p-2 rounded-lg flex justify-between items-center text-xs gap-2"
+            >
+              <div className="min-w-0">
+                <span className="text-slate-100 block font-bold truncate">
+                  {item.productName}
+                </span>
+                <span className="text-slate-400 font-mono">
+                  {item.batchNumber || "GENERAL"} • {item.warehouseName}
+                </span>
               </div>
-            ))}
-          </div>
+              <div className="text-left shrink-0">
+                <span className="text-rose-400 block font-mono font-bold">
+                  {formatMoney(item.atRiskValueText)}
+                </span>
+                <span className="text-slate-400 font-mono">
+                  {item.expiryDate
+                    ? new Date(item.expiryDate).toLocaleDateString("ar-LY-u-nu-latn")
+                    : "—"}
+                </span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
-      {/* 🟠 النواقص (حد الطلب) */}
+      {/* Low Stock */}
       {alerts.lowStock.length > 0 && (
-        <div className="bg-amber-950/20 border border-amber-900/50 rounded-2xl p-4">
-          <h3 className="text-amber-400 text-sm font-bold flex items-center gap-2 mb-3">
-            <ExclamationTriangleIcon className="w-5 h-5" />
-             النواقص وحد الطلب ({alerts.lowStock.length})
-          </h3>
-          <div className="space-y-2">
-            { }
-            {alerts.lowStock.map((item: any, idx) => (
-              <div key={idx} className="bg-amber-950/40 p-2 rounded-lg flex justify-between items-center text-xs">
-                <div>
-                  <span className="text-slate-200 block font-bold">{item.productName}</span>
-                  <span className="text-amber-500/70">الرصيد: {item.currentStock}</span>
-                </div>
-                <div className="text-left bg-amber-900/30 px-2 py-1 rounded text-amber-200 font-mono font-bold">
-                  Min: {item.minStock}
-                </div>
+        <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 space-y-2">
+          <h4 className="text-amber-400 text-xs font-bold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            النواقص والنفاد ({alerts.lowStock.length})
+          </h4>
+          {alerts.lowStock.slice(0, 3).map((item) => (
+            <div
+              key={`${item.warehouseId}-${item.productId}`}
+              className="bg-slate-950/60 p-2 rounded-lg flex justify-between items-center text-xs gap-2"
+            >
+              <div className="min-w-0">
+                <span className="text-slate-100 block font-bold truncate">
+                  {item.productName}
+                </span>
+                <span className="text-slate-400">
+                  {item.warehouseName} • متاح: {item.currentStock.toFixed(3)}
+                </span>
               </div>
-            ))}
-          </div>
+              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold shrink-0">
+                Min: {item.minStock.toFixed(3)}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
-      {/* 🟡 قريبة الانتهاء */}
+      {/* Expiring Soon */}
       {alerts.expiringSoon.length > 0 && (
-        <div className="bg-yellow-950/20 border border-yellow-900/50 rounded-2xl p-4">
-          <h3 className="text-yellow-400 text-sm font-bold flex items-center gap-2 mb-3">
-            <ClockIcon className="w-5 h-5" />
-             قريبة الانتهاء ({alerts.expiringSoon.length})
-          </h3>
-          <div className="space-y-2">
-            { }
-            {alerts.expiringSoon.map((item: any, idx) => (
-              <div key={idx} className="bg-yellow-950/40 p-2 rounded-lg flex justify-between items-center text-xs">
-                <div>
-                  <span className="text-slate-200 block font-bold">{item.productName}</span>
-                  <span className="text-slate-500">مخزن: {item.warehouseName}</span>
-                </div>
-                <div className="text-left">
-                  <span className="text-yellow-500 block font-bold">باقي {item.daysRemaining} يوم</span>
-                  <span className="text-slate-600 font-mono">{new Date(item.expiryDate).toLocaleDateString("en-GB")}</span>
-                </div>
+        <div className="bg-sky-500/10 border border-sky-500/25 rounded-xl p-3 space-y-2">
+          <h4 className="text-sky-400 text-xs font-bold flex items-center gap-1.5">
+            <Clock className="w-4 h-4 shrink-0" />
+            قريبة الانتهاء ({alerts.expiringSoon.length})
+          </h4>
+          {alerts.expiringSoon.slice(0, 3).map((item) => (
+            <div
+              key={item.stockId}
+              className="bg-slate-950/60 p-2 rounded-lg flex justify-between items-center text-xs gap-2"
+            >
+              <div className="min-w-0">
+                <span className="text-slate-100 block font-bold truncate">
+                  {item.productName}
+                </span>
+                <span className="text-slate-400">{item.warehouseName}</span>
               </div>
-            ))}
-          </div>
+              <div className="text-left shrink-0">
+                <span className="text-amber-400 block font-bold">
+                  باقي {item.daysRemaining} يوم
+                </span>
+                <span className="text-slate-400 font-mono">
+                  {item.expiryDate
+                    ? new Date(item.expiryDate).toLocaleDateString("ar-LY-u-nu-latn")
+                    : "—"}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Restricted */}
+      {restricted.length > 0 && (
+        <div className="bg-purple-500/10 border border-purple-500/25 rounded-xl p-3 space-y-1.5">
+          <h4 className="text-purple-300 text-xs font-bold flex items-center gap-1.5">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            تشغيلات محجورة أو مسحوبة ({restricted.length})
+          </h4>
+          <p className="text-[11px] text-slate-300">
+            قيمة إجمالية مقيدة:{" "}
+            <strong className="font-mono text-purple-300">
+              {formatMoney(alerts.summary?.restrictedValueText ?? "0.000")}
+            </strong>
+          </p>
         </div>
       )}
     </div>

@@ -2,6 +2,7 @@ import type { JwtPayload } from '../auth/jwt-payload.type';
 // src/inventory/inventory.controller.ts
 
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -42,6 +43,7 @@ import {
 import {
   InventoryBatchStatus,
   MaterialRequestStatus,
+  ProductType,
   RecallContactAudience,
   RecallContactChannel,
   RecallContactOutcome,
@@ -428,8 +430,49 @@ export class InventoryController {
   // 🔔 لوحة تنبيهات المخزون
   @Get('alerts')
   @Permissions('inventory:view')
-  async getStockAlerts(@CurrentUser() user: JwtPayload) {
-    return this.inventoryService.monitorStockLevels(user.hospitalId);
+  async getStockAlerts(
+    @CurrentUser() user: JwtPayload,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('expiryDays') expiryDays?: string,
+    @Query('productType') productType?: string,
+  ) {
+    let warehouseIdNum: number | undefined;
+    if (warehouseId !== undefined && warehouseId !== '') {
+      const parsed = Number(warehouseId);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 2147483647) {
+        throw new BadRequestException('معرف المخزن غير صحيح');
+      }
+      warehouseIdNum = parsed;
+    }
+
+    let expiryDaysNum: number | undefined;
+    if (expiryDays !== undefined && expiryDays !== '') {
+      const parsed = Number(expiryDays);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 365) {
+        throw new BadRequestException(
+          'نافذة الصلاحية يجب أن تكون بين 1 و 365 يوماً',
+        );
+      }
+      expiryDaysNum = parsed;
+    }
+
+    let productTypeEnum: ProductType | undefined;
+    if (
+      productType !== undefined &&
+      productType !== '' &&
+      productType !== 'ALL'
+    ) {
+      if (!Object.values(ProductType).includes(productType as ProductType)) {
+        throw new BadRequestException('نوع الصنف غير صحيح');
+      }
+      productTypeEnum = productType as ProductType;
+    }
+
+    return this.inventoryService.monitorStockLevels(user.hospitalId, {
+      warehouseId: warehouseIdNum,
+      expiryDays: expiryDaysNum,
+      productType: productTypeEnum,
+    });
   }
 
   // عرض رصيد مخزن معين

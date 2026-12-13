@@ -55,6 +55,7 @@ const PaymentReceiptPrintPage = lazy(() => import("./pages/PaymentReceiptPrintPa
 const DischargePaperPrintPage = lazy(() => import("./pages/DischargePaperPrintPage"));
 const LabReportPrintPage = lazy(() => import("./pages/LabReportPrintPage"));
 const RadiologyReportPrintPage = lazy(() => import("./pages/RadiologyReportPrintPage"));
+const InventoryCountPrintPage = lazy(() => import("./pages/inventory/InventoryCountPrintPage"));
 
 // --- Component Loader ---
 // eslint-disable-next-line react-refresh/only-export-components
@@ -119,6 +120,10 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
                       <RadiologyReportPrintPage />
                     </FeatureRoute>
                   }
+                />
+                <Route
+                  path="/inventory/counts/:id/print"
+                  element={<InventoryCountPrintPage />}
                 />
 
                 <Route element={<MainLayout />}>

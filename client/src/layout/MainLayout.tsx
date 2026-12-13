@@ -46,6 +46,7 @@ type MenuItem = {
   access?: string;
   requiredModule?: string;
   translationKey?: string;
+  group?: string;
 };
 
 type MenuSection = {
@@ -397,6 +398,7 @@ export function MainLayout() {
         { label: "اللوحة التنفيذية (KPIs)", path: "/analytics/executive", requiredModule: "ADVANCED_ANALYTICS", translationKey: "executive" },
         { label: "مؤشرات الجودة (HIMSS)", path: "/analytics/clinical-kpis", requiredModule: "ADVANCED_ANALYTICS", translationKey: "himss" },
         { label: "لوحة التقارير والتحليلات", path: "/reports", access: "acc:reports:view", translationKey: "reports" },
+        { label: "تقارير المخزون والصيدلية", path: "/reports/inventory-pharmacy", access: "inventory:view", translationKey: "inventoryPharmacyReports" },
         { label: "تقارير أداء الأطباء", path: "/reports/doctor-performance", translationKey: "doctorPerf" },
         { label: "إيرادات الأقسام", path: "/reports/revenue-department", translationKey: "revDept" },
       ],
@@ -408,30 +410,35 @@ export function MainLayout() {
       icon: <Package size={18} strokeWidth={1.75} />,
       allowedRoles: [],
       items: [
-        { label: "لوحة تحكم المخزون", path: "/inventory/dashboard", access: "inventory:stock:view", translationKey: "stockDashboard" },
-        { label: "البيانات الأساسية (الأصناف)", path: "/inventory/master-data/products", access: "inventory:stock:manage", translationKey: "products" },
-        { label: "فئات الأصناف للتقييم", path: "/inventory/master-data/categories", access: "inventory:stock:manage", translationKey: "categories" },
-        { label: "إعدادات معاملات التحويل", path: "/inventory/settings/product-uoms", access: "inventory:stock:manage", translationKey: "uomConversion" },
-        { label: "إدارة وحدات القياس (UOMs)", path: "/inventory/master-data/uoms", access: "inventory:stock:manage", translationKey: "uoms" },
-        { label: "إدارة المستودعات", path: "/inventory/warehouses", access: "inventory:stock:manage", translationKey: "warehouses" },
-        { label: "طلبات الشراء (PR)", path: "/inventory/procurement/pr/new", access: "inventory:stock:manage", translationKey: "pr" },
-        { label: "أوامر الشراء (PO)", path: "/purchases/orders", access: "purchases:manage", translationKey: "po" },
-        { label: "استلام بضاعة (GRN)", path: "/inventory/procurement/grn/new", access: "inventory:stock:manage", translationKey: "grn" },
-        { label: "الموردون", path: "/suppliers", access: "purchases:suppliers:manage", translationKey: "suppliers" },
-        { label: "فواتير المشتريات", path: "/purchases/invoices", access: "purchases:invoices:manage", translationKey: "purchaseInvoices" },
-        { label: "تحليل ذمم الموردين", path: "/suppliers/aging", access: "purchases:dashboard:view", translationKey: "supplierAging" },
-        { label: "مخزون الصيدلية", path: "/pharmacy/stock", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "pharmacyStock" },
-        { label: "تنبيهات المخزون", path: "/inventory/alerts", access: "inventory:stock:view", translationKey: "inventoryAlerts" },
-        { label: "تقرير حركات المخزون", path: "/pharmacy/stock-report", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "stockReport" },
+        { label: "لوحة تحكم المخزون", path: "/inventory/dashboard", access: "inventory:stock:view", translationKey: "stockDashboard", group: "المخزون والمراقبة" },
+        { label: "تنبيهات المخزون والنواقص", path: "/inventory/alerts", access: "inventory:stock:view", translationKey: "inventoryAlerts", group: "المخزون والمراقبة" },
+        { label: "مخزون الصيدلية", path: "/pharmacy/stock", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "pharmacyStock", group: "المخزون والمراقبة" },
+        { label: "تقارير المخزون والصيدلية", path: "/reports/inventory-pharmacy", access: "inventory:view", translationKey: "inventoryPharmacyReports", group: "المخزون والمراقبة" },
+        { label: "تقرير حركات الصيدلية", path: "/pharmacy/stock-report", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "stockReport", group: "المخزون والمراقبة" },
+
+        { label: "إدارة المستودعات", path: "/inventory/warehouses", access: "inventory:stock:manage", translationKey: "warehouses", group: "المستودعات والعمليات والجرد" },
+        { label: "طلبات المواد", path: "/inventory/material-requests", access: "inventory:stock:manage", translationKey: "materialRequests", group: "المستودعات والعمليات والجرد" },
+        { label: "التحويلات المخزنية", path: "/inventory/transfers", access: "inventory:transfers:manage", translationKey: "transfers", group: "المستودعات والعمليات والجرد" },
+        { label: "جرد المخزون", path: "/inventory/counts", access: "inventory:stock:manage", translationKey: "counts", group: "المستودعات والعمليات والجرد" },
         {
           label: i18n.language.startsWith("ar") ? "متابعة استهلاك المواد" : "Material consumption operations",
           path: "/inventory/consumption-operations",
           access: "inventory:view",
           translationKey: "consumptionOperations",
+          group: "المستودعات والعمليات والجرد",
         },
-        { label: "التحويلات المخزنية", path: "/inventory/transfers", access: "inventory:transfers:manage", translationKey: "transfers" },
-        { label: "طلبات المواد", path: "/inventory/material-requests", access: "inventory:stock:manage", translationKey: "materialRequests" },
-        { label: "جرد المخزون", path: "/inventory/counts", access: "inventory:stock:manage", translationKey: "counts" },
+
+        { label: "إنشاء طلب شراء (PR)", path: "/inventory/procurement/pr/new", access: "inventory:stock:manage", translationKey: "pr", group: "المشتريات والموردون" },
+        { label: "أوامر الشراء (PO)", path: "/purchases/orders", access: "purchases:manage", translationKey: "po", group: "المشتريات والموردون" },
+        { label: "استلام بضاعة (GRN)", path: "/inventory/procurement/grn/new", access: "inventory:stock:manage", translationKey: "grn", group: "المشتريات والموردون" },
+        { label: "الموردون", path: "/suppliers", access: "purchases:suppliers:manage", translationKey: "suppliers", group: "المشتريات والموردون" },
+        { label: "فواتير المشتريات", path: "/purchases/invoices", access: "purchases:invoices:manage", translationKey: "purchaseInvoices", group: "المشتريات والموردون" },
+        { label: "تحليل ذمم الموردين", path: "/suppliers/aging", access: "purchases:dashboard:view", translationKey: "supplierAging", group: "المشتريات والموردون" },
+
+        { label: "البيانات الأساسية (الأصناف)", path: "/inventory/master-data/products", access: "inventory:stock:manage", translationKey: "products", group: "البيانات الأساسية والإعدادات" },
+        { label: "فئات الأصناف للتقييم", path: "/inventory/master-data/categories", access: "inventory:stock:manage", translationKey: "categories", group: "البيانات الأساسية والإعدادات" },
+        { label: "إدارة وحدات القياس (UOMs)", path: "/inventory/master-data/uoms", access: "inventory:stock:manage", translationKey: "uoms", group: "البيانات الأساسية والإعدادات" },
+        { label: "إعدادات معاملات التحويل", path: "/inventory/settings/product-uoms", access: "inventory:stock:manage", translationKey: "uomConversion", group: "البيانات الأساسية والإعدادات" },
       ],
     },
     {
@@ -664,15 +671,30 @@ export function MainLayout() {
                         : "pl-3.5 pr-1 ml-2.5 border-l"
                     }`}
                   >
-                    {section.items.map((item) => (
-                      <NavLink
-                        key={item.path}
-                        to={item.path}
-                        className={navLinkClasses}
-                      >
-                        {t("menu." + (item.translationKey || item.label), item.label)}
-                      </NavLink>
-                    ))}
+                    {section.items.map((item, idx) => {
+                      const prevGroup =
+                        idx > 0 ? section.items[idx - 1].group : undefined;
+                      const showGroupLabel =
+                        item.group && item.group !== prevGroup;
+                      return (
+                        <div key={item.path}>
+                          {showGroupLabel && (
+                            <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 pt-2.5 pb-1">
+                              {item.group}
+                            </div>
+                          )}
+                          <NavLink
+                            to={item.path}
+                            className={navLinkClasses}
+                          >
+                            {t(
+                              "menu." + (item.translationKey || item.label),
+                              item.label,
+                            )}
+                          </NavLink>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

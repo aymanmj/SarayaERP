@@ -1,4 +1,5 @@
 import { usableStockWhere } from '../inventory/stock-batch-safety';
+import { buildBatchRestrictionKey } from '../inventory/stock-alert-rules.util';
 import {
   adjustPharmacyStock,
   type ManualAdjustment,
@@ -1995,42 +1996,243 @@ export class PharmacyService {
   // -----------------------------------------------------------------------
 
   async getDrugStockList(hospitalId: number, q?: string) {
-    return this.prisma.product
-      .findMany({
+    const policy = await this.prisma.pharmacyWarehousePolicy.findUnique({
+      where: { hospitalId },
+      include: {
+        warehouse: { select: { id: true, name: true, isActive: true } },
+      },
+    });
+    const pharmacyWarehouseId = policy?.warehouse?.isActive
+      ? policy.warehouseId
+      : null;
+    const pharmacyWarehouseName = policy?.warehouse?.name ?? null;
+
+    const search = q?.trim();
+    const products = await this.prisma.product.findMany({
+      where: {
+        hospitalId,
+        type: ProductType.DRUG,
+        isActive: true,
+        isDeleted: false,
+        ...(search && search.length > 0
+          ? {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { genericName: { contains: search, mode: 'insensitive' } },
+                { code: { contains: search, mode: 'insensitive' } },
+                { barcode: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: { name: 'asc' },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        genericName: true,
+        strength: true,
+        form: true,
+        sellPrice: true,
+        costPrice: true,
+        stockOnHand: true,
+        minStock: true,
+        maxStock: true,
+        isControlled: true,
+        controlledSchedule: true,
+      },
+    });
+
+    if (products.length === 0) return [];
+
+    const productIds = products.map((p) => p.id);
+    const [stocks, restrictions] = await Promise.all([
+      this.prisma.productStock.findMany({
         where: {
           hospitalId,
-          type: ProductType.DRUG,
-          isActive: true,
-          isDeleted: false,
-          ...(q && q.trim().length > 0
-            ? {
-                OR: [
-                  { name: { contains: q, mode: 'insensitive' } },
-                  { genericName: { contains: q, mode: 'insensitive' } },
-                  { code: { contains: q, mode: 'insensitive' } },
-                ],
-              }
-            : {}),
+          productId: { in: productIds },
+          warehouse: { isActive: true },
         },
-        orderBy: { name: 'asc' },
+        include: {
+          warehouse: { select: { id: true, name: true, isActive: true } },
+        },
+        orderBy: [{ expiryDate: 'asc' }, { id: 'asc' }],
+      }),
+      this.prisma.inventoryBatchRestriction.findMany({
+        where: {
+          hospitalId,
+          productId: { in: productIds },
+          status: { in: ['QUARANTINED', 'RECALLED'] },
+        },
         select: {
-          id: true,
-          code: true,
-          name: true,
-          genericName: true,
-          strength: true,
-          form: true,
-          sellPrice: true,
-          stockOnHand: true,
+          productId: true,
+          batchNumber: true,
+          status: true,
+          reason: true,
         },
-      })
-      .then((list) =>
-        list.map((d) => ({
-          ...d,
-          unitPrice: Money.toUnitDb(d.sellPrice ?? 0),
-          stockOnHand: Number(d.stockOnHand ?? 0),
-        })),
-      );
+      }),
+    ]);
+
+    const restrictionMap = new Map<
+      string,
+      { status: 'QUARANTINED' | 'RECALLED'; reason: string }
+    >();
+    for (const r of restrictions) {
+      const key = buildBatchRestrictionKey(r.productId, r.batchNumber);
+      if (key) {
+        restrictionMap.set(key, {
+          status: r.status as 'QUARANTINED' | 'RECALLED',
+          reason: r.reason,
+        });
+      }
+    }
+
+    const stocksByProduct = new Map<number, typeof stocks>();
+    for (const s of stocks) {
+      const list = stocksByProduct.get(s.productId);
+      if (list) list.push(s);
+      else stocksByProduct.set(s.productId, [s]);
+    }
+
+    const now = new Date();
+    const nowMs = now.getTime();
+    const soonCutoffMs = nowMs + 90 * 24 * 60 * 60 * 1000;
+
+    return products.map((d) => {
+      const drugStocks = stocksByProduct.get(d.id) ?? [];
+      let pharmacyTotalDec = Money.decimal(0);
+      let dispensableDec = Money.decimal(0);
+      let restrictedDec = Money.decimal(0);
+      let expiredDec = Money.decimal(0);
+      let otherWarehousesDec = Money.decimal(0);
+      let pharmacyMinDec = Money.decimal(0);
+      let nearestExpiryDate: Date | null = null;
+
+      const batches: {
+        stockId: number;
+        batchNumber: string;
+        quantity: number;
+        expiryDate: string | null;
+        isExpired: boolean;
+        isExpiringSoon: boolean;
+        daysRemaining: number | null;
+        restrictionStatus: 'QUARANTINED' | 'RECALLED' | null;
+        restrictionReason: string | null;
+        unitCost: number;
+      }[] = [];
+
+      for (const s of drugStocks) {
+        const qtyDec = Money.decimal(s.quantity);
+        const rKey = buildBatchRestrictionKey(d.id, s.batchNumber);
+        const restriction = rKey ? (restrictionMap.get(rKey) ?? null) : null;
+        const expDate = s.expiryDate ? new Date(s.expiryDate) : null;
+        const expMs = expDate ? expDate.getTime() : null;
+        const isExpired = expMs !== null && expMs < nowMs;
+        const isExpiringSoon =
+          expMs !== null && !isExpired && expMs <= soonCutoffMs;
+
+        if (
+          pharmacyWarehouseId !== null &&
+          s.warehouseId === pharmacyWarehouseId
+        ) {
+          const rowMin = Money.decimal(s.minStock);
+          if (rowMin.gt(pharmacyMinDec)) {
+            pharmacyMinDec = rowMin;
+          }
+
+          if (qtyDec.gt(0)) {
+            pharmacyTotalDec = pharmacyTotalDec.plus(qtyDec);
+            if (restriction) {
+              restrictedDec = restrictedDec.plus(qtyDec);
+            } else if (isExpired) {
+              expiredDec = expiredDec.plus(qtyDec);
+            } else {
+              dispensableDec = dispensableDec.plus(qtyDec);
+              if (
+                expDate &&
+                (!nearestExpiryDate ||
+                  expDate.getTime() < nearestExpiryDate.getTime())
+              ) {
+                nearestExpiryDate = expDate;
+              }
+            }
+
+            const daysRemaining =
+              expMs !== null
+                ? Math.ceil((expMs - nowMs) / (1000 * 60 * 60 * 24))
+                : null;
+            const effectiveCost = Money.gt(s.unitCost, 0)
+              ? s.unitCost
+              : d.costPrice;
+
+            batches.push({
+              stockId: s.id,
+              batchNumber: s.batchNumber?.trim() || 'GENERAL',
+              quantity: Money.toDb(qtyDec),
+              expiryDate: expDate ? expDate.toISOString() : null,
+              isExpired,
+              isExpiringSoon,
+              daysRemaining,
+              restrictionStatus: restriction?.status ?? null,
+              restrictionReason: restriction?.reason ?? null,
+              unitCost: Money.toUnitDb(effectiveCost ?? 0),
+            });
+          }
+        } else if (qtyDec.gt(0) && !restriction && !isExpired) {
+          otherWarehousesDec = otherWarehousesDec.plus(qtyDec);
+        }
+      }
+
+      const minStockDec = pharmacyMinDec.gt(0)
+        ? pharmacyMinDec
+        : Money.decimal(d.minStock ?? 0);
+      const effectiveDispensable =
+        pharmacyWarehouseId !== null
+          ? dispensableDec
+          : Money.decimal(d.stockOnHand ?? 0);
+
+      let stockStatus: 'OUT_OF_STOCK' | 'LOW_STOCK' | 'EXPIRING_SOON' | 'OK' =
+        'OK';
+      if (effectiveDispensable.lte(0)) {
+        stockStatus = 'OUT_OF_STOCK';
+      } else if (minStockDec.gt(0) && effectiveDispensable.lte(minStockDec)) {
+        stockStatus = 'LOW_STOCK';
+      } else if (
+        nearestExpiryDate &&
+        nearestExpiryDate.getTime() <= soonCutoffMs
+      ) {
+        stockStatus = 'EXPIRING_SOON';
+      }
+
+      return {
+        id: d.id,
+        code: d.code,
+        name: d.name,
+        genericName: d.genericName,
+        strength: d.strength,
+        form: d.form,
+        isControlled: d.isControlled,
+        controlledSchedule: d.controlledSchedule,
+        unitPrice: Money.toUnitDb(d.sellPrice ?? 0),
+        costPrice: Money.toUnitDb(d.costPrice ?? 0),
+        stockOnHand: Money.toDb(effectiveDispensable),
+        pharmacyStock: Money.toDb(pharmacyTotalDec),
+        dispensableStock: Money.toDb(dispensableDec),
+        restrictedStock: Money.toDb(restrictedDec),
+        expiredStock: Money.toDb(expiredDec),
+        otherWarehousesStock: Money.toDb(otherWarehousesDec),
+        hospitalTotalStock: Money.toDb(d.stockOnHand ?? 0),
+        minStock: Money.toDb(minStockDec),
+        nearestExpiryDate: nearestExpiryDate
+          ? nearestExpiryDate.toISOString()
+          : null,
+        stockStatus,
+        pharmacyWarehouseId,
+        pharmacyWarehouseName,
+        pharmacyPolicyConfigured: pharmacyWarehouseId !== null,
+        batches,
+      };
+    });
   }
 
   async createManualStockTransaction(params: ManualAdjustment) {
@@ -2058,9 +2260,33 @@ export class PharmacyService {
     to?: Date;
     drugItemId?: number;
     type?: StockTransactionType;
+    warehouseId?: number;
+    scope?: 'PHARMACY' | 'ALL';
   }) {
-    const { hospitalId, from, to, drugItemId, type } = params;
-    const where: Prisma.StockTransactionWhereInput = { hospitalId };
+    const {
+      hospitalId,
+      from,
+      to,
+      drugItemId,
+      type,
+      warehouseId,
+      scope = 'PHARMACY',
+    } = params;
+    const where: Prisma.StockTransactionWhereInput = {
+      hospitalId,
+      product: { type: ProductType.DRUG },
+    };
+    if (warehouseId) {
+      where.warehouseId = warehouseId;
+    } else if (scope !== 'ALL') {
+      const policy = await this.prisma.pharmacyWarehousePolicy.findUnique({
+        where: { hospitalId },
+        select: { warehouseId: true },
+      });
+      if (policy?.warehouseId) {
+        where.warehouseId = policy.warehouseId;
+      }
+    }
     if (drugItemId) where.productId = drugItemId;
     if (type) where.type = type;
     if (from || to) {
@@ -2077,29 +2303,45 @@ export class PharmacyService {
       where,
       include: {
         product: true,
+        warehouse: { select: { id: true, name: true } },
         createdBy: { select: { id: true, fullName: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
-    return txns.map((t) => ({
-      id: t.id,
-      createdAt: t.createdAt,
-      type: t.type,
-      quantity: Number(t.quantity),
-      unitCost: Money.toUnitDb(t.unitCost),
-      totalCost: Money.toDb(t.totalCost),
-      batchNumber: t.batchNumber,
-      expiryDate: t.expiryDate,
-      drug: {
-        id: t.product.id,
-        code: t.product.code,
-        name: t.product.name,
-        strength: t.product.strength,
-        form: t.product.form,
-      },
-      createdBy: t.createdBy,
-      dispenseRecordId: t.dispenseRecordId,
-    }));
+    return txns.map((t) => {
+      const qty = Money.toDb(t.quantity);
+      const signedQuantity =
+        t.type === StockTransactionType.OUT
+          ? Money.toDb(Money.decimal(t.quantity).abs().negated())
+          : t.type === StockTransactionType.IN
+            ? Money.toDb(Money.decimal(t.quantity).abs())
+            : qty;
+
+      return {
+        id: t.id,
+        createdAt: t.createdAt,
+        type: t.type,
+        quantity: qty,
+        signedQuantity,
+        unitCost: Money.toUnitDb(t.unitCost),
+        totalCost: Money.toDb(t.totalCost),
+        totalCostText: Money.toDbString(t.totalCost),
+        batchNumber: t.batchNumber,
+        expiryDate: t.expiryDate,
+        notes: t.notes ?? null,
+        referenceType: t.referenceType ?? null,
+        warehouse: t.warehouse ?? null,
+        drug: {
+          id: t.product.id,
+          code: t.product.code,
+          name: t.product.name,
+          strength: t.product.strength,
+          form: t.product.form,
+        },
+        createdBy: t.createdBy,
+        dispenseRecordId: t.dispenseRecordId,
+      };
+    });
   }
 
   async getEncounterDispensesSummary(hospitalId: number, encounterId: number) {

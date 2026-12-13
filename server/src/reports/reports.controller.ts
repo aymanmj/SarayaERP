@@ -1,24 +1,77 @@
 // src/reports/reports.controller.ts
 
-import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { ProductType } from '@prisma/client';
 import { ReportsService } from './reports.service';
+import { InventoryReportsService } from './inventory-reports.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('reports')
-@Permissions('reports:manage') // حماية المسارات للصلاحيات العليا فقط
+@Permissions('reports:manage')
 export class ReportsController {
-  constructor(private readonly reportsService: ReportsService) {}
+  constructor(
+    private readonly reportsService: ReportsService,
+    private readonly inventoryReportsService: InventoryReportsService,
+  ) {}
+
+  private parseOptionalInt(
+    raw: string | undefined,
+    label: string,
+  ): number | undefined {
+    if (raw === undefined || raw === '') return undefined;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 2147483647) {
+      throw new BadRequestException(`${label} غير صحيح`);
+    }
+    return parsed;
+  }
+
+  private parseOptionalDate(
+    raw: string | undefined,
+    label: string,
+  ): Date | undefined {
+    if (!raw) return undefined;
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) {
+      throw new BadRequestException(`${label} غير صحيح`);
+    }
+    return d;
+  }
+
+  private parseOptionalProductType(
+    raw: string | undefined,
+  ): ProductType | undefined {
+    if (!raw || raw === 'ALL') return undefined;
+    if (!Object.values(ProductType).includes(raw as ProductType)) {
+      throw new BadRequestException('نوع الصنف غير صحيح');
+    }
+    return raw as ProductType;
+  }
 
   /**
-   * 1. تحليل نمو الدخل والمصروفات (الرسم البياني للمساحات)
-   * GET /reports/financial-summary?year=2025
+   * 1. تحليل نمو الدخل والمصروفات (Cash Basis: مرضى + تأمين)
+   * GET /reports/financial-summary?year=2026
    */
   @Get('financial-summary')
-  async getFinancialSummary(@Req() req: any, @Query('year') year?: string) {
+  async getFinancialSummary(
+    @Req() req: { user: JwtPayload },
+    @Query('year') year?: string,
+  ) {
     const y = year ? Number(year) : new Date().getFullYear();
-    // نستخدم الخدمة المطورة التي تحسب التدفق النقدي (Cash Basis)
+    if (!Number.isInteger(y) || y < 2000 || y > 2100) {
+      throw new BadRequestException('السنة المالية غير صحيحة');
+    }
     return this.reportsService.getFinancialSummary(req.user.hospitalId, y);
   }
 
@@ -27,25 +80,25 @@ export class ReportsController {
    * GET /reports/operational-stats
    */
   @Get('operational-stats')
-  async getOperationalStats(@Req() req: any) {
+  async getOperationalStats(@Req() req: { user: JwtPayload }) {
     return this.reportsService.getOperationalStats(req.user.hospitalId);
   }
 
   /**
-   * 3. مؤشرات الأداء التشغيلي (كروت الـ KPIs) - ✅ تم حل مشكلة الـ 404
+   * 3. مؤشرات الأداء التشغيلي
    * GET /reports/operational-kpis
    */
   @Get('operational-kpis')
-  async getOperationalKPIs(@Req() req: any) {
+  async getOperationalKPIs(@Req() req: { user: JwtPayload }) {
     return this.reportsService.getOperationalKPIs(req.user.hospitalId);
   }
 
   /**
-   * 4. الأطباء الأكثر نشاطاً (الرسم البياني لعدد الحالات)
+   * 4. الأطباء الأكثر نشاطاً
    * GET /reports/top-performing
    */
   @Get('top-performing')
-  async getTopPerforming(@Req() req: any) {
+  async getTopPerforming(@Req() req: { user: JwtPayload }) {
     return this.reportsService.getTopPerforming(req.user.hospitalId);
   }
 
@@ -55,7 +108,7 @@ export class ReportsController {
    */
   @Get('doctor-performance')
   async getDoctorPerformance(
-    @Req() req: any,
+    @Req() req: { user: JwtPayload },
     @Query('from') from?: string,
     @Query('to') to?: string,
   ) {
@@ -74,7 +127,7 @@ export class ReportsController {
    */
   @Get('revenue-by-department')
   async getRevenueByDepartment(
-    @Req() req: any,
+    @Req() req: { user: JwtPayload },
     @Query('from') from?: string,
     @Query('to') to?: string,
   ) {
@@ -86,32 +139,113 @@ export class ReportsController {
       dateTo,
     );
   }
+
+  // =========================================================================
+  // 7–12. منظومة تقارير المخزون وسلاسل الإمداد والصيدلية
+  // =========================================================================
+
+  @Get('inventory/valuation')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getInventoryValuation(
+    @Req() req: { user: JwtPayload },
+    @Query('warehouseId') warehouseId?: string,
+    @Query('productType') productType?: string,
+  ) {
+    return this.inventoryReportsService.getInventoryValuation(
+      req.user.hospitalId,
+      {
+        warehouseId: this.parseOptionalInt(warehouseId, 'معرف المخزن'),
+        productType: this.parseOptionalProductType(productType),
+      },
+    );
+  }
+
+  @Get('inventory/stock-card')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getStockCard(
+    @Req() req: { user: JwtPayload },
+    @Query('productId') productId?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    const pid = this.parseOptionalInt(productId, 'معرف الصنف');
+    if (!pid) {
+      throw new BadRequestException('يلزم تحديد الصنف لعرض بطاقة الحركة');
+    }
+    return this.inventoryReportsService.getStockCard(req.user.hospitalId, {
+      productId: pid,
+      warehouseId: this.parseOptionalInt(warehouseId, 'معرف المخزن'),
+      from: this.parseOptionalDate(from, 'تاريخ البداية'),
+      to: this.parseOptionalDate(to, 'تاريخ النهاية'),
+    });
+  }
+
+  @Get('inventory/slow-moving')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getSlowMovingAndDeadStock(
+    @Req() req: { user: JwtPayload },
+    @Query('days') days?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('productType') productType?: string,
+  ) {
+    return this.inventoryReportsService.getSlowMovingAndDeadStock(
+      req.user.hospitalId,
+      {
+        days: this.parseOptionalInt(days, 'فترة الركود'),
+        warehouseId: this.parseOptionalInt(warehouseId, 'معرف المخزن'),
+        productType: this.parseOptionalProductType(productType),
+      },
+    );
+  }
+
+  @Get('inventory/expiry-forecast')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getExpiryLossForecast(
+    @Req() req: { user: JwtPayload },
+    @Query('warehouseId') warehouseId?: string,
+    @Query('productType') productType?: string,
+  ) {
+    return this.inventoryReportsService.getExpiryLossForecast(
+      req.user.hospitalId,
+      {
+        warehouseId: this.parseOptionalInt(warehouseId, 'معرف المخزن'),
+        productType: this.parseOptionalProductType(productType),
+      },
+    );
+  }
+
+  @Get('inventory/drug-consumption')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getDrugConsumptionReport(
+    @Req() req: { user: JwtPayload },
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ) {
+    return this.inventoryReportsService.getDrugConsumptionReport(
+      req.user.hospitalId,
+      {
+        from: this.parseOptionalDate(from, 'تاريخ البداية'),
+        to: this.parseOptionalDate(to, 'تاريخ النهاية'),
+      },
+    );
+  }
+
+  @Get('inventory/count-variances')
+  @Permissions('reports:manage', 'inventory:view', 'pharmacy:view')
+  async getCountVariancesAndAdjustments(
+    @Req() req: { user: JwtPayload },
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('warehouseId') warehouseId?: string,
+  ) {
+    return this.inventoryReportsService.getCountVariancesAndAdjustments(
+      req.user.hospitalId,
+      {
+        from: this.parseOptionalDate(from, 'تاريخ البداية'),
+        to: this.parseOptionalDate(to, 'تاريخ النهاية'),
+        warehouseId: this.parseOptionalInt(warehouseId, 'معرف المخزن'),
+      },
+    );
+  }
 }
-
-// import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
-// import { ReportsService } from './reports.service';
-// import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-// import { PermissionsGuard } from '../auth/permissions.guard';
-// import { Permissions } from '../auth/permissions.decorator';
-// @UseGuards(JwtAuthGuard, PermissionsGuard)
-// @Controller('reports')
-// @Permissions('reports:manage') // صلاحيات عليا
-// export class ReportsController {
-//   constructor(private readonly reportsService: ReportsService) {}
-
-//   @Get('financial-summary')
-//   async getFinancialSummary(@Req() req: any, @Query('year') year?: string) {
-//     const y = year ? Number(year) : new Date().getFullYear();
-//     return this.reportsService.getFinancialSummary(req.user.hospitalId, y);
-//   }
-
-//   @Get('operational-stats')
-//   async getOperationalStats(@Req() req: any) {
-//     return this.reportsService.getOperationalStats(req.user.hospitalId);
-//   }
-
-//   @Get('top-performing')
-//   async getTopPerforming(@Req() req: any) {
-//     return this.reportsService.getTopPerforming(req.user.hospitalId);
-//   }
-// }

@@ -1,5 +1,8 @@
 import { Type, Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
   IsEnum,
   IsInt,
   IsOptional,
@@ -9,7 +12,11 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { InventoryCountType, InventoryCountStatus } from '@prisma/client';
+import {
+  InventoryCountType,
+  InventoryCountStatus,
+  ProductType,
+} from '@prisma/client';
 export class CountScopeDto {
   @IsOptional()
   @Type(() => Number)
@@ -28,6 +35,15 @@ export class CreateInventoryCountDto {
   @IsOptional() @IsInt() @Min(1) @Max(2147483647) hospitalId?: number;
   @IsInt() @Min(1) @Max(2147483647) warehouseId!: number;
   @IsEnum(InventoryCountType) type!: InventoryCountType;
+  @IsOptional() @IsEnum(ProductType) productType?: ProductType;
+  @IsOptional() @IsBoolean() onlyControlled?: boolean;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(2147483647, { each: true })
+  productIds?: number[];
   @IsOptional()
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,

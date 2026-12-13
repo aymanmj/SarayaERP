@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-import React, { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useState, useEffect, useRef } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
@@ -13,6 +13,8 @@ export function CreateMaterialRequestPage() {
   const isRtl = i18n.language === "ar";
 
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const prefillApplied = useRef(false);
   const [requestingWarehouseId, setRequestingWarehouseId] = useState<string>("");
   const [fulfillingWarehouseId, setFulfillingWarehouseId] = useState<string>("");
   const [notes, setNotes] = useState("");
@@ -36,6 +38,23 @@ export function CreateMaterialRequestPage() {
       return res.data;
     }
   });
+
+  useEffect(() => {
+    if (prefillApplied.current) return;
+    const qpProductId = searchParams.get("productId");
+    const qpWarehouseId = searchParams.get("warehouseId");
+    if (!qpProductId && !qpWarehouseId) {
+      prefillApplied.current = true;
+      return;
+    }
+    if (qpWarehouseId) {
+      setRequestingWarehouseId(qpWarehouseId);
+    }
+    if (qpProductId) {
+      setItems([{ productId: qpProductId, requestedQty: 1 }]);
+    }
+    prefillApplied.current = true;
+  }, [searchParams]);
 
   const addItem = () => {
     setItems([...items, { productId: "", requestedQty: 1 }]);

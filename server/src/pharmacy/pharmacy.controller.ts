@@ -272,13 +272,17 @@ export class PharmacyController {
     @Query('to') to?: string,
     @Query('drugItemId') drugItemId?: string,
     @Query('type') type?: string,
+    @Query('scope') scope?: string,
+    @Query('warehouseId') warehouseId?: string,
   ) {
     const hospitalId = req.user.hospitalId;
 
     let fromDate: Date | undefined;
     let toDate: Date | undefined;
     let drugIdNum: number | undefined;
+    let warehouseIdNum: number | undefined;
     let typeEnum: StockTransactionType | undefined;
+    let scopeVal: 'PHARMACY' | 'ALL' = 'PHARMACY';
 
     if (from) {
       const d = new Date(from);
@@ -301,6 +305,23 @@ export class PharmacyController {
       }
     }
 
+    if (warehouseId) {
+      const w = Number(warehouseId);
+      if (Number.isInteger(w) && w > 0 && w <= 2147483647) {
+        warehouseIdNum = w;
+      } else {
+        throw new BadRequestException('معرف المخزن غير صحيح.');
+      }
+    }
+
+    if (scope) {
+      if (scope === 'PHARMACY' || scope === 'ALL') {
+        scopeVal = scope;
+      } else {
+        throw new BadRequestException('نطاق التقرير غير صحيح.');
+      }
+    }
+
     if (type && type !== 'ALL') {
       if (type === 'IN' || type === 'OUT' || type === 'ADJUST') {
         typeEnum = type as StockTransactionType;
@@ -315,6 +336,8 @@ export class PharmacyController {
       to: toDate,
       drugItemId: drugIdNum,
       type: typeEnum,
+      warehouseId: warehouseIdNum,
+      scope: scopeVal,
     });
   }
 

@@ -57,6 +57,9 @@ export class InventoryCountController {
       warehouseId: dto.warehouseId,
       type: dto.type,
       notes: dto.notes,
+      productType: dto.productType,
+      onlyControlled: dto.onlyControlled,
+      productIds: dto.productIds,
       userId: user.sub,
     });
   }

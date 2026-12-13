@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { procurementApi } from "@/api/procurementApi";
@@ -11,6 +11,8 @@ export function CreatePurchaseRequestPage() {
   const isRtl = i18n.language === "ar";
 
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const prefillApplied = useRef(false);
   const [departmentId, setDepartmentId] = useState<string>("");
   const [notes, setNotes] = useState("");
    
@@ -34,6 +36,25 @@ export function CreatePurchaseRequestPage() {
       return res.data;
     }
   });
+
+  useEffect(() => {
+    if (prefillApplied.current) return;
+    const qpProductId = searchParams.get("productId");
+    if (!qpProductId) {
+      prefillApplied.current = true;
+      return;
+    }
+    if (products.length === 0) return;
+    const selectedProduct = products.find((p: any) => p.id === Number(qpProductId));
+    const productUoms = selectedProduct?.productUoms || [];
+    const uomId = selectedProduct?.baseUomId
+      ? String(selectedProduct.baseUomId)
+      : productUoms.length > 0
+        ? String(productUoms[0].uomId)
+        : "";
+    setItems([{ productId: qpProductId, quantity: 1, uomId, productUoms }]);
+    prefillApplied.current = true;
+  }, [searchParams, products]);
 
   const addItem = () => {
     setItems([...items, { productId: "", quantity: 1, productUoms: [] }]);

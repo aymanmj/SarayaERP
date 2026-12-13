@@ -187,4 +187,71 @@ describe('ReportsService & ConsolidatedReportingService Money precision (FIN02 &
     ]);
     expect(comp[0].revenue).toEqual({ total: 100.105, paid: 80.005 });
   });
+
+  it('includes insurance settlements and claim receipts net of approved refunds in getFinancialSummary', async () => {
+    const prismaMock = {
+      payment: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('100.250') },
+        }),
+      },
+      invoiceRefund: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('10.000') },
+        }),
+      },
+      insuranceSettlement: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('324.000') },
+        }),
+      },
+      claimReceipt: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('50.500') },
+        }),
+      },
+      insuranceSettlementRefund: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('24.000') },
+        }),
+      },
+      claimReceiptRefund: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { amount: new Prisma.Decimal('0.500') },
+        }),
+      },
+      purchaseInvoice: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { netAmount: new Prisma.Decimal('100.000') },
+        }),
+      },
+      payrollRun: {
+        aggregate: jest.fn().mockResolvedValue({
+          _sum: { totalNet: new Prisma.Decimal('40.250') },
+        }),
+      },
+    };
+
+    const reports = new ReportsService(
+      prismaMock as unknown as PrismaService,
+      {} as CommissionService,
+    );
+
+    const summary = await reports.getFinancialSummary(1, 2026);
+    // Patient net = 100.250 - 10.000 = 90.250
+    // Insurance net = (324.000 + 50.500) - (24.000 + 0.500) = 350.000
+    // Total revenue = 440.250; Expense = 140.250; Profit = 300.000
+    expect(summary[0]).toMatchObject({
+      patientRevenue: 90.25,
+      insuranceRevenue: 350,
+      revenue: 440.25,
+      expense: 140.25,
+      profit: 300,
+      revenueText: '440.250',
+      patientRevenueText: '90.250',
+      insuranceRevenueText: '350.000',
+      expenseText: '140.250',
+      profitText: '300.000',
+    });
+  });
 });
