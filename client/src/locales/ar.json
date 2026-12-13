@@ -1209,6 +1209,7 @@
     "medicalRecordBtn": "الملف الطبي",
     "transferBtn": "نقل",
     "surgeryBtn": "حجز عملية",
+    "dischargePaperBtn": "ملخص وورقة الخروج",
     "dischargeBtn": "استخراج",
     "maternityBtn": "تسجيل مولود (NICU)",
     "maternityTooltip": "فصل وإنشاء ملف إيواء لمولود جديد وتعيينه كضامن",

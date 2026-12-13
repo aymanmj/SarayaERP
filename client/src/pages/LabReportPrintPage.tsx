@@ -1,11 +1,11 @@
 // src/pages/LabReportPrintPage.tsx
 
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
 import type { OrganizationSettings } from "../types/organization";
 import { formatDate } from "@/lib/utils";
-import { Printer } from "lucide-react";
+import { Printer, ArrowRight } from "lucide-react";
 
 type LabReportData = {
   encounter: {
@@ -146,6 +146,7 @@ function StatusBadge({ flag }: { flag: FlagStatus }) {
 
 export default function LabReportPrintPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [data, setData] = useState<LabReportData | null>(null);
   const [org, setOrg] = useState<OrganizationSettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -214,11 +215,47 @@ export default function LabReportPrintPage() {
 
   return (
     <div
-      className="min-h-screen p-6 md:p-8 flex justify-center overflow-auto print:bg-white print:p-0"
-      style={{ backgroundColor: "#e2e8f0" }}
+      className="saraya-print-canvas min-h-screen p-4 md:p-6 flex flex-col items-center overflow-auto print:bg-white print:p-0"
+      style={{ backgroundColor: "#e2e8f0", color: "#0f172a" }}
     >
+      {/* Top Action Bar — visible above the report, never hidden behind sidebar */}
       <div
-        className="saraya-print-sheet w-[210mm] min-h-[297mm] shadow-2xl print:shadow-none relative flex flex-col justify-between"
+        className="print:hidden w-[210mm] max-w-full mb-4 flex items-center justify-between gap-3 px-4 py-3 rounded-xl shadow-sm"
+        dir="rtl"
+        style={{
+          backgroundColor: "#ffffff",
+          border: "1px solid #cbd5e1",
+          color: "#0f172a",
+          fontFamily: "'Cairo', 'Noto Sans Arabic', system-ui, sans-serif",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => navigate(-1)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold cursor-pointer"
+          style={{
+            backgroundColor: "#ffffff",
+            color: "#0f172a",
+            border: "1px solid #cbd5e1",
+          }}
+        >
+          <ArrowRight className="w-4 h-4" />
+          <span>رجوع</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-bold shadow-sm cursor-pointer"
+          style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
+          title="Print Report"
+        >
+          <Printer className="w-4 h-4" />
+          <span>طباعة التقرير</span>
+        </button>
+      </div>
+
+      <div
+        className="saraya-print-sheet w-[210mm] max-w-full min-h-[297mm] print:min-h-0 shadow-2xl print:shadow-none relative flex flex-col justify-between"
         style={{
           backgroundColor: "#ffffff",
           color: "#0f172a",
@@ -643,25 +680,13 @@ export default function LabReportPrintPage() {
             </div>
           </div>
         </footer>
-
-        {/* Print Button */}
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="print:hidden fixed bottom-6 right-6 px-4 py-3 rounded-full shadow-lg flex items-center gap-2 font-bold cursor-pointer"
-          style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
-          title="Print Report"
-        >
-          <Printer className="w-5 h-5" />
-          <span>طباعة التقرير</span>
-        </button>
       </div>
 
       <style>{`
         @media print {
           body { background: #ffffff !important; margin: 0; padding: 0; }
           .print\\:hidden { display: none !important; }
-          @page { size: A4 portrait; margin: 5mm; }
+          @page { size: A4 portrait; margin: 8mm; }
         }
       `}</style>
     </div>

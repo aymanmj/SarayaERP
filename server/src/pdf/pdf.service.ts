@@ -253,7 +253,8 @@ export class PdfService implements OnModuleInit, OnModuleDestroy {
         waitUntil: 'load', // Changed from networkidle0 to load to speed up rendering.
         timeout: 15000, // Reduced timeout since 'load' is faster
       });
-      await page.evaluate(() => document.fonts.ready);
+      // Pass string expression so Bytenode bytecode compilation does not strip function source.
+      await page.evaluate('document.fonts.ready');
 
       // Define default options (A4 for invoices)
       let pdfOptions: puppeteer.PDFOptions = {

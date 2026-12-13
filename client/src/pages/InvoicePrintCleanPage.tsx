@@ -204,8 +204,8 @@ export default function InvoicePrintCleanPage() {
     "";
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex justify-center py-8">
-      <div className="saraya-print-sheet w-[210mm] min-h-[297mm] bg-white shadow-2xl rounded-2xl overflow-hidden flex flex-col">
+    <div className="saraya-print-canvas min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex justify-center py-8 print:py-0">
+      <div className="saraya-print-sheet w-[210mm] min-h-[297mm] print:min-h-0 bg-white shadow-2xl rounded-2xl overflow-hidden flex flex-col">
         {/* Watermark */}
         {isCreditNote && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-0 opacity-10">

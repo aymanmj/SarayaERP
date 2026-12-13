@@ -1209,6 +1209,7 @@
     "medicalRecordBtn": "Medical Record",
     "transferBtn": "Transfer",
     "surgeryBtn": "Book Surgery",
+    "dischargePaperBtn": "Discharge Summary & Paper",
     "dischargeBtn": "Discharge",
     "maternityBtn": "Register Birth (NICU)",
     "maternityTooltip": "Disassociate and create inpatient record for newborn, setting mother as guarantor",

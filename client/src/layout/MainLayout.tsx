@@ -589,16 +589,16 @@ export function MainLayout() {
   }, [user?.fullName]);
 
   return (
-    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden">
+    <div className="h-screen w-screen flex bg-slate-950 text-slate-100 overflow-hidden print:h-auto print:w-auto print:overflow-visible print:bg-white">
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 md:hidden"
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 md:hidden print:hidden"
           onClick={() => setMobileMenuOpen(false)}
         />
       )}
 
       <aside
-        className={`saraya-exec-sidebar w-64 flex flex-col h-full flex-shrink-0 z-50
+        className={`saraya-exec-sidebar print:hidden w-64 flex flex-col h-full flex-shrink-0 z-50
         fixed md:relative top-0
         ${isRtl ? "right-0 border-l" : "left-0 border-r"}
         transition-transform duration-300 ease-in-out
@@ -712,7 +712,7 @@ export function MainLayout() {
         </div>
       </aside>
 
-      <main className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 relative">
+      <main className="flex-1 flex flex-col h-full overflow-hidden bg-slate-950 relative print:h-auto print:overflow-visible print:bg-white">
         {isReadOnly && (
           <div
             data-testid="license-read-only-banner"
@@ -805,7 +805,7 @@ export function MainLayout() {
             </div>
           )}
 
-        <header className="saraya-exec-header flex-shrink-0 h-14 flex items-center justify-between px-4 md:px-5 border-b border-slate-800 bg-slate-950/90 backdrop-blur z-30">
+        <header className="saraya-exec-header print:hidden flex-shrink-0 h-14 flex items-center justify-between px-4 md:px-5 border-b border-slate-800 bg-slate-950/90 backdrop-blur z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -913,8 +913,8 @@ export function MainLayout() {
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-5 custom-scrollbar">
-          <div className="max-w-[1600px] mx-auto min-h-full">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 md:p-5 custom-scrollbar print:overflow-visible print:p-0">
+          <div className="max-w-[1600px] mx-auto min-h-full print:min-h-0">
             <Outlet />
           </div>
         </div>

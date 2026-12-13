@@ -171,40 +171,49 @@ export default function DischargePaperPrintPage() {
 
   return (
     <div
-      className="min-h-screen bg-slate-100 py-6 px-4 print:bg-white print:p-0"
+      className="saraya-print-canvas min-h-screen py-5 px-4 print:bg-white print:p-0"
+      style={{ backgroundColor: "#e2e8f0", color: "#0f172a" }}
       dir="rtl"
     >
       <style>{`
         @page {
-          size: A4;
-          margin: 10mm;
+          size: A4 portrait;
+          margin: 8mm;
         }
         @media print {
           .no-print { display: none !important; }
-          body { background: #ffffff !important; }
+          body { background: #ffffff !important; margin: 0 !important; padding: 0 !important; }
         }
       `}</style>
 
       {/* Screen Action Bar */}
-      <div className="no-print max-w-[210mm] mx-auto mb-4 flex items-center justify-between bg-white border border-slate-200 rounded-xl px-4 py-3 shadow-sm">
+      <div
+        className="no-print max-w-[210mm] mx-auto mb-4 flex items-center justify-between rounded-xl px-4 py-3 shadow-sm"
+        style={{ backgroundColor: "#ffffff", border: "1px solid #cbd5e1", color: "#0f172a" }}
+      >
         <button
           type="button"
           onClick={() => navigate(-1)}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm font-semibold hover:bg-slate-50 cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-bold cursor-pointer"
+          style={{ backgroundColor: "#ffffff", color: "#0f172a", border: "1px solid #cbd5e1" }}
         >
           <ArrowRight className="w-4 h-4" />
           <span>عودة للنموذج</span>
         </button>
         <div className="flex items-center gap-3">
           {!data.completedAt && (
-            <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+            <span
+              className="text-xs font-bold px-2.5 py-1 rounded-full"
+              style={{ backgroundColor: "#fef3c7", color: "#92400e", border: "1px solid #f59e0b" }}
+            >
               مسودة غير موثقة
             </span>
           )}
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-teal-700 text-white text-sm font-bold hover:bg-teal-800 cursor-pointer"
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-bold cursor-pointer"
+            style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
           >
             <Printer className="w-4 h-4" />
             <span>طباعة ورقة الخروج</span>
@@ -213,44 +222,50 @@ export default function DischargePaperPrintPage() {
       </div>
 
       {/* Printable A4 Sheet */}
-      <article className="saraya-print-sheet max-w-[210mm] min-h-[285mm] mx-auto bg-white border border-slate-200 shadow-lg rounded-xl overflow-hidden flex flex-col print:shadow-none print:border-0 print:rounded-none">
+      <article className="saraya-print-sheet max-w-[210mm] mx-auto bg-white border border-slate-200 shadow-lg rounded-xl overflow-hidden flex flex-col print:min-h-0 print:shadow-none print:border-0 print:rounded-none">
         <div
           style={{
-            height: 5,
+            height: 4,
             width: "100%",
             background: "linear-gradient(90deg, #0f766e, #14b8a6, #0f172a)",
           }}
         />
 
-        <div className="p-8 flex-1 flex flex-col">
+        <div className="p-6 print:px-2 print:py-1 flex-1 flex flex-col">
           {/* Header */}
-          <header className="flex items-start justify-between border-b-2 border-teal-700 pb-4 mb-5 gap-6">
-            <div className="flex items-center gap-4">
+          <header
+            className="flex items-start justify-between pb-3 mb-3 gap-4"
+            style={{ borderBottom: "2px solid #0f766e" }}
+          >
+            <div className="flex items-center gap-3">
               {org?.logoUrl ? (
                 <img
                   src={org.logoUrl}
                   alt="Logo"
-                  className="w-16 h-16 object-contain border border-slate-200 rounded-lg p-1 bg-white"
+                  className="w-14 h-14 object-contain border border-slate-200 rounded-lg p-1 bg-white"
                 />
               ) : (
-                <div className="w-16 h-16 rounded-xl bg-teal-700 text-white flex items-center justify-center font-extrabold text-2xl">
+                <div
+                  className="w-14 h-14 rounded-xl flex items-center justify-center font-extrabold text-xl"
+                  style={{ backgroundColor: "#0f766e", color: "#ffffff" }}
+                >
                   ✚
                 </div>
               )}
               <div>
-                <h1 className="text-2xl font-extrabold text-slate-900">
+                <h1 className="text-xl font-extrabold" style={{ color: "#0f172a" }}>
                   {orgNameAr}
                 </h1>
                 {orgNameEn && (
                   <div
-                    className="text-xs font-bold text-teal-800 uppercase tracking-wide mt-0.5"
+                    className="text-[11px] font-bold uppercase tracking-wide mt-0.5"
                     dir="ltr"
-                    style={{ textAlign: "right" }}
+                    style={{ textAlign: "right", color: "#115e59" }}
                   >
                     {orgNameEn}
                   </div>
                 )}
-                <div className="text-xs text-slate-600 mt-1 space-x-2 space-x-reverse">
+                <div className="text-[11px] mt-0.5 space-x-2 space-x-reverse" style={{ color: "#475569" }}>
                   {org?.address && <span>{org.address}</span>}
                   {org?.phone && (
                     <span dir="ltr" className="inline-block">
@@ -261,24 +276,24 @@ export default function DischargePaperPrintPage() {
               </div>
             </div>
 
-            <div className="text-left min-w-[180px]">
-              <div className="text-xs text-slate-500 space-y-1">
+            <div className="text-left min-w-[175px]">
+              <div className="text-[11px] space-y-0.5" style={{ color: "#475569" }}>
                 <div>
                   <span className="font-semibold">التاريخ:</span>{" "}
-                  <span dir="ltr" className="font-mono font-bold text-slate-800">
+                  <span dir="ltr" className="font-mono font-bold" style={{ color: "#0f172a" }}>
                     {formatDateDmy(data.dischargeDate)}
                   </span>
                 </div>
                 <div>
                   <span className="font-semibold">الرقم الإشاري:</span>{" "}
-                  <span dir="ltr" className="font-mono font-bold text-slate-800">
+                  <span dir="ltr" className="font-mono font-bold" style={{ color: "#0f172a" }}>
                     {refCode}
                   </span>
                 </div>
                 {(data.departmentName || data.wardName) && (
                   <div>
                     <span className="font-semibold">القسم:</span>{" "}
-                    <span className="font-semibold text-slate-800">
+                    <span className="font-semibold" style={{ color: "#0f172a" }}>
                       {[data.departmentName, data.wardName]
                         .filter(Boolean)
                         .join(" — ")}
@@ -290,70 +305,92 @@ export default function DischargePaperPrintPage() {
           </header>
 
           {/* Document Title */}
-          <div className="text-center mb-5">
-            <h2 className="inline-block text-2xl font-extrabold text-slate-900 border-b-2 border-teal-700 px-6 pb-1">
+          <div className="text-center mb-3.5">
+            <h2
+              className="inline-block text-xl font-extrabold px-5 pb-1"
+              style={{ color: "#0f172a", borderBottom: "2px solid #0f766e" }}
+            >
               ورقـــــة خـــــروج &nbsp;·&nbsp; Discharge Paper
             </h2>
           </div>
 
           {/* Structured Patient & Stay Grid */}
           <section
-            className="border-2 border-slate-800 rounded-lg overflow-hidden mb-5 text-xs"
+            className="rounded-lg overflow-hidden mb-3.5 text-xs saraya-print-avoid-break"
+            style={{ border: "1.5px solid #0f172a" }}
             dir="ltr"
           >
-            <div className="grid grid-cols-12 border-b border-slate-400">
-              <div className="col-span-7 flex border-r border-slate-400">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-28 border-r border-slate-300 shrink-0">
+            <div className="grid grid-cols-12" style={{ borderBottom: "1px solid #94a3b8" }}>
+              <div className="col-span-7 flex" style={{ borderRight: "1px solid #94a3b8" }}>
+                <span
+                  className="font-bold px-3 py-1.5 w-28 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   Name:
                 </span>
-                <span className="px-3 py-2 font-bold text-slate-900 text-sm">
+                <span className="px-3 py-1.5 font-bold text-sm" style={{ color: "#0f172a" }}>
                   {data.patient?.fullName || "—"}
                 </span>
               </div>
               <div className="col-span-5 flex">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-32 border-r border-slate-300 shrink-0">
+                <span
+                  className="font-bold px-3 py-1.5 w-32 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   Admission Date:
                 </span>
-                <span className="px-3 py-2 font-mono font-bold text-slate-900">
+                <span className="px-3 py-1.5 font-mono font-bold" style={{ color: "#0f172a" }}>
                   {formatDateDmy(data.admissionDate)}
                 </span>
               </div>
             </div>
 
-            <div className="grid grid-cols-12 border-b border-slate-400">
-              <div className="col-span-7 flex border-r border-slate-400">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-28 border-r border-slate-300 shrink-0">
+            <div className="grid grid-cols-12" style={{ borderBottom: "1px solid #94a3b8" }}>
+              <div className="col-span-7 flex" style={{ borderRight: "1px solid #94a3b8" }}>
+                <span
+                  className="font-bold px-3 py-1.5 w-28 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   Age / Gender:
                 </span>
-                <span className="px-3 py-2 font-semibold text-slate-900">
+                <span className="px-3 py-1.5 font-semibold" style={{ color: "#0f172a" }}>
                   {computeAgeText(data.patient?.dateOfBirth)} &nbsp;|&nbsp;{" "}
                   {formatGenderCode(data.patient?.gender)}
                 </span>
               </div>
               <div className="col-span-5 flex">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-32 border-r border-slate-300 shrink-0">
+                <span
+                  className="font-bold px-3 py-1.5 w-32 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   Discharge Date:
                 </span>
-                <span className="px-3 py-2 font-mono font-bold text-slate-900">
+                <span className="px-3 py-1.5 font-mono font-bold" style={{ color: "#0f172a" }}>
                   {formatDateDmy(data.dischargeDate)}
                 </span>
               </div>
             </div>
 
             <div className="grid grid-cols-12">
-              <div className="col-span-7 flex border-r border-slate-400">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-28 border-r border-slate-300 shrink-0">
+              <div className="col-span-7 flex" style={{ borderRight: "1px solid #94a3b8" }}>
+                <span
+                  className="font-bold px-3 py-1.5 w-28 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   Length of Stay:
                 </span>
-                <span className="px-3 py-2 font-semibold text-slate-900">
+                <span className="px-3 py-1.5 font-semibold" style={{ color: "#0f172a" }}>
                   {data.lengthOfStay ?? 0} Day(s)
                 </span>
               </div>
               <div className="col-span-5 flex">
-                <span className="bg-slate-100 font-bold text-slate-800 px-3 py-2 w-32 border-r border-slate-300 shrink-0">
+                <span
+                  className="font-bold px-3 py-1.5 w-32 shrink-0"
+                  style={{ backgroundColor: "#f1f5f9", color: "#1e293b", borderRight: "1px solid #cbd5e1" }}
+                >
                   File NO:
                 </span>
-                <span className="px-3 py-2 font-mono font-extrabold text-teal-900">
+                <span className="px-3 py-1.5 font-mono font-extrabold" style={{ color: "#115e59" }}>
                   {data.patient?.mrn || String(data.admissionId)}
                 </span>
               </div>
@@ -361,21 +398,24 @@ export default function DischargePaperPrintPage() {
           </section>
 
           {/* Clinical Sections */}
-          <div className="space-y-4 text-sm text-slate-900 flex-1" dir="ltr">
-            <div className="flex items-baseline gap-2 border-b border-slate-200 pb-2">
-              <span className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4">
+          <div className="space-y-2.5 text-sm flex-1" style={{ color: "#0f172a" }} dir="ltr">
+            <div className="flex items-baseline gap-2 pb-1.5" style={{ borderBottom: "1px solid #e2e8f0" }}>
+              <span className="font-extrabold underline decoration-teal-700 underline-offset-4" style={{ color: "#0f172a" }}>
                 Consultant:
               </span>
-              <span className="font-bold text-slate-800">
+              <span className="font-bold" style={{ color: "#1e293b" }}>
                 {data.consultantName || "—"}
               </span>
             </div>
 
             <div>
-              <div className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 mb-1.5">
+              <div className="font-extrabold underline decoration-teal-700 underline-offset-4 mb-1" style={{ color: "#0f172a" }}>
                 Case Summary:
               </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-wrap leading-relaxed text-xs font-medium text-slate-800">
+              <div
+                className="rounded-lg p-2.5 whitespace-pre-wrap leading-relaxed text-xs font-medium"
+                style={{ backgroundColor: "#f8fafc", border: "1px solid #cbd5e1", color: "#0f172a" }}
+              >
                 {data.hospitalCourse || "—"}
                 {data.significantFindings
                   ? `\n\nSignificant Findings:\n${data.significantFindings}`
@@ -384,21 +424,27 @@ export default function DischargePaperPrintPage() {
             </div>
 
             <div>
-              <div className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 mb-1.5">
+              <div className="font-extrabold underline decoration-teal-700 underline-offset-4 mb-1" style={{ color: "#0f172a" }}>
                 Diagnosis:
               </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 whitespace-pre-wrap leading-relaxed text-xs font-semibold text-slate-900">
+              <div
+                className="rounded-lg p-2.5 whitespace-pre-wrap leading-relaxed text-xs font-semibold"
+                style={{ backgroundColor: "#f8fafc", border: "1px solid #cbd5e1", color: "#0f172a" }}
+              >
                 {data.dischargeDiagnosis || data.admissionDiagnosis || "—"}
               </div>
             </div>
 
             <div>
-              <div className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 mb-1.5">
+              <div className="font-extrabold underline decoration-teal-700 underline-offset-4 mb-1" style={{ color: "#0f172a" }}>
                 Recommendation On Discharge:
               </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-1.5 text-slate-800">
+              <div
+                className="rounded-lg p-2.5 text-xs space-y-1"
+                style={{ backgroundColor: "#f8fafc", border: "1px solid #cbd5e1", color: "#0f172a" }}
+              >
                 {medications.length > 0 ? (
-                  <ul className="list-disc pl-5 space-y-1">
+                  <ul className="list-disc pl-5 space-y-0.5">
                     {medications.map((med, idx) => (
                       <li key={idx} className="font-semibold">
                         {med.text ||
@@ -409,7 +455,7 @@ export default function DischargePaperPrintPage() {
                     ))}
                   </ul>
                 ) : (
-                  <div>No discharge medications listed.</div>
+                  <div style={{ color: "#475569" }}>No discharge medications listed.</div>
                 )}
                 {data.dietInstructions && (
                   <div>
@@ -422,7 +468,7 @@ export default function DischargePaperPrintPage() {
                   </div>
                 )}
                 {data.warningSignsToWatch && (
-                  <div className="text-rose-800">
+                  <div style={{ color: "#9f1239" }}>
                     <strong>Warning Signs:</strong> {data.warningSignsToWatch}
                   </div>
                 )}
@@ -430,24 +476,24 @@ export default function DischargePaperPrintPage() {
             </div>
 
             {/* Operations */}
-            <div>
-              <div className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 mb-1.5">
+            <div className="saraya-print-avoid-break">
+              <div className="font-extrabold underline decoration-teal-700 underline-offset-4 mb-1" style={{ color: "#0f172a" }}>
                 Operations:
               </div>
               {procedures.length > 0 ? (
-                <table className="w-full border border-slate-400 text-xs border-collapse">
+                <table className="w-full text-xs border-collapse" style={{ border: "1px solid #64748b" }}>
                   <thead>
-                    <tr className="bg-teal-50 text-teal-900">
-                      <th className="border border-slate-300 px-3 py-1.5 text-left w-16">
+                    <tr style={{ backgroundColor: "#e6f4f1", color: "#0f172a" }}>
+                      <th className="px-3 py-1.5 text-left w-14" style={{ border: "1px solid #cbd5e1" }}>
                         Op.
                       </th>
-                      <th className="border border-slate-300 px-3 py-1.5 text-left">
+                      <th className="px-3 py-1.5 text-left" style={{ border: "1px solid #cbd5e1" }}>
                         Procedure / Operation
                       </th>
-                      <th className="border border-slate-300 px-3 py-1.5 text-left w-32">
+                      <th className="px-3 py-1.5 text-left w-28" style={{ border: "1px solid #cbd5e1" }}>
                         Date
                       </th>
-                      <th className="border border-slate-300 px-3 py-1.5 text-left">
+                      <th className="px-3 py-1.5 text-left" style={{ border: "1px solid #cbd5e1" }}>
                         Notes
                       </th>
                     </tr>
@@ -455,16 +501,16 @@ export default function DischargePaperPrintPage() {
                   <tbody>
                     {procedures.map((proc, idx) => (
                       <tr key={idx}>
-                        <td className="border border-slate-300 px-3 py-1.5 font-mono">
+                        <td className="px-3 py-1 font-mono" style={{ border: "1px solid #cbd5e1", color: "#0f172a" }}>
                           #{idx + 1}
                         </td>
-                        <td className="border border-slate-300 px-3 py-1.5 font-bold">
+                        <td className="px-3 py-1 font-bold" style={{ border: "1px solid #cbd5e1", color: "#0f172a" }}>
                           {proc.name}
                         </td>
-                        <td className="border border-slate-300 px-3 py-1.5 font-mono">
+                        <td className="px-3 py-1 font-mono" style={{ border: "1px solid #cbd5e1", color: "#0f172a" }}>
                           {formatDateDmy(proc.date)}
                         </td>
-                        <td className="border border-slate-300 px-3 py-1.5 text-slate-700">
+                        <td className="px-3 py-1" style={{ border: "1px solid #cbd5e1", color: "#334155" }}>
                           {proc.notes || "—"}
                         </td>
                       </tr>
@@ -472,28 +518,31 @@ export default function DischargePaperPrintPage() {
                   </tbody>
                 </table>
               ) : (
-                <div className="border border-slate-300 rounded px-3 py-2 text-xs text-slate-500">
+                <div
+                  className="rounded px-3 py-1.5 text-xs font-medium"
+                  style={{ border: "1px solid #cbd5e1", backgroundColor: "#f8fafc", color: "#475569" }}
+                >
                   None recorded / لا توجد عمليات مسجلة
                 </div>
               )}
             </div>
 
-            <div className="grid grid-cols-1 gap-2 pt-1 text-xs">
+            <div className="grid grid-cols-1 gap-1.5 pt-1 text-xs saraya-print-avoid-break">
               <div className="flex items-baseline gap-2">
-                <span className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 shrink-0">
+                <span className="font-extrabold underline decoration-teal-700 underline-offset-4 shrink-0" style={{ color: "#0f172a" }}>
                   Next Appointment:
                 </span>
-                <span className="font-semibold text-slate-800">
+                <span className="font-semibold" style={{ color: "#1e293b" }}>
                   {nextAppointmentLines.length > 0
                     ? nextAppointmentLines.join(" — ")
                     : "—"}
                 </span>
               </div>
               <div className="flex items-baseline gap-2">
-                <span className="font-extrabold text-slate-900 underline decoration-teal-700 underline-offset-4 shrink-0">
+                <span className="font-extrabold underline decoration-teal-700 underline-offset-4 shrink-0" style={{ color: "#0f172a" }}>
                   Sick Leave:
                 </span>
-                <span className="font-bold text-slate-900">
+                <span className="font-bold" style={{ color: "#0f172a" }}>
                   {data.sickLeave || "—"}
                 </span>
               </div>
@@ -501,28 +550,37 @@ export default function DischargePaperPrintPage() {
           </div>
 
           {/* Signatures */}
-          <div className="mt-8 pt-6 border-t border-slate-300 grid grid-cols-3 gap-6 items-end text-xs">
+          <div
+            className="mt-5 pt-4 grid grid-cols-3 gap-6 items-end text-xs saraya-print-avoid-break"
+            style={{ borderTop: "1px solid #cbd5e1" }}
+          >
             <div dir="ltr">
-              <span className="font-extrabold text-slate-900">
+              <span className="font-extrabold" style={{ color: "#0f172a" }}>
                 Doctor&apos;s Name:
               </span>{" "}
-              <span className="font-bold text-slate-800">{doctorName}</span>
+              <span className="font-bold" style={{ color: "#1e293b" }}>{doctorName}</span>
             </div>
             <div className="text-center">
-              <div className="border-b border-dashed border-slate-500 h-8 mb-1" />
-              <span className="font-semibold text-slate-600">
+              <div className="h-7 mb-1" style={{ borderBottom: "1px dashed #64748b" }} />
+              <span className="font-semibold" style={{ color: "#475569" }}>
                 Signature · توقيع الطبيب
               </span>
             </div>
             <div className="text-center">
-              <div className="border border-dashed border-slate-400 rounded-lg h-12 flex items-center justify-center text-[10px] text-slate-500 font-semibold">
+              <div
+                className="rounded-lg h-11 flex items-center justify-center text-[10px] font-semibold"
+                style={{ border: "1px dashed #94a3b8", color: "#475569" }}
+              >
                 ختم المصحة / Hospital Stamp
               </div>
             </div>
           </div>
 
           {/* Footer */}
-          <footer className="mt-6 pt-3 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-500">
+          <footer
+            className="mt-4 pt-2 flex items-center justify-between text-[10px] saraya-print-avoid-break"
+            style={{ borderTop: "1px solid #cbd5e1", color: "#475569" }}
+          >
             <span>
               صادر عن نظام السرايا الطبي &nbsp;•&nbsp; Generated by Saraya
               Medical System

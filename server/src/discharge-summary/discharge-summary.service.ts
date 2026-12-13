@@ -114,10 +114,17 @@ export class DischargeSummaryService {
     // افتراض بعض الأدوية كمسودة
     const medsArray = (admission.encounter?.prescriptions ?? []).flatMap((p) =>
       p.items.map((i) => {
-        const doseStr = (i as any).dose || (i as any).dosage || '';
-        const freqStr = (i as any).frequency || '';
-        const durStr = (i as any).duration || '';
-        return `${i.product?.name ?? 'Unknown'} - ${doseStr} ${freqStr} for ${durStr}`.trim();
+        const doseStr = String(
+          (i as any).dose || (i as any).dosage || '',
+        ).trim();
+        const freqStr = String((i as any).frequency || '').trim();
+        const durStr = String((i as any).duration || '').trim();
+        const details = [doseStr, freqStr, durStr ? `for ${durStr}` : '']
+          .filter(Boolean)
+          .join(' ');
+        return [i.product?.name ?? 'Unknown', details]
+          .filter(Boolean)
+          .join(' - ');
       }),
     );
 

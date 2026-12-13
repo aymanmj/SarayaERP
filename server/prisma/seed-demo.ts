@@ -559,6 +559,12 @@ async function main() {
     where: { id: hospital.id },
     data: {
       organizationId: org.id,
+      name: 'مستشفى السرايا الدولي',
+      nameAr: 'مستشفى السرايا الدولي',
+      nameEn: 'SARAYA INTERNATIONAL HOSPITAL',
+      displayName: 'مستشفى السرايا الدولي',
+      displayNameAr: 'مستشفى السرايا الدولي',
+      displayNameEn: 'SARAYA INTERNATIONAL HOSPITAL',
       city: 'طرابلس',
       phone: '+218 21 360 1100',
       email: 'info@saraya-tripoli.ly',

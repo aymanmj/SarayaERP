@@ -1,6 +1,7 @@
 // src/pages/ActiveInpatientsPage.tsx
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { useNavigate } from "react-router-dom";
@@ -80,8 +81,15 @@ export default function ActiveInpatientsPage() {
 
   const [searchQuery, setSearchQuery] = useState("");
   const [wardFilter, setWardFilter] = useState("");
-  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
+  const [openMenu, setOpenMenu] = useState<{
+    id: number;
+    top: number;
+    left: number;
+    openUpward: boolean;
+    patient: ActiveInpatient;
+  } | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const portalMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Bed Assignment Modal
   const [showBedModal, setShowBedModal] = useState(false);
@@ -107,21 +115,30 @@ export default function ActiveInpatientsPage() {
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (
-        menuContainerRef.current &&
-        !menuContainerRef.current.contains(e.target as Node)
-      ) {
-        setOpenMenuId(null);
+      const target = e.target as HTMLElement | null;
+      if (portalMenuRef.current && portalMenuRef.current.contains(target)) {
+        return;
       }
+      if (target?.closest("[data-inpatient-menu-trigger='true']")) {
+        return;
+      }
+      setOpenMenu(null);
     };
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenMenuId(null);
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    const handleViewportChange = () => {
+      setOpenMenu(null);
     };
     document.addEventListener("mousedown", handleOutside);
     document.addEventListener("keydown", handleEscape);
+    window.addEventListener("resize", handleViewportChange);
+    window.addEventListener("scroll", handleViewportChange, true);
     return () => {
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleEscape);
+      window.removeEventListener("resize", handleViewportChange);
+      window.removeEventListener("scroll", handleViewportChange, true);
     };
   }, []);
 
@@ -432,7 +449,7 @@ export default function ActiveInpatientsPage() {
             {filteredPatients.map((p) => {
               const bedInfo = p.bedAssignments[0]?.bed;
               const wardName = p.bedAssignments[0]?.bed.ward.name;
-              const isMenuOpen = openMenuId === p.id;
+              const isMenuOpen = openMenu?.id === p.id;
               return (
                 <tr key={p.id} className="hover:bg-white/[0.02] transition-colors">
                   <td className="px-5 py-3.5">
@@ -503,69 +520,42 @@ export default function ActiveInpatientsPage() {
                       <div className="relative">
                         <button
                           type="button"
-                          onClick={() => setOpenMenuId(isMenuOpen ? null : p.id)}
+                          data-inpatient-menu-trigger="true"
+                          onClick={(e) => {
+                            if (isMenuOpen) {
+                              setOpenMenu(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuWidth = 208;
+                            const estimatedHeight = 220;
+                            const openUpward =
+                              typeof window !== "undefined" &&
+                              window.innerHeight - rect.bottom < estimatedHeight &&
+                              rect.top > estimatedHeight;
+                            const top = openUpward ? rect.top - 6 : rect.bottom + 6;
+                            const rawLeft = isRtl
+                              ? rect.left
+                              : rect.right - menuWidth;
+                            const maxLeft =
+                              typeof window !== "undefined"
+                                ? Math.max(12, window.innerWidth - menuWidth - 12)
+                                : 12;
+                            const left = Math.min(Math.max(12, rawLeft), maxLeft);
+                            setOpenMenu({
+                              id: p.id,
+                              top,
+                              left,
+                              openUpward,
+                              patient: p,
+                            });
+                          }}
                           aria-expanded={isMenuOpen}
                           className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
                         >
                           <MoreHorizontal className="w-4 h-4" />
                           <span>{t("common.more", "المزيد")}</span>
                         </button>
-
-                        {isMenuOpen && (
-                          <div
-                            className={`absolute ${
-                              isRtl ? "left-0" : "right-0"
-                            } top-full mt-1.5 w-48 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl z-30 overflow-hidden py-1`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                openTransferModal(p);
-                              }}
-                              className="w-full px-3.5 py-2 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
-                            >
-                              <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-400" />
-                              {t("inpatients.transferBtn", "نقل")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                navigate(`/surgery?encounterId=${p.id}`);
-                              }}
-                              className="w-full px-3.5 py-2 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
-                            >
-                              <Scissors className="w-3.5 h-3.5 text-purple-400" />
-                              {t("inpatients.surgeryBtn", "حجز عملية")}
-                            </button>
-                            {p.patient.gender === "FEMALE" && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenMenuId(null);
-                                  openNicuModal(p);
-                                }}
-                                className="w-full px-3.5 py-2 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
-                              >
-                                <Baby className="w-3.5 h-3.5 text-pink-400" />
-                                {t("inpatients.maternityBtn", "تسجيل مولود (NICU)")}
-                              </button>
-                            )}
-                            <div className="my-1 border-t border-slate-800" />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenMenuId(null);
-                                handleDischarge(p.id, p.patient.fullName, p.admission?.id);
-                              }}
-                              className="w-full px-3.5 py-2 text-right text-xs font-bold text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
-                            >
-                              <LogOut className="w-3.5 h-3.5" />
-                              {t("inpatients.dischargeBtn", "استخراج")}
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </div>
                   </td>
@@ -575,6 +565,96 @@ export default function ActiveInpatientsPage() {
           </tbody>
         </table>
       </div>
+
+      {/* Portal Dropdown Menu — renders in document.body so table overflow never clips it */}
+      {openMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={portalMenuRef}
+            data-testid="inpatient-actions-portal-menu"
+            dir={isRtl ? "rtl" : "ltr"}
+            style={{
+              position: "fixed",
+              top: openMenu.top,
+              left: openMenu.left,
+              transform: openMenu.openUpward ? "translateY(-100%)" : undefined,
+              zIndex: 9999,
+            }}
+            className="w-52 rounded-xl border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden py-1.5"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenu.patient;
+                setOpenMenu(null);
+                openTransferModal(target);
+              }}
+              className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-400" />
+              <span>{t("inpatients.transferBtn", "نقل")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const targetId = openMenu.patient.id;
+                setOpenMenu(null);
+                navigate(`/surgery?encounterId=${targetId}`);
+              }}
+              className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
+            >
+              <Scissors className="w-3.5 h-3.5 text-purple-400" />
+              <span>{t("inpatients.surgeryBtn", "حجز عملية")}</span>
+            </button>
+            {openMenu.patient.admission?.id && (
+              <button
+                type="button"
+                onClick={() => {
+                  const admId = openMenu.patient.admission?.id;
+                  setOpenMenu(null);
+                  if (admId) navigate(`/discharge-summary/${admId}`);
+                }}
+                className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{t("inpatients.dischargePaperBtn", "ملخص وورقة الخروج")}</span>
+              </button>
+            )}
+            {openMenu.patient.patient.gender === "FEMALE" && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = openMenu.patient;
+                  setOpenMenu(null);
+                  openNicuModal(target);
+                }}
+                className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-slate-200 hover:bg-slate-800/70 flex items-center gap-2 cursor-pointer"
+              >
+                <Baby className="w-3.5 h-3.5 text-pink-400" />
+                <span>{t("inpatients.maternityBtn", "تسجيل مولود (NICU)")}</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-slate-800" />
+            <button
+              type="button"
+              onClick={() => {
+                const target = openMenu.patient;
+                setOpenMenu(null);
+                handleDischarge(
+                  target.id,
+                  target.patient.fullName,
+                  target.admission?.id,
+                );
+              }}
+              className="w-full px-3.5 py-2.5 text-right text-xs font-bold text-rose-400 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>{t("inpatients.dischargeBtn", "استخراج")}</span>
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {/* Bed Assignment / Transfer Modal */}
       {showBedModal && selectedPatient && (
