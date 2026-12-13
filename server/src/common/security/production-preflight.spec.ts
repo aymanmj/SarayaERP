@@ -13,6 +13,7 @@ interface PreflightModule {
     repoRoot?: string;
     composeText?: string;
     nginxText?: string;
+    prometheusText?: string;
     envMap?: Record<string, string>;
   }) => PreflightResult;
 }
@@ -185,5 +186,16 @@ describe('Production Go-Live Preflight Gate (OPS06 / OPS07 / OPS08 / CAP11)', ()
     });
     expect(res.passed).toBe(false);
     expect(res.errors.some((e) => e.includes('apk add'))).toBe(true);
+  });
+
+  it('fails closed if monitoring/prometheus.yml rule_files path drifts from production mount', () => {
+    const badProm = 'rule_files:\n  - "/etc/prometheus/alert.rules.yml"\n';
+    const res = preflight.runProductionPreflight({
+      composeText: realCompose,
+      nginxText: realNginx,
+      prometheusText: badProm,
+    });
+    expect(res.passed).toBe(false);
+    expect(res.errors.some((e) => e.includes('OPS09'))).toBe(true);
   });
 });

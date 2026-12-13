@@ -1,0 +1,28 @@
+# ==============================================================================
+# Saraya ERP - Continuous WAL Archiving & PITR Overlay (RPO <= 5 minutes)
+# Usage:
+#   docker compose -f docker-compose.production.yml -f docker-compose.pitr.yml up -d
+# ==============================================================================
+
+services:
+  postgres:
+    command:
+      - postgres
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=test ! -f /wal_archive/%f && cp %p /wal_archive/%f.tmp && mv /wal_archive/%f.tmp /wal_archive/%f
+      - -c
+      - max_wal_senders=4
+    volumes:
+      - ${WAL_ARCHIVE_PATH:-./wal_archive}:/wal_archive
+
+  backup:
+    volumes:
+      - ${WAL_ARCHIVE_PATH:-./wal_archive}:/wal_archive:ro

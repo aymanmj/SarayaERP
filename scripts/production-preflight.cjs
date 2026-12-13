@@ -285,10 +285,22 @@ function validateEnvMap(envMap) {
   return { errors, warnings };
 }
 
+function validatePrometheusConfig(prometheusText, composeText) {
+  const errors = [];
+  const warnings = [];
+  if (composeText.includes('/etc/prometheus_config') && !/\/etc\/prometheus_config\/alert\.rules\.yml/.test(prometheusText)) {
+    errors.push(
+      'OPS09: monitoring/prometheus.yml rule_files must point to /etc/prometheus_config/alert.rules.yml to match docker-compose.production.yml mount.',
+    );
+  }
+  return { errors, warnings };
+}
+
 function runProductionPreflight(options = {}) {
   const repoRoot = options.repoRoot || path.resolve(__dirname, '..');
   const composePath = options.composePath || path.join(repoRoot, 'docker-compose.production.yml');
   const nginxPath = options.nginxPath || path.join(repoRoot, 'production', 'nginx', 'nginx.conf');
+  const prometheusPath = options.prometheusPath || path.join(repoRoot, 'monitoring', 'prometheus.yml');
 
   const composeText =
     options.composeText !== undefined
@@ -298,9 +310,19 @@ function runProductionPreflight(options = {}) {
     options.nginxText !== undefined
       ? options.nginxText
       : fs.readFileSync(nginxPath, 'utf8');
+  const prometheusText =
+    options.prometheusText !== undefined
+      ? options.prometheusText
+      : fs.existsSync(prometheusPath)
+        ? fs.readFileSync(prometheusPath, 'utf8')
+        : null;
 
   const composeRes = validateComposeText(composeText);
   const nginxRes = validateNginxText(nginxText);
+  const prometheusRes =
+    prometheusText !== null
+      ? validatePrometheusConfig(prometheusText, composeText)
+      : { errors: [], warnings: [] };
 
   let envRes = { errors: [], warnings: [] };
   if (options.envMap) {
@@ -310,8 +332,18 @@ function runProductionPreflight(options = {}) {
     envRes = validateEnvMap(parseEnvFile(rawEnv));
   }
 
-  const errors = [...composeRes.errors, ...nginxRes.errors, ...envRes.errors];
-  const warnings = [...composeRes.warnings, ...nginxRes.warnings, ...envRes.warnings];
+  const errors = [
+    ...composeRes.errors,
+    ...nginxRes.errors,
+    ...prometheusRes.errors,
+    ...envRes.errors,
+  ];
+  const warnings = [
+    ...composeRes.warnings,
+    ...nginxRes.warnings,
+    ...prometheusRes.warnings,
+    ...envRes.warnings,
+  ];
 
   return {
     passed: errors.length === 0,
@@ -357,6 +389,7 @@ module.exports = {
   parseEnvFile,
   validateComposeText,
   validateNginxText,
+  validatePrometheusConfig,
   validateEnvMap,
   runProductionPreflight,
 };
