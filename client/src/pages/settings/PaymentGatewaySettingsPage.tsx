@@ -24,13 +24,18 @@ import {
   PaymentGatewayProvider,
   PaymentGatewaySecretField,
   fetchGatewayConfigs,
+  fetchHospitalGatewayTransactions,
   getGatewayMethodMeta,
   testGatewayConfig,
   upsertGatewayConfig,
+  verifyGatewayTransaction,
+  verifyPendingGatewayTransactions,
 } from "../../api/paymentGateway";
 import {
+  SarayaKpiCard,
   SarayaPageHeader,
 } from "../../components/ui/SarayaPrimitives";
+import { formatMoney } from "../../utils/money";
 import { extractApiErrorMessage, STALE_TIME } from "../../lib/queryClient";
 import { queryKeys } from "../../lib/queryKeys";
 
@@ -607,6 +612,12 @@ function ProviderConfigCard({
 
 export default function PaymentGatewaySettingsPage() {
   const queryClient = useQueryClient();
+  const [activeTab, setActiveTab] = useState<"CONFIGS" | "RECONCILE">(
+    "CONFIGS",
+  );
+  const [txStatusFilter, setTxStatusFilter] = useState<string>("ALL");
+  const [verifyingTxId, setVerifyingTxId] = useState<number | null>(null);
+  const [verifyingBatch, setVerifyingBatch] = useState(false);
 
   const configsQuery = useQuery({
     queryKey: queryKeys.paymentGateways.configs,
@@ -614,11 +625,50 @@ export default function PaymentGatewaySettingsPage() {
     queryFn: fetchGatewayConfigs,
   });
 
+  const txQuery = useQuery({
+    queryKey: [...queryKeys.paymentGateways.all, "reconcile", txStatusFilter],
+    enabled: activeTab === "RECONCILE",
+    staleTime: 10_000,
+    queryFn: () =>
+      fetchHospitalGatewayTransactions({
+        status: txStatusFilter === "ALL" ? undefined : txStatusFilter,
+        limit: 50,
+      }),
+  });
+
   const handleRefresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways.configs }),
       queryClient.invalidateQueries({ queryKey: queryKeys.paymentGateways.all }),
     ]);
+  };
+
+  const handleVerifySingle = async (txId: number) => {
+    setVerifyingTxId(txId);
+    try {
+      const res = await verifyGatewayTransaction(txId);
+      toast.success(`تم التحقق من المعاملة #${txId}: ${res.status}`);
+      await txQuery.refetch();
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, "فشل التحقق من المعاملة"));
+    } finally {
+      setVerifyingTxId(null);
+    }
+  };
+
+  const handleVerifyPendingBatch = async () => {
+    setVerifyingBatch(true);
+    try {
+      const res = await verifyPendingGatewayTransactions(20);
+      toast.success(
+        `فُحصت ${res.checked} معاملة: سُوّيت ${res.settled} • معلّقة ${res.stillPending} • فشلت ${res.failed}`,
+      );
+      await txQuery.refetch();
+    } catch (err) {
+      toast.error(extractApiErrorMessage(err, "تعذر التحقق الجماعي"));
+    } finally {
+      setVerifyingBatch(false);
+    }
   };
 
   const handleSaved = async (saved: GatewayConfigItem) => {
@@ -644,49 +694,223 @@ export default function PaymentGatewaySettingsPage() {
     (configsQuery.data?.configs ?? []).map((item) => [item.provider, item]),
   );
   const bankAccounts = configsQuery.data?.bankAccounts ?? [];
+  const summary = txQuery.data?.summary;
 
   return (
     <div className="space-y-5 text-slate-100" dir="rtl">
       <SarayaPageHeader
         title="إعدادات بوابات الدفع الإلكتروني الليبية"
-        subtitle="إدارة مفاتيح الربط المشفّرة (بلوتو، دي باي، وبيئة المحاكاة) وربط حسابات التسوية البنكية لكل منشأة."
+        subtitle="إدارة مفاتيح الربط المشفّرة (بلوتو، دي باي، وبيئة المحاكاة) والمصالحة ومتابعة الاستثناءات."
         icon={<ShieldCheck className="w-6 h-6" />}
         actions={
-          <button
-            type="button"
-            onClick={() => void handleRefresh()}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${configsQuery.isFetching ? "animate-spin" : ""}`}
-            />
-            تحديث
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex bg-slate-950 border border-slate-800 rounded-xl p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab("CONFIGS")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  activeTab === "CONFIGS"
+                    ? "bg-sky-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                إعدادات البوابات
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("RECONCILE")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  activeTab === "RECONCILE"
+                    ? "bg-sky-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                المصالحة ومتابعة المعاملات
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${configsQuery.isFetching || txQuery.isFetching ? "animate-spin" : ""}`}
+              />
+              تحديث
+            </button>
+          </div>
         }
       />
 
-      {configsQuery.isPending ? (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-10 text-center text-sm text-slate-400">
-          جارِ تحميل إعدادات بوابات الدفع...
-        </div>
-      ) : configsQuery.isError ? (
-        <div className="rounded-2xl border border-rose-500/30 bg-rose-950/30 p-6 text-sm text-rose-300">
-          تعذر تحميل إعدادات بوابات الدفع الإلكتروني.
-        </div>
+      {activeTab === "CONFIGS" ? (
+        configsQuery.isPending ? (
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-10 text-center text-sm text-slate-400">
+            جارِ تحميل إعدادات بوابات الدفع...
+          </div>
+        ) : configsQuery.isError ? (
+          <div className="rounded-2xl border border-rose-500/30 bg-rose-950/30 p-6 text-sm text-rose-300">
+            تعذر تحميل إعدادات بوابات الدفع الإلكتروني.
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {MANAGED_PROVIDERS.map((provider) => {
+              const existing = configsByProvider.get(provider);
+              return (
+                <ProviderConfigCard
+                  key={`${provider}-${existing?.updatedAt ?? "new"}`}
+                  provider={provider}
+                  existing={existing}
+                  bankAccounts={bankAccounts}
+                  onSaved={handleSaved}
+                />
+              );
+            })}
+          </div>
+        )
       ) : (
         <div className="space-y-4">
-          {MANAGED_PROVIDERS.map((provider) => {
-            const existing = configsByProvider.get(provider);
-            return (
-              <ProviderConfigCard
-                key={`${provider}-${existing?.updatedAt ?? "new"}`}
-                provider={provider}
-                existing={existing}
-                bankAccounts={bankAccounts}
-                onSaved={handleSaved}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <SarayaKpiCard
+              label="المعاملات الناجحة"
+              value={summary?.succeededCount ?? 0}
+              subtext={formatMoney(summary?.succeededTotalText ?? "0.000")}
+              accent="emerald"
+            />
+            <SarayaKpiCard
+              label="المعاملات المعلّقة"
+              value={summary?.pendingCount ?? 0}
+              subtext={formatMoney(summary?.pendingTotalText ?? "0.000")}
+              accent="amber"
+            />
+            <SarayaKpiCard
+              label="الاستثناءات / تعارض المبالغ"
+              value={summary?.exceptionCount ?? 0}
+              subtext="OVERPAYMENT / MISMATCH"
+              accent={(summary?.exceptionCount ?? 0) > 0 ? "rose" : "sky"}
+            />
+            <SarayaKpiCard
+              label="المعاملات الفاشلة"
+              value={summary?.failedCount ?? 0}
+              accent="rose"
+            />
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: "ALL", label: "الكل" },
+                { key: "PENDING", label: "معلّقة" },
+                { key: "SUCCEEDED", label: "ناجحة" },
+                { key: "FAILED", label: "فاشلة" },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setTxStatusFilter(f.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    txStatusFilter === f.key
+                      ? "bg-sky-600 text-white"
+                      : "bg-slate-950 border border-slate-800 text-slate-300"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={verifyingBatch}
+              onClick={() => void handleVerifyPendingBatch()}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${verifyingBatch ? "animate-spin" : ""}`}
               />
-            );
-          })}
+              {verifyingBatch ? "جارِ التحقق..." : "التحقق الجماعي من المعلّق"}
+            </button>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 overflow-x-auto">
+            <table className="w-full text-xs text-right">
+              <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400">
+                <tr>
+                  <th className="p-3 font-semibold">#</th>
+                  <th className="p-3 font-semibold">الفاتورة / المريض</th>
+                  <th className="p-3 font-semibold">المزوّد / الوسيلة</th>
+                  <th className="p-3 font-semibold">المبلغ</th>
+                  <th className="p-3 font-semibold">الحالة</th>
+                  <th className="p-3 font-semibold">ملاحظات / استثناء</th>
+                  <th className="p-3 font-semibold text-center">إجراء</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {(txQuery.data?.transactions ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-8 text-center text-slate-400">
+                      {txQuery.isLoading
+                        ? "جارِ تحميل المعاملات..."
+                        : "لا توجد معاملات مطابقة."}
+                    </td>
+                  </tr>
+                )}
+                {(txQuery.data?.transactions ?? []).map((tx) => (
+                  <tr key={tx.id} className="hover:bg-slate-800/30">
+                    <td className="p-3 font-mono font-bold text-sky-400">
+                      #{tx.id}
+                    </td>
+                    <td className="p-3">
+                      <div className="font-bold text-slate-100">
+                        فاتورة #{tx.invoiceId}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {tx.invoice?.patientName ?? "—"}
+                      </div>
+                    </td>
+                    <td className="p-3 font-mono text-slate-300">
+                      {tx.provider} • {tx.methodCode}
+                    </td>
+                    <td className="p-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
+                      {formatMoney(tx.amount)}
+                    </td>
+                    <td className="p-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                          tx.status === "SUCCEEDED"
+                            ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                            : tx.status === "FAILED"
+                              ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                              : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                        }`}
+                      >
+                        {tx.status}
+                      </span>
+                    </td>
+                    <td className="p-3 text-[11px] text-slate-300">
+                      {tx.failureCode ? (
+                        <span className="text-rose-300 font-bold">
+                          {tx.failureCode}
+                        </span>
+                      ) : (
+                        tx.gatewayReference || "—"
+                      )}
+                    </td>
+                    <td className="p-3 text-center">
+                      {["PENDING", "PROCESSING"].includes(tx.status) && (
+                        <button
+                          type="button"
+                          disabled={verifyingTxId === tx.id}
+                          onClick={() => void handleVerifySingle(tx.id)}
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          تحقق
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>

@@ -84,9 +84,15 @@ export class RadiologyController {
   }
 
   @Get('stations')
-  @Permissions('radiology:view')
-  async listStations(@CurrentUser() user: JwtPayload) {
-    return this.radiologyService.listStations(user.hospitalId);
+  @Permissions('radiology:view', 'integration:manage')
+  async listStations(
+    @CurrentUser() user: JwtPayload,
+    @Query('includeInactive') includeInactive?: string,
+  ) {
+    return this.radiologyService.listStations(
+      user.hospitalId,
+      includeInactive === 'true',
+    );
   }
 
   @Post('stations')
@@ -97,6 +103,23 @@ export class RadiologyController {
     @Body() dto: CreateRadiologyStationDto,
   ) {
     return this.radiologyService.createStation(user.hospitalId, user.sub, dto);
+  }
+
+  @Patch('stations/:id')
+  @AuditInTransaction()
+  @Permissions('radiology:manage')
+  async updateStation(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body()
+    dto: { stationName?: string; roomLocation?: string; isActive?: boolean },
+  ) {
+    return this.radiologyService.updateStation(
+      user.hospitalId,
+      id,
+      user.sub,
+      dto,
+    );
   }
 
   @Get('critical-notifications')

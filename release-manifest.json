@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-06",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
-  "schemaMigrationHead": "20261223233000_integration_protocol_astm",
+  "schemaMigrationHead": "20261224002000_biometric_adms_stamps",
   "images": {
     "backend": "ghcr.io/aymanmj/saraya-backend",
     "frontend": "ghcr.io/aymanmj/saraya-frontend"

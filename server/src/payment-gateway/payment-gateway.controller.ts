@@ -96,6 +96,35 @@ export class PaymentGatewayController {
     );
   }
 
+  @Get('transactions')
+  @Permissions('cashier:view', 'cashier:manage', 'admin:view', 'admin:manage')
+  async listHospitalTransactions(
+    @CurrentUser() user: JwtPayload,
+    @Query('status') status?: string,
+    @Query('provider') provider?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    const limit = limitRaw ? Number(limitRaw) : undefined;
+    return this.paymentGatewayService.listHospitalTransactions(
+      user.hospitalId,
+      { status, provider, limit: Number.isFinite(limit) ? limit : undefined },
+    );
+  }
+
+  @Post('transactions/verify-pending')
+  @Permissions('cashier:manage', 'admin:manage')
+  async verifyPendingTransactions(
+    @CurrentUser() user: JwtPayload,
+    @Query('limit') limitRaw?: string,
+  ) {
+    const limit = limitRaw ? Number(limitRaw) : undefined;
+    return this.paymentGatewayService.verifyPendingTransactions(
+      user.hospitalId,
+      user.sub,
+      Number.isFinite(limit) ? limit : undefined,
+    );
+  }
+
   @Get('invoices/:invoiceId/transactions')
   @Permissions('cashier:view', 'cashier:manage')
   async listInvoiceTransactions(

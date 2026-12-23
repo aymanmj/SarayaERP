@@ -147,9 +147,37 @@ export default function IntegrationPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language !== "en";
 
-  const [activeTab, setActiveTab] = useState<"DEVICES" | "LOGS">("DEVICES");
+  const [activeTab, setActiveTab] = useState<"DEVICES" | "LOGS" | "PACS">(
+    "DEVICES",
+  );
   const [devices, setDevices] = useState<Device[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [pacsHealth, setPacsHealth] = useState<{
+    configured: boolean;
+    reachable: boolean;
+    latencyMs: number;
+    orthancVersion: string | null;
+    dicomAet: string | null;
+    activeStationsCount: number;
+    pendingMwlCount: number;
+    error?: string;
+  } | null>(null);
+  const [stations, setStations] = useState<
+    Array<{
+      id: number;
+      stationAet: string;
+      stationName: string;
+      modality: string;
+      roomLocation: string | null;
+      isActive: boolean;
+    }>
+  >([]);
+  const [newStation, setNewStation] = useState({
+    stationAet: "",
+    stationName: "",
+    modality: "CR",
+    roomLocation: "",
+  });
   const [listenerStatus, setListenerStatus] =
     useState<ListenerStatusResponse | null>(null);
   const [connectionResults, setConnectionResults] = useState<
@@ -245,6 +273,21 @@ export default function IntegrationPage() {
     [labTests.length, t],
   );
 
+  const loadPacs = useCallback(async () => {
+    try {
+      const [hRes, sRes] = await Promise.all([
+        apiClient.get("/radiology/pacs/health"),
+        apiClient.get("/radiology/stations", {
+          params: { includeInactive: "true" },
+        }),
+      ]);
+      setPacsHealth(hRes.data);
+      setStations(Array.isArray(sRes.data) ? sRes.data : []);
+    } catch {
+      toast.error("تعذر تحميل حالة Orthanc أو محطات الأشعة");
+    }
+  }, []);
+
   useEffect(() => {
     void loadDevices();
     void loadListenerStatus();
@@ -253,8 +296,47 @@ export default function IntegrationPage() {
   useEffect(() => {
     if (activeTab === "LOGS") {
       void loadLogs();
+    } else if (activeTab === "PACS") {
+      void loadPacs();
     }
-  }, [activeTab, loadLogs]);
+  }, [activeTab, loadLogs, loadPacs]);
+
+  const handleCreateStation = async () => {
+    if (!newStation.stationAet.trim() || !newStation.stationName.trim()) {
+      toast.warning("يرجى إدخال AE Title واسم المحطة");
+      return;
+    }
+    try {
+      await apiClient.post("/radiology/stations", {
+        stationAet: newStation.stationAet.trim().toUpperCase(),
+        stationName: newStation.stationName.trim(),
+        modality: newStation.modality,
+        roomLocation: newStation.roomLocation.trim() || undefined,
+      });
+      toast.success("تمت إضافة محطة الأشعة");
+      setNewStation({
+        stationAet: "",
+        stationName: "",
+        modality: "CR",
+        roomLocation: "",
+      });
+      await loadPacs();
+    } catch {
+      toast.error("فشل إضافة محطة الأشعة");
+    }
+  };
+
+  const handleToggleStation = async (id: number, currentActive: boolean) => {
+    try {
+      await apiClient.patch(`/radiology/stations/${id}`, {
+        isActive: !currentActive,
+      });
+      toast.success("تم تحديث حالة المحطة");
+      await loadPacs();
+    } catch {
+      toast.error("تعذر تحديث حالة المحطة");
+    }
+  };
 
   useEffect(() => {
     if (selectedDeviceId) {
@@ -501,6 +583,17 @@ export default function IntegrationPage() {
                 }`}
               >
                 {t("integration.messageLogs", "سجل الرسائل")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("PACS")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  activeTab === "PACS"
+                    ? "bg-sky-600 text-slate-50 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                محطات الأشعة وPACS
               </button>
             </div>
             <button
@@ -1009,6 +1102,216 @@ export default function IntegrationPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {activeTab === "PACS" && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <SarayaKpiCard
+              label="حالة أرشيف Orthanc PACS"
+              value={
+                pacsHealth
+                  ? pacsHealth.reachable
+                    ? "متصل"
+                    : pacsHealth.configured
+                      ? "غير متاح"
+                      : "غير مهيأ"
+                  : "—"
+              }
+              subtext={
+                pacsHealth?.reachable
+                  ? `الاستجابة: ${pacsHealth.latencyMs}ms`
+                  : pacsHealth?.error
+              }
+              accent={pacsHealth?.reachable ? "emerald" : "amber"}
+              icon={
+                pacsHealth?.reachable ? (
+                  <Wifi className="w-5 h-5" />
+                ) : (
+                  <WifiOff className="w-5 h-5" />
+                )
+              }
+            />
+            <SarayaKpiCard
+              label="إصدار Orthanc / AET"
+              value={pacsHealth?.orthancVersion ?? "—"}
+              subtext={`AET: ${pacsHealth?.dicomAet ?? "—"}`}
+              accent="sky"
+              icon={<Server className="w-5 h-5" />}
+            />
+            <SarayaKpiCard
+              label="المحطات النشطة"
+              value={pacsHealth?.activeStationsCount ?? 0}
+              accent="teal"
+              icon={<Radio className="w-5 h-5" />}
+            />
+            <SarayaKpiCard
+              label="طلبات MWL بانتظار الصور"
+              value={pacsHealth?.pendingMwlCount ?? 0}
+              accent="indigo"
+              icon={<Activity className="w-5 h-5" />}
+            />
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-100">
+                إدارة محطات الأشعة (DICOM Modality Stations / AE Title)
+              </h3>
+              <button
+                type="button"
+                onClick={() => void loadPacs()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                تحديث
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 bg-slate-950/70 p-3.5 rounded-xl border border-slate-800 items-end">
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 block">
+                  AE Title
+                </label>
+                <input
+                  dir="ltr"
+                  value={newStation.stationAet}
+                  onChange={(e) =>
+                    setNewStation({ ...newStation, stationAet: e.target.value })
+                  }
+                  placeholder="SARAYA_CT1"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100"
+                />
+              </div>
+              <div className="md:col-span-3 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 block">
+                  اسم المحطة
+                </label>
+                <input
+                  value={newStation.stationName}
+                  onChange={(e) =>
+                    setNewStation({
+                      ...newStation,
+                      stationName: e.target.value,
+                    })
+                  }
+                  placeholder="جهاز الأشعة المقطعية 1"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+                />
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 block">
+                  Modality
+                </label>
+                <select
+                  value={newStation.modality}
+                  onChange={(e) =>
+                    setNewStation({ ...newStation, modality: e.target.value })
+                  }
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+                >
+                  {["CR", "DX", "CT", "MR", "US", "MG", "RF", "XA", "NM", "PT", "DXA", "OT"].map(
+                    (m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ),
+                  )}
+                </select>
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label className="text-[11px] font-semibold text-slate-400 block">
+                  الموقع / الغرفة
+                </label>
+                <input
+                  value={newStation.roomLocation}
+                  onChange={(e) =>
+                    setNewStation({
+                      ...newStation,
+                      roomLocation: e.target.value,
+                    })
+                  }
+                  placeholder="الطابق الأول"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCreateStation()}
+                  className="w-full px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-slate-50 cursor-pointer"
+                >
+                  إضافة محطة
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-800">
+              <table className="w-full text-xs text-right">
+                <thead className="bg-slate-950/70 border-b border-slate-800 text-slate-400">
+                  <tr>
+                    <th className="p-3 font-semibold">AE Title</th>
+                    <th className="p-3 font-semibold">اسم المحطة</th>
+                    <th className="p-3 font-semibold text-center">Modality</th>
+                    <th className="p-3 font-semibold">الموقع</th>
+                    <th className="p-3 font-semibold text-center">الحالة</th>
+                    <th className="p-3 font-semibold text-center">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {stations.length === 0 && (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="p-8 text-center text-slate-400"
+                      >
+                        لا توجد محطات أشعة مسجلة.
+                      </td>
+                    </tr>
+                  )}
+                  {stations.map((st) => (
+                    <tr key={st.id} className="hover:bg-slate-800/30">
+                      <td className="p-3 font-mono font-bold text-sky-300">
+                        {st.stationAet}
+                      </td>
+                      <td className="p-3 font-semibold text-slate-100">
+                        {st.stationName}
+                      </td>
+                      <td className="p-3 text-center font-mono">
+                        {st.modality}
+                      </td>
+                      <td className="p-3 text-slate-400">
+                        {st.roomLocation || "—"}
+                      </td>
+                      <td className="p-3 text-center">
+                        <span
+                          className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                            st.isActive
+                              ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                              : "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                          }`}
+                        >
+                          {st.isActive ? "نشطة" : "معطلة"}
+                        </span>
+                      </td>
+                      <td className="p-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleStation(st.id, st.isActive)
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold cursor-pointer"
+                        >
+                          {st.isActive ? "تعطيل" : "تفعيل"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

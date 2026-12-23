@@ -1061,4 +1061,86 @@ describe('PaymentGatewayService', () => {
       }),
     );
   });
+
+  it('lists hospital gateway transactions with exact Money reconciliation summary and verifies pending batch', async () => {
+    const rowSucceeded = {
+      id: 201,
+      hospitalId: 1,
+      invoiceId: 10,
+      paymentId: 50,
+      configId: 1,
+      provider: PaymentGatewayProvider.SANDBOX_MOCK,
+      methodCode: 'SANDBOX_OTP',
+      flowType: PaymentFlowType.OTP_2STEP,
+      amount: new Prisma.Decimal('120.250'),
+      currency: 'LYD',
+      status: PaymentTransactionStatus.SUCCEEDED,
+      idempotencyKey: 'k-201',
+      providerSessionId: 's-201',
+      gatewayReference: 'g-201',
+      checkoutUrl: null,
+      failureCode: null,
+      failureReason: null,
+      initiatedByUserId: 1,
+      initiatedByPatientId: null,
+      expiresAt: null,
+      completedAt: new Date(),
+      rawWebhookPayload: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      invoice: {
+        id: 10,
+        totalAmount: new Prisma.Decimal('120.250'),
+        status: InvoiceStatus.PAID,
+        patient: { fullName: 'أحمد سالم', mrn: 'MRN-1' },
+      },
+    };
+    const rowPending = {
+      ...rowSucceeded,
+      id: 202,
+      paymentId: null,
+      status: PaymentTransactionStatus.PENDING,
+      amount: new Prisma.Decimal('40.500'),
+    };
+    const rowException = {
+      ...rowSucceeded,
+      id: 203,
+      paymentId: null,
+      status: PaymentTransactionStatus.FAILED,
+      failureCode: 'OVERPAYMENT_BLOCKED',
+      amount: new Prisma.Decimal('10.000'),
+    };
+
+    const findManyMock = prismaMock.paymentTransaction.findMany;
+    findManyMock
+      .mockResolvedValueOnce([rowSucceeded, rowPending, rowException])
+      .mockResolvedValueOnce([rowSucceeded, rowPending, rowException]);
+
+    const res = await service.listHospitalTransactions(1, {});
+    expect(res.summary).toEqual({
+      totalCount: 3,
+      succeededCount: 1,
+      pendingCount: 1,
+      failedCount: 1,
+      exceptionCount: 1,
+      succeededTotalText: '120.250',
+      pendingTotalText: '40.500',
+    });
+    expect(res.transactions[0].invoice?.patientName).toBe('أحمد سالم');
+
+    findManyMock.mockResolvedValueOnce([{ id: 202 }]);
+    jest.spyOn(service, 'verifyTransaction').mockResolvedValueOnce({
+      status: PaymentTransactionStatus.SUCCEEDED,
+      idempotent: false,
+    } as never);
+
+    const batch = await service.verifyPendingTransactions(1, 1);
+    expect(batch).toEqual({
+      checked: 1,
+      settled: 1,
+      stillPending: 0,
+      failed: 0,
+      results: [{ txId: 202, status: PaymentTransactionStatus.SUCCEEDED }],
+    });
+  });
 });

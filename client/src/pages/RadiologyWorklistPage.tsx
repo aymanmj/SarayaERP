@@ -348,6 +348,37 @@ export default function RadiologyWorklistPage() {
                       {t("radiology.actions.openStudy", "فتح دراسة الأشعة")}
                     </a>
                   )}
+                  {!it.viewerUrl &&
+                    it.status === "IN_PROGRESS" &&
+                    it.dicomAccessionNumber && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiClient.post(
+                              `/radiology/orders/${it.id}/dicom-auto-link`,
+                            );
+                            toast.success(
+                              "تم العثور على الدراسة وربطها بنجاح من Orthanc PACS",
+                            );
+                            void load();
+                          } catch (err: unknown) {
+                            const msg =
+                              (
+                                err as {
+                                  response?: { data?: { message?: string } };
+                                }
+                              )?.response?.data?.message ||
+                              "لم تُعثر الدراسة بعد في أرشيف PACS";
+                            toast.error(msg);
+                          }
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white flex items-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>ربط تلقائي (PACS)</span>
+                      </button>
+                    )}
                   {(it.status === "PENDING" || it.status === "SCHEDULED") && (
                     <button
                       onClick={() => handleStart(it)}

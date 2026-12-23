@@ -37,15 +37,10 @@ import {
 
 @Controller()
 export class BiometricAttendanceController {
-  private static deviceStamps = new Map<
-    string,
-    { attStamp?: string; opStamp?: string }
-  >();
-
   constructor(private readonly service: BiometricAttendanceService) {}
 
   // =========================================================================
-  // 1. ZKTECO ADMS CLOUD PUSH HARDWARE PROTOCOL (/iclock/cdata)
+  // 1. ZKTECO ADMS CLOUD PUSH HARDWARE PROTOCOL (/iclock/*)
   //    Protected by AdmsDeviceGuard (LAN IP + Registered Active SN + IP Match + SHA-256 Secret)
   // =========================================================================
 
@@ -61,13 +56,11 @@ export class BiometricAttendanceController {
       clientIp,
     );
 
-    const savedStamps = BiometricAttendanceController.deviceStamps.get(
-      device.serialNumber,
-    );
+    const savedStamps = await this.service.getDeviceStamps(device.id);
     const body = buildAdmsHandshakeResponse(
       device.serialNumber,
-      savedStamps?.attStamp ?? '0',
-      savedStamps?.opStamp ?? '0',
+      savedStamps.attStamp,
+      savedStamps.opStamp,
     );
     res.setHeader('Content-Type', 'text/plain');
     return res.status(200).send(body);
@@ -90,12 +83,7 @@ export class BiometricAttendanceController {
       device.serialNumber,
       clientIp,
     );
-
-    const cur =
-      BiometricAttendanceController.deviceStamps.get(device.serialNumber) ?? {};
-    if (attStamp && /^\d+$/.test(attStamp)) cur.attStamp = attStamp;
-    if (opStamp && /^\d+$/.test(opStamp)) cur.opStamp = opStamp;
-    BiometricAttendanceController.deviceStamps.set(device.serialNumber, cur);
+    await this.service.saveDeviceStamps(device.id, attStamp, opStamp);
 
     const isAttLog = !table || table.toUpperCase() === 'ATTLOG';
     let rawBody = '';
@@ -124,6 +112,34 @@ export class BiometricAttendanceController {
 
     res.setHeader('Content-Type', 'text/plain');
     return res.status(200).send(`OK: ${ackCount}`);
+  }
+
+  @Public()
+  @UseGuards(AdmsDeviceGuard)
+  @Get('iclock/getrequest')
+  async admsGetRequest(@Req() req: AdmsRequest, @Res() res: Response) {
+    const device = req.admsDevice!;
+    await this.service.recordDeviceHeartbeat(
+      device.id,
+      device.serialNumber,
+      req.admsClientIp ?? '',
+    );
+    res.setHeader('Content-Type', 'text/plain');
+    return res.status(200).send('OK');
+  }
+
+  @Public()
+  @UseGuards(AdmsDeviceGuard)
+  @Post('iclock/devicecmd')
+  async admsDeviceCmd(@Req() req: AdmsRequest, @Res() res: Response) {
+    const device = req.admsDevice!;
+    await this.service.recordDeviceHeartbeat(
+      device.id,
+      device.serialNumber,
+      req.admsClientIp ?? '',
+    );
+    res.setHeader('Content-Type', 'text/plain');
+    return res.status(200).send('OK');
   }
 
   // =========================================================================

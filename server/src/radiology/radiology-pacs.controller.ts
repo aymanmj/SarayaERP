@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Get,
   Param,
   ParseIntPipe,
   Post,
@@ -21,13 +22,19 @@ class LinkDicomStudyDto {
   studyInstanceUid!: string;
 }
 
-@Controller('radiology/orders')
+@Controller('radiology')
 @RequireFeature('RADIOLOGY')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class RadiologyPacsController {
   constructor(private readonly pacs: RadiologyPacsService) {}
 
-  @Post(':id/dicom-worklist')
+  @Get('pacs/health')
+  @Permissions('radiology:view', 'integration:manage')
+  health(@CurrentUser() user: JwtPayload) {
+    return this.pacs.getOrthancHealth(user.hospitalId);
+  }
+
+  @Post('orders/:id/dicom-worklist')
   @Permissions('radiology:manage')
   prepare(
     @Param('id', ParseIntPipe) id: number,
@@ -36,7 +43,7 @@ export class RadiologyPacsController {
     return this.pacs.prepareWorklist(user.hospitalId, id);
   }
 
-  @Post(':id/dicom-study')
+  @Post('orders/:id/dicom-study')
   @AuditInTransaction()
   @Permissions('radiology:manage')
   link(
@@ -50,5 +57,15 @@ export class RadiologyPacsController {
       user.sub,
       body.studyInstanceUid,
     );
+  }
+
+  @Post('orders/:id/dicom-auto-link')
+  @AuditInTransaction()
+  @Permissions('radiology:manage')
+  autoLink(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.pacs.autoDiscoverAndLinkStudy(user.hospitalId, id, user.sub);
   }
 }

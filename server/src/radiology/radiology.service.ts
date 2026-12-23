@@ -192,9 +192,12 @@ export class RadiologyService {
     return template;
   }
 
-  async listStations(hospitalId: number) {
+  async listStations(hospitalId: number, includeInactive = false) {
     return this.prisma.radiologyStation.findMany({
-      where: { hospitalId, isActive: true },
+      where: {
+        hospitalId,
+        ...(includeInactive ? {} : { isActive: true }),
+      },
       orderBy: [{ modality: 'asc' }, { stationAet: 'asc' }],
     });
   }
@@ -225,6 +228,49 @@ export class RadiologyService {
         details: { stationAet, modality },
       });
       return { station: created, audit: auditEntry };
+    });
+    publishCommittedCriticalAudit(audit);
+    return station;
+  }
+
+  async updateStation(
+    hospitalId: number,
+    id: number,
+    userId: number,
+    dto: { stationName?: string; roomLocation?: string; isActive?: boolean },
+  ) {
+    const { station, audit } = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.radiologyStation.findFirst({
+        where: { id, hospitalId },
+        select: { id: true, stationAet: true },
+      });
+      if (!existing) {
+        throw new NotFoundException('محطة الأشعة غير موجودة في هذه المنشأة');
+      }
+      const updated = await tx.radiologyStation.update({
+        where: { id: existing.id },
+        data: {
+          ...(dto.stationName !== undefined
+            ? { stationName: dto.stationName.trim() }
+            : {}),
+          ...(dto.roomLocation !== undefined
+            ? { roomLocation: dto.roomLocation.trim() || null }
+            : {}),
+          ...(dto.isActive !== undefined ? { isActive: dto.isActive } : {}),
+        },
+      });
+      const auditEntry = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'RADIOLOGY_STATION_UPDATED',
+        entity: 'RadiologyStation',
+        entityId: updated.id,
+        details: {
+          stationAet: existing.stationAet,
+          isActive: updated.isActive,
+        },
+      });
+      return { station: updated, audit: auditEntry };
     });
     publishCommittedCriticalAudit(audit);
     return station;

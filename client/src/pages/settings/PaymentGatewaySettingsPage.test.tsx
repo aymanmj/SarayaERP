@@ -11,6 +11,9 @@ vi.mock("../../api/paymentGateway", async (importOriginal) => {
     fetchGatewayConfigs: vi.fn(),
     upsertGatewayConfig: vi.fn(),
     testGatewayConfig: vi.fn(),
+    fetchHospitalGatewayTransactions: vi.fn(),
+    verifyPendingGatewayTransactions: vi.fn(),
+    verifyGatewayTransaction: vi.fn(),
   };
 });
 
@@ -196,5 +199,75 @@ describe("PaymentGatewaySettingsPage", () => {
         }),
       );
     });
+  });
+
+  it("opens reconciliation tab, renders summary KPIs and exception badges, and runs bulk verify", async () => {
+    vi.mocked(pgApi.fetchGatewayConfigs).mockResolvedValue({
+      configs: [],
+      bankAccounts: [],
+    });
+    vi.mocked(pgApi.fetchHospitalGatewayTransactions).mockResolvedValue({
+      transactions: [
+        {
+          id: 501,
+          hospitalId: 1,
+          invoiceId: 7,
+          paymentId: null,
+          provider: "SANDBOX_MOCK",
+          methodCode: "SANDBOX_OTP",
+          flowType: "OTP_2STEP",
+          amount: "45.500",
+          currency: "LYD",
+          status: "FAILED",
+          idempotencyKey: "k-501",
+          providerSessionId: "s-501",
+          gatewayReference: null,
+          checkoutUrl: null,
+          failureCode: "OVERPAYMENT_BLOCKED",
+          failureReason: "Overpayment blocked",
+          expiresAt: null,
+          completedAt: null,
+          createdAt: "2026-12-23T12:00:00.000Z",
+          updatedAt: "2026-12-23T12:00:00.000Z",
+          invoice: {
+            id: 7,
+            totalAmount: "45.500",
+            status: "PAID",
+            patientName: "خالد سالم",
+            patientMrn: "MRN-7",
+          },
+        },
+      ],
+      summary: {
+        totalCount: 1,
+        succeededCount: 0,
+        pendingCount: 1,
+        failedCount: 1,
+        exceptionCount: 1,
+        succeededTotalText: "0.000",
+        pendingTotalText: "45.500",
+      },
+    });
+    vi.mocked(pgApi.verifyPendingGatewayTransactions).mockResolvedValue({
+      checked: 1,
+      settled: 1,
+      stillPending: 0,
+      failed: 0,
+      results: [{ txId: 502, status: "SUCCEEDED" }],
+    });
+
+    renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "المصالحة ومتابعة المعاملات" }),
+    );
+    await screen.findByText("OVERPAYMENT_BLOCKED");
+    expect(screen.getAllByText(/45.500 د\.ل/).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "التحقق الجماعي من المعلّق" }),
+    );
+    await waitFor(() =>
+      expect(pgApi.verifyPendingGatewayTransactions).toHaveBeenCalledWith(20),
+    );
   });
 });

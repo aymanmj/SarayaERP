@@ -343,3 +343,57 @@ export async function submitGatewayReturnCallback(
   );
   return res.data;
 }
+
+export interface HospitalGatewayTransactionItem extends PaymentTransactionDto {
+  invoice?: {
+    id: number;
+    totalAmount: string;
+    status: string;
+    patientName: string | null;
+    patientMrn: string | null;
+  } | null;
+}
+
+export interface HospitalGatewayTransactionsResponse {
+  transactions: HospitalGatewayTransactionItem[];
+  summary: {
+    totalCount: number;
+    succeededCount: number;
+    pendingCount: number;
+    failedCount: number;
+    exceptionCount: number;
+    succeededTotalText: string;
+    pendingTotalText: string;
+  };
+}
+
+export interface VerifyPendingBatchResponse {
+  checked: number;
+  settled: number;
+  stillPending: number;
+  failed: number;
+  results: Array<{ txId: number; status: string; error?: string }>;
+}
+
+export async function fetchHospitalGatewayTransactions(params?: {
+  status?: string;
+  provider?: string;
+  limit?: number;
+}): Promise<HospitalGatewayTransactionsResponse> {
+  const res = await apiClient.get<HospitalGatewayTransactionsResponse>(
+    "/payment-gateways/transactions",
+    { params },
+  );
+  return res.data;
+}
+
+export async function verifyPendingGatewayTransactions(
+  limit = 20,
+): Promise<VerifyPendingBatchResponse> {
+  const res = await apiClient.post<VerifyPendingBatchResponse>(
+    "/payment-gateways/transactions/verify-pending",
+    null,
+    { params: { limit } },
+  );
+  return res.data;
+}

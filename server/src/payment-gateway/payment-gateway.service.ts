@@ -1658,6 +1658,172 @@ export class PaymentGatewayService {
     }
   }
 
+  async listHospitalTransactions(
+    hospitalId: number,
+    filter: { status?: string; provider?: string; limit?: number } = {},
+  ) {
+    const take = Math.min(Math.max(filter.limit ?? 50, 1), 100);
+    const where: Prisma.PaymentTransactionWhereInput = { hospitalId };
+
+    if (
+      filter.status &&
+      filter.status !== 'ALL' &&
+      filter.status in PaymentTransactionStatus
+    ) {
+      where.status = filter.status as PaymentTransactionStatus;
+    }
+    if (
+      filter.provider &&
+      filter.provider !== 'ALL' &&
+      filter.provider in PaymentGatewayProvider
+    ) {
+      where.provider = filter.provider as PaymentGatewayProvider;
+    }
+
+    const [rows, allForSummary] = await Promise.all([
+      this.prisma.paymentTransaction.findMany({
+        where,
+        include: {
+          invoice: {
+            select: {
+              id: true,
+              totalAmount: true,
+              status: true,
+              patient: { select: { fullName: true, mrn: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+      }),
+      this.prisma.paymentTransaction.findMany({
+        where: { hospitalId },
+        select: {
+          status: true,
+          amount: true,
+          failureCode: true,
+        },
+      }),
+    ]);
+
+    const succeededAmounts: Prisma.Decimal[] = [];
+    const pendingAmounts: Prisma.Decimal[] = [];
+    let succeededCount = 0;
+    let pendingCount = 0;
+    let failedCount = 0;
+    let exceptionCount = 0;
+
+    for (const r of allForSummary) {
+      if (r.status === PaymentTransactionStatus.SUCCEEDED) {
+        succeededCount += 1;
+        succeededAmounts.push(r.amount);
+      } else if (
+        r.status === PaymentTransactionStatus.PENDING ||
+        r.status === PaymentTransactionStatus.AWAITING_OTP ||
+        r.status === PaymentTransactionStatus.PROCESSING
+      ) {
+        pendingCount += 1;
+        pendingAmounts.push(r.amount);
+      } else if (r.status === PaymentTransactionStatus.FAILED) {
+        failedCount += 1;
+      }
+      if (
+        r.failureCode === 'OVERPAYMENT_BLOCKED' ||
+        r.failureCode === 'WEBHOOK_AMOUNT_MISMATCH'
+      ) {
+        exceptionCount += 1;
+      }
+    }
+
+    return {
+      transactions: rows.map((tx) => ({
+        ...this.serializeTransaction(tx),
+        invoice: tx.invoice
+          ? {
+              id: tx.invoice.id,
+              totalAmount: Money.toDbString(tx.invoice.totalAmount),
+              status: tx.invoice.status,
+              patientName: tx.invoice.patient?.fullName ?? null,
+              patientMrn: tx.invoice.patient?.mrn ?? null,
+            }
+          : null,
+      })),
+      summary: {
+        totalCount: allForSummary.length,
+        succeededCount,
+        pendingCount,
+        failedCount,
+        exceptionCount,
+        succeededTotalText: Money.toDbString(
+          Money.sumPosted(...succeededAmounts),
+        ),
+        pendingTotalText: Money.toDbString(Money.sumPosted(...pendingAmounts)),
+      },
+    };
+  }
+
+  async verifyPendingTransactions(
+    hospitalId: number,
+    userId: number,
+    limit = 20,
+  ) {
+    const take = Math.min(Math.max(limit, 1), 50);
+    const pendingRows = await this.prisma.paymentTransaction.findMany({
+      where: {
+        hospitalId,
+        status: {
+          in: [
+            PaymentTransactionStatus.PENDING,
+            PaymentTransactionStatus.PROCESSING,
+          ],
+        },
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+      take,
+    });
+
+    let settled = 0;
+    let stillPending = 0;
+    let failed = 0;
+    const results: Array<{ txId: number; status: string; error?: string }> = [];
+
+    for (const row of pendingRows) {
+      try {
+        const res = await this.verifyTransaction(hospitalId, row.id, {
+          userId,
+        });
+        const status = res.status;
+        if (status === PaymentTransactionStatus.SUCCEEDED) settled += 1;
+        else if (
+          status === PaymentTransactionStatus.FAILED ||
+          status === PaymentTransactionStatus.CANCELLED ||
+          status === PaymentTransactionStatus.EXPIRED
+        ) {
+          failed += 1;
+        } else {
+          stillPending += 1;
+        }
+        results.push({ txId: row.id, status });
+      } catch (err: unknown) {
+        failed += 1;
+        results.push({
+          txId: row.id,
+          status: 'ERROR',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    return {
+      checked: pendingRows.length,
+      settled,
+      stillPending,
+      failed,
+      results,
+    };
+  }
+
   private serializeTransaction(tx: PaymentTransaction) {
     return {
       id: tx.id,

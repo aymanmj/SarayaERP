@@ -262,4 +262,143 @@ export class RadiologyPacsService {
       throw error;
     }
   }
+
+  async getOrthancHealth(hospitalId: number) {
+    const [activeStationsCount, pendingMwlCount] = await Promise.all([
+      this.prisma.radiologyStation.count({
+        where: { hospitalId, isActive: true },
+      }),
+      this.prisma.radiologyOrder.count({
+        where: {
+          dicomMwlMayExist: true,
+          dicomStudyUid: null,
+          order: { hospitalId, isDeleted: false },
+        },
+      }),
+    ]);
+
+    let cfg: { base: string; authorization: string };
+    try {
+      cfg = orthancConfig();
+    } catch {
+      return {
+        configured: false,
+        reachable: false,
+        latencyMs: 0,
+        orthancVersion: null,
+        dicomAet: null,
+        activeStationsCount,
+        pendingMwlCount,
+        error: 'تكامل أرشيف الأشعة غير مهيأ',
+      };
+    }
+
+    const startedAt = Date.now();
+    try {
+      const res = await fetchOrthanc(`${cfg.base}/system`, {
+        headers: { authorization: cfg.authorization },
+        redirect: 'error',
+        signal: AbortSignal.timeout(3000),
+      });
+      if (!res.ok) {
+        await res.body?.cancel();
+        return {
+          configured: true,
+          reachable: false,
+          latencyMs: Date.now() - startedAt,
+          orthancVersion: null,
+          dicomAet: null,
+          activeStationsCount,
+          pendingMwlCount,
+          error: `HTTP ${res.status}`,
+        };
+      }
+      const sys = (await res.json()) as {
+        Version?: string;
+        DicomAet?: string;
+      };
+      return {
+        configured: true,
+        reachable: true,
+        latencyMs: Date.now() - startedAt,
+        orthancVersion: sys.Version ?? null,
+        dicomAet: sys.DicomAet ?? null,
+        activeStationsCount,
+        pendingMwlCount,
+      };
+    } catch (err: unknown) {
+      return {
+        configured: true,
+        reachable: false,
+        latencyMs: Date.now() - startedAt,
+        orthancVersion: null,
+        dicomAet: null,
+        activeStationsCount,
+        pendingMwlCount,
+        error:
+          err instanceof Error ? err.message : 'تعذر الاتصال بأرشيف Orthanc',
+      };
+    }
+  }
+
+  async autoDiscoverAndLinkStudy(
+    hospitalId: number,
+    id: number,
+    actorId: number,
+  ) {
+    const exam = await this.prisma.radiologyOrder.findFirst({
+      where: {
+        id,
+        study: { hospitalId, isDeleted: false },
+        order: { hospitalId, isDeleted: false },
+      },
+      select: {
+        status: true,
+        dicomAccessionNumber: true,
+        dicomStudyUid: true,
+      },
+    });
+    if (!exam) {
+      throw new NotFoundException('مراجع طلب الأشعة غير متاحة في المنشأة');
+    }
+    if (exam.dicomStudyUid) {
+      return { studyInstanceUid: exam.dicomStudyUid, alreadyLinked: true };
+    }
+    if (!exam.dicomAccessionNumber || exam.status !== 'IN_PROGRESS') {
+      throw new BadRequestException(
+        'يلزم تأهيل الطلب برقم Accession وبدء الفحص قبل البحث التلقائي في PACS',
+      );
+    }
+
+    const { base, authorization } = orthancConfig();
+    let studies: unknown;
+    try {
+      const response = await fetchOrthanc(
+        `${base}/dicom-web/studies?AccessionNumber=${encodeURIComponent(exam.dicomAccessionNumber)}`,
+        {
+          headers: { authorization, accept: 'application/dicom+json' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`HTTP ${response.status}`);
+      }
+      studies = await response.json();
+    } catch {
+      throw new BadGatewayException('تعذر الاستعلام من أرشيف Orthanc PACS');
+    }
+
+    const list = Array.isArray(studies) ? (studies as DicomMetadata[]) : [];
+    const uid = list[0]?.['0020000D']?.Value?.[0];
+    if (typeof uid !== 'string' || !uid.trim()) {
+      throw new NotFoundException(
+        'لم تصل الدراسة بعد إلى أرشيف Orthanc لهذا الرقم المرجعي',
+      );
+    }
+
+    const linked = await this.linkStudy(hospitalId, id, actorId, uid.trim());
+    return { ...linked, alreadyLinked: false };
+  }
 }

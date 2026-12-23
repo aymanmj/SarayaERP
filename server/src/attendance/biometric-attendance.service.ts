@@ -65,6 +65,8 @@ export class BiometricAttendanceService {
         lastSyncAt: true,
         lastSeenIp: true,
         lastError: true,
+        lastAttStamp: true,
+        lastOpStamp: true,
         createdAt: true,
       },
     });
@@ -318,6 +320,35 @@ export class BiometricAttendanceService {
     await this.prisma.biometricDevice.update({
       where: { id: deviceId },
       data: { lastSyncAt: new Date(), lastSeenIp: ip, lastError: null },
+    });
+  }
+
+  async getDeviceStamps(
+    deviceId: number,
+  ): Promise<{ attStamp: string; opStamp: string }> {
+    const dev = await this.prisma.biometricDevice.findUnique({
+      where: { id: deviceId },
+      select: { lastAttStamp: true, lastOpStamp: true },
+    });
+    return {
+      attStamp: dev?.lastAttStamp ?? '0',
+      opStamp: dev?.lastOpStamp ?? '0',
+    };
+  }
+
+  async saveDeviceStamps(
+    deviceId: number,
+    attStamp?: string,
+    opStamp?: string,
+  ): Promise<void> {
+    const data: { lastAttStamp?: string; lastOpStamp?: string } = {};
+    if (attStamp && /^\d+$/.test(attStamp)) data.lastAttStamp = attStamp;
+    if (opStamp && /^\d+$/.test(opStamp)) data.lastOpStamp = opStamp;
+    if (!data.lastAttStamp && !data.lastOpStamp) return;
+
+    await this.prisma.biometricDevice.update({
+      where: { id: deviceId },
+      data,
     });
   }
 
