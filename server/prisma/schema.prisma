@@ -5174,6 +5174,7 @@ enum TicketStatus {
 
 enum IntegrationProtocol {
   HL7_V2
+  ASTM_E1394
   DICOM
   API_JSON
 }

@@ -1,25 +1,28 @@
 // src/integration/integration.controller.ts
 
 import {
+  BadRequestException,
   Body,
   Controller,
-  Get,
-  Post,
-  Param,
   Delete,
-  Patch,
-  UseGuards,
-  Req,
+  Get,
+  NotFoundException,
+  Param,
   ParseIntPipe,
+  Patch,
+  Post,
   Query,
+  Req,
+  UseGuards,
 } from '@nestjs/common';
+import { IntegrationProtocol, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
-import { IntegrationProtocol, Prisma } from '@prisma/client';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { OutboundQueueService } from './outbound-queue.service';
+import { IntegrationService } from './integration.service';
 
 interface AuthenticatedRequest {
   user: JwtPayload;
@@ -35,6 +38,8 @@ interface CreateDeviceBody {
 
 interface UpdateDeviceBody {
   name?: string;
+  type?: string;
+  protocol?: IntegrationProtocol;
   ipAddress?: string;
   port?: number | string;
   isActive?: boolean;
@@ -45,23 +50,30 @@ interface CreateMappingBody {
   deviceCode: string;
 }
 
+interface SimulateMessageBody {
+  rawMessage: string;
+  protocol?: IntegrationProtocol;
+}
+
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@Permissions('integration:manage') // صلاحية للأدمن أو مسؤول الـ IT
+@Permissions('integration:manage')
 @Controller('integration')
 export class IntegrationController {
   constructor(
-    private prisma: PrismaService,
-    private outboundQueue: OutboundQueueService,
+    private readonly prisma: PrismaService,
+    private readonly outboundQueue: OutboundQueueService,
+    private readonly integrationService: IntegrationService,
   ) {}
 
-  // 1. إدارة الأجهزة (Devices)
+  // 1. Device Registry (strictly tenant-isolated by hospitalId)
   @Get('devices')
   async listDevices(@Req() req: AuthenticatedRequest) {
     return this.prisma.medicalDevice.findMany({
       where: { hospitalId: req.user.hospitalId },
       include: {
-        _count: { select: { mappings: true } }, // عدد التحاليل المربوطة
+        _count: { select: { mappings: true } },
       },
+      orderBy: { id: 'desc' },
     });
   }
 
@@ -70,14 +82,18 @@ export class IntegrationController {
     @Req() req: AuthenticatedRequest,
     @Body() body: CreateDeviceBody,
   ) {
+    const port = Number(body.port);
+    if (!body.name?.trim() || !Number.isInteger(port) || port <= 0) {
+      throw new BadRequestException('اسم الجهاز ورقم المنفذ الصحيح مطلوبان.');
+    }
     return this.prisma.medicalDevice.create({
       data: {
         hospitalId: req.user.hospitalId,
-        name: body.name,
-        type: body.type, // LAB or RADIOLOGY
+        name: body.name.trim(),
+        type: body.type,
         protocol: body.protocol ?? IntegrationProtocol.HL7_V2,
-        ipAddress: body.ipAddress,
-        port: Number(body.port),
+        ipAddress: body.ipAddress.trim(),
+        port,
         isActive: true,
       },
     });
@@ -85,65 +101,131 @@ export class IntegrationController {
 
   @Patch('devices/:id')
   async updateDevice(
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() body: UpdateDeviceBody,
   ) {
+    const existing = await this.prisma.medicalDevice.findFirst({
+      where: { id, hospitalId: req.user.hospitalId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+    }
+
     return this.prisma.medicalDevice.update({
-      where: { id },
+      where: { id: existing.id },
       data: {
-        name: body.name,
-        ipAddress: body.ipAddress,
-        port: body.port !== undefined ? Number(body.port) : undefined,
-        isActive: body.isActive,
+        ...(body.name !== undefined ? { name: body.name.trim() } : {}),
+        ...(body.type !== undefined ? { type: body.type } : {}),
+        ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
+        ...(body.ipAddress !== undefined
+          ? { ipAddress: body.ipAddress.trim() }
+          : {}),
+        ...(body.port !== undefined ? { port: Number(body.port) } : {}),
+        ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
       },
     });
   }
 
   @Delete('devices/:id')
-  async deleteDevice(@Param('id', ParseIntPipe) id: number) {
-    // حذف المابينج والسجلات أولاً إذا أردت، أو الاعتماد على Cascade في الداتابيس
-    return this.prisma.medicalDevice.delete({ where: { id } });
+  async deleteDevice(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const existing = await this.prisma.medicalDevice.findFirst({
+      where: { id, hospitalId: req.user.hospitalId },
+      select: { id: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.testMapping.deleteMany({ where: { deviceId: existing.id } });
+      await tx.integrationLog.deleteMany({ where: { deviceId: existing.id } });
+      return tx.medicalDevice.delete({ where: { id: existing.id } });
+    });
   }
 
-  // 2. إدارة الـ Mapping (ربط الأكواد)
+  // 2. Test Code Mapping (strictly tenant-isolated)
   @Get('devices/:id/mappings')
-  async getMappings(@Param('id', ParseIntPipe) id: number) {
+  async getMappings(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const device = await this.prisma.medicalDevice.findFirst({
+      where: { id, hospitalId: req.user.hospitalId },
+      select: { id: true },
+    });
+    if (!device) {
+      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+    }
+
     return this.prisma.testMapping.findMany({
-      where: { deviceId: id },
-      include: {
-        labTest: true,
-      },
+      where: { deviceId: device.id },
+      include: { labTest: true },
+      orderBy: { id: 'desc' },
     });
   }
 
   @Post('devices/:id/mappings')
   async createMapping(
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) deviceId: number,
     @Body() body: CreateMappingBody,
   ) {
-    // body: { labTestId: 1, deviceCode: 'GLU' }
+    const labTestId = Number(body.labTestId);
+    const deviceCode = body.deviceCode?.trim();
+    if (!Number.isInteger(labTestId) || labTestId <= 0 || !deviceCode) {
+      throw new BadRequestException('التحليل وكود الجهاز مطلوبان.');
+    }
+
+    const [device, labTest] = await Promise.all([
+      this.prisma.medicalDevice.findFirst({
+        where: { id: deviceId, hospitalId: req.user.hospitalId },
+        select: { id: true },
+      }),
+      this.prisma.labTest.findFirst({
+        where: { id: labTestId, hospitalId: req.user.hospitalId },
+        select: { id: true },
+      }),
+    ]);
+
+    if (!device) {
+      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+    }
+    if (!labTest) {
+      throw new NotFoundException('التحليل المخبري غير موجود في هذه المنشأة.');
+    }
+
     return this.prisma.testMapping.create({
       data: {
-        deviceId,
-        labTestId: Number(body.labTestId),
-        deviceTestCode: body.deviceCode,
+        deviceId: device.id,
+        labTestId: labTest.id,
+        deviceTestCode: deviceCode,
       },
+      include: { labTest: true },
     });
   }
-
-  //   @Delete('mappings/:id')
-  //   async deleteMapping(@Param('id', ParseIntPipe) id: number) {
-  //     return this.prisma.testMapping.delete({ where: { id } });
-  //   }
 
   @Delete('mappings/:id')
-  async deleteMapping(@Param('id', ParseIntPipe) id: number) {
-    return this.prisma.testMapping.delete({
-      where: { id }, // تأكد أن الجدول هو TestMapping
+  async deleteMapping(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    const mapping = await this.prisma.testMapping.findFirst({
+      where: { id, device: { hospitalId: req.user.hospitalId } },
+      select: { id: true },
     });
+    if (!mapping) {
+      throw new NotFoundException('ربط الكود غير موجود في هذه المنشأة.');
+    }
+
+    return this.prisma.testMapping.delete({ where: { id: mapping.id } });
   }
 
-  // 3. سجلات التكامل (Logs) - للمراقبة
+  // 3. Integration Logs & Diagnostics
   @Get('logs')
   async getLogs(
     @Req() req: AuthenticatedRequest,
@@ -158,20 +240,55 @@ export class IntegrationController {
 
     return this.prisma.integrationLog.findMany({
       where,
-      include: { device: { select: { name: true } } },
+      include: { device: { select: { name: true, protocol: true } } },
       orderBy: { createdAt: 'desc' },
-      take: 100, // آخر 100 سجل
+      take: 100,
     });
   }
 
-  // ============================================
-  // 4. حالة الطابور الخارجي (Outbound Queue)
-  // ============================================
+  @Post('devices/:id/test-connection')
+  async testConnection(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.integrationService.testDeviceConnection(
+      req.user.hospitalId,
+      id,
+    );
+  }
 
-  /**
-   * GET /api/integration/queue/status
-   * عرض حالة الطابور والاتصال — للوحة تحكم المسؤول
-   */
+  @Post('devices/:id/simulate')
+  async simulateMessage(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: SimulateMessageBody,
+  ) {
+    return this.integrationService.simulateInboundMessage(
+      req.user.hospitalId,
+      id,
+      body.rawMessage,
+      body.protocol,
+    );
+  }
+
+  @Post('logs/:id/retry')
+  async retryLog(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.integrationService.retryInboundLog(req.user.hospitalId, id);
+  }
+
+  // 4. Listener & Outbound Queue Status
+  @Get('listener-status')
+  async getListenerStatus() {
+    const [listeners, queue] = await Promise.all([
+      Promise.resolve(this.integrationService.getListenerStatus()),
+      this.outboundQueue.getQueueStatus(),
+    ]);
+    return { listeners, queue };
+  }
+
   @Get('queue/status')
   async getQueueStatus() {
     return this.outboundQueue.getQueueStatus();

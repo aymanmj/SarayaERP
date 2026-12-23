@@ -1,5 +1,20 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-23 — إنجاز الحزمة 27.1 (المرحلة 27): دعم `ASTM E1381/E1394` الكامل، وإغلاق ثغرات عزل `Integration`، ومطابقة باركود العينة و`CDSS`، وإعادة بناء `IntegrationPage`.**
+
+- **ملخص الهندسة والإصلاحات المنفّذة:**
+  - **مخطط البيانات والترحيل 109:** إضافة `ASTM_E1394` إلى `enum IntegrationProtocol` في [`schema.prisma`](../server/prisma/schema.prisma) والترحيل [20261223233000_integration_protocol_astm](../server/prisma/migrations/20261223233000_integration_protocol_astm/migration.sql)، ومزامنة [`version.ts`](../server/src/common/version.ts) و[`release-manifest.json`](../release-manifest.json).
+  - **محرك بروتوكول `ASTM E1381/E1394` ([astm.utils.ts](../server/src/integration/astm.utils.ts)):** حساب والتحقق من `checksum` وإطارات `STX/ETB/ETX/CR/LF` وتجزئة السجلات الطويلة وتحليل رسائل النتائج (`H|P|O|R|L` وأكواد `^^^CODE` وباركود العينة) وبناء رسائل الطلبات الصادرة `ASTM_ORDER`.
+  - **فصل معالج رسائل المحللات ومطابقة باركود العينة و`CDSS` ([analyzer-message-processor.service.ts](../server/src/integration/analyzer-message-processor.service.ts), [hl7.consumer.ts](../server/src/integration/hl7.consumer.ts), [integration.module.ts](../server/src/integration/integration.module.ts)):** حقن `CDSSService` اختياريًا عبر `CDSSModule`، ومطابقة `LabSpecimen.barcode` أولًا قبل `Order.id`/`LabOrder.id`، وتقييد `TestMapping` بـ`deviceId`، وحماية النتائج المعتمدة `isVerified`، وتشغيل فحص القيم الحرجة `checkLabResultAndAlert` مع حفظ ملخص `parsedData` في `IntegrationLog`.
+  - **مستمع `ASTM` TCP والإرسال متعدد الأجهزة والتشخيص ([integration.service.ts](../server/src/integration/integration.service.ts)):** تشغيل مستمع `HL7` (`6661`) و`ASTM` (`6662`) القابلين للضبط بالبيئة (مع إيقافهما تلقائيًا في `test` لتفادي `EADDRINUSE`)، وتوجيه طلبات التحاليل حسب الجهاز المرتبط بكود التحليل، وإضافة فحص الاتصال `testDeviceConnection` والمحاكاة الفورية `simulateInboundMessage` وإعادة المعالجة `retryInboundLog`.
+  - **إغلاق ثغرات العزل في [`integration.controller.ts`](../server/src/integration/integration.controller.ts):** فرض `hospitalId` على `PATCH/DELETE /integration/devices/:id` و`GET/POST /integration/devices/:id/mappings` (مع التحقق من ملكية `LabTest` للمنشأة نفسها) و`DELETE /integration/mappings/:id`، وإضافة مسارات `/integration/listener-status` و`/devices/:id/test-connection` و`/devices/:id/simulate` و`/logs/:id/retry`.
+  - **إعادة بناء [`IntegrationPage.tsx`](../client/src/pages/IntegrationPage.tsx):** على `SarayaPrimitives` وأيقونات `lucide-react` مع شريط مؤشرات حالة مستمعَي `HL7`/`ASTM` وبطاقات اختبار الاتصال وربط الأكواد وفلاتر السجل وزر إعادة المحاولة ونافذة محاكاة قوالب `ASTM E1394` و`HL7 v2`.
+- **الأدلة الآلية المنفّذة بعد آخر تعديل برمجي:**
+  - الخادم: `prisma generate` (نجاح)، `jest --runInBand` على 5 مجموعات (`astm.utils`, `integration.controller`, `hl7.consumer`, `outbound.consumer`, `outbox-relay`: **`5/5` مجموعات، `20/20` اختبارًا**)، `eslint` على ملفات التكامل الـ 9 (`0` أخطاء و`0` تحذيرات)، و`nest build` (`0` أخطاء).
+  - العميل: `vitest run src/pages/IntegrationPage.test.tsx` (**`1/1`**)، `eslint` على `IntegrationPage.tsx` و`IntegrationPage.test.tsx` (`0` أخطاء و`0` تحذيرات)، و`tsc -b && vite build` (`4228` وحدة، `15.49s`، `0` أخطاء).
+  - الفحوص الساكنة: `verify-tenant-isolation.js` (**`118` متحكمًا**، نجاح)، و`check-version-sync.cjs` (**`11/11`** عند `v2.0.0` ورأس الترحيلات `20261223233000_integration_protocol_astm`).
+- **المتبقي ضمن المرحلة 27:** **الحزمة 27.2** (محرك الطباعة الحرارية و`ZPL` للمختبر والسوار والصيدلية وإزالة `<script>` من `InsuranceClaimsPage`)، ثم **الحزمة 27.3** (`DICOM/Orthanc` + `ZKTeco ADMS` + مصالحة بوابات الدفع)، ثم **الحزمة 27.4** (`Messaging Hub`). لم يُنفَّذ `commit` أو `push` بعد.
+
 **2026-12-23 — إصلاح دقة بيانات التقارير التنفيذية، وتصحيح مخططات `Recharts` في RTL، وتوحيد ترويسة/تذييل طباعة التقارير بخط `Cairo`، وإصلاح التفعيل المزدوج للقائمة الجانبية (بعد مراجعة 13 صورة حيّة من `demo.alsarayatech.ly`).**
 
 - **ملخص الإصلاحات المنفّذة:**

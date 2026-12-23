@@ -4,7 +4,9 @@ import { Module } from '@nestjs/common';
 import { IntegrationService } from './integration.service';
 import { IntegrationController } from './integration.controller';
 import { PrismaModule } from '../prisma/prisma.module';
+import { CDSSModule } from '../cdss/cdss.module';
 import { BullModule } from '@nestjs/bullmq';
+import { AnalyzerMessageProcessorService } from './analyzer-message-processor.service';
 import { Hl7Consumer } from './hl7.consumer';
 import { IntegrationListener } from './integration.listener';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -25,6 +27,7 @@ import { OutboxRelayService } from './outbox-relay.service';
 @Module({
   imports: [
     PrismaModule,
+    CDSSModule,
     JwtModule.register({}),
     BullModule.forRootAsync({
       imports: [ConfigModule],
@@ -47,6 +50,7 @@ import { OutboxRelayService } from './outbox-relay.service';
   controllers: [IntegrationController, FhirController],
   providers: [
     IntegrationService,
+    AnalyzerMessageProcessorService,
     Hl7Consumer,
     IntegrationListener,
     FhirService,
@@ -59,6 +63,7 @@ import { OutboxRelayService } from './outbox-relay.service';
   ],
   exports: [
     IntegrationService,
+    AnalyzerMessageProcessorService,
     FhirService,
     FhirAuthService,
     OutboundQueueService,
