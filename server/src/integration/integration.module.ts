@@ -3,6 +3,8 @@
 import { Module } from '@nestjs/common';
 import { IntegrationService } from './integration.service';
 import { IntegrationController } from './integration.controller';
+import { ThermalLabelsController } from './thermal-labels.controller';
+import { ThermalLabelsService } from './thermal-labels.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { CDSSModule } from '../cdss/cdss.module';
 import { BullModule } from '@nestjs/bullmq';
@@ -47,9 +49,10 @@ import { OutboxRelayService } from './outbox-relay.service';
       { name: 'outbound-queue' }, // ✅ [NEW] Offline-First Outbound Queue
     ),
   ],
-  controllers: [IntegrationController, FhirController],
+  controllers: [IntegrationController, ThermalLabelsController, FhirController],
   providers: [
     IntegrationService,
+    ThermalLabelsService,
     AnalyzerMessageProcessorService,
     Hl7Consumer,
     IntegrationListener,
@@ -63,6 +66,7 @@ import { OutboxRelayService } from './outbox-relay.service';
   ],
   exports: [
     IntegrationService,
+    ThermalLabelsService,
     AnalyzerMessageProcessorService,
     FhirService,
     FhirAuthService,

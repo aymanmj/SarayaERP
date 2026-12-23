@@ -218,4 +218,31 @@ html[lang="en"] body {
   .saraya-report-printable .overflow-x-auto {
     overflow: visible !important;
   }
+
+  /* ==== طباعة الملصقات الحرارية ==== */
+  body:has(.saraya-thermal-label-overlay) #root > div > :not(.saraya-thermal-label-overlay) {
+    display: none !important;
+  }
+
+  .saraya-thermal-label-overlay {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .saraya-thermal-label-dialog {
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .saraya-thermal-label-print {
+    box-shadow: none !important;
+    border-color: #000000 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
 }

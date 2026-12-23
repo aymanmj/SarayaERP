@@ -12,6 +12,7 @@ import { apiClient } from "../api/apiClient";
 import { ProblemListPanel } from "../components/clinical/ProblemListPanel";
 import { MedicalHistoryForm } from "../components/clinical/MedicalHistoryForm";
 import { HomeMedicationsPanel } from "../components/clinical/HomeMedicationsPanel";
+import { ThermalLabelModal } from "../components/print/ThermalLabelModal";
 
 // ---------- Types ----------
 
@@ -112,6 +113,7 @@ export default function PatientChartPage() {
   const navigate = useNavigate();
   const patientId = Number(id);
   const [activeTab, setActiveTab] = useState<ChartTab>("OVERVIEW");
+  const [showWristbandModal, setShowWristbandModal] = useState(false);
 
   const {
     data: summary,
@@ -252,6 +254,13 @@ export default function PatientChartPage() {
                 🟢 {t("patients.chart.activeEncounterGo")}
               </Link>
             )}
+            <button
+              type="button"
+              onClick={() => setShowWristbandModal(true)}
+              className="bg-sky-950/50 border border-sky-500/40 text-sky-300 hover:bg-sky-900/50 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+            >
+              سوار المريض (ZPL)
+            </button>
             <button
               onClick={async () => {
                 try {
@@ -733,6 +742,13 @@ export default function PatientChartPage() {
           </div>
         )}
       </div>
+      {showWristbandModal && (
+        <ThermalLabelModal
+          kind="WRISTBAND"
+          entityId={patient.id}
+          onClose={() => setShowWristbandModal(false)}
+        />
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { apiClient } from "../../api/apiClient";
 import { toast } from "sonner";
 import { useAuthStore } from "../../stores/authStore";
+import { ThermalLabelModal } from "../print/ThermalLabelModal";
 
 interface SpecimenLite {
   id: number;
@@ -76,6 +77,7 @@ export const LabSpecimenCultureModal: React.FC<LabSpecimenCultureModalProps> = (
   const [busy, setBusy] = useState(false);
 
   // Specimen collection form
+  const [labelSpecimenId, setLabelSpecimenId] = useState<number | null>(null);
   const [specimenType, setSpecimenType] = useState("BLOOD_EDTA");
   const [containerType, setContainerType] = useState("");
   const [recollectionOfId, setRecollectionOfId] = useState<number | undefined>();
@@ -369,6 +371,13 @@ export const LabSpecimenCultureModal: React.FC<LabSpecimenCultureModalProps> = (
                     {s.rejectionCode ? ` • مرفوضة (${s.rejectionCode}: ${s.rejectionReason})` : ""}
                   </div>
                   <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLabelSpecimenId(s.id)}
+                      className="px-3 py-1 rounded bg-sky-700 hover:bg-sky-600 text-white font-bold"
+                    >
+                      طباعة ملصق
+                    </button>
                     {canReceive && s.status === "COLLECTED" && (
                       <button
                         type="button"
@@ -642,6 +651,13 @@ export const LabSpecimenCultureModal: React.FC<LabSpecimenCultureModalProps> = (
           </div>
         )}
       </div>
+      {labelSpecimenId !== null && (
+        <ThermalLabelModal
+          kind="SPECIMEN"
+          entityId={labelSpecimenId}
+          onClose={() => setLabelSpecimenId(null)}
+        />
+      )}
     </div>
   );
 };

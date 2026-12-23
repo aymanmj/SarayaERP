@@ -1,6 +1,19 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-23 — إنجاز الحزمة 27.1 (المرحلة 27): دعم `ASTM E1381/E1394` الكامل، وإغلاق ثغرات عزل `Integration`، ومطابقة باركود العينة و`CDSS`، وإعادة بناء `IntegrationPage`.**
+**2026-12-24 — إنجاز الحزمة 27.2 (المرحلة 27): محرك الطباعة الحرارية و`ZPL-II` لملصقات عينات المختبر وأساور المرضى وملصقات الصيدلية وإزالة `<script>` من `InsuranceClaimsPage`.**
+
+- **ملخص الهندسة والإصلاحات المنفّذة:**
+  - **مولّد `ZPL-II` المحمي من الحقن ([zpl-label.util.ts](../server/src/integration/zpl-label.util.ts)):** دالة `sanitizeZplField` لحذف `^` و`~` وأحرف التحكم، وبناء ملصقات 203 DPI (`^XA..^CI28..^XZ`): ملصق عينة مختبر (`50×25mm` + `Code128`)، سوار مريض (`100×25mm` + تحذير الحساسية + `Code128` + `QR`)، وملصق دواء صيدلية (`60×40mm` + `Code128`).
+  - **خدمة ومتحكم الملصقات الحرارية ([thermal-labels.service.ts](../server/src/integration/thermal-labels.service.ts), [thermal-labels.controller.ts](../server/src/integration/thermal-labels.controller.ts)):** إرجاع بيانات المعاينة + `ZPL` + `qrDataUrl` بعزل كامل لـ`hospitalId`، مع مسار `POST /integration/labels/send-raw` للإرسال المباشر عبر TCP (`9100`) المحمي بـ`isTrustedPrivateIp` لمنع `SSRF` وفحص إطار `^XA..^XZ` وحد `64KB`.
+  - **واجهة معاينة وطباعة موحدة ([ThermalLabelModal.tsx](../client/src/components/print/ThermalLabelModal.tsx), [styles.css](../client/src/styles.css)):** معاينة عالية التباين بخط `Cairo` وطباعة حرارية نظيفة دون `<script>`، ونسخ وتنزيل `.zpl` والإرسال المباشر لطابعة LAN؛ وتم ربطها في [LabSpecimenCultureModal.tsx](../client/src/components/labs/LabSpecimenCultureModal.tsx) و[PatientChartPage.tsx](../client/src/pages/PatientChartPage.tsx) و[PharmacyWorklistPage.tsx](../client/src/pages/PharmacyWorklistPage.tsx).
+  - **توافق `CSP` في طباعة المطالبات ([InsuranceClaimsPage.tsx](../client/src/pages/InsuranceClaimsPage.tsx)):** تصحيح `<html dir="...">` وتوحيد خط `Cairo` وتذييل النظام، وإزالة وسم `<script>window.print();</script>` نهائيًا وتشغيل الطباعة من React (`INLINE_SCRIPTS=0`).
+- **الأدلة الآلية المنفّذة بعد آخر تعديل برمجي:**
+  - الخادم: `jest --runInBand src/integration/zpl-label.util.spec.ts src/integration/thermal-labels.service.spec.ts` (**`2/2` مجموعات، `7/7` اختبارات**)، `eslint --fix` على ملفات الملصقات (`0` أخطاء)، و`nest build` (**نجاح، `0` أخطاء**).
+  - العميل: `vitest run src/components/print/ThermalLabelModal.test.tsx src/components/labs/LabSpecimenCultureModal.test.tsx` (**`2/2` ملفات، `3/3` اختبارات**)، `eslint` على الملفات الـ 6 (`0` أخطاء، تحذير قديم واحد في `PharmacyWorklistPage.tsx`)، و`tsc -b && vite build` (**`4229` وحدة، `16.36s`، `0` أخطاء**).
+  - الفحوص الساكنة: `verify-tenant-isolation.js` (**`119` متحكمًا**، نجاح)، وخلو `InsuranceClaimsPage.tsx` من `<script>` (`0`).
+- **المتبقي ضمن المرحلة 27:** **الحزمة 27.3** (`DICOM/Orthanc` + `ZKTeco ADMS` + مصالحة بوابات الدفع) ثم **الحزمة 27.4** (`Messaging Hub`). (التزام الحزمة 27.1: `1248631`).
+
+**2026-12-23 — إنجاز الحزمة 27.1 (المرحلة 27 — التزام `1248631`): دعم `ASTM E1381/E1394` الكامل، وإغلاق ثغرات عزل `Integration`، ومطابقة باركود العينة و`CDSS`، وإعادة بناء `IntegrationPage`.**
 
 - **ملخص الهندسة والإصلاحات المنفّذة:**
   - **مخطط البيانات والترحيل 109:** إضافة `ASTM_E1394` إلى `enum IntegrationProtocol` في [`schema.prisma`](../server/prisma/schema.prisma) والترحيل [20261223233000_integration_protocol_astm](../server/prisma/migrations/20261223233000_integration_protocol_astm/migration.sql)، ومزامنة [`version.ts`](../server/src/common/version.ts) و[`release-manifest.json`](../release-manifest.json).

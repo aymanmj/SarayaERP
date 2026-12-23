@@ -1,5 +1,6 @@
 import { PharmacySourcePolicy } from '../components/pharmacy/PharmacySourcePolicy';
 import { ControlledConsignmentModal } from '../components/pharmacy/ControlledConsignmentModal';
+import { ThermalLabelModal } from '../components/print/ThermalLabelModal';
 // src/pages/PharmacyWorklistPage.tsx
 
 import { Money } from "../utils/money";
@@ -97,6 +98,7 @@ export default function PharmacyWorklistPage() {
   const isPrepaid = selectedPrescription?.prepaidInvoiceId != null;
   const [showDispenseModal, setShowDispenseModal] = useState(false);
   const [showGovernanceModal, setShowGovernanceModal] = useState(false);
+  const [labelItemId, setLabelItemId] = useState<number | null>(null);
 
   // Dispense Form State
   const [qtyMap, setQtyMap] = useState<Record<number, number>>({});
@@ -510,6 +512,13 @@ export default function PharmacyWorklistPage() {
                           <div className="text-[10px] text-sky-400 mt-1">
                             {it.dose} - {it.frequency}
                           </div>
+                          <button
+                            type="button"
+                            onClick={() => setLabelItemId(it.id)}
+                            className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            ملصق الدواء
+                          </button>
                         </td>
                         <td className="p-2 border border-slate-800 align-top">
                           <select
@@ -723,6 +732,13 @@ export default function PharmacyWorklistPage() {
       {showGovernanceModal && (
         <ControlledConsignmentModal
           onClose={() => setShowGovernanceModal(false)}
+        />
+      )}
+      {labelItemId !== null && (
+        <ThermalLabelModal
+          kind="PHARMACY"
+          entityId={labelItemId}
+          onClose={() => setLabelItemId(null)}
         />
       )}
     </div>
