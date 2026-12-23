@@ -581,6 +581,14 @@ export function MainLayout() {
     }
   }, [location.pathname, authorizedMenu]);
 
+  const allMenuPaths = useMemo(
+    () =>
+      authorizedMenu.flatMap((section) =>
+        section.items.map((item) => item.path),
+      ),
+    [authorizedMenu],
+  );
+
   const navLinkClasses = ({ isActive }: { isActive: boolean }) =>
     `saraya-sidebar-link block w-full px-3.5 py-2 rounded-lg text-xs md:text-[13px] transition-all duration-150 ${
       isRtl ? "border-r-[3px]" : "border-l-[3px]"
@@ -676,6 +684,10 @@ export function MainLayout() {
                         idx > 0 ? section.items[idx - 1].group : undefined;
                       const showGroupLabel =
                         item.group && item.group !== prevGroup;
+                      const hasMoreSpecificSibling = allMenuPaths.some(
+                        (p) =>
+                          p !== item.path && p.startsWith(`${item.path}/`),
+                      );
                       return (
                         <div key={item.path}>
                           {showGroupLabel && (
@@ -685,6 +697,7 @@ export function MainLayout() {
                           )}
                           <NavLink
                             to={item.path}
+                            end={item.path === "/" || hasMoreSpecificSibling}
                             className={navLinkClasses}
                           >
                             {t(

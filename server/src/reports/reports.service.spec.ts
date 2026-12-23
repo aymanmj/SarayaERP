@@ -254,4 +254,224 @@ describe('ReportsService & ConsolidatedReportingService Money precision (FIN02 &
       profitText: '300.000',
     });
   });
+
+  it('uses ServiceType Arabic fallbacks and includes uncharged non-cancelled invoices in getOperationalStats', async () => {
+    const invoiceFindMany = jest.fn().mockResolvedValue([
+      {
+        totalAmount: new Prisma.Decimal('3200.000'),
+        discountAmount: new Prisma.Decimal('0.000'),
+        encounter: { type: 'ICU', department: { name: 'العناية المركزة' } },
+      },
+      {
+        totalAmount: new Prisma.Decimal('450.000'),
+        discountAmount: new Prisma.Decimal('50.000'),
+        encounter: { type: 'OPD', department: null },
+      },
+    ]);
+
+    const prismaMock = {
+      encounterCharge: {
+        groupBy: jest.fn().mockResolvedValue([
+          {
+            serviceItemId: 1,
+            _sum: { totalAmount: new Prisma.Decimal('675.000') },
+          },
+          {
+            serviceItemId: 2,
+            _sum: { totalAmount: new Prisma.Decimal('60.000') },
+          },
+        ]),
+      },
+      serviceItem: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, type: ServiceType.LAB, category: null },
+          { id: 2, type: ServiceType.CONSULTATION, category: null },
+        ]),
+      },
+      invoice: { findMany: invoiceFindMany },
+    };
+
+    const reports = new ReportsService(
+      prismaMock as unknown as PrismaService,
+      {} as CommissionService,
+    );
+
+    const stats = await reports.getOperationalStats(1);
+    expect(invoiceFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          hospitalId: 1,
+          type: 'INVOICE',
+          status: { notIn: ['CANCELLED', 'DRAFT'] },
+          charges: { none: {} },
+        },
+      }),
+    );
+    expect(stats.revenueByService).toEqual([
+      { name: 'العناية المركزة', value: 3200 },
+      { name: 'المختبر', value: 675 },
+      { name: 'الاستشارات', value: 460 },
+    ]);
+  });
+
+  it('resolves specialty fallbacks, keeps performerId-null charges, and includes uncharged invoices in getRevenueByDepartment', async () => {
+    const chargeFindMany = jest.fn().mockResolvedValue([
+      {
+        totalAmount: new Prisma.Decimal('675.000'),
+        serviceItem: { type: ServiceType.LAB, category: null },
+        performer: { specialty: null, doctorSchedule: null, department: null },
+        encounter: {
+          type: 'OPD',
+          department: null,
+          doctor: {
+            specialty: null,
+            doctorSchedule: { specialty: 'الباطنية والقلب' },
+            department: null,
+          },
+        },
+      },
+      {
+        totalAmount: new Prisma.Decimal('60.000'),
+        serviceItem: { type: ServiceType.CONSULTATION, category: null },
+        performer: null,
+        encounter: {
+          type: 'OPD',
+          department: { name: 'العيادات الخارجية' },
+          doctor: null,
+        },
+      },
+    ]);
+
+    const prismaMock = {
+      encounterCharge: {
+        groupBy: jest.fn().mockResolvedValue([
+          {
+            serviceItemId: 1,
+            _sum: { totalAmount: new Prisma.Decimal('675.000') },
+            _count: { _all: 15 },
+          },
+          {
+            serviceItemId: 2,
+            _sum: { totalAmount: new Prisma.Decimal('60.000') },
+            _count: { _all: 2 },
+          },
+        ]),
+        findMany: chargeFindMany,
+      },
+      serviceItem: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, type: ServiceType.LAB, name: 'CBC' },
+          { id: 2, type: ServiceType.CONSULTATION, name: 'كشف' },
+        ]),
+      },
+      invoice: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            totalAmount: new Prisma.Decimal('3200.000'),
+            discountAmount: new Prisma.Decimal('0.000'),
+            encounter: {
+              type: 'ICU',
+              department: { name: 'العناية المركزة' },
+              doctor: null,
+            },
+          },
+        ]),
+      },
+    };
+
+    const reports = new ReportsService(
+      prismaMock as unknown as PrismaService,
+      {} as CommissionService,
+    );
+
+    const dept = await reports.getRevenueByDepartment(1);
+    expect(chargeFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { hospitalId: 1 },
+      }),
+    );
+    expect(dept.byServiceType).toEqual([
+      { type: 'ICU', label: 'العناية المركزة', revenue: 3200, count: 1 },
+      { type: 'LAB', label: 'المختبر', revenue: 675, count: 15 },
+      { type: 'CONSULTATION', label: 'الاستشارات', revenue: 60, count: 2 },
+    ]);
+    expect(dept.bySpecialty).toEqual([
+      { specialty: 'العناية المركزة', revenue: 3200, count: 1 },
+      { specialty: 'الباطنية والقلب', revenue: 675, count: 1 },
+      { specialty: 'العيادات الخارجية', revenue: 60, count: 1 },
+    ]);
+    expect(dept.total).toEqual({ revenue: 3935, count: 18 });
+  });
+
+  it('falls back to doctorSchedule specialty and includes uncharged encounter invoices in getDoctorPerformance', async () => {
+    const prismaMock = {
+      encounter: {
+        groupBy: jest.fn().mockResolvedValue([
+          { doctorId: 1, _count: { id: 4 } },
+          { doctorId: 2, _count: { id: 1 } },
+        ]),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      user: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 1,
+            fullName: 'أحمد الورفلي',
+            commissionRate: new Prisma.Decimal('0'),
+            specialty: null,
+            doctorSchedule: { specialty: 'الباطنية والقلب' },
+            department: null,
+          },
+          {
+            id: 2,
+            fullName: 'د. سارة',
+            commissionRate: new Prisma.Decimal('0'),
+            specialty: null,
+            doctorSchedule: null,
+            department: { name: 'طب الأطفال' },
+          },
+        ]),
+      },
+      admission: { groupBy: jest.fn().mockResolvedValue([]) },
+      surgeryTeam: { findMany: jest.fn().mockResolvedValue([]) },
+      encounterCharge: {
+        groupBy: jest.fn().mockResolvedValue([
+          {
+            performerId: 1,
+            _sum: { totalAmount: new Prisma.Decimal('735.000') },
+          },
+        ]),
+      },
+      invoice: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            totalAmount: new Prisma.Decimal('3200.000'),
+            discountAmount: new Prisma.Decimal('200.000'),
+            encounter: { doctorId: 2 },
+          },
+        ]),
+      },
+    };
+    const commissionMock = { getDoctorRate: jest.fn().mockResolvedValue(0) };
+
+    const reports = new ReportsService(
+      prismaMock as unknown as PrismaService,
+      commissionMock as unknown as CommissionService,
+    );
+
+    const perf = await reports.getDoctorPerformance(1);
+    expect(perf.doctors).toEqual([
+      expect.objectContaining({
+        id: 1,
+        specialty: 'الباطنية والقلب',
+        totalRevenue: 735,
+      }),
+      expect.objectContaining({
+        id: 2,
+        specialty: 'طب الأطفال',
+        totalRevenue: 3000,
+      }),
+    ]);
+    expect(perf.summary.totalRevenue).toBe(3735);
+  });
 });

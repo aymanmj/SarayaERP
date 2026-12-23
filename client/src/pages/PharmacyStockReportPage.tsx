@@ -17,6 +17,10 @@ import {
   SarayaLtrBadge,
   SarayaPageHeader,
 } from "@/components/ui/SarayaPrimitives";
+import {
+  SarayaReportPrintFooter,
+  SarayaReportPrintHeader,
+} from "@/components/print/SarayaReportPrintChrome";
 import { Money, formatMoney } from "@/utils/money";
 
 type StockTxnType = "IN" | "OUT" | "ADJUST";
@@ -237,9 +241,41 @@ export default function PharmacyStockReportPage() {
 
   return (
     <div
-      className="p-4 md:p-6 space-y-5 h-full overflow-y-auto text-slate-100 print:bg-white print:text-black"
+      className="saraya-report-printable p-4 md:p-6 space-y-5 h-full overflow-y-auto text-slate-100 print:bg-white print:text-black"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <SarayaReportPrintHeader
+        title={t(
+          "inventory.pharmacyStockReport.title",
+          "تقرير حركات مخزون الصيدلية",
+        )}
+        subtitle={t(
+          "inventory.pharmacyStockReport.subtitle",
+          "عرض وتحليل حركات توريد وصرف وتسويات الأدوية.",
+        )}
+        metaItems={[
+          {
+            label: "النطاق",
+            value:
+              scope === "PHARMACY"
+                ? "مخزن الصيدلية المعتمد فقط"
+                : "جميع مخازن المستشفى (للأدوية)",
+          },
+          {
+            label: "نوع الحركة",
+            value: typeFilter === "ALL" ? "الكل" : typeFilter,
+          },
+          ...(fromDate || toDate
+            ? [
+                {
+                  label: "الفترة",
+                  value: `${fromDate || "البداية"} إلى ${toDate || "اليوم"}`,
+                },
+              ]
+            : []),
+        ]}
+      />
+
       <div className="print:hidden">
         <SarayaPageHeader
           icon={<ClipboardList className="w-5 h-5" />}
@@ -428,7 +464,7 @@ export default function PharmacyStockReportPage() {
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
         <SarayaKpiCard
           label="إجمالي الوارد (IN)"
           value={summary.totalInQty.toFixed(3)}
@@ -515,7 +551,7 @@ export default function PharmacyStockReportPage() {
                     key={tRow.id}
                     className="hover:bg-slate-800/40 transition-colors"
                   >
-                    <td className="px-4 py-2.5 text-xs text-slate-300 font-mono">
+                    <td className="px-4 py-2.5 text-xs text-slate-300 font-mono whitespace-nowrap">
                       {formatDateTime(tRow.createdAt, isRtl)}
                     </td>
                     <td className="px-4 py-2.5 text-xs text-slate-300">
@@ -537,7 +573,7 @@ export default function PharmacyStockReportPage() {
                       )}
                     </td>
                     <td
-                      className={`px-4 py-2.5 text-center font-mono font-bold ${
+                      className={`px-4 py-2.5 text-center font-mono font-bold whitespace-nowrap ${
                         signed < 0 ? "text-rose-400" : "text-emerald-400"
                       }`}
                     >
@@ -545,10 +581,10 @@ export default function PharmacyStockReportPage() {
                         ? `+${signed.toFixed(3)}`
                         : signed.toFixed(3)}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-slate-300">
+                    <td className="px-4 py-2.5 font-mono text-slate-300 whitespace-nowrap">
                       {Number(tRow.unitCost).toFixed(4)}
                     </td>
-                    <td className="px-4 py-2.5 font-mono font-bold text-slate-100">
+                    <td className="px-4 py-2.5 font-mono font-bold text-slate-100 whitespace-nowrap">
                       {formatMoney(tRow.totalCostText ?? tRow.totalCost)}
                     </td>
                     <td className="px-4 py-2.5 text-xs text-slate-300">
@@ -575,6 +611,7 @@ export default function PharmacyStockReportPage() {
           </table>
         </div>
       </div>
+      <SarayaReportPrintFooter />
     </div>
   );
 }

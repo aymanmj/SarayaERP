@@ -30,6 +30,10 @@ import {
 } from "recharts";
 import { apiClient } from "../api/apiClient";
 import { SarayaKpiCard, SarayaPageHeader } from "../components/ui/SarayaPrimitives";
+import {
+  SarayaReportPrintFooter,
+  SarayaReportPrintHeader,
+} from "../components/print/SarayaReportPrintChrome";
 import { Money, formatMoney } from "../utils/money";
 
 const COLORS = [
@@ -166,11 +170,28 @@ export default function ReportsDashboardPage() {
     URL.revokeObjectURL(url);
   }
 
+  const operationalTotal = useMemo(
+    () => operationalData.reduce((sum, row) => sum + Number(row?.value ?? 0), 0),
+    [operationalData],
+  );
+
   return (
     <div
-      className="p-4 md:p-6 text-slate-100 space-y-5 h-full overflow-y-auto print:bg-white print:text-black"
+      className="saraya-report-printable p-4 md:p-6 text-slate-100 space-y-5 h-full overflow-y-auto print:bg-white print:text-black"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <SarayaReportPrintHeader
+        title={t(
+          "reportsDashboard.title",
+          "التحليلات الاستراتيجية والملخص المالي",
+        )}
+        subtitle={t(
+          "reportsDashboard.subtitle",
+          "التدفق المالي الفعلي (مرضى + تسويات التأمين الصحي) ومؤشرات الأداء السريري والتشغيلي.",
+        )}
+        metaItems={[{ label: "السنة المالية", value: String(selectedYear) }]}
+      />
+
       <div className="print:hidden">
         <SarayaPageHeader
           icon={<BarChart3 className="w-5 h-5" />}
@@ -218,7 +239,7 @@ export default function ReportsDashboardPage() {
       </div>
 
       {/* KPIs Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
         <SarayaKpiCard
           label={t("reportsDashboard.kpi.bedOccupancy", "إشغال الأسرة")}
           value={`${kpis?.occupancyRate ?? 0}%`}
@@ -304,8 +325,8 @@ export default function ReportsDashboardPage() {
       </div>
 
       {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+      <div className="grid grid-cols-1 lg:grid-cols-3 print:grid-cols-1 gap-5">
+        <div className="lg:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5 saraya-print-avoid-break">
           <h2 className="text-sm font-bold text-slate-100 mb-5">
             {t(
               "reportsDashboard.charts.incomeExpenseGrowth",
@@ -366,7 +387,7 @@ export default function ReportsDashboardPage() {
           </div>
         </div>
 
-        <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+        <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 saraya-print-avoid-break">
           <h2 className="text-sm font-bold text-slate-100 mb-5">
             {t(
               "reportsDashboard.charts.deptEfficiency",
@@ -393,13 +414,24 @@ export default function ReportsDashboardPage() {
                 <Tooltip formatter={(val: number) => formatMoney(val)} />
                 <Legend
                   verticalAlign="bottom"
-                  wrapperStyle={{ fontSize: "10px" }}
+                  wrapperStyle={{ fontSize: "11px" }}
+                  formatter={(value: string) => {
+                    const row = operationalData.find((d) => d.name === value);
+                    const pct =
+                      row && operationalTotal > 0
+                        ? ((Number(row.value) / operationalTotal) * 100).toFixed(
+                            1,
+                          )
+                        : "0.0";
+                    return `${value} (${pct}%)`;
+                  }}
                 />
               </PieChart>
             </ResponsiveContainer>
           </div>
         </div>
       </div>
+      <SarayaReportPrintFooter />
     </div>
   );
 }

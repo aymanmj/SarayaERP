@@ -95,4 +95,45 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
     fireEvent.click(screen.getByTestId("theme-switcher-trigger"));
     expect(screen.getByTestId("theme-option-clinical-emerald")).toBeInTheDocument();
   });
+
+  it("highlights only the active child report route and not parent /reports", () => {
+    const prevUser = authState.user;
+    authState.user = {
+      id: 1,
+      fullName: "مدير النظام",
+      roles: ["ADMIN"],
+      permissions: ["acc:reports:view", "inventory:view"],
+    };
+
+    try {
+      render(
+        <MemoryRouter initialEntries={["/reports/inventory-pharmacy"]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route
+                path="/reports/inventory-pharmacy"
+                element={<div>Inventory Reports</div>}
+              />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      const parentLink = screen
+        .getByText("لوحة التقارير والتحليلات")
+        .closest("a");
+      expect(parentLink).not.toHaveClass("saraya-sidebar-link-active");
+
+      const childLinks = screen
+        .getAllByText("تقارير المخزون والصيدلية")
+        .map((el) => el.closest("a"));
+      expect(
+        childLinks.some((a) =>
+          a?.classList.contains("saraya-sidebar-link-active"),
+        ),
+      ).toBe(true);
+    } finally {
+      authState.user = prevUser;
+    }
+  });
 });

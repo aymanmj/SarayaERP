@@ -6,6 +6,85 @@ import { CommissionService } from '../commission/commission.service';
 import { ServiceType } from '@prisma/client';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
 
+const SERVICE_TYPE_LABELS: Record<string, string> = {
+  CONSULTATION: 'الاستشارات',
+  LAB: 'المختبر',
+  RADIOLOGY: 'الأشعة',
+  PROCEDURE: 'الإجراءات',
+  SURGERY: 'العمليات الجراحية',
+  BED: 'التنويم',
+  PHARMACY: 'الصيدلية',
+  EMERGENCY: 'الطوارئ',
+  ICU: 'العناية المركزة',
+  OTHER: 'أخرى',
+};
+
+const ENCOUNTER_TYPE_SERVICE_MAP: Record<
+  string,
+  { type: string; label: string }
+> = {
+  OPD: { type: 'CONSULTATION', label: 'الاستشارات' },
+  ER: { type: 'EMERGENCY', label: 'الطوارئ' },
+  IPD: { type: 'BED', label: 'التنويم' },
+  ICU: { type: 'ICU', label: 'العناية المركزة' },
+  NICU: { type: 'ICU', label: 'العناية المركزة' },
+  PICU: { type: 'ICU', label: 'العناية المركزة' },
+};
+
+type SpecialtySource = {
+  performer?: {
+    specialty?: { name?: string | null } | null;
+    doctorSchedule?: { specialty?: string | null } | null;
+    department?: { name?: string | null } | null;
+  } | null;
+  encounter?: {
+    type?: string | null;
+    department?: { name?: string | null } | null;
+    doctor?: {
+      specialty?: { name?: string | null } | null;
+      doctorSchedule?: { specialty?: string | null } | null;
+      department?: { name?: string | null } | null;
+    } | null;
+  } | null;
+  serviceItem?: {
+    type?: string | null;
+    category?: { name?: string | null } | null;
+  } | null;
+};
+
+function resolveSpecialtyLabel(source: SpecialtySource): string {
+  const candidates = [
+    source.performer?.specialty?.name,
+    source.performer?.doctorSchedule?.specialty,
+    source.encounter?.doctor?.specialty?.name,
+    source.encounter?.doctor?.doctorSchedule?.specialty,
+    source.encounter?.department?.name,
+    source.performer?.department?.name,
+    source.serviceItem?.category?.name,
+    source.serviceItem?.type
+      ? SERVICE_TYPE_LABELS[source.serviceItem.type]
+      : null,
+  ];
+  for (const c of candidates) {
+    const trimmed = c?.trim();
+    if (trimmed) return trimmed;
+  }
+  return 'غير محدد';
+}
+
+function netInvoiceAmount(
+  totalAmount?: unknown,
+  discountAmount?: unknown,
+): FinancialDecimal {
+  return Money.decimalMax(
+    0,
+    Money.subtractDecimal(
+      (totalAmount as FinancialDecimal | number | string | null) ?? 0,
+      (discountAmount as FinancialDecimal | number | string | null) ?? 0,
+    ),
+  );
+}
+
 @Injectable()
 export class ReportsService {
   constructor(
@@ -199,7 +278,10 @@ export class ReportsService {
     const composition = new Map<string, FinancialDecimal>();
     revenueByService.forEach((item) => {
       const srv = services.find((s) => s.id === item.serviceItemId);
-      const catName = srv?.category?.name || 'خدمات عامة';
+      const catName =
+        srv?.category?.name?.trim() ||
+        (srv?.type ? SERVICE_TYPE_LABELS[srv.type] : null) ||
+        'خدمات عامة';
       composition.set(
         catName,
         Money.addDecimal(
@@ -209,10 +291,45 @@ export class ReportsService {
       );
     });
 
+    const unchargedInvoices = this.prisma.invoice?.findMany
+      ? await this.prisma.invoice.findMany({
+          where: {
+            hospitalId,
+            type: 'INVOICE',
+            status: { notIn: ['CANCELLED', 'DRAFT'] },
+            charges: { none: {} },
+          },
+          select: {
+            totalAmount: true,
+            discountAmount: true,
+            encounter: {
+              select: {
+                type: true,
+                department: { select: { name: true } },
+              },
+            },
+          },
+        })
+      : [];
+
+    for (const inv of unchargedInvoices) {
+      const netDec = netInvoiceAmount(inv.totalAmount, inv.discountAmount);
+      if (netDec.lte(0)) continue;
+      const encType = inv.encounter?.type || '';
+      const label =
+        inv.encounter?.department?.name?.trim() ||
+        ENCOUNTER_TYPE_SERVICE_MAP[encType]?.label ||
+        'خدمات عامة';
+      composition.set(
+        label,
+        Money.addDecimal(composition.get(label) ?? Money.decimal(0), netDec),
+      );
+    }
+
     return {
-      revenueByService: Array.from(composition.entries()).map(
-        ([name, value]) => ({ name, value: Money.toDb(value) }),
-      ),
+      revenueByService: Array.from(composition.entries())
+        .map(([name, value]) => ({ name, value: Money.toDb(value) }))
+        .sort((a, b) => b.value - a.value),
     };
   }
 
@@ -285,7 +402,7 @@ export class ReportsService {
       };
     }
 
-    // 2. Fetch doctor info (including commissionRate)
+    // 2. Fetch doctor info (including commissionRate, schedule specialty & department fallbacks)
     const users = await this.prisma.user.findMany({
       where: { id: { in: doctorIds } },
       select: {
@@ -293,6 +410,8 @@ export class ReportsService {
         fullName: true,
         commissionRate: true,
         specialty: { select: { name: true } },
+        doctorSchedule: { select: { specialty: true } },
+        department: { select: { name: true } },
       },
     });
 
@@ -340,6 +459,35 @@ export class ReportsService {
         revenueMap.set(r.performerId, Money.decimal(r._sum.totalAmount ?? 0));
       }
     });
+
+    // Include uncharged non-cancelled, non-draft invoices linked via encounter.doctorId
+    const unchargedDoctorInvoices = this.prisma.invoice?.findMany
+      ? await this.prisma.invoice.findMany({
+          where: {
+            hospitalId,
+            type: 'INVOICE',
+            status: { notIn: ['CANCELLED', 'DRAFT'] },
+            charges: { none: {} },
+            encounter: { doctorId: { in: doctorIds } },
+            ...(hasDateFilter && { createdAt: dateFilter }),
+          },
+          select: {
+            totalAmount: true,
+            discountAmount: true,
+            encounter: { select: { doctorId: true } },
+          },
+        })
+      : [];
+    for (const inv of unchargedDoctorInvoices) {
+      const docId = inv.encounter?.doctorId;
+      if (!docId) continue;
+      const netDec = netInvoiceAmount(inv.totalAmount, inv.discountAmount);
+      if (netDec.lte(0)) continue;
+      revenueMap.set(
+        docId,
+        Money.addDecimal(revenueMap.get(docId) ?? Money.decimal(0), netDec),
+      );
+    }
 
     // 6. Avg consultation duration (encounters with both admission and discharge dates)
     const closedEncounters = await this.prisma.encounter.findMany({
@@ -419,7 +567,11 @@ export class ReportsService {
       return {
         id: docId,
         fullName: user?.fullName || 'غير معروف',
-        specialty: user?.specialty?.name || '—',
+        specialty:
+          user?.specialty?.name?.trim() ||
+          user?.doctorSchedule?.specialty?.trim() ||
+          user?.department?.name?.trim() ||
+          '—',
         totalEncounters: encounters,
         totalAdmissions: admissionCount,
         totalSurgeries: surgeryCount,
@@ -501,37 +653,67 @@ export class ReportsService {
       typeAgg.set(type, existing);
     }
 
-    const typeLabels: Record<string, string> = {
-      CONSULTATION: 'الاستشارات',
-      LAB: 'المختبر',
-      RADIOLOGY: 'الأشعة',
-      PROCEDURE: 'الإجراءات',
-      BED: 'التنويم',
-      PHARMACY: 'الصيدلية',
-      OTHER: 'أخرى',
-    };
+    const unchargedInvoicesForDept = this.prisma.invoice?.findMany
+      ? await this.prisma.invoice.findMany({
+          where: {
+            hospitalId,
+            type: 'INVOICE',
+            status: { notIn: ['CANCELLED', 'DRAFT'] },
+            charges: { none: {} },
+            ...(hasDateFilter && { createdAt: dateFilter }),
+          },
+          select: {
+            totalAmount: true,
+            discountAmount: true,
+            encounter: {
+              select: {
+                type: true,
+                department: { select: { name: true } },
+                doctor: {
+                  select: {
+                    specialty: { select: { name: true } },
+                    doctorSchedule: { select: { specialty: true } },
+                    department: { select: { name: true } },
+                  },
+                },
+              },
+            },
+          },
+        })
+      : [];
 
-    const byType = Array.from(typeAgg.entries())
-      .map(([type, data]) => ({
-        type,
-        label: typeLabels[type] || type,
-        revenue: Money.toDb(data.revenue),
-        count: data.count,
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
-
-    // 2. Revenue by Specialty (from performer's specialty)
+    // 2. Revenue by Specialty (with robust fallback chain, without dropping performerId: null)
     const chargesWithPerformer = await this.prisma.encounterCharge.findMany({
       where: {
         hospitalId,
-        performerId: { not: null },
         ...(hasDateFilter && { createdAt: dateFilter }),
       },
       select: {
         totalAmount: true,
+        serviceItem: {
+          select: {
+            type: true,
+            category: { select: { name: true } },
+          },
+        },
         performer: {
           select: {
             specialty: { select: { name: true } },
+            doctorSchedule: { select: { specialty: true } },
+            department: { select: { name: true } },
+          },
+        },
+        encounter: {
+          select: {
+            type: true,
+            department: { select: { name: true } },
+            doctor: {
+              select: {
+                specialty: { select: { name: true } },
+                doctorSchedule: { select: { specialty: true } },
+                department: { select: { name: true } },
+              },
+            },
           },
         },
       },
@@ -542,7 +724,7 @@ export class ReportsService {
       { revenue: FinancialDecimal; count: number }
     >();
     for (const charge of chargesWithPerformer) {
-      const specialtyName = charge.performer?.specialty?.name || 'غير محدد';
+      const specialtyName = resolveSpecialtyLabel(charge);
       const existing = specialtyAgg.get(specialtyName) ?? {
         revenue: Money.decimal(0),
         count: 0,
@@ -555,6 +737,44 @@ export class ReportsService {
       specialtyAgg.set(specialtyName, existing);
     }
 
+    for (const inv of unchargedInvoicesForDept) {
+      const netDec = netInvoiceAmount(inv.totalAmount, inv.discountAmount);
+      if (netDec.lte(0)) continue;
+      const encType = inv.encounter?.type || '';
+      const mapped = ENCOUNTER_TYPE_SERVICE_MAP[encType] ?? {
+        type: 'OTHER',
+        label: SERVICE_TYPE_LABELS.OTHER,
+      };
+      const existingType = typeAgg.get(mapped.type) ?? {
+        revenue: Money.decimal(0),
+        count: 0,
+      };
+      existingType.revenue = Money.addDecimal(existingType.revenue, netDec);
+      existingType.count += 1;
+      typeAgg.set(mapped.type, existingType);
+
+      const specialtyName = resolveSpecialtyLabel({
+        encounter: inv.encounter,
+        serviceItem: { type: mapped.type },
+      });
+      const existingSpec = specialtyAgg.get(specialtyName) ?? {
+        revenue: Money.decimal(0),
+        count: 0,
+      };
+      existingSpec.revenue = Money.addDecimal(existingSpec.revenue, netDec);
+      existingSpec.count += 1;
+      specialtyAgg.set(specialtyName, existingSpec);
+    }
+
+    const byType = Array.from(typeAgg.entries())
+      .map(([type, data]) => ({
+        type,
+        label: SERVICE_TYPE_LABELS[type] || type,
+        revenue: Money.toDb(data.revenue),
+        count: data.count,
+      }))
+      .sort((a, b) => b.revenue - a.revenue);
+
     const bySpecialty = Array.from(specialtyAgg.entries())
       .map(([specialty, data]) => ({
         specialty,
@@ -563,8 +783,10 @@ export class ReportsService {
       }))
       .sort((a, b) => b.revenue - a.revenue);
 
-    // 3. Total
-    const totalRevenue = Money.sum(...byType.map((r) => r.revenue));
+    // 3. Total (exact Money sumPosted)
+    const totalRevenue = Money.toDb(
+      Money.sumPosted(...Array.from(typeAgg.values()).map((r) => r.revenue)),
+    );
     const totalCount = byType.reduce((s, r) => s + r.count, 0);
 
     return {

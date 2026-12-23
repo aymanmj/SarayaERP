@@ -163,4 +163,59 @@ html[lang="en"] body {
     overflow: visible !important;
     display: block !important;
   }
+
+  /* ==== طباعة التقارير التنفيذية والإحصائية ==== */
+  .saraya-report-printable {
+    font-family: "Cairo", "Noto Sans Arabic", system-ui, sans-serif !important;
+    color: #0f172a !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    gap: 12px !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  .saraya-report-printable .recharts-responsive-container {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+
+  .saraya-report-printable .recharts-wrapper {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  .saraya-report-printable svg.recharts-surface {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .saraya-report-printable table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 10px !important;
+  }
+
+  .saraya-report-printable thead {
+    display: table-header-group !important;
+  }
+
+  .saraya-report-printable tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .saraya-report-printable th,
+  .saraya-report-printable td {
+    padding: 5px 6px !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+  }
+
+  .saraya-report-printable .overflow-x-auto {
+    overflow: visible !important;
+  }
 }

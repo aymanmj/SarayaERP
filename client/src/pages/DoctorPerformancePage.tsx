@@ -22,6 +22,10 @@ import {
   Cell,
 } from "recharts";
 import { SarayaKpiCard, SarayaPageHeader } from "../components/ui/SarayaPrimitives";
+import {
+  SarayaReportPrintFooter,
+  SarayaReportPrintHeader,
+} from "../components/print/SarayaReportPrintChrome";
 import { Money, formatMoney } from "../utils/money";
 
 type DoctorRow = {
@@ -113,7 +117,7 @@ export default function DoctorPerformancePage() {
   });
 
   const chartData = sortedDoctors.slice(0, 10).map((d) => ({
-    name: d.fullName.length > 15 ? d.fullName.slice(0, 14) + "…" : d.fullName,
+    name: d.fullName.length > 18 ? d.fullName.slice(0, 17) + "…" : d.fullName,
     value: d[sortKey],
     fullName: d.fullName,
   }));
@@ -191,9 +195,21 @@ export default function DoctorPerformancePage() {
 
   return (
     <div
-      className="flex flex-col gap-5 p-4 md:p-6 h-full overflow-y-auto text-slate-100 print:bg-white print:text-black"
+      className="saraya-report-printable flex flex-col gap-5 p-4 md:p-6 h-full overflow-y-auto text-slate-100 print:bg-white print:text-black"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <SarayaReportPrintHeader
+        title={t("doctorPerformance.title", "تقرير أداء الأطباء")}
+        subtitle={t(
+          "doctorPerformance.subtitle",
+          "تحليل شامل لإنتاجية وإيرادات وحصص الطاقم الطبي حسب الفترة الزمنية",
+        )}
+        metaItems={[
+          { label: "الفترة", value: `${dateFrom} إلى ${dateTo}` },
+          { label: "معيار الترتيب", value: sortLabel[sortKey] },
+        ]}
+      />
+
       <div className="print:hidden">
         <SarayaPageHeader
           icon={<BarChart3 className="w-5 h-5" />}
@@ -276,7 +292,7 @@ export default function DoctorPerformancePage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label={t("doctorPerformance.kpis.totalEncounters", "إجمالي الحالات")}
               value={summary?.totalEncounters ?? 0}
@@ -309,8 +325,8 @@ export default function DoctorPerformancePage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 xl:grid-cols-5 gap-5">
-            <div className="xl:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+          <div className="grid grid-cols-1 xl:grid-cols-5 print:grid-cols-1 gap-5">
+            <div className="xl:col-span-2 bg-slate-900/80 border border-slate-800 rounded-xl p-5 saraya-print-avoid-break">
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <BarChart3 className="w-4 h-4 text-sky-400" />
@@ -320,7 +336,7 @@ export default function DoctorPerformancePage() {
                   </span>
                 </h3>
                 <select
-                  className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 outline-none"
+                  className="print:hidden bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 outline-none"
                   value={sortKey}
                   onChange={(e) => setSortKey(e.target.value as SortKey)}
                 >
@@ -332,45 +348,59 @@ export default function DoctorPerformancePage() {
                 </select>
               </div>
               {chartData.length > 0 ? (
-                <ResponsiveContainer width="100%" height={320}>
-                  <BarChart
-                    data={chartData}
-                    layout="vertical"
-                    margin={{ top: 0, right: 10, left: 10, bottom: 0 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis type="number" tick={{ fontSize: 11 }} />
-                    <YAxis
-                      type="category"
-                      dataKey="name"
-                      width={100}
-                      tick={{ fontSize: 11 }}
-                    />
-                    <Tooltip
-                      formatter={(value: number) => [
-                        sortKey === "totalRevenue" ||
-                        sortKey === "doctorCommission"
-                          ? formatMoney(value)
-                          : sortKey === "avgConsultationMins"
-                            ? `${value} دقيقة`
-                            : value,
-                        sortLabel[sortKey],
-                      ]}
-                      labelFormatter={(label) => {
-                        const item = chartData.find((c) => c.name === label);
-                        return item?.fullName || label;
-                      }}
-                    />
-                    <Bar dataKey="value" radius={[0, 6, 6, 0]} barSize={22}>
-                      {chartData.map((_, i) => (
-                        <Cell
-                          key={i}
-                          fill={CHART_COLORS[i % CHART_COLORS.length]}
-                        />
-                      ))}
-                    </Bar>
-                  </BarChart>
-                </ResponsiveContainer>
+                <div dir="ltr" style={{ direction: "ltr" }}>
+                  <ResponsiveContainer width="100%" height={320}>
+                    <BarChart
+                      data={chartData}
+                      layout="vertical"
+                      margin={{ top: 8, right: 24, left: 12, bottom: 8 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" />
+                      <XAxis
+                        type="number"
+                        allowDecimals={
+                          sortKey === "totalRevenue" ||
+                          sortKey === "doctorCommission"
+                        }
+                        tick={{ fontSize: 11, fill: "#475569" }}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="name"
+                        width={145}
+                        tick={{ fontSize: 11, fill: "#475569" }}
+                      />
+                      <Tooltip
+                        formatter={(value: number) => [
+                          sortKey === "totalRevenue" ||
+                          sortKey === "doctorCommission"
+                            ? formatMoney(value)
+                            : sortKey === "avgConsultationMins"
+                              ? `${value} دقيقة`
+                              : value,
+                          sortLabel[sortKey],
+                        ]}
+                        labelFormatter={(label) => {
+                          const item = chartData.find((c) => c.name === label);
+                          return item?.fullName || label;
+                        }}
+                      />
+                      <Bar
+                        dataKey="value"
+                        radius={[0, 6, 6, 0]}
+                        barSize={22}
+                        maxBarSize={28}
+                      >
+                        {chartData.map((_, i) => (
+                          <Cell
+                            key={i}
+                            fill={CHART_COLORS[i % CHART_COLORS.length]}
+                          />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               ) : (
                 <div className="text-center py-16 text-slate-400">
                   {t("common.noData", "لا توجد بيانات في الفترة المحددة")}
@@ -489,22 +519,22 @@ export default function DoctorPerformancePage() {
                           <td className="px-4 py-3 text-center font-mono text-xs text-purple-400">
                             {doc.totalSurgeries}
                           </td>
-                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-emerald-400 font-bold">
+                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-emerald-400 font-bold whitespace-nowrap">
                             {formatMoney(doc.totalRevenue)}
                           </td>
-                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-slate-300">
+                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-slate-300 whitespace-nowrap">
                             {doc.commissionRate > 0
                               ? `${doc.commissionRate}%`
                               : "—"}
                           </td>
-                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-cyan-400 font-semibold">
+                          <td className="px-4 py-3 text-center font-mono tabular-nums text-xs text-cyan-400 font-semibold whitespace-nowrap">
                             {doc.doctorCommission > 0
                               ? formatMoney(doc.doctorCommission)
                               : "—"}
                           </td>
-                          <td className="px-4 py-3 text-center font-mono text-xs text-amber-400">
+                          <td className="px-4 py-3 text-center font-mono text-xs text-amber-400 whitespace-nowrap">
                             {doc.avgConsultationMins > 0
-                              ? `${doc.avgConsultationMins} د`
+                              ? `${doc.avgConsultationMins} دقيقة`
                               : "—"}
                           </td>
                         </tr>
@@ -517,6 +547,7 @@ export default function DoctorPerformancePage() {
           </div>
         </>
       )}
+      <SarayaReportPrintFooter />
     </div>
   );
 }

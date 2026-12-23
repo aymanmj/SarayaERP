@@ -33,6 +33,10 @@ import {
   SarayaLtrBadge,
   SarayaPageHeader,
 } from "@/components/ui/SarayaPrimitives";
+import {
+  SarayaReportPrintFooter,
+  SarayaReportPrintHeader,
+} from "@/components/print/SarayaReportPrintChrome";
 import { formatMoney } from "@/utils/money";
 import { useAuth } from "@/hooks/useAuth";
 
@@ -407,11 +411,52 @@ export default function InventoryReportsHubPage() {
     }));
   }, [expiryForecastQuery.data?.buckets]);
 
+  const activeTabLabel =
+    tabs.find((tabItem) => tabItem.key === activeTab)?.label ?? "تقييم المخزون";
+  const selectedWarehouseName =
+    warehouses.find((w) => String(w.id) === warehouseId)?.name ??
+    "كل المستودعات";
+  const productTypeLabelMap: Record<string, string> = {
+    ALL: "كل التصنيفات",
+    DRUG: "الأدوية (DRUG)",
+    SUPPLY: "المستلزمات الطبية (SUPPLY)",
+    LAB_REAGENT: "الكواشف المخبرية (LAB_REAGENT)",
+  };
+  const printMetaItems = [
+    ...(activeTab !== "drugConsumption"
+      ? [{ label: "المستودع", value: selectedWarehouseName }]
+      : []),
+    ...(activeTab === "valuation" ||
+    activeTab === "slowMoving" ||
+    activeTab === "expiryForecast"
+      ? [
+          {
+            label: "التصنيف",
+            value: productTypeLabelMap[productType] ?? productType,
+          },
+        ]
+      : []),
+    ...(activeTab === "slowMoving"
+      ? [{ label: "نافذة الركود", value: `آخر ${slowDays} يوماً` }]
+      : []),
+    ...(activeTab === "stockCard" ||
+    activeTab === "drugConsumption" ||
+    activeTab === "countVariances"
+      ? [{ label: "الفترة", value: `${fromDate} إلى ${toDate}` }]
+      : []),
+  ];
+
   return (
     <div
-      className="p-4 md:p-6 space-y-5 h-full overflow-y-auto text-slate-100 print:text-black print:bg-white print:p-0"
+      className="saraya-report-printable p-4 md:p-6 space-y-5 h-full overflow-y-auto text-slate-100 print:text-black print:bg-white print:p-0"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <SarayaReportPrintHeader
+        title={`تقرير ${activeTabLabel}`}
+        subtitle="مركز تقارير المخزون وسلاسل الإمداد والصيدلية"
+        metaItems={printMetaItems}
+      />
+
       <div className="print:hidden">
         <SarayaPageHeader
           icon={<BarChart3 className="w-5 h-5" />}
@@ -483,19 +528,24 @@ export default function InventoryReportsHubPage() {
           activeTab === "slowMoving" ||
           activeTab === "expiryForecast") && (
           <div className="md:col-span-3 space-y-1">
-            <label className="text-xs font-semibold text-slate-400 block">
+            <span className="text-xs font-semibold text-slate-400 block">
               تصنيف الصنف
-            </label>
-            <select
-              value={productType}
-              onChange={(e) => setProductType(e.target.value)}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs md:text-sm text-slate-100 focus:outline-none focus:border-sky-500"
-            >
-              <option value="ALL">كل التصنيفات</option>
-              <option value="DRUG">الأدوية (DRUG)</option>
-              <option value="SUPPLY">المستلزمات الطبية (SUPPLY)</option>
-              <option value="LAB_REAGENT">الكواشف المخبرية (LAB_REAGENT)</option>
-            </select>
+            </span>
+            <SarayaFilterSelect
+              ariaLabel="تصنيف الصنف"
+              value={productType === "ALL" ? "" : productType}
+              onChange={(v) => setProductType(v || "ALL")}
+              placeholder="كل التصنيفات"
+              allLabel="كل التصنيفات"
+              options={[
+                { value: "DRUG", label: "الأدوية (DRUG)" },
+                { value: "SUPPLY", label: "المستلزمات الطبية (SUPPLY)" },
+                {
+                  value: "LAB_REAGENT",
+                  label: "الكواشف المخبرية (LAB_REAGENT)",
+                },
+              ]}
+            />
           </div>
         )}
 
@@ -519,20 +569,22 @@ export default function InventoryReportsHubPage() {
 
         {activeTab === "slowMoving" && (
           <div className="md:col-span-3 space-y-1">
-            <label className="text-xs font-semibold text-slate-400 block">
+            <span className="text-xs font-semibold text-slate-400 block">
               فترة قياس الركود
-            </label>
-            <select
-              value={slowDays}
-              onChange={(e) => setSlowDays(Number(e.target.value))}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs md:text-sm text-slate-100 focus:outline-none focus:border-sky-500"
-            >
-              <option value={30}>آخر 30 يوماً</option>
-              <option value={60}>آخر 60 يوماً</option>
-              <option value={90}>آخر 90 يوماً</option>
-              <option value={180}>آخر 180 يوماً</option>
-              <option value={365}>آخر سنة (365 يوماً)</option>
-            </select>
+            </span>
+            <SarayaFilterSelect
+              ariaLabel="فترة قياس الركود"
+              value={slowDays === 90 ? "" : String(slowDays)}
+              onChange={(v) => setSlowDays(v ? Number(v) : 90)}
+              placeholder="آخر 90 يوماً"
+              allLabel="آخر 90 يوماً (الافتراضي)"
+              options={[
+                { value: "30", label: "آخر 30 يوماً" },
+                { value: "60", label: "آخر 60 يوماً" },
+                { value: "180", label: "آخر 180 يوماً" },
+                { value: "365", label: "آخر سنة (365 يوماً)" },
+              ]}
+            />
           </div>
         )}
 
@@ -569,7 +621,7 @@ export default function InventoryReportsHubPage() {
       {/* TAB 1: VALUATION */}
       {activeTab === "valuation" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label="الأصناف النشطة"
               value={valuationQuery.data?.summary?.totalSkus ?? 0}
@@ -603,16 +655,22 @@ export default function InventoryReportsHubPage() {
           </div>
 
           {(valuationQuery.data?.byWarehouse?.length ?? 0) > 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5 saraya-print-avoid-break">
               <h3 className="text-sm font-bold text-slate-100 mb-4">
                 توزيع قيمة المخزون بالتكلفة حسب المستودع
               </h3>
-              <div className="h-64 w-full" dir="ltr">
+              <div className="h-64 w-full" dir="ltr" style={{ direction: "ltr" }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={valuationQuery.data.byWarehouse}>
+                  <BarChart
+                    data={valuationQuery.data.byWarehouse}
+                    margin={{ top: 8, right: 20, left: 12, bottom: 8 }}
+                  >
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="warehouseName" />
-                    <YAxis />
+                    <XAxis
+                      dataKey="warehouseName"
+                      tick={{ fontSize: 11, fill: "#475569" }}
+                    />
+                    <YAxis tick={{ fontSize: 11, fill: "#475569" }} />
                     <Tooltip
                       formatter={(val: number) => [
                         formatMoney(val),
@@ -623,6 +681,7 @@ export default function InventoryReportsHubPage() {
                       dataKey="costValue"
                       fill="#10b981"
                       radius={[4, 4, 0, 0]}
+                      maxBarSize={72}
                     />
                   </BarChart>
                 </ResponsiveContainer>
@@ -659,19 +718,19 @@ export default function InventoryReportsHubPage() {
                           </SarayaLtrBadge>
                         )}
                       </td>
-                      <td className="p-3 text-center font-mono">
+                      <td className="p-3 text-center font-mono whitespace-nowrap">
                         {Number(r.quantity).toFixed(3)}
                       </td>
-                      <td className="p-3 font-mono text-slate-300">
+                      <td className="p-3 font-mono text-slate-300 whitespace-nowrap">
                         {Number(r.avgUnitCost).toFixed(4)}
                       </td>
-                      <td className="p-3 font-mono font-bold text-emerald-400">
+                      <td className="p-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
                         {formatMoney(r.costValueText)}
                       </td>
-                      <td className="p-3 font-mono text-sky-400">
+                      <td className="p-3 font-mono text-sky-400 whitespace-nowrap">
                         {formatMoney(r.retailValueText)}
                       </td>
-                      <td className="p-3 font-mono text-slate-200">
+                      <td className="p-3 font-mono text-slate-200 whitespace-nowrap">
                         {formatMoney(r.potentialMarginText)}
                       </td>
                     </tr>
@@ -704,7 +763,7 @@ export default function InventoryReportsHubPage() {
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
                 <SarayaKpiCard
                   label="الرصيد الافتتاحي للفترة"
                   value={Number(
@@ -777,7 +836,7 @@ export default function InventoryReportsHubPage() {
                           </td>
                           <td className="p-3 font-bold text-xs">{m.type}</td>
                           <td
-                            className={`p-3 text-center font-mono font-bold ${
+                            className={`p-3 text-center font-mono font-bold whitespace-nowrap ${
                               m.signedQuantity > 0
                                 ? "text-emerald-400"
                                 : "text-rose-400"
@@ -787,10 +846,10 @@ export default function InventoryReportsHubPage() {
                               ? `+${Number(m.signedQuantity).toFixed(3)}`
                               : Number(m.signedQuantity).toFixed(3)}
                           </td>
-                          <td className="p-3 text-center font-mono font-extrabold text-sky-400">
+                          <td className="p-3 text-center font-mono font-extrabold text-sky-400 whitespace-nowrap">
                             {Number(m.balanceAfter).toFixed(3)}
                           </td>
-                          <td className="p-3 font-mono text-slate-200">
+                          <td className="p-3 font-mono text-slate-200 whitespace-nowrap">
                             {formatMoney(m.totalCostText)}
                           </td>
                           <td className="p-3 font-mono text-xs text-slate-300">
@@ -824,7 +883,7 @@ export default function InventoryReportsHubPage() {
       {/* TAB 3: SLOW MOVING */}
       {activeTab === "slowMoving" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 print:grid-cols-3 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label="أصناف راكدة كلياً (Dead Stock)"
               value={slowMovingQuery.data?.summary?.deadStockCount ?? 0}
@@ -895,16 +954,16 @@ export default function InventoryReportsHubPage() {
                             : "بطيء الحركة"}
                         </span>
                       </td>
-                      <td className="p-3 text-center font-mono">
+                      <td className="p-3 text-center font-mono whitespace-nowrap">
                         {Number(r.currentStock).toFixed(3)}
                       </td>
-                      <td className="p-3 text-center font-mono text-slate-300">
+                      <td className="p-3 text-center font-mono text-slate-300 whitespace-nowrap">
                         {Number(r.outQtyInWindow).toFixed(3)}
                       </td>
-                      <td className="p-3 text-center font-mono text-xs text-slate-400">
+                      <td className="p-3 text-center font-mono text-xs text-slate-400 whitespace-nowrap">
                         {fmtDate(r.lastMovementDate)}
                       </td>
-                      <td className="p-3 font-mono font-bold text-amber-400">
+                      <td className="p-3 font-mono font-bold text-amber-400 whitespace-nowrap">
                         {formatMoney(r.tiedUpValueText)}
                       </td>
                     </tr>
@@ -930,7 +989,7 @@ export default function InventoryReportsHubPage() {
       {/* TAB 4: EXPIRY FORECAST */}
       {activeTab === "expiryForecast" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 print:grid-cols-3 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label="التشغيلات المعرضة (حتى 180 يوم)"
               value={expiryForecastQuery.data?.summary?.totalBatches ?? 0}
@@ -957,23 +1016,33 @@ export default function InventoryReportsHubPage() {
           </div>
 
           {expiryChartData.length > 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5">
+            <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-5 saraya-print-avoid-break">
               <h3 className="text-sm font-bold text-slate-100 mb-4">
                 منحنى الخسائر المتوقعة حسب نافذة الانتهاء
               </h3>
-              <div className="h-64 w-full" dir="ltr">
+              <div className="h-64 w-full" dir="ltr" style={{ direction: "ltr" }}>
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={expiryChartData}>
+                  <BarChart
+                    data={expiryChartData}
+                    margin={{ top: 8, right: 20, left: 12, bottom: 8 }}
+                  >
                     <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                    <XAxis dataKey="name" />
-                    <YAxis />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "#475569" }}
+                    />
+                    <YAxis tick={{ fontSize: 11, fill: "#475569" }} />
                     <Tooltip
                       formatter={(val: number) => [
                         formatMoney(val),
                         "القيمة المعرضة",
                       ]}
                     />
-                    <Bar dataKey="value" radius={[4, 4, 0, 0]}>
+                    <Bar
+                      dataKey="value"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={72}
+                    >
                       {expiryChartData.map((_: unknown, idx: number) => (
                         <Cell
                           key={idx}
@@ -1016,13 +1085,13 @@ export default function InventoryReportsHubPage() {
                       <td className="p-3 text-xs font-bold">
                         {BUCKET_LABELS[r.bucket] ?? r.bucket}
                       </td>
-                      <td className="p-3 text-center font-mono">
+                      <td className="p-3 text-center font-mono whitespace-nowrap">
                         {Number(r.quantity).toFixed(3)}
                       </td>
-                      <td className="p-3 font-mono font-bold text-amber-400">
+                      <td className="p-3 font-mono font-bold text-amber-400 whitespace-nowrap">
                         {formatMoney(r.atRiskValueText)}
                       </td>
-                      <td className="p-3 text-center font-mono text-xs">
+                      <td className="p-3 text-center font-mono text-xs whitespace-nowrap">
                         {fmtDate(r.expiryDate)}
                       </td>
                     </tr>
@@ -1048,7 +1117,7 @@ export default function InventoryReportsHubPage() {
       {/* TAB 5: DRUG CONSUMPTION */}
       {activeTab === "drugConsumption" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label="عدد الأصناف المصروفة"
               value={consumptionQuery.data?.summary?.distinctDrugsCount ?? 0}
@@ -1104,13 +1173,13 @@ export default function InventoryReportsHubPage() {
                           <td className="p-3 font-bold text-slate-100">
                             {d.name}
                           </td>
-                          <td className="p-3 text-center font-mono">
+                          <td className="p-3 text-center font-mono whitespace-nowrap">
                             {Number(d.totalQty).toFixed(3)}
                           </td>
-                          <td className="p-3 font-mono text-amber-400">
+                          <td className="p-3 font-mono text-amber-400 whitespace-nowrap">
                             {formatMoney(d.costValueText)}
                           </td>
-                          <td className="p-3 font-mono text-emerald-400">
+                          <td className="p-3 font-mono text-emerald-400 whitespace-nowrap">
                             {formatMoney(d.revenueValueText)}
                           </td>
                         </tr>
@@ -1140,10 +1209,10 @@ export default function InventoryReportsHubPage() {
                           <td className="p-3 font-bold text-sky-300">
                             قسم: {dept.departmentName}
                           </td>
-                          <td className="p-3 text-center font-mono">
+                          <td className="p-3 text-center font-mono whitespace-nowrap">
                             {Number(dept.totalQty).toFixed(3)}
                           </td>
-                          <td className="p-3 font-mono text-emerald-400">
+                          <td className="p-3 font-mono text-emerald-400 whitespace-nowrap">
                             {formatMoney(dept.revenueValueText)}
                           </td>
                         </tr>
@@ -1155,10 +1224,10 @@ export default function InventoryReportsHubPage() {
                           <td className="p-3 text-slate-200">
                             د. {doc.doctorName} ({doc.prescriptionCount} وصفة)
                           </td>
-                          <td className="p-3 text-center font-mono">
+                          <td className="p-3 text-center font-mono whitespace-nowrap">
                             {Number(doc.totalQty).toFixed(3)}
                           </td>
-                          <td className="p-3 font-mono text-slate-200">
+                          <td className="p-3 font-mono text-slate-200 whitespace-nowrap">
                             {formatMoney(doc.revenueValueText)}
                           </td>
                         </tr>
@@ -1175,7 +1244,7 @@ export default function InventoryReportsHubPage() {
       {/* TAB 6: COUNT VARIANCES */}
       {activeTab === "countVariances" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label="عمليات الجرد المرحلة"
               value={variancesQuery.data?.summary?.postedCountsCount ?? 0}
@@ -1244,13 +1313,13 @@ export default function InventoryReportsHubPage() {
                       <td className="p-3 text-center font-mono">
                         {c.varianceLinesCount} / {c.totalLines}
                       </td>
-                      <td className="p-3 font-mono text-emerald-400">
+                      <td className="p-3 font-mono text-emerald-400 whitespace-nowrap">
                         {formatMoney(c.surplusValueText)}
                       </td>
-                      <td className="p-3 font-mono text-rose-400">
+                      <td className="p-3 font-mono text-rose-400 whitespace-nowrap">
                         {formatMoney(c.shortageValueText)}
                       </td>
-                      <td className="p-3 font-mono font-bold text-slate-100">
+                      <td className="p-3 font-mono font-bold text-slate-100 whitespace-nowrap">
                         {formatMoney(c.netVarianceText)}
                       </td>
                     </tr>
@@ -1272,6 +1341,7 @@ export default function InventoryReportsHubPage() {
           </div>
         </div>
       )}
+      <SarayaReportPrintFooter />
     </div>
   );
 }

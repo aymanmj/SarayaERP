@@ -11,11 +11,16 @@ import {
   XAxis,
   YAxis,
   CartesianGrid,
+  Legend,
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
 import { apiClient } from "../api/apiClient";
 import { SarayaKpiCard, SarayaPageHeader } from "../components/ui/SarayaPrimitives";
+import {
+  SarayaReportPrintFooter,
+  SarayaReportPrintHeader,
+} from "../components/print/SarayaReportPrintChrome";
 import { Money, formatMoney } from "../utils/money";
 
 interface ServiceTypeData {
@@ -140,11 +145,29 @@ export default function RevenueDepartmentPage() {
     URL.revokeObjectURL(url);
   }
 
+  const currentRange = getDateRange(preset);
+  const currentPresetLabel =
+    PRESETS.find((p) => p.value === preset)?.label ?? preset;
+
   return (
     <div
-      className="p-4 md:p-6 text-slate-100 space-y-5 h-full overflow-y-auto print:bg-white print:text-black"
+      className="saraya-report-printable p-4 md:p-6 text-slate-100 space-y-5 h-full overflow-y-auto print:bg-white print:text-black"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <SarayaReportPrintHeader
+        title={t("treasury.revDept.title", "تقرير الإيرادات حسب القسم والتخصص")}
+        subtitle={t(
+          "treasury.revDept.subtitle",
+          "تفصيل الإيرادات بحسب نوع الخدمة والتخصص الطبي",
+        )}
+        metaItems={[
+          {
+            label: "النطاق الزمني",
+            value: `${currentPresetLabel} (${currentRange.from} إلى ${currentRange.to})`,
+          },
+        ]}
+      />
+
       <div className="print:hidden">
         <SarayaPageHeader
           icon={<Building2 className="w-5 h-5" />}
@@ -199,7 +222,7 @@ export default function RevenueDepartmentPage() {
         </div>
       ) : data ? (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 print:grid-cols-3 gap-4 print:gap-2 saraya-print-avoid-break">
             <SarayaKpiCard
               label={t("treasury.revDept.totalRevenue", "إجمالي الإيرادات")}
               value={formatMoney(data.total.revenue)}
@@ -220,8 +243,8 @@ export default function RevenueDepartmentPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+          <div className="grid grid-cols-1 lg:grid-cols-2 print:grid-cols-1 gap-5">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 saraya-print-avoid-break">
               <h3 className="text-sm font-bold mb-4 text-slate-100 border-b border-slate-800 pb-2">
                 {t(
                   "treasury.revDept.serviceChart",
@@ -229,31 +252,46 @@ export default function RevenueDepartmentPage() {
                 )}
               </h3>
               {data.byServiceType.length > 0 ? (
-                <ResponsiveContainer width="100%" height={300}>
-                  <PieChart>
-                    <Pie
-                      data={data.byServiceType}
-                      dataKey="revenue"
-                      nameKey="label"
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={65}
-                      outerRadius={110}
-                      paddingAngle={3}
-                      label={(props: any) =>
-                        `${props.name} ${((props.percent || 0) * 100).toFixed(0)}%`
-                      }
-                    >
-                      {data.byServiceType.map((_, i) => (
-                        <Cell
-                          key={`cell-${i}`}
-                          fill={COLORS[i % COLORS.length]}
-                        />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(value: number) => formatMoney(value)} />
-                  </PieChart>
-                </ResponsiveContainer>
+                <div dir="ltr" style={{ direction: "ltr" }}>
+                  <ResponsiveContainer width="100%" height={300}>
+                    <PieChart>
+                      <Pie
+                        data={data.byServiceType}
+                        dataKey="revenue"
+                        nameKey="label"
+                        cx="50%"
+                        cy="46%"
+                        innerRadius={62}
+                        outerRadius={100}
+                        paddingAngle={3}
+                      >
+                        {data.byServiceType.map((_, i) => (
+                          <Cell
+                            key={`cell-${i}`}
+                            fill={COLORS[i % COLORS.length]}
+                          />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(value: number) => formatMoney(value)} />
+                      <Legend
+                        verticalAlign="bottom"
+                        wrapperStyle={{ fontSize: "12px", paddingTop: "8px" }}
+                        formatter={(value: string) => {
+                          const row = data.byServiceType.find(
+                            (s) => s.label === value,
+                          );
+                          const pct =
+                            row && data.total.revenue > 0
+                              ? ((row.revenue / data.total.revenue) * 100).toFixed(
+                                  1,
+                                )
+                              : "0.0";
+                          return `${value} (${pct}%)`;
+                        }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
               ) : (
                 <div className="text-center text-slate-400 py-16 text-sm">
                   {t("treasury.revDept.noData", "لا توجد بيانات للفترة المحددة")}
@@ -261,7 +299,7 @@ export default function RevenueDepartmentPage() {
               )}
             </div>
 
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-5 saraya-print-avoid-break">
               <h3 className="text-sm font-bold mb-4 text-slate-100 border-b border-slate-800 pb-2">
                 {t(
                   "treasury.revDept.specialtyChart",
@@ -269,30 +307,36 @@ export default function RevenueDepartmentPage() {
                 )}
               </h3>
               {data.bySpecialty.length > 0 ? (
-                <ResponsiveContainer width="100%" height={300}>
-                  <BarChart
-                    data={data.bySpecialty.slice(0, 10)}
-                    layout="vertical"
-                    margin={{ right: 80 }}
-                  >
-                    <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                    <XAxis type="number" />
-                    <YAxis
-                      type="category"
-                      dataKey="specialty"
-                      width={120}
-                      tick={{ fontSize: 12 }}
-                    />
-                    <Tooltip formatter={(value: number) => formatMoney(value)} />
-                    <Bar
-                      dataKey="revenue"
-                      name={t("treasury.revDept.revenue", "الإيرادات")}
-                      fill="#818cf8"
-                      radius={[0, 6, 6, 0]}
-                      barSize={24}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
+                <div dir="ltr" style={{ direction: "ltr" }}>
+                  <ResponsiveContainer width="100%" height={300}>
+                    <BarChart
+                      data={data.bySpecialty.slice(0, 10)}
+                      layout="vertical"
+                      margin={{ top: 8, right: 24, left: 12, bottom: 8 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} />
+                      <XAxis
+                        type="number"
+                        tick={{ fontSize: 11, fill: "#475569" }}
+                      />
+                      <YAxis
+                        type="category"
+                        dataKey="specialty"
+                        width={145}
+                        tick={{ fontSize: 11, fill: "#475569" }}
+                      />
+                      <Tooltip formatter={(value: number) => formatMoney(value)} />
+                      <Bar
+                        dataKey="revenue"
+                        name={t("treasury.revDept.revenue", "الإيرادات")}
+                        fill="#818cf8"
+                        radius={[0, 6, 6, 0]}
+                        barSize={24}
+                        maxBarSize={28}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
               ) : (
                 <div className="text-center text-slate-400 py-16 text-sm">
                   {t("treasury.revDept.noData", "لا توجد بيانات للفترة المحددة")}
@@ -301,8 +345,8 @@ export default function RevenueDepartmentPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="grid grid-cols-1 lg:grid-cols-2 print:grid-cols-1 gap-5">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden saraya-print-avoid-break">
               <div className="px-5 py-3.5 border-b border-slate-800 font-bold text-sm text-slate-100">
                 {t("treasury.revDept.serviceTable", "تفصيل حسب نوع الخدمة")}
               </div>
@@ -330,7 +374,7 @@ export default function RevenueDepartmentPage() {
                       <td className="px-4 py-3 text-center text-slate-300 font-mono">
                         {item.count}
                       </td>
-                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400">
+                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400 whitespace-nowrap">
                         {formatMoney(item.revenue)}
                       </td>
                       <td className="px-4 py-3 text-center text-slate-400 font-mono">
@@ -347,7 +391,7 @@ export default function RevenueDepartmentPage() {
               </table>
             </div>
 
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden">
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl overflow-hidden saraya-print-avoid-break">
               <div className="px-5 py-3.5 border-b border-slate-800 font-bold text-sm text-slate-100">
                 {t("treasury.revDept.specialtyTable", "تفصيل حسب التخصص")}
               </div>
@@ -375,7 +419,7 @@ export default function RevenueDepartmentPage() {
                       <td className="px-4 py-3 text-center text-slate-300 font-mono">
                         {item.count}
                       </td>
-                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400">
+                      <td className="px-4 py-3 text-center font-mono font-bold text-emerald-400 whitespace-nowrap">
                         {formatMoney(item.revenue)}
                       </td>
                       <td className="px-4 py-3 text-center text-slate-400 font-mono">
@@ -394,6 +438,7 @@ export default function RevenueDepartmentPage() {
           </div>
         </>
       ) : null}
+      <SarayaReportPrintFooter />
     </div>
   );
 }
