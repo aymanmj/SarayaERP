@@ -218,6 +218,10 @@ saraya_database_latency_ms ${health.services.database.latency || 0}
 # TYPE saraya_database_up gauge
 saraya_database_up ${health.services.database.status === 'up' ? 1 : 0}
 
+# HELP saraya_redis_up Redis connection status (1=up, 0=down)
+# TYPE saraya_redis_up gauge
+saraya_redis_up ${health.services.redis.status === 'up' ? 1 : 0}
+
 # HELP saraya_backup_worker_up Backup worker status and heartbeat are current (1=up, 0=down)
 # TYPE saraya_backup_worker_up gauge
 saraya_backup_worker_up ${backupMetrics.workerUp}
@@ -241,6 +245,22 @@ saraya_backup_rpo_compliant ${backupMetrics.rpoCompliant}
 # HELP saraya_backup_count Number of available database backup archives
 # TYPE saraya_backup_count gauge
 saraya_backup_count ${backupMetrics.backupCount}
+
+# HELP saraya_offsite_backup_configured Offsite encrypted backup monitoring is active (1=yes, 0=no)
+# TYPE saraya_offsite_backup_configured gauge
+saraya_offsite_backup_configured ${backupMetrics.offsiteConfigured}
+
+# HELP saraya_offsite_backup_last_result_ok Last offsite encrypted backup sync result (1=ok, 0=failed)
+# TYPE saraya_offsite_backup_last_result_ok gauge
+saraya_offsite_backup_last_result_ok ${backupMetrics.offsiteLastResultOk}
+
+# HELP saraya_offsite_backup_age_seconds Age in seconds of latest successful offsite backup (-1 if none)
+# TYPE saraya_offsite_backup_age_seconds gauge
+saraya_offsite_backup_age_seconds ${backupMetrics.offsiteLatestAgeSeconds}
+
+# HELP saraya_offsite_backup_rpo_compliant Latest offsite encrypted backup is within RPO target (1=yes, 0=breached)
+# TYPE saraya_offsite_backup_rpo_compliant gauge
+saraya_offsite_backup_rpo_compliant ${backupMetrics.offsiteRpoCompliant}
 
 # HELP saraya_memory_used_bytes Memory used in bytes
 # TYPE saraya_memory_used_bytes gauge

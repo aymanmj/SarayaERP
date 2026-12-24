@@ -149,21 +149,58 @@ upload_offsite() {
   esac
 }
 
-upload_offsite
-
 RECEIPT_PATH="$BACKUP_DIR/last-offsite-sync.json"
-node -e '
+
+write_receipt() {
+  local status="$1"
+  local error_message="${2:-}"
+  node -e '
 const fs = require("fs");
+const path = require("path");
+const [receiptPath, status, stamp, transport, artifact, sha256, includesUploads, errorMessage] = process.argv.slice(1);
+const nowIso = new Date().toISOString();
+let prev = {};
+try {
+  if (fs.existsSync(receiptPath)) {
+    const parsed = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    if (parsed && typeof parsed === "object") prev = parsed;
+  }
+} catch {}
+
+const isOk = status === "ok";
+const prevSuccess =
+  typeof prev.lastSuccessTimestamp === "string" && prev.lastSuccessTimestamp.trim()
+    ? prev.lastSuccessTimestamp
+    : prev.status === "ok" && typeof prev.timestamp === "string" && prev.timestamp.trim()
+      ? prev.timestamp
+      : null;
+
 const receipt = {
-  timestamp: new Date().toISOString(),
-  stamp: process.argv[1],
-  transport: process.argv[2],
-  encryptedArtifact: process.argv[3],
-  encryptedSha256: process.argv[4],
-  includesUploads: process.argv[5] === "true",
-  status: "ok",
+  timestamp: nowIso,
+  lastAttemptTimestamp: nowIso,
+  lastSuccessTimestamp: isOk ? nowIso : prevSuccess,
+  stamp: isOk ? stamp : (prev.stamp || stamp || null),
+  transport,
+  encryptedArtifact: isOk ? artifact : (prev.encryptedArtifact || null),
+  encryptedSha256: isOk ? sha256 : (prev.encryptedSha256 || null),
+  includesUploads: isOk ? includesUploads === "true" : Boolean(prev.includesUploads),
+  status,
+  errorMessage: isOk ? null : (errorMessage || "Offsite sync failed"),
 };
-fs.writeFileSync(process.argv[6], JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
-' "$STAMP" "$OFFSITE_TRANSPORT" "$ENC_NAME" "$SHA256_HEX" "$INCLUDES_UPLOADS" "$RECEIPT_PATH"
+
+const dir = path.dirname(receiptPath);
+const tmpPath = path.join(dir, `.${path.basename(receiptPath)}.${process.pid}.${Date.now()}.tmp`);
+fs.writeFileSync(tmpPath, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
+fs.renameSync(tmpPath, receiptPath);
+' "$RECEIPT_PATH" "$status" "$STAMP" "$OFFSITE_TRANSPORT" "$ENC_NAME" "$SHA256_HEX" "$INCLUDES_UPLOADS" "$error_message"
+}
+
+if ! upload_offsite; then
+  write_receipt "error" "Offsite upload failed via transport '$OFFSITE_TRANSPORT'" || true
+  echo "OFFSITE_SYNC_FAILED stamp=$STAMP transport=$OFFSITE_TRANSPORT" >&2
+  exit 1
+fi
+
+write_receipt "ok" ""
 
 echo "OFFSITE_SYNC_OK stamp=$STAMP transport=$OFFSITE_TRANSPORT artifact=$ENC_NAME sha256=$SHA256_HEX"

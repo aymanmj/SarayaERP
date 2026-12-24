@@ -23,31 +23,31 @@
 لإعادة تشغيل البروفة الكاملة بالتتابع على بيئة الاختبار المعزولة (`PostgreSQL + Redis`) قبل تسليم بيئة القبول للمستشفى:
 
 ```powershell
-node scripts/run-uat-phase6-rehearsal.cjs --profile full --output-dir scratch/phase6-uat-20261206
+node scripts/run-uat-phase6-rehearsal.cjs --profile full --output-dir scratch/phase32-uat-20261224
 ```
 
-> **نتيجة آخر تشغيل فعلي (`b32c86e` — `2026-12-06T01:50:03Z`):** **PASS — `14/14` بوابات ناجحة، `0` فاشلة، `0` متخطاة** (`62/62` حالة آلية ضمن `13` حزمة اختبار + فاحص النشر الساكن، التقارير المولّدة في `scratch/phase6-uat-20261206/uat-precheck-report.{json,md}`).
+> **نتيجة آخر تشغيل فعلي (`d6cbc3e` / `71f999b` — 112 ترحيلًا، `2026-12-24T19:30:54Z`):** **PASS — `14/14` بوابات ناجحة، `0` فاشلة، `0` متخطاة** (`62/62` حالة آلية ضمن `13` حزمة اختبار + فاحص النشر الساكن، خلال `3m50s`، التقارير المولّدة في `scratch/phase32-uat-20261224/uat-precheck-report.{json,md}`).
 
 | البوابة | المسار / القسم | السكربت / ملف التكامل | النتيجة | الزمن | الاختبارات |
 |---|---|---|---|---:|---|
 | `UAT-PRE-01` | الجاهزية الساكنة (`OPS06/07/SEC05`) | [production-preflight.cjs](../scripts/production-preflight.cjs) | **PASS** | `0.04s` | فحص Compose + Nginx |
-| `UAT-PRE-02` | تشفير النسخ الخارجي وإنذار المناوب (`OPS09`) | [offsite-backup-and-alerts.test.cjs](../tests/offsite-backup-and-alerts.test.cjs) | **PASS** | `1.94s` | `4/4` |
-| `UAT-PRE-03` | التهيئة الإنتاجية النظيفة (`OPS07/JWT01`) | [production-bootstrap.e2e-spec.ts](../server/test/e2e/production-bootstrap.e2e-spec.ts) | **PASS** | `18.32s` | `1/1` |
-| `UAT-PRE-04` | عزل المستأجرين والخصوصية (`SEC03`) | [sec03-security-isolation-matrix.e2e-spec.ts](../server/test/e2e/sec03-security-isolation-matrix.e2e-spec.ts) | **PASS** | `12.87s` | `1/1` |
-| `UAT-PRE-05` | دخول `NAT` المشترك وحماية OTP (`SEC04`) | [identity-rate-limit.e2e-spec.ts](../server/test/e2e/identity-rate-limit.e2e-spec.ts) | **PASS** | `15.11s` | `3/3` |
-| `UAT-PRE-06` | عزل قائمة الانتظار والمنشآت (`SEC03/UAT01`) | [waitlist-isolation.e2e-spec.ts](../server/test/e2e/waitlist-isolation.e2e-spec.ts) | **PASS** | `11.83s` | `1/1` |
-| `UAT-PRE-07` | الاستمرارية السريرية `ER/OPD/IPD/ICU/OBGYN` | [patient-journeys-wave2.e2e-spec.ts](../server/test/e2e/patient-journeys-wave2.e2e-spec.ts) | **PASS** | `13.69s` | `2/2` |
-| `UAT-PRE-08` | الحقوق الخمسة للتمريض ودعم القرار (`CAP03/CLN03`) | [cap03-five-rights-cln03-cdss.e2e-spec.ts](../server/test/e2e/cap03-five-rights-cln03-cdss.e2e-spec.ts) | **PASS** | `12.24s` | `1/1` |
-| `UAT-PRE-09` | سلامة نقل الدم والمطابقة (`CAP04`) | [blood-bank-cap04.e2e-spec.ts](../server/test/e2e/blood-bank-cap04.e2e-spec.ts) | **PASS** | `13.58s` | `1/1` |
-| `UAT-PRE-10` | القيم المخبرية الحرجة و`QC` (`CAP02`) | [lab-modernization-p0.e2e-spec.ts](../server/test/e2e/lab-modernization-p0.e2e-spec.ts) | **PASS** | `12.12s` | `1/1` |
-| `UAT-PRE-11` | تنبيهات الأشعة الحرجة والملاحق (`CAP13`) | [radiology-modernization-p0.e2e-spec.ts](../server/test/e2e/radiology-modernization-p0.e2e-spec.ts) | **PASS** | `12.40s` | `1/1` |
-| `UAT-PRE-12` | سلامة الجراحة `WHO` والتخدير (`CAP05`) | [surgical-safety-cap05.e2e-spec.ts](../server/test/e2e/surgical-safety-cap05.e2e-spec.ts) | **PASS** | `12.29s` | `1/1` |
-| `UAT-PRE-13` | الصندوق والاسترداد والعهدة الاستثنائية (`CASH01/REF01`) | [refunds-cash-control.e2e-spec.ts](../server/test/e2e/refunds-cash-control.e2e-spec.ts) | **PASS** | `71.31s` | `38/38` |
-| `UAT-PRE-14` | `FHIR R4` و`SMART on FHIR PKCE` | [fhir.e2e-spec.ts](../server/test/fhir.e2e-spec.ts) | **PASS** | `13.83s` | `7/7` |
+| `UAT-PRE-02` | تشفير النسخ الخارجي وإنذار المناوب (`OPS09`) | [offsite-backup-and-alerts.test.cjs](../tests/offsite-backup-and-alerts.test.cjs) | **PASS** | `2.64s` | `4/4` |
+| `UAT-PRE-03` | التهيئة الإنتاجية النظيفة (`OPS07/JWT01`) | [production-bootstrap.e2e-spec.ts](../server/test/e2e/production-bootstrap.e2e-spec.ts) | **PASS** | `13.35s` | `1/1` |
+| `UAT-PRE-04` | عزل المستأجرين والخصوصية (`SEC03`) | [sec03-security-isolation-matrix.e2e-spec.ts](../server/test/e2e/sec03-security-isolation-matrix.e2e-spec.ts) | **PASS** | `13.83s` | `1/1` |
+| `UAT-PRE-05` | دخول `NAT` المشترك وحماية OTP (`SEC04`) | [identity-rate-limit.e2e-spec.ts](../server/test/e2e/identity-rate-limit.e2e-spec.ts) | **PASS** | `16.84s` | `3/3` |
+| `UAT-PRE-06` | عزل قائمة الانتظار والمنشآت (`SEC03/UAT01`) | [waitlist-isolation.e2e-spec.ts](../server/test/e2e/waitlist-isolation.e2e-spec.ts) | **PASS** | `12.76s` | `1/1` |
+| `UAT-PRE-07` | الاستمرارية السريرية `ER/OPD/IPD/ICU/OBGYN` | [patient-journeys-wave2.e2e-spec.ts](../server/test/e2e/patient-journeys-wave2.e2e-spec.ts) | **PASS** | `14.39s` | `2/2` |
+| `UAT-PRE-08` | الحقوق الخمسة للتمريض ودعم القرار (`CAP03/CLN03`) | [cap03-five-rights-cln03-cdss.e2e-spec.ts](../server/test/e2e/cap03-five-rights-cln03-cdss.e2e-spec.ts) | **PASS** | `12.75s` | `1/1` |
+| `UAT-PRE-09` | سلامة نقل الدم والمطابقة (`CAP04`) | [blood-bank-cap04.e2e-spec.ts](../server/test/e2e/blood-bank-cap04.e2e-spec.ts) | **PASS** | `13.97s` | `1/1` |
+| `UAT-PRE-10` | القيم المخبرية الحرجة و`QC` (`CAP02`) | [lab-modernization-p0.e2e-spec.ts](../server/test/e2e/lab-modernization-p0.e2e-spec.ts) | **PASS** | `12.82s` | `1/1` |
+| `UAT-PRE-11` | تنبيهات الأشعة الحرجة والملاحق (`CAP13`) | [radiology-modernization-p0.e2e-spec.ts](../server/test/e2e/radiology-modernization-p0.e2e-spec.ts) | **PASS** | `13.19s` | `1/1` |
+| `UAT-PRE-12` | سلامة الجراحة `WHO` والتخدير (`CAP05`) | [surgical-safety-cap05.e2e-spec.ts](../server/test/e2e/surgical-safety-cap05.e2e-spec.ts) | **PASS** | `12.99s` | `1/1` |
+| `UAT-PRE-13` | الصندوق والاسترداد والعهدة الاستثنائية (`CASH01/REF01`) | [refunds-cash-control.e2e-spec.ts](../server/test/e2e/refunds-cash-control.e2e-spec.ts) | **PASS** | `75.53s` | `38/38` |
+| `UAT-PRE-14` | `FHIR R4` و`SMART on FHIR PKCE` | [fhir.e2e-spec.ts](../server/test/fhir.e2e-spec.ts) | **PASS** | `15.09s` | `7/7` |
 
 ---
 
-## 3. مسارات القبول الميداني للأقسام والأدوار (8 مسارات — 42 حالة فحص)
+## 3. مسارات القبول الميداني للأقسام والأدوار (9 مسارات — 48 حالة فحص)
 
 > تُنفَّذ كل حالة من الحساب الفعلي للدور وبأجهزة المنشأة المستهدفة (قارئ الباركود، طابعات الملصقات والفواتير، أجهزة التحليل/الأشعة حيثما وجدت). يُحفظ رقم الحالة أو الفاتورة أو العينة الاصطناعية في عمود الدليل.
 
@@ -141,6 +141,17 @@ node scripts/run-uat-phase6-rehearsal.cjs --profile full --output-dir scratch/ph
 | `UAT-O04` | إيقاف حاوية عامل النسخ الاحتياطي عمدًا ومراقبة Prometheus/Alertmanager حتى وصول تنبيه المناوب ثم إعادة تشغيله. | وصول تنبيه `BackupWorkerUnavailable` (`FIRING` ثم `RESOLVED`) عبر تيليغرام/البريد المعتمد في المنشأة. | | ☐ |
 | `UAT-O05` | اختبار قابلية الاستخدام بلوحة المفاتيح عبر المتصفح الفعلي في الشاشات الحرجة (الاستقبال، التمريض، الصيدلية، الصندوق) ووضوح التنبيهات المانعة العربية. | إمكان التنقل والحفظ وتفادي أخطاء العرض أو التداخل (`RTL/LTR`) تحت دقة شاشات المنشأة. | | ☐ |
 
+### المسار 9 — التكاملات الميدانية، الأجهزة الطبية، المطبوعات، والإقفال المالي (`UAT-I01..I06`)
+
+| الرمز | السيناريو الميداني وخطوات التنفيذ | معيار النجاح الإلزامي | رقم السجل / الدليل | النتيجة |
+|---|---|---|---|---|
+| `UAT-I01` | ربط جهاز مختبر فعلي أو محاكي عبر بروتوكول `ASTM E1381/E1394` ومطابقة باركود العينة واستقبال النتيجة تلقائيًا. | ربط النتيجة بالعينة الصحيحة داخل المنشأة نفسها دون تداخل مستأجرين أو قبول باركود غير مطابق. | | ☐ |
+| `UAT-I02` | طباعة الملصقات الحرارية (`ZPL-II`) ومراجعة المطبوعات الرسمية بخط `Cairo` (الفاتورة، الإيصال بترتيب الدرهم/الدينار، تقرير المختبر، وورقة الخروج الليبية) مع التحقق من التذييل والتوقيع. | وضوح التباين والهوية العربية/الإنجليزية وعدم انقسام التوقيع والختم في صفحة منفردة غير مبررة. | | ☐ |
+| `UAT-I03` | مزامنة جهاز حضور وانصراف `ZKTeco ADMS` من الشبكة المحلية (`LAN`) ومحاولة استدعاء `/iclock/` من خارج الشبكة. | نجاح المزامنة المحلية واستمرارية بصمة الحضور وحجب الوصول الخارجي برمز `403`. | | ☐ |
+| `UAT-I04` | تفعيل قناة تنبيه في مركز الرسائل (`Messaging Hub`: `SMTP` أو `Telegram` أو `SMS/WhatsApp`) وإطلاق نتيجة مخبرية حرجة أو تنبيه `CDSS`. | وصول الإشعار دون تسريب بيانات مرضى حساسة (`PHI-minimized`) وتوثيق حالة التسليم في السجل. | | ☐ |
+| `UAT-I05` | اختبار بوابة الدفع (`Plutu/DPay` في `Sandbox` مع حارس الـ `2` خانة عشرية) ومراجعة فحص جاهزية إقفال الفترة/السنة المالية ورفض الإقفال عند وجود جلسة صندوق مفتوحة أو مسودات. | رفض مبالغ الـ `3` خانات لبوابات لا تدعم الدرهم ومنع الإقفال المباشر دون المرور بشاشة الإقفال السنوي وفحص الجاهزية. | | ☐ |
+| `UAT-I06` | التحقق من مسار اكتشاف `SMART-on-FHIR` (`/api/fhir/.well-known/smart-configuration`) مع التحقق من بقاء حجب الملفات المخفية (`/.env`) ومقاييس النظام. | استجابة `HTTP 200` لوثيقة `SMART-on-FHIR` واستجابة `HTTP 403` لـ `/.env` و`/api/metrics`. | | ☐ |
+
 ---
 
 ## 4. حوكمة تصنيف الأعطال وقرار الإيقاف (`Stop-Ship Governance`)
@@ -162,9 +173,9 @@ node scripts/run-uat-phase6-rehearsal.cjs --profile full --output-dir scratch/ph
 | **مسؤول الاستقبال وشؤون المرضى** | المسار 1 (`UAT-R01..R05`) وعزل الانتظار | بانتظار التنفيذ | | |
 | **رئيسة التمريض / مسؤولة التمريض** | المسار 3 (`UAT-N01..N07`) و[محضر التمريض](NURSING_FIELD_ACCEPTANCE_2026-11-19_AR.md) | بانتظار التنفيذ | | |
 | **مدير الصيدلية** | المسار 4 (`UAT-P01..P05`) واعتماد الوصفات والباركود | بانتظار التنفيذ | | |
-| **رئيس المختبر وبنك الدم** | المسارات 5 و6 (`UAT-L01..L03`, `UAT-B01..B04`) | بانتظار التنفيذ | | |
+| **رئيس المختبر وبنك الدم** | المسارات 5 و6 (`UAT-L01..L03`, `UAT-B01..B04`) و`UAT-I01` (`ASTM`) | بانتظار التنفيذ | | |
 | **رئيس قسم الأشعة** | المسار 5 (`UAT-L04..L05`) و`OHIF PACS / MWL` | بانتظار التنفيذ | | |
 | **رئيس قسم العمليات والتخدير** | المسار 2 (`UAT-C04..C05`) والعدّ الجراحي وسجل التخدير | بانتظار التنفيذ | | |
-| **المدير المالي / رئيس الخزينة** | المسار 7 (`UAT-F01..F05`) ومطابقة الأستاذ والصندوق | بانتظار التنفيذ | | |
-| **مسؤول البنية والأمن وتشغيل المنشأة** | المسار 8 (`UAT-O01..O05`) وبروفة التعافي والإنذار | بانتظار التنفيذ | | |
+| **المدير المالي / رئيس الخزينة** | المسار 7 (`UAT-F01..F05`) و`UAT-I05` (بوابات الدفع والإقفال) وطباعة الفواتير (`UAT-I02`) | بانتظار التنفيذ | | |
+| **مسؤول البنية والأمن وتشغيل المنشأة** | المسار 8 (`UAT-O01..O05`) و`UAT-I02..I04`, `UAT-I06` وبروفة التعافي والإنذار | بانتظار التنفيذ | | |
 | **المدير الطبي ومدير المستشفى (الاعتماد التنفيذي)** | اعتماد التدرج أو الإرجاء وفق [دليل التحول وبوابة المرحلة 7](CUTOVER_DOWNTIME_AND_GO_LIVE_GATE_2026-12-06_AR.md) | بانتظار التنفيذ | | |

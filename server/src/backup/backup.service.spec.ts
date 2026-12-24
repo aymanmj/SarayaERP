@@ -373,5 +373,94 @@ describe('BackupService enterprise scheduling, retention, verification & observa
     const summary = await service.getHealthSummary();
     expect(summary.rpoCompliant).toBe(false);
     expect(summary.lastBackupResult).toBe('error');
+    expect(summary.offsiteBackup.configured).toBe(false);
+    expect(metrics.offsiteConfigured).toBe(0);
+    expect(metrics.offsiteLastResultOk).toBe(1);
+    expect(metrics.offsiteLatestAgeSeconds).toBe(-1);
+    expect(metrics.offsiteRpoCompliant).toBe(1);
+  });
+
+  it('tracks offsite encrypted backup sync health, failure preservation, RPO staleness, and OFFSITE_BACKUP_EXPECTED', async () => {
+    const prevExpected = process.env.OFFSITE_BACKUP_EXPECTED;
+    const receiptFile = path.join(dir, 'last-offsite-sync.json');
+
+    try {
+      // 1) Missing receipt when OFFSITE_BACKUP_EXPECTED=true fails closed
+      process.env.OFFSITE_BACKUP_EXPECTED = 'true';
+      const missingMetrics = await service.getObservabilityMetrics();
+      expect(missingMetrics.offsiteConfigured).toBe(1);
+      expect(missingMetrics.offsiteLastResultOk).toBe(0);
+      expect(missingMetrics.offsiteLatestAgeSeconds).toBe(-1);
+      expect(missingMetrics.offsiteRpoCompliant).toBe(0);
+      const missingSummary = await service.getHealthSummary();
+      expect(missingSummary.offsiteBackup.status).toBe('error');
+      expect(missingSummary.offsiteBackup.errorMessage).toContain('Missing');
+
+      // 2) Healthy fresh receipt within RPO
+      delete process.env.OFFSITE_BACKUP_EXPECTED;
+      const freshIso = new Date().toISOString();
+      await writeFile(
+        receiptFile,
+        JSON.stringify({
+          status: 'ok',
+          transport: 'rclone',
+          stamp: '2026-12-24_03-15-00',
+          timestamp: freshIso,
+          lastAttemptTimestamp: freshIso,
+          lastSuccessTimestamp: freshIso,
+          includesUploads: true,
+          encryptedArtifact: 'saraya_offsite_2026-12-24_03-15-00.tar.enc',
+          encryptedSha256: 'd'.repeat(64),
+          errorMessage: null,
+        }),
+      );
+      const okMetrics = await service.getObservabilityMetrics();
+      expect(okMetrics.offsiteConfigured).toBe(1);
+      expect(okMetrics.offsiteLastResultOk).toBe(1);
+      expect(okMetrics.offsiteRpoCompliant).toBe(1);
+      expect(okMetrics.offsiteLatestAgeSeconds).toBeGreaterThanOrEqual(0);
+
+      // 3) Failed latest attempt while prior success is still within RPO
+      await writeFile(
+        receiptFile,
+        JSON.stringify({
+          status: 'error',
+          transport: 'rclone',
+          stamp: '2026-12-24_03-15-00',
+          timestamp: new Date().toISOString(),
+          lastAttemptTimestamp: new Date().toISOString(),
+          lastSuccessTimestamp: freshIso,
+          includesUploads: true,
+          errorMessage: 'Network timeout',
+        }),
+      );
+      const errMetrics = await service.getObservabilityMetrics();
+      expect(errMetrics.offsiteConfigured).toBe(1);
+      expect(errMetrics.offsiteLastResultOk).toBe(0);
+      expect(errMetrics.offsiteRpoCompliant).toBe(1);
+      const errSummary = await service.getHealthSummary();
+      expect(errSummary.offsiteBackup.errorMessage).toBe('Network timeout');
+      expect(errSummary.offsiteBackup.lastSuccessAt).toBe(freshIso);
+
+      // 4) Stale receipt older than 24h default RPO
+      const staleIso = new Date(Date.now() - 36 * 3_600_000).toISOString();
+      await writeFile(
+        receiptFile,
+        JSON.stringify({
+          status: 'ok',
+          transport: 'ssh',
+          timestamp: staleIso,
+          lastSuccessTimestamp: staleIso,
+        }),
+      );
+      const staleOffsite = await service.getObservabilityMetrics();
+      expect(staleOffsite.offsiteConfigured).toBe(1);
+      expect(staleOffsite.offsiteLastResultOk).toBe(1);
+      expect(staleOffsite.offsiteRpoCompliant).toBe(0);
+    } finally {
+      if (prevExpected === undefined)
+        delete process.env.OFFSITE_BACKUP_EXPECTED;
+      else process.env.OFFSITE_BACKUP_EXPECTED = prevExpected;
+    }
   });
 });

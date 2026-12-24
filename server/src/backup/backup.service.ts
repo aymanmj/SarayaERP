@@ -129,6 +129,21 @@ export interface PruneResult {
   candidates: PruneCandidate[];
 }
 
+export interface OffsiteBackupStatus {
+  configured: boolean;
+  status: 'ok' | 'error' | 'unknown';
+  transport: string | null;
+  stamp: string | null;
+  lastSuccessAt: string | null;
+  lastAttemptAt: string | null;
+  ageSeconds: number;
+  rpoCompliant: boolean;
+  includesUploads: boolean;
+  encryptedArtifact: string | null;
+  encryptedSha256: string | null;
+  errorMessage: string | null;
+}
+
 export interface BackupHealthSummary {
   workerStatus: string;
   workerHealthy: boolean;
@@ -151,6 +166,7 @@ export interface BackupHealthSummary {
     maxBackupCount: number;
     minBackupCount: number;
   };
+  offsiteBackup: OffsiteBackupStatus;
 }
 
 export interface BackupObservabilityMetrics {
@@ -160,6 +176,10 @@ export interface BackupObservabilityMetrics {
   latestAgeSeconds: number;
   rpoCompliant: 0 | 1;
   backupCount: number;
+  offsiteConfigured: 0 | 1;
+  offsiteLastResultOk: 0 | 1;
+  offsiteLatestAgeSeconds: number;
+  offsiteRpoCompliant: 0 | 1;
 }
 
 export const DEFAULT_BACKUP_CONFIG: BackupConfig = {
@@ -1377,12 +1397,135 @@ export class BackupService implements OnModuleInit {
     return null;
   }
 
+  private async readOffsiteSyncStatus(
+    rpoTargetHours: number,
+  ): Promise<OffsiteBackupStatus> {
+    const receiptPath = path.join(
+      this.defaultBackupDir,
+      'last-offsite-sync.json',
+    );
+    const expected = process.env.OFFSITE_BACKUP_EXPECTED === 'true';
+
+    if (!fs.existsSync(receiptPath)) {
+      if (!expected) {
+        return {
+          configured: false,
+          status: 'unknown',
+          transport: null,
+          stamp: null,
+          lastSuccessAt: null,
+          lastAttemptAt: null,
+          ageSeconds: -1,
+          rpoCompliant: true,
+          includesUploads: false,
+          encryptedArtifact: null,
+          encryptedSha256: null,
+          errorMessage: null,
+        };
+      }
+      return {
+        configured: true,
+        status: 'error',
+        transport: null,
+        stamp: null,
+        lastSuccessAt: null,
+        lastAttemptAt: null,
+        ageSeconds: -1,
+        rpoCompliant: false,
+        includesUploads: false,
+        encryptedArtifact: null,
+        encryptedSha256: null,
+        errorMessage: 'Missing offsite sync receipt (last-offsite-sync.json)',
+      };
+    }
+
+    try {
+      const raw = await readFile(receiptPath, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Receipt JSON must be an object');
+      }
+      const receipt = parsed as Record<string, unknown>;
+      const status: 'ok' | 'error' | 'unknown' =
+        receipt.status === 'ok'
+          ? 'ok'
+          : receipt.status === 'error'
+            ? 'error'
+            : 'unknown';
+      const timestampStr =
+        typeof receipt.timestamp === 'string' && receipt.timestamp.trim()
+          ? receipt.timestamp.trim()
+          : null;
+      const lastAttemptAt =
+        typeof receipt.lastAttemptTimestamp === 'string' &&
+        receipt.lastAttemptTimestamp.trim()
+          ? receipt.lastAttemptTimestamp.trim()
+          : timestampStr;
+      const lastSuccessAt =
+        typeof receipt.lastSuccessTimestamp === 'string' &&
+        receipt.lastSuccessTimestamp.trim()
+          ? receipt.lastSuccessTimestamp.trim()
+          : status === 'ok'
+            ? timestampStr
+            : null;
+      const successMs = lastSuccessAt ? Date.parse(lastSuccessAt) : Number.NaN;
+      const ageSeconds = Number.isFinite(successMs)
+        ? Math.max(0, Math.floor((Date.now() - successMs) / 1000))
+        : -1;
+      const rpoCompliant =
+        ageSeconds >= 0 && ageSeconds <= rpoTargetHours * 3600;
+
+      return {
+        configured: true,
+        status,
+        transport:
+          typeof receipt.transport === 'string' ? receipt.transport : null,
+        stamp: typeof receipt.stamp === 'string' ? receipt.stamp : null,
+        lastSuccessAt,
+        lastAttemptAt,
+        ageSeconds,
+        rpoCompliant,
+        includesUploads: receipt.includesUploads === true,
+        encryptedArtifact:
+          typeof receipt.encryptedArtifact === 'string'
+            ? receipt.encryptedArtifact
+            : null,
+        encryptedSha256:
+          typeof receipt.encryptedSha256 === 'string'
+            ? receipt.encryptedSha256
+            : null,
+        errorMessage:
+          typeof receipt.errorMessage === 'string'
+            ? receipt.errorMessage
+            : null,
+      };
+    } catch {
+      return {
+        configured: true,
+        status: 'error',
+        transport: null,
+        stamp: null,
+        lastSuccessAt: null,
+        lastAttemptAt: null,
+        ageSeconds: -1,
+        rpoCompliant: false,
+        includesUploads: false,
+        encryptedArtifact: null,
+        encryptedSha256: null,
+        errorMessage: 'Corrupt offsite sync receipt (last-offsite-sync.json)',
+      };
+    }
+  }
+
   async getHealthSummary(): Promise<BackupHealthSummary> {
     const [status, config, backups] = await Promise.all([
       this.getStatus(),
       this.getConfig(),
       this.getBackups(),
     ]);
+    const offsiteBackup = await this.readOffsiteSyncStatus(
+      config.rpoTargetHours,
+    );
     const latest = backups[0] ?? null;
     const nowMs = Date.now();
     const latestAgeHours = latest
@@ -1427,6 +1570,7 @@ export class BackupService implements OnModuleInit {
         maxBackupCount: config.maxBackupCount,
         minBackupCount: config.minBackupCount,
       },
+      offsiteBackup,
     };
   }
 
@@ -1436,6 +1580,9 @@ export class BackupService implements OnModuleInit {
       this.getConfig(),
       this.getBackups(),
     ]);
+    const offsiteBackup = await this.readOffsiteSyncStatus(
+      config.rpoTargetHours,
+    );
     const workerUp: 0 | 1 =
       status.status === 'idle' || status.status === 'busy' ? 1 : 0;
 
@@ -1469,6 +1616,11 @@ export class BackupService implements OnModuleInit {
         ? 1
         : 0;
 
+    const offsiteConfigured: 0 | 1 = offsiteBackup.configured ? 1 : 0;
+    const offsiteLastResultOk: 0 | 1 =
+      !offsiteBackup.configured || offsiteBackup.status === 'ok' ? 1 : 0;
+    const offsiteRpoCompliant: 0 | 1 = offsiteBackup.rpoCompliant ? 1 : 0;
+
     return {
       workerUp,
       lastResultOk,
@@ -1476,6 +1628,10 @@ export class BackupService implements OnModuleInit {
       latestAgeSeconds,
       rpoCompliant,
       backupCount: backups.length,
+      offsiteConfigured,
+      offsiteLastResultOk,
+      offsiteLatestAgeSeconds: offsiteBackup.ageSeconds,
+      offsiteRpoCompliant,
     };
   }
 

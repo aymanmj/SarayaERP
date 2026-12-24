@@ -1,11 +1,36 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-24 — إنجاز النقطة 1 من الجاهزية التشغيلية (`OPS09` للنسخ الخارجي ومراقبة المناوب + تحديث حزمة `UAT-01` إلى 9 مسارات / 48 حالة) + تثبيت تحقق `SMART-on-FHIR` الحيّ (`71f999b`).**
+
+- **التحقق الحيّ بعد تحديث `nginx.demo.conf` (`71f999b` على `demo.alsarayatech.ly`):**
+  - `GET /api/fhir/.well-known/smart-configuration` → **`HTTP 200 OK`** (`0.30s`) بوثيقة اكتشاف كاملة لـ Google Health وApple Health (`oauth/consent`, `oauth/token`, `PKCE S256`).
+  - `GET /api/fhir/metadata` → **`HTTP 200 OK`** (`CapabilityStatement` `FHIR R4 4.0.1`).
+  - `GET /api/health/ready` → **`HTTP 200 OK`** (`0.31s`).
+  - `GET /.env` → **`HTTP 403 Forbidden`** (`0.56s`) — بقاء حجب الملفات المخفية سليمًا.
+- **مراقبة النسخ الاحتياطي المشفّر الخارجي (`OPS09`):**
+  - تطوير [offsite-backup-sync.sh](../scripts/offsite-backup-sync.sh) لحفظ إيصال `last-offsite-sync.json` ذريًا (`0600`) مع تتبع `lastSuccessTimestamp` و`lastAttemptTimestamp` و`errorMessage`، والحفاظ على آخر نجاح عند فشل محاولة رفع لاحقة.
+  - ترقية [backup.service.ts](../server/src/backup/backup.service.ts) (`OffsiteBackupStatus`، دعم `OFFSITE_BACKUP_EXPECTED=true` لكشف غياب الإيصال منذ اليوم الأول، وإضافته إلى `getHealthSummary()` و`getObservabilityMetrics()`).
+  - ترقية [health.service.ts](../server/src/health/health.service.ts) لتصدير المقاييس: `saraya_redis_up`، `saraya_offsite_backup_configured`، `saraya_offsite_backup_last_result_ok`، `saraya_offsite_backup_age_seconds`، `saraya_offsite_backup_rpo_compliant`.
+- **تحصين قواعد الإنذار ومثبّت تنبيهات المناوب (`/opt/saraya-alerts`):**
+  - ترقية [alert.rules.yml](../monitoring/alert.rules.yml) إلى **`13` قاعدة إنذار** (إضافة `OffsiteBackupSyncFailed` و`OffsiteBackupRpoBreached`، وتوسيع `PostgresDown` ليشمل `saraya_database_up == 0`، و`RedisDown` ليشمل `saraya_redis_up == 0`، و`HighDatabaseConnections` إلى `datname=~"saraya.*"`).
+  - إنشاء المثبّت الجاهز بدون أسرار في Git [setup-oncall-alerts.sh](../scripts/setup-oncall-alerts.sh) (`--alerts-dir`, `--network`, `--validate-only`, تحويل `CRLF→LF`, التحقق بـ `amtool`/`promtool`, وتشغيل الحزمة محليًا على `127.0.0.1`).
+- **تحديث الأدلة الميدانية:**
+  - تحديث [UAT01_HOSPITAL_SITE_ACCEPTANCE_PACK_2026-12-06_AR.md](UAT01_HOSPITAL_SITE_ACCEPTANCE_PACK_2026-12-06_AR.md) بنتائج البروفة الآلية `d6cbc3e` (`14/14`، `62/62`) وإضافة **المسار 9 (`UAT-I01..I06`: الأجهزة الطبية، المطبوعات الليبية، `ZKTeco LAN`، `Messaging Hub`، بوابات الدفع والإقفال المالي، و`SMART-on-FHIR`)** ليصبح الإجمالي **`9` مسارات — `48` حالة فحص**.
+  - تحديث [OPS09_OFFSITE_BACKUP_AND_ONCALL_ALERTS_AR.md](OPS09_OFFSITE_BACKUP_AND_ONCALL_ALERTS_AR.md) بتوثيق المثبّت والمقاييس وقواعد الإنذار الجديدة.
+- **التحقق الآلي المنفّذ:**
+  - `node --test tests/offsite-backup-and-alerts.test.cjs`: **`6/6` ناجحة** (بما فيها حفظ `lastSuccessTimestamp` عند فشل `rclone` وتجربة `setup-oncall-alerts.sh --validate-only`).
+  - `bash -n` على السكربتات الثلاثة: **`exit 0`**.
+  - `promtool` (`prom/prometheus:v2.55.1`): **`check config` و`check rules` (`13` قاعدة) ناجحان (`exit 0`)**.
+  - `scripts/production-preflight.cjs`: **`PASS` (`exit 0`)**.
+  - `server/`: `tsc --noEmit` (**`0` أخطاء**)، `eslint` المستهدف (**`0` أخطاء**)، `npm run lint:ci` (**`PASS` — صفر أخطاء جديدة، `408` أخطاء قديمة متبقية من خط الأساس `448`**)، و`jest src/backup/backup.service.spec.ts src/health/` (**`3/3` مجموعات، `13/13` اختبارًا**).
+- **المتبقي البشري/الميداني (`HUMAN_SIGN_OFF_REQUIRED`):** تشغيل `setup-oncall-alerts.sh` على الـ VPS الحي ببيانات بوت تيليغرام/Webhook المناوب وإثبات وصول `[FIRING]/[RESOLVED]`، وتوفير وجهة وبيانات اعتماد النسخ الخارجي (`rclone/s3/ssh`) وتجربة الاستعادة على مضيف مستقل.
+
 **2026-12-24 — إنجاز البروفة الآلية الكاملة للمرحلة 32 (القبول المسبق `UAT-01` على `d6cbc3e` عند 112 ترحيلًا) + تفعيل مسار اكتشاف `SMART-on-FHIR` في `nginx.demo.conf`.**
 
 - **تفعيل اكتشاف `SMART-on-FHIR` في الديمو ([nginx.demo.conf](../production/nginx/nginx.demo.conf)):**
   - أُضيفت قاعدة التطابق التام `location = /api/fhir/.well-known/smart-configuration` قبل قاعدة حجب الملفات المخفية `location ~ /\.` (تطابقًا مع [nginx.conf](../production/nginx/nginx.conf)) مع الإبقاء على `limit_req zone=api_limit` وترويسات `X-Forwarded-Proto $forwarded_proto` وحجب جميع الملفات المخفية الأخرى (`403`).
   - اجتاز فحص الجاهزية الساكن [production-preflight.cjs](../scripts/production-preflight.cjs) بنجاح (`exit 0`، مع التنبيه المألوف الخاص بـ `Vault tls_disable: 1` المحلي فقط).
-  - **المتبقي:** إعادة تحميل `saraya_demo_nginx` على الـVPS الحي والتحقق من `HTTP 200` لمسار `/.well-known/smart-configuration` و`HTTP 403` لـ `/.env`.
+  - **تم التحقق الحيّ (2026-12-24):** أُعيد تحميل `saraya_demo_nginx` على الـVPS الحي وأعاد `/.well-known/smart-configuration` رمز `HTTP 200 OK` و`/.env` رمز `HTTP 403 Forbidden`.
 - **البروفة الآلية المتسلسلة للقبول المسبق (`UAT-01` — [run-uat-phase6-rehearsal.cjs](../scripts/run-uat-phase6-rehearsal.cjs)، التقرير `scratch/phase32-uat-20261224/uat-precheck-report.json`):**
   - **النتيجة الإجمالية:** **`PASS — 14/14` بوابة ناجحة (`0` فاشلة، `0` متخطّاة)**، **`62/62` اختبارًا آليًا** إضافةً إلى بوابة الفحص الساكن `UAT-PRE-01`، خلال **`3m50s`** (`2026-12-24T19:27:04Z` → `19:30:54Z`) على قاعدة الاختبار المعزولة بترحيلات `112`:
     - `UAT-PRE-01` (`ops-preflight`): `PASS` (`0.04s`) — `OPS06/OPS07/SEC05`.

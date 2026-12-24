@@ -56,35 +56,26 @@ bash /opt/saraya-erp/scripts/offsite-backup-restore.sh
 
 ## ثانيًا: تنبيهات المناوب الحيّة (`Prometheus + Alertmanager`)
 
-### التصميم الأمني
+### التصميم الأمني والمقاييس المضافة
 - يربط ملف [docker-compose.alerts.vps.yml](../docker-compose.alerts.vps.yml) خدمتي `Prometheus (v2.55.1)` و`Alertmanager (v0.27.0)` عبر `127.0.0.1` فقط (`9090` و`9093`) دون كشف أي منفذ على الإنترنت.
-- يقرأ [prometheus.vps.yml](../monitoring/prometheus.vps.yml) مقاييس `saraya_demo_backend:3000/api/health/metrics` ويفعّل الـ `11` قاعدة إنذار في [alert.rules.yml](../monitoring/alert.rules.yml) (بما فيها `BackupWorkerUnavailable` و`BackupLastRunFailed` و`BackupRpoBreached` و`BackendDown` و`DiskSpaceLow`).
+- يقرأ [prometheus.vps.yml](../monitoring/prometheus.vps.yml) مقاييس `saraya_demo_backend:3000/api/health/metrics` ويفعّل الـ **`13` قاعدة إنذار** في [alert.rules.yml](../monitoring/alert.rules.yml):
+  - قواعد البنية والخدمة: `NodeDown`، `HighCpuUsage`، `HighMemoryUsage`، `DiskSpaceLow`، `BackendDown`، `PostgresDown` (يشمل الآن `saraya_database_up == 0`)، `RedisDown` (يشمل الآن `saraya_redis_up == 0`)، و`HighDatabaseConnections` (مطابقة `datname=~"saraya.*"`).
+  - قواعد النسخ المحلي والخارجي: `BackupWorkerUnavailable`، `BackupLastRunFailed`، `BackupRpoBreached`، **`OffsiteBackupSyncFailed`**، و**`OffsiteBackupRpoBreached`**.
+- يقرأ `BackupService` إيصال `last-offsite-sync.json` (ويقبل `OFFSITE_BACKUP_EXPECTED=true` لكشف غياب الإيصال منذ اليوم الأول) ويُصدِر المقاييس: `saraya_offsite_backup_configured`، `saraya_offsite_backup_last_result_ok`، `saraya_offsite_backup_age_seconds`، `saraya_offsite_backup_rpo_compliant`، إضافةً إلى `saraya_redis_up`.
 - يولّد سكربت [render-alertmanager-config.sh](../scripts/render-alertmanager-config.sh) ملف `alertmanager.generated.yml` من متغيرات البيئة فقط (تيليغرام / Webhook / SMTP) بصلاحيات `600` ويرفض العمل عند غياب أي قناة تنبيه.
 
-### 1. التشغيل على الـ VPS (`/opt/saraya-alerts`)
-1. أنشئ بوت تيليغرام مخصصًا للتنبيهات عبر `@BotFather` واحصل على `BOT_TOKEN` و`CHAT_ID` لمجموعة أو قناة المناوبين.
-2. انسخ الملفات التالية إلى `/opt/saraya-alerts`:
-   - `docker-compose.alerts.vps.yml`
-   - `monitoring/prometheus.vps.yml`
-   - `monitoring/alert.rules.yml`
-   - `scripts/render-alertmanager-config.sh`
-3. ولّد ملف Alertmanager وشغّل الحزمة:
-   ```bash
-   cd /opt/saraya-alerts
-   chmod +x scripts/render-alertmanager-config.sh
+### 1. التشغيل الآلي على الـ VPS (`/opt/saraya-alerts`)
+يمكن تشغيل المثبّت الجاهز [setup-oncall-alerts.sh](../scripts/setup-oncall-alerts.sh) مباشرةً من نسخة المستودع على الخادم (ينسخ الملفات، يضبط نهايات الأسطر، يولّد `alertmanager.generated.yml` بصلاحيات `600`، يتحقق بـ `amtool` و`promtool`، ويشغّل الحزمة وينتظر الجاهزية):
+```bash
+read -rsp "ALERT_TELEGRAM_BOT_TOKEN: " ALERT_TELEGRAM_BOT_TOKEN; echo
+read -rp "ALERT_TELEGRAM_CHAT_ID: " ALERT_TELEGRAM_CHAT_ID
 
-   read -rsp "ALERT_TELEGRAM_BOT_TOKEN: " ALERT_TELEGRAM_BOT_TOKEN; echo
-   read -rp "ALERT_TELEGRAM_CHAT_ID: " ALERT_TELEGRAM_CHAT_ID
-
-   ALERT_TELEGRAM_BOT_TOKEN="$ALERT_TELEGRAM_BOT_TOKEN" \
-   ALERT_TELEGRAM_CHAT_ID="$ALERT_TELEGRAM_CHAT_ID" \
-   OUTPUT_PATH="./alertmanager.generated.yml" \
-   bash scripts/render-alertmanager-config.sh
-   unset ALERT_TELEGRAM_BOT_TOKEN
-
-   SARAYA_DEMO_NETWORK="$(docker network ls --format '{{.Name}}' | grep saraya_demo_net | head -n1)" \
-   docker compose -p saraya-alerts -f docker-compose.alerts.vps.yml up -d
-   ```
+ALERT_TELEGRAM_BOT_TOKEN="$ALERT_TELEGRAM_BOT_TOKEN" \
+ALERT_TELEGRAM_CHAT_ID="$ALERT_TELEGRAM_CHAT_ID" \
+bash /opt/saraya-erp/scripts/setup-oncall-alerts.sh --alerts-dir /opt/saraya-alerts
+unset ALERT_TELEGRAM_BOT_TOKEN
+```
+*(يمكن استبدال تيليغرام بـ `ALERT_WEBHOOK_URL` أو إعدادات `SMTP`، أو تمرير `--validate-only` للفحص قبل التشغيل.)*
 
 ### 2. بروفة إثبات إنذار المناوب حيًا (`Firing + Resolved`)
 1. تأكد أن كل الأهداف `UP` عبر `curl -fsS http://127.0.0.1:9090/api/v1/targets`.

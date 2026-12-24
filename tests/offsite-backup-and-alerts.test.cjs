@@ -301,3 +301,103 @@ test('render-alertmanager-config.sh fails closed without channels and renders Te
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('offsite-backup-sync.sh preserves lastSuccessTimestamp on subsequent upload failure', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-obk-fail-'));
+  const backupDir = path.join(tmpDir, 'backups');
+  const offsiteDir = path.join(tmpDir, 'offsite');
+  const badBinDir = path.join(tmpDir, 'badbin');
+  fs.mkdirSync(backupDir, { recursive: true });
+  fs.mkdirSync(badBinDir, { recursive: true });
+
+  // Fake rclone binary that always exits non-zero to simulate remote upload outage
+  const fakeRclone = path.join(badBinDir, 'rclone');
+  fs.writeFileSync(fakeRclone, '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+
+  const stamp = '2026-12-24_03-00-00';
+  const dbName = `saraya_backup_${stamp}.sql.gz`;
+  const dbPath = path.join(backupDir, dbName);
+
+  try {
+    fs.writeFileSync(dbPath, zlib.gzipSync(Buffer.from('-- dump\n', 'utf8')));
+    const dbSha = await computeFileSha256(dbPath);
+    fs.writeFileSync(`${dbPath}.sha256`, `${dbSha}  ${dbName}\n`, 'utf8');
+
+    const bashExe = resolveBashExecutable();
+    // 1) Successful local sync records lastSuccessTimestamp
+    execFileSync(bashExe, [toPosixPath(SYNC_SCRIPT)], {
+      env: {
+        ...process.env,
+        OFFSITE_TRANSPORT: 'local',
+        OFFSITE_BACKUP_PASSPHRASE: VALID_PASSPHRASE,
+        BACKUP_DIR: toPosixPath(backupDir),
+        OFFSITE_LOCAL_DIR: toPosixPath(offsiteDir),
+      },
+      encoding: 'utf8',
+    });
+
+    const receiptPath = path.join(backupDir, 'last-offsite-sync.json');
+    const firstReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(firstReceipt.status, 'ok');
+    assert.ok(firstReceipt.lastSuccessTimestamp);
+
+    // 2) Failed rclone sync sets status='error' while preserving prior lastSuccessTimestamp
+    assert.throws(() =>
+      execFileSync(bashExe, [toPosixPath(SYNC_SCRIPT)], {
+        env: {
+          ...process.env,
+          PATH: `${toPosixPath(badBinDir)}:${process.env.PATH || ''}`,
+          OFFSITE_TRANSPORT: 'rclone',
+          OFFSITE_RCLONE_REMOTE: 'r2:saraya-test',
+          OFFSITE_BACKUP_PASSPHRASE: VALID_PASSPHRASE,
+          BACKUP_DIR: toPosixPath(backupDir),
+        },
+        encoding: 'utf8',
+      }),
+    );
+
+    const secondReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(secondReceipt.status, 'error');
+    assert.equal(secondReceipt.lastSuccessTimestamp, firstReceipt.lastSuccessTimestamp);
+    assert.match(secondReceipt.errorMessage, /failed/i);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('setup-oncall-alerts.sh --validate-only stages files and renders alertmanager config', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-setup-alerts-'));
+  const alertsDir = path.join(tmpDir, 'saraya-alerts');
+  const setupScript = path.join(REPO_ROOT, 'scripts', 'setup-oncall-alerts.sh');
+  const bashExe = resolveBashExecutable();
+
+  try {
+    const out = execFileSync(
+      bashExe,
+      [toPosixPath(setupScript), '--alerts-dir', toPosixPath(alertsDir), '--validate-only'],
+      {
+        env: {
+          ...process.env,
+          SKIP_DOCKER_VALIDATE: 'true',
+          ALERT_TELEGRAM_BOT_TOKEN: '987654:synthetic-setup-token',
+          ALERT_TELEGRAM_CHAT_ID: '-100987654321',
+          ALERT_WEBHOOK_URL: '',
+          ALERT_EMAIL_TO: '',
+          ALERT_EMAIL_FROM: '',
+          ALERT_SMTP_SMARTHOST: '',
+        },
+        encoding: 'utf8',
+      },
+    );
+
+    assert.match(out, /ONCALL_ALERTS_VALIDATED/);
+    assert.ok(fs.existsSync(path.join(alertsDir, 'docker-compose.alerts.vps.yml')));
+    assert.ok(fs.existsSync(path.join(alertsDir, 'monitoring', 'prometheus.vps.yml')));
+    assert.ok(fs.existsSync(path.join(alertsDir, 'monitoring', 'alert.rules.yml')));
+    const generated = fs.readFileSync(path.join(alertsDir, 'alertmanager.generated.yml'), 'utf8');
+    assert.match(generated, /telegram_configs:/);
+    assert.match(generated, /chat_id: -100987654321/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
