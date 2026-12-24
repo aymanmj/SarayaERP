@@ -11,9 +11,11 @@ import { ModuleRef } from '@nestjs/core';
 import { OnEvent } from '@nestjs/event-emitter';
 import { ConnectivityService } from '../common/services/connectivity.service';
 import { Expo, ExpoPushMessage } from 'expo-server-sdk';
+import { MessagingChannel } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import type { OutboundJobData } from './outbound-queue.service';
 import { NphiesClaimService } from './nphies/nphies-claim.service';
+import { MessagingHubService } from '../notifications/messaging-hub.service';
 
 @Processor('outbound-queue')
 @Injectable()
@@ -31,13 +33,13 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
     this.expo = new Expo();
   }
 
-  async onModuleInit() {
+  onModuleInit() {
     if (!this.connectivityService.isOnline()) {
       this.logger.warn('⏸️ Worker initialized offline. Pausing processing.');
       // قد يستغرق Worker بضعة أجزاء من الثانية للبدء، نعطيه وقتًا صغيرًا
-      setTimeout(async () => {
+      setTimeout(() => {
         if (this.worker && !this.connectivityService.isOnline()) {
-          await this.worker.pause();
+          void this.worker.pause();
         }
       }, 1000);
     }
@@ -54,10 +56,10 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
   }
 
   @OnEvent('connectivity.online')
-  async handleOnline() {
+  handleOnline() {
     this.logger.log('▶️ Resuming outbound worker (Internet restored)');
     if (this.worker) {
-      await this.worker.resume();
+      this.worker.resume();
     }
   }
 
@@ -92,19 +94,38 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
           result = await this.handleExternalApi(payload);
           break;
 
+        case 'messaging-dispatch':
+          result = await this.handleMessagingDispatch(job.data);
+          break;
+
+        case 'email':
+          result = await this.handleLegacyMessagingChannel(
+            MessagingChannel.SMTP,
+            job.data,
+          );
+          break;
+
+        case 'sms':
+          result = await this.handleLegacyMessagingChannel(
+            MessagingChannel.SMS_HTTP,
+            job.data,
+          );
+          break;
+
         default:
-          this.logger.warn(`Unknown outbound job type: ${type}`);
+          this.logger.warn(`Unknown outbound job type: ${String(type)}`);
           result = { status: 'skipped', reason: 'unknown type' };
       }
 
       await this.markOutboxProcessed(job);
       return result;
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const err = error instanceof Error ? error : new Error(String(error));
       this.logger.error(
-        `Failed to process ${type} (job ${job.id}): ${error.message}`,
+        `Failed to process ${type} (job ${job.id}): ${err.message}`,
       );
-      await this.recordOutboxFailure(job, error);
-      throw error;
+      await this.recordOutboxFailure(job, err);
+      throw err;
     }
   }
 
@@ -145,8 +166,14 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
   // ============================================
   // Push Notification Handler
   // ============================================
-  private async handlePushNotification(payload: Record<string, any>) {
-    const { userId, title, body, data } = payload;
+  private async handlePushNotification(payload: Record<string, unknown>) {
+    const userId = Number(payload.userId);
+    const title = typeof payload.title === 'string' ? payload.title : '';
+    const body = typeof payload.body === 'string' ? payload.body : '';
+    const data =
+      payload.data && typeof payload.data === 'object'
+        ? (payload.data as Record<string, unknown>)
+        : undefined;
 
     const devices = await this.prisma.userDevice.findMany({
       where: { userId },
@@ -191,7 +218,7 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
   // ============================================
   private async handleNphiesOperation(
     type: string,
-    payload: Record<string, any>,
+    payload: Record<string, unknown>,
   ) {
     if (!this.nphiesClaimService) {
       this.nphiesClaimService = this.moduleRef.get(NphiesClaimService, {
@@ -200,10 +227,9 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
     }
 
     if (type === 'nphies-claim' && payload.claimId) {
-      this.logger.log(`📋 NPHIES: Processing queued claim #${payload.claimId}`);
-      const result = await this.nphiesClaimService.processQueuedClaim(
-        payload.claimId,
-      );
+      const claimId = Number(payload.claimId);
+      this.logger.log(`📋 NPHIES: Processing queued claim #${claimId}`);
+      const result = await this.nphiesClaimService.processQueuedClaim(claimId);
 
       return {
         status: 'processed',
@@ -225,11 +251,17 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
   // ============================================
   // External API Handler
   // ============================================
-  private async handleExternalApi(payload: Record<string, any>) {
-    const { url, method, body, headers } = payload;
+  private async handleExternalApi(payload: Record<string, unknown>) {
+    const url = typeof payload.url === 'string' ? payload.url : '';
+    const method = typeof payload.method === 'string' ? payload.method : 'POST';
+    const headers =
+      payload.headers && typeof payload.headers === 'object'
+        ? (payload.headers as Record<string, string>)
+        : {};
+    const body = payload.body;
 
     const response = await fetch(url, {
-      method: method || 'POST',
+      method,
       headers: {
         'Content-Type': 'application/json',
         ...headers,
@@ -247,5 +279,61 @@ export class OutboundConsumer extends WorkerHost implements OnModuleInit {
       status: 'sent',
       httpStatus: response.status,
     };
+  }
+
+  // ============================================
+  // Multi-Channel Messaging Hub Handlers
+  // ============================================
+  private resolveMessagingHub(): MessagingHubService {
+    return this.moduleRef.get(MessagingHubService, { strict: false });
+  }
+
+  private async handleMessagingDispatch(jobData: OutboundJobData) {
+    const hospitalId = Number(
+      jobData.payload.hospitalId ?? jobData.hospitalId ?? 0,
+    );
+    const deliveryLogId = Number(jobData.payload.deliveryLogId ?? 0);
+    if (!hospitalId || !deliveryLogId) {
+      return {
+        status: 'skipped',
+        reason: 'missing hospitalId or deliveryLogId',
+      };
+    }
+    const messagingHub = this.resolveMessagingHub();
+    return messagingHub.executeDeliveryLog(hospitalId, deliveryLogId, {
+      rethrowOnError: true,
+    });
+  }
+
+  private async handleLegacyMessagingChannel(
+    channel: MessagingChannel,
+    jobData: OutboundJobData,
+  ) {
+    const hospitalId = Number(
+      jobData.payload.hospitalId ?? jobData.hospitalId ?? 0,
+    );
+    const recipient = String(jobData.payload.to ?? '').trim();
+    const body = String(jobData.payload.body ?? '').trim();
+    const subject =
+      typeof jobData.payload.subject === 'string'
+        ? jobData.payload.subject
+        : undefined;
+    if (!hospitalId || !recipient || !body) {
+      return {
+        status: 'skipped',
+        reason: 'missing hospitalId, recipient, or body',
+      };
+    }
+    const messagingHub = this.resolveMessagingHub();
+    return messagingHub.dispatchMessage({
+      hospitalId,
+      channel,
+      recipient,
+      subject,
+      body,
+      eventType:
+        channel === MessagingChannel.SMTP ? 'OUTBOUND_EMAIL' : 'OUTBOUND_SMS',
+      queueIfOffline: false,
+    });
   }
 }

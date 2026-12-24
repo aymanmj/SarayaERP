@@ -24,7 +24,8 @@ export type OutboundJobType =
   | 'nphies-preauth'
   | 'external-api'
   | 'email'
-  | 'sms';
+  | 'sms'
+  | 'messaging-dispatch';
 
 export interface OutboundJobData {
   type: OutboundJobType;
@@ -121,7 +122,7 @@ export class OutboundQueueService implements OnModuleInit {
     await tx.outboxEvent.create({
       data: {
         type: data.type,
-        payload: data.payload as any,
+        payload: data.payload as Prisma.InputJsonValue,
         hospitalId: data.hospitalId,
         status: 'PENDING',
       },
@@ -174,6 +175,20 @@ export class OutboundQueueService implements OnModuleInit {
       hospitalId,
       payload: preauthData,
       maxRetries: 3,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  /** إضافة رسالة خارجية (Messaging Hub) للطابور عند انقطاع الإنترنت */
+  async queueMessagingDelivery(
+    hospitalId: number,
+    deliveryLogId: number,
+  ): Promise<string> {
+    return this.enqueue({
+      type: 'messaging-dispatch',
+      hospitalId,
+      payload: { hospitalId, deliveryLogId },
+      maxRetries: 5,
       createdAt: new Date().toISOString(),
     });
   }

@@ -15,7 +15,9 @@ export class NotificationsService {
   async registerDevice(userId: number, token: string, platform?: string) {
     // التحقق من صحة الكود
     if (!Expo.isExpoPushToken(token)) {
-      this.logger.warn(`Push token ${token} is not a valid Expo push token`);
+      this.logger.warn(
+        `Push token ${String(token)} is not a valid Expo push token`,
+      );
       // قد نقرر رمي خطأ أو تجاهله، سأتجاهله هنا وأعيد false
       return false;
     }
@@ -34,7 +36,7 @@ export class NotificationsService {
     userId: number,
     title: string,
     body: string,
-    data?: any,
+    data?: Record<string, unknown>,
   ) {
     // جلب أجهزة المستخدم
     const devices = await this.prisma.userDevice.findMany({
@@ -47,7 +49,7 @@ export class NotificationsService {
     for (const device of devices) {
       if (!Expo.isExpoPushToken(device.token)) {
         this.logger.error(
-          `Push token ${device.token} is not valid Expo push token`,
+          `Push token ${String(device.token)} is not valid Expo push token`,
         );
         continue;
       }
@@ -63,7 +65,7 @@ export class NotificationsService {
     const chunks = this.expo.chunkPushNotifications(messages);
     for (const chunk of chunks) {
       try {
-        const ticketChunk = await this.expo.sendPushNotificationsAsync(chunk);
+        await this.expo.sendPushNotificationsAsync(chunk);
         // يمكن هنا معالجة التذاكر (Tickets) للتأكد من الإرسال
         this.logger.log(`Sent ${chunk.length} push notifications`);
       } catch (error) {
@@ -133,11 +135,12 @@ export class NotificationsService {
         })),
       });
 
-      // Send Push to all users (Async/Independent)
-      // Note: For large numbers, this should be a Job Queue (BullMQ)
-      for (const u of users) {
-        this.sendPushNotification(u.id, title, message, { link });
-      }
+      // Send Push to all users (await settled so errors do not become floating rejections)
+      await Promise.allSettled(
+        users.map((u) =>
+          this.sendPushNotification(u.id, title, message, { link }),
+        ),
+      );
     }
   }
 

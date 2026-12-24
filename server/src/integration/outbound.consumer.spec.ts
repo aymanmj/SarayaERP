@@ -63,12 +63,12 @@ describe('OutboundConsumer', () => {
   });
 
   describe('Offline Handling (Pause/Resume)', () => {
-    it('should pause worker on initialization if offline', async () => {
+    it('should pause worker on initialization if offline', () => {
       connectivityService.isOnline.mockReturnValue(false);
 
       // Use fake timers to test the setTimeout in onModuleInit
       jest.useFakeTimers();
-      await consumer.onModuleInit();
+      consumer.onModuleInit();
       jest.runAllTimers();
       jest.useRealTimers();
 
@@ -84,8 +84,8 @@ describe('OutboundConsumer', () => {
       ).toHaveBeenCalled();
     });
 
-    it('should resume worker when handleOnline is called', async () => {
-      await consumer.handleOnline();
+    it('should resume worker when handleOnline is called', () => {
+      consumer.handleOnline();
       expect(
         (consumer as unknown as MockConsumerWithWorker).worker.resume,
       ).toHaveBeenCalled();
@@ -128,6 +128,35 @@ describe('OutboundConsumer', () => {
       expect(mockProcessQueuedClaim).toHaveBeenCalledWith(999);
       expect(result.status).toBe('processed');
       expect(result.result).toEqual({ success: true });
+    });
+
+    it('should dynamically resolve MessagingHubService and execute messaging-dispatch', async () => {
+      connectivityService.isOnline.mockReturnValue(true);
+      const mockExecuteDeliveryLog = jest
+        .fn()
+        .mockResolvedValue({ id: 55, status: 'SENT' });
+      moduleRef.get.mockReturnValue({
+        executeDeliveryLog: mockExecuteDeliveryLog,
+      });
+
+      const mockJob = {
+        id: 'job-125',
+        data: {
+          type: 'messaging-dispatch',
+          hospitalId: 7,
+          payload: { hospitalId: 7, deliveryLogId: 55 },
+        },
+      } as unknown as Parameters<OutboundConsumer['process']>[0];
+
+      const result = (await consumer.process(mockJob)) as {
+        id: number;
+        status: string;
+      };
+      expect(moduleRef.get).toHaveBeenCalled();
+      expect(mockExecuteDeliveryLog).toHaveBeenCalledWith(7, 55, {
+        rethrowOnError: true,
+      });
+      expect(result).toEqual({ id: 55, status: 'SENT' });
     });
   });
 });

@@ -15,6 +15,7 @@ vi.mock("@/api/apiClient", () => ({
   apiClient: {
     get: vi.fn(),
     post: vi.fn(),
+    put: vi.fn(),
     patch: vi.fn(),
     delete: vi.fn(),
   },
@@ -69,7 +70,98 @@ describe("IntegrationPage (ASTM E1381/E1394 & HL7 v2)", () => {
           ],
         };
       }
+      if (url === "/notifications/messaging/channels") {
+        return {
+          data: [
+            {
+              channel: "SMTP",
+              isEnabled: false,
+              publicConfig: { host: "", port: 587 },
+              hasCredentials: false,
+              credentialKeys: [],
+              envFallbackAvailable: false,
+              updatedAt: null,
+            },
+            {
+              channel: "TELEGRAM",
+              isEnabled: true,
+              publicConfig: { defaultChatId: "-100123" },
+              hasCredentials: true,
+              credentialKeys: ["botToken"],
+              envFallbackAvailable: false,
+              updatedAt: "2026-12-24T00:00:00.000Z",
+            },
+            {
+              channel: "SMS_HTTP",
+              isEnabled: false,
+              publicConfig: {},
+              hasCredentials: false,
+              credentialKeys: [],
+              envFallbackAvailable: false,
+              updatedAt: null,
+            },
+            {
+              channel: "WHATSAPP_CLOUD",
+              isEnabled: false,
+              publicConfig: {},
+              hasCredentials: false,
+              credentialKeys: [],
+              envFallbackAvailable: false,
+              updatedAt: null,
+            },
+          ],
+        };
+      }
+      if (url === "/notifications/messaging/logs") {
+        return {
+          data: {
+            items: [
+              {
+                id: 501,
+                hospitalId: 1,
+                channel: "TELEGRAM",
+                recipient: "123456",
+                subject: "Test",
+                body: "Body",
+                eventType: "MANUAL_TEST",
+                status: "FAILED",
+                providerMessageId: null,
+                errorMessage: "Bad chat_id",
+                attempts: 1,
+                sentAt: null,
+                createdAt: "2026-12-24T00:10:00.000Z",
+                updatedAt: "2026-12-24T00:10:00.000Z",
+              },
+            ],
+            summary: {
+              total: 1,
+              sent: 0,
+              failed: 1,
+              queued: 0,
+              skipped: 0,
+              pending: 0,
+            },
+          },
+        };
+      }
       return { data: [] };
+    });
+
+    vi.mocked(apiClient.put).mockImplementation(async (url) => {
+      if (url === "/notifications/messaging/channels/TELEGRAM") {
+        return {
+          data: {
+            channel: "TELEGRAM",
+            isEnabled: true,
+            publicConfig: { defaultChatId: "-100999" },
+            hasCredentials: true,
+            credentialKeys: ["botToken"],
+            envFallbackAvailable: false,
+            updatedAt: "2026-12-24T00:20:00.000Z",
+          },
+        };
+      }
+      return { data: {} };
     });
 
     vi.mocked(apiClient.post).mockImplementation(async (url) => {
@@ -78,6 +170,12 @@ describe("IntegrationPage (ASTM E1381/E1394 & HL7 v2)", () => {
       }
       if (url === "/integration/logs/99/retry") {
         return { data: { queued: true, logId: 99, protocol: "ASTM" } };
+      }
+      if (url === "/notifications/messaging/channels/TELEGRAM/test") {
+        return { data: { id: 502, status: "SENT", providerMessageId: "88" } };
+      }
+      if (url === "/notifications/messaging/logs/501/retry") {
+        return { data: { id: 501, status: "SENT", providerMessageId: "99" } };
       }
       return { data: {} };
     });
@@ -105,6 +203,53 @@ describe("IntegrationPage (ASTM E1381/E1394 & HL7 v2)", () => {
     fireEvent.click(screen.getByRole("button", { name: "إعادة" }));
     await waitFor(() =>
       expect(apiClient.post).toHaveBeenCalledWith("/integration/logs/99/retry"),
+    );
+  });
+
+  it("manages Messaging Hub channels, sends a test message, and retries failed delivery logs", async () => {
+    render(
+      <MemoryRouter>
+        <IntegrationPage />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText("Cobas 6000");
+    fireEvent.click(screen.getByRole("button", { name: "الرسائل والإشعارات" }));
+
+    await screen.findByText("تيليجرام (Telegram Bot)");
+    await screen.findByText("Bad chat_id");
+
+    fireEvent.change(
+      screen.getByLabelText("معرّف قناة العمليات الافتراضية (Default Chat ID)"),
+      { target: { value: "-100999" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "حفظ Telegram" }));
+    await waitFor(() =>
+      expect(apiClient.put).toHaveBeenCalledWith(
+        "/notifications/messaging/channels/TELEGRAM",
+        expect.objectContaining({
+          isEnabled: true,
+          publicConfig: { defaultChatId: "-100999" },
+        }),
+      ),
+    );
+
+    fireEvent.change(screen.getByLabelText("مستلم اختبار TELEGRAM"), {
+      target: { value: "777888" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "اختبار Telegram" }));
+    await waitFor(() =>
+      expect(apiClient.post).toHaveBeenCalledWith(
+        "/notifications/messaging/channels/TELEGRAM/test",
+        { recipient: "777888", message: undefined },
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "إعادة إرسال" }));
+    await waitFor(() =>
+      expect(apiClient.post).toHaveBeenCalledWith(
+        "/notifications/messaging/logs/501/retry",
+      ),
     );
   });
 });

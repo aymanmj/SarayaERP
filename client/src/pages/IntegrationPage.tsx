@@ -26,6 +26,7 @@ import {
   SarayaLtrBadge,
   SarayaPageHeader,
 } from "@/components/ui/SarayaPrimitives";
+import MessagingHubTab from "@/components/integration/MessagingHubTab";
 
 type DeviceType = "LAB" | "RADIOLOGY";
 type IntegrationProtocol = "HL7_V2" | "ASTM_E1394" | "DICOM" | "API_JSON";
@@ -147,9 +148,9 @@ export default function IntegrationPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language !== "en";
 
-  const [activeTab, setActiveTab] = useState<"DEVICES" | "LOGS" | "PACS">(
-    "DEVICES",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "DEVICES" | "LOGS" | "PACS" | "MESSAGING"
+  >("DEVICES");
   const [devices, setDevices] = useState<Device[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [pacsHealth, setPacsHealth] = useState<{
@@ -594,6 +595,17 @@ export default function IntegrationPage() {
                 }`}
               >
                 محطات الأشعة وPACS
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("MESSAGING")}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  activeTab === "MESSAGING"
+                    ? "bg-sky-600 text-slate-50 shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                الرسائل والإشعارات
               </button>
             </div>
             <button
@@ -1315,6 +1327,8 @@ export default function IntegrationPage() {
           </div>
         </div>
       )}
+
+      {activeTab === "MESSAGING" && <MessagingHubTab />}
 
       {/* Device Create/Edit Modal */}
       {showDeviceModal && (

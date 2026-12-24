@@ -56,6 +56,8 @@ model OrgSetting {
 
 model Hospital {
   operatorFeeNotes OperatorFeeNote[]
+  notificationChannelConfigs NotificationChannelConfig[]
+  notificationDeliveryLogs   NotificationDeliveryLog[]
   budgetLines                   BudgetLine[]
   surgicalPackages              SurgicalPackage[]
   encounterPackageEnrollments   EncounterPackageEnrollment[]
@@ -9600,4 +9602,64 @@ model PaymentTransaction {
   @@index([status, createdAt])
   @@index([configId])
   @@index([providerSessionId])
+}
+
+// ============================================
+// Multi-Channel Messaging Hub (Package 27.4)
+// ============================================
+
+enum MessagingChannel {
+  SMTP
+  TELEGRAM
+  SMS_HTTP
+  WHATSAPP_CLOUD
+}
+
+enum MessageDeliveryStatus {
+  PENDING
+  QUEUED
+  SENT
+  FAILED
+  SKIPPED
+}
+
+model NotificationChannelConfig {
+  id                   Int              @id @default(autoincrement())
+  hospitalId           Int
+  channel              MessagingChannel
+  isEnabled            Boolean          @default(false)
+  publicConfig         Json?
+  encryptedCredentials String?          @db.Text
+  updatedById          Int?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@unique([hospitalId, channel])
+  @@index([hospitalId, isEnabled])
+}
+
+model NotificationDeliveryLog {
+  id                Int                   @id @default(autoincrement())
+  hospitalId        Int
+  channel           MessagingChannel
+  recipient         String
+  subject           String?
+  body              String                @db.Text
+  eventType         String?
+  status            MessageDeliveryStatus @default(PENDING)
+  providerMessageId String?
+  errorMessage      String?               @db.Text
+  attempts          Int                   @default(0)
+  metadata          Json?
+  sentAt            DateTime?
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+
+  @@index([hospitalId, createdAt])
+  @@index([hospitalId, status])
+  @@index([hospitalId, channel])
 }
