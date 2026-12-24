@@ -10,6 +10,8 @@ import {
   postPayment,
 } from './financial-posting';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
+import { appendChainedAuditInTransaction } from '../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../audit/siem.logger';
 import type { Account } from '@prisma/client';
 // src/accounting/accounting.service.ts
 
@@ -2751,11 +2753,29 @@ export class AccountingService {
     // البحث عن مدفوعات لم ترحل (بافتراض أن الدفعات تؤثر في النقدية فوراً ولكن قد يكون هناك سيناريو Draft)
     // حالياً نكتفي بالفواتير
 
-    if (draftInvoices > 0 || draftPurchaseInvoices > 0) {
+    const openCashierSessions = this.prisma.cashierSession?.count
+      ? await this.prisma.cashierSession.count({
+          where: {
+            hospitalId,
+            status: 'OPEN',
+            openedAt: {
+              gte: year.startDate,
+              lte: year.endDate,
+            },
+          },
+        })
+      : 0;
+
+    if (
+      draftInvoices > 0 ||
+      draftPurchaseInvoices > 0 ||
+      openCashierSessions > 0
+    ) {
       throw new BadRequestException(
-        `لا يمكن إقفال السنة المالية لوجود مستندات معلقة (Draft): ` +
-          `فواتير مبيعات (${draftInvoices})، فواتير مشتريات (${draftPurchaseInvoices}). ` +
-          `يرجى ترحيلها أو إلغاؤها أولاً.`,
+        `لا يمكن إقفال السنة المالية لوجود مستندات أو ورديات معلقة: ` +
+          `فواتير مبيعات (${draftInvoices})، فواتير مشتريات (${draftPurchaseInvoices})، ` +
+          `ورديات كاشير مفتوحة (${openCashierSessions}). ` +
+          `يرجى ترحيلها أو إغلاقها أولاً.`,
       );
     }
   }
@@ -2810,6 +2830,26 @@ export class AccountingService {
       },
     });
 
+    const openCashierSessions = this.prisma.cashierSession?.findMany
+      ? await this.prisma.cashierSession.findMany({
+          where: {
+            hospitalId,
+            status: 'OPEN',
+            openedAt: {
+              gte: year.startDate,
+              lte: year.endDate,
+            },
+          },
+          select: {
+            id: true,
+            openingAmount: true,
+            openedAt: true,
+            createdAt: true,
+            cashier: { select: { fullName: true } },
+          },
+        })
+      : [];
+
     const results = [
       ...draftInvoices.map((inv) => ({
         type: 'فاتورة مبيعات',
@@ -2824,6 +2864,13 @@ export class AccountingService {
         reference: `رقم المورد: ${pi.invoiceNumber ?? '---'} - مورد: ${pi.supplier?.name ?? 'غير محدد'}`,
         date: pi.createdAt,
         amount: Money.toDb(pi.totalAmount),
+      })),
+      ...openCashierSessions.map((session) => ({
+        type: 'وردية كاشير مفتوحة',
+        id: session.id,
+        reference: `وردية #${session.id} - أمين الصندوق: ${session.cashier?.fullName ?? 'غير محدد'}`,
+        date: session.openedAt ?? session.createdAt,
+        amount: Money.toDb(session.openingAmount),
       })),
     ];
 
@@ -2848,7 +2895,7 @@ export class AccountingService {
     // 0) التحقق المسبق من المستندات المعلقة
     await this.validateYearClosingPrerequisites(hospitalId, financialYearId);
 
-    return this.prisma.$transaction(async (tx) => {
+    const { result, audit } = await this.prisma.$transaction(async (tx) => {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`
           SELECT id FROM "FinancialYear"
@@ -2928,6 +2975,22 @@ export class AccountingService {
       if (lineAgg.length === 0) {
         throw new BadRequestException(
           'لا توجد حركات في هذه السنة المالية، لا يمكن إنشاء قيد إقفال.',
+        );
+      }
+
+      // التحقق من توازن ميزان المراجعة للسنة كاملة قبل توليد قيد الإقفال
+      let yearTotalDebit = Money.decimal(0);
+      let yearTotalCredit = Money.decimal(0);
+      for (const row of lineAgg) {
+        yearTotalDebit = Money.addDecimal(yearTotalDebit, row._sum.debit ?? 0);
+        yearTotalCredit = Money.addDecimal(
+          yearTotalCredit,
+          row._sum.credit ?? 0,
+        );
+      }
+      if (!Money.eq(yearTotalDebit, yearTotalCredit)) {
+        throw new BadRequestException(
+          `لا يمكن إقفال السنة المالية: ميزان المراجعة غير متوازن (مدين ${Money.toDbString(yearTotalDebit)} ≠ دائن ${Money.toDbString(yearTotalCredit)}).`,
         );
       }
 
@@ -3116,15 +3179,39 @@ export class AccountingService {
         },
       });
 
+      const auditLog = tx.auditLog
+        ? await appendChainedAuditInTransaction(tx, {
+            hospitalId,
+            userId,
+            action: 'CLOSE_FINANCIAL_YEAR',
+            entity: 'FinancialYear',
+            entityId: year.id,
+            details: {
+              closingEntryId: closingEntry.id,
+              totalRevenue: Money.toDbString(totalRevenueDec),
+              totalExpense: Money.toDbString(totalExpenseDec),
+              netProfit: Money.toDbString(netProfitDec),
+            },
+          })
+        : null;
+
       return {
-        financialYearId: year.id,
-        financialYearName: year.name,
-        closingEntryId: closingEntry.id,
-        totalRevenue: Money.toDb(totalRevenueDec),
-        totalExpense: Money.toDb(totalExpenseDec),
-        netProfit: Money.toDb(netProfitDec),
+        result: {
+          financialYearId: year.id,
+          financialYearName: year.name,
+          closingEntryId: closingEntry.id,
+          totalRevenue: Money.toDb(totalRevenueDec),
+          totalExpense: Money.toDb(totalExpenseDec),
+          netProfit: Money.toDb(netProfitDec),
+        },
+        audit: auditLog,
       };
     });
+
+    if (audit) {
+      publishCommittedCriticalAudit(audit);
+    }
+    return result;
   }
 
   // ==============================

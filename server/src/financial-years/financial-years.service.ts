@@ -5,8 +5,53 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { FinancialYearStatus, InvoiceStatus } from '@prisma/client';
+import { appendChainedAuditInTransaction } from '../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../audit/siem.logger';
+import { Money } from '../common/utils/money.util';
 import { PrismaService } from '../prisma/prisma.service';
-import { FinancialYearStatus } from '@prisma/client';
+
+export interface PeriodClosingReadiness {
+  periodId: number;
+  periodCode: string;
+  financialYearId: number;
+  isOpen: boolean;
+  canClose: boolean;
+  blockers: {
+    draftSalesInvoices: number;
+    draftPurchaseInvoices: number;
+    openCashierSessions: number;
+    unbalancedEntries: number;
+    unbalancedEntryIds: number[];
+  };
+  summary: {
+    entriesCount: number;
+    totalDebit: string;
+    totalCredit: string;
+  };
+}
+
+function endOfDayUtcIfMidnight(d: Date): Date {
+  if (
+    d.getUTCHours() === 0 &&
+    d.getUTCMinutes() === 0 &&
+    d.getUTCSeconds() === 0 &&
+    d.getUTCMilliseconds() === 0
+  ) {
+    return new Date(
+      Date.UTC(
+        d.getUTCFullYear(),
+        d.getUTCMonth(),
+        d.getUTCDate(),
+        23,
+        59,
+        59,
+        999,
+      ),
+    );
+  }
+  return d;
+}
 
 // ✅ دالة لتحويل تاريخ نصي (YYYY-MM-DD أو ISO تحتوي على ذلك) إلى Date عند منتصف الليل UTC
 function parseDateOnlyToUtc(dateStr: string): Date {
@@ -118,17 +163,44 @@ export class FinancialYearsService {
     status?: FinancialYearStatus;
     isCurrent?: boolean;
   }) {
-    const fy = await this.prisma.financialYear.findFirst({
-      where: {
-        id: params.yearId,
-        hospitalId: params.hospitalId,
-        deletedAt: null,
-      },
-    });
+    const { updated, audit } = await this.prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT id FROM "FinancialYear"
+          WHERE id = ${params.yearId} AND "hospitalId" = ${params.hospitalId}
+          FOR UPDATE
+        `;
+      }
 
-    if (!fy) throw new NotFoundException('السنة المالية غير موجودة.');
+      const fy = await tx.financialYear.findFirst({
+        where: {
+          id: params.yearId,
+          hospitalId: params.hospitalId,
+          deletedAt: null,
+        },
+      });
 
-    return this.prisma.$transaction(async (tx) => {
+      if (!fy) throw new NotFoundException('السنة المالية غير موجودة.');
+
+      if (
+        params.status === FinancialYearStatus.CLOSED &&
+        fy.status !== FinancialYearStatus.CLOSED
+      ) {
+        throw new BadRequestException(
+          'لا يمكن إغلاق السنة المالية بتغيير الحالة مباشرة؛ استخدم مسار إقفال السنة المالية الرسمي لترحيل قيد الإقفال وحساب الأرباح المحتجزة.',
+        );
+      }
+
+      if (
+        fy.status === FinancialYearStatus.CLOSED &&
+        ((params.status && params.status !== FinancialYearStatus.CLOSED) ||
+          params.isCurrent === true)
+      ) {
+        throw new BadRequestException(
+          'السنة المالية مقفلة نهائيًا ولا يمكن إعادة فتحها أو تعيينها كسنة حالية.',
+        );
+      }
+
       // لو طلب يجعلها الحالية، نخلي كل السنوات الأخرى isCurrent = false
       if (params.isCurrent === true) {
         await tx.financialYear.updateMany({
@@ -141,7 +213,7 @@ export class FinancialYearsService {
         });
       }
 
-      const updated = await tx.financialYear.update({
+      const saved = await tx.financialYear.update({
         where: { id: fy.id },
         data: {
           status: params.status ?? fy.status,
@@ -150,8 +222,25 @@ export class FinancialYearsService {
         },
       });
 
-      return updated;
+      const auditLog = await appendChainedAuditInTransaction(tx, {
+        hospitalId: params.hospitalId,
+        userId: params.userId,
+        action: 'UPDATE_FINANCIAL_YEAR_STATUS',
+        entity: 'FinancialYear',
+        entityId: fy.id,
+        details: {
+          previousStatus: fy.status,
+          nextStatus: saved.status,
+          previousIsCurrent: fy.isCurrent,
+          nextIsCurrent: saved.isCurrent,
+        },
+      });
+
+      return { updated: saved, audit: auditLog };
     });
+
+    publishCommittedCriticalAudit(audit);
+    return updated;
   }
 
   // جلب الفترات (الشهور) لسنة مالية
@@ -258,8 +347,122 @@ export class FinancialYearsService {
     return this.listPeriods(hospitalId, yearId);
   }
 
-  // فتح فترة مالية
-  async openPeriod(hospitalId: number, periodId: number, userId: number) {
+  private async evaluatePeriodReadiness(
+    client: Pick<
+      PrismaService,
+      'invoice' | 'purchaseInvoice' | 'cashierSession' | 'accountingEntry'
+    >,
+    hospitalId: number,
+    period: {
+      id: number;
+      periodCode: string;
+      financialYearId: number;
+      isOpen: boolean;
+      monthStartDate: Date;
+      monthEndDate: Date;
+      financialYear: { status: FinancialYearStatus };
+    },
+  ): Promise<PeriodClosingReadiness> {
+    const start = period.monthStartDate;
+    const end = endOfDayUtcIfMidnight(period.monthEndDate);
+
+    const [
+      draftSalesInvoices,
+      draftPurchaseInvoices,
+      openCashierSessions,
+      entries,
+    ] = await Promise.all([
+      client.invoice.count({
+        where: {
+          hospitalId,
+          status: InvoiceStatus.DRAFT,
+          createdAt: { gte: start, lte: end },
+        },
+      }),
+      client.purchaseInvoice.count({
+        where: {
+          hospitalId,
+          status: 'DRAFT',
+          createdAt: { gte: start, lte: end },
+        },
+      }),
+      client.cashierSession.count({
+        where: {
+          hospitalId,
+          status: 'OPEN',
+          openedAt: { gte: start, lte: end },
+        },
+      }),
+      client.accountingEntry.findMany({
+        where: {
+          hospitalId,
+          financialPeriodId: period.id,
+        },
+        select: {
+          id: true,
+          lines: {
+            select: {
+              debit: true,
+              credit: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    let totalDebit = Money.decimal(0);
+    let totalCredit = Money.decimal(0);
+    let unbalancedEntries = 0;
+    const unbalancedEntryIds: number[] = [];
+
+    for (const entry of entries) {
+      let entryDebit = Money.decimal(0);
+      let entryCredit = Money.decimal(0);
+      for (const line of entry.lines) {
+        entryDebit = Money.addDecimal(entryDebit, line.debit);
+        entryCredit = Money.addDecimal(entryCredit, line.credit);
+      }
+      totalDebit = Money.addDecimal(totalDebit, entryDebit);
+      totalCredit = Money.addDecimal(totalCredit, entryCredit);
+      if (!Money.eq(entryDebit, entryCredit)) {
+        unbalancedEntries += 1;
+        if (unbalancedEntryIds.length < 20) {
+          unbalancedEntryIds.push(entry.id);
+        }
+      }
+    }
+
+    return {
+      periodId: period.id,
+      periodCode: period.periodCode,
+      financialYearId: period.financialYearId,
+      isOpen: period.isOpen,
+      canClose:
+        period.financialYear.status === FinancialYearStatus.OPEN &&
+        period.isOpen &&
+        draftSalesInvoices === 0 &&
+        draftPurchaseInvoices === 0 &&
+        openCashierSessions === 0 &&
+        unbalancedEntries === 0,
+      blockers: {
+        draftSalesInvoices,
+        draftPurchaseInvoices,
+        openCashierSessions,
+        unbalancedEntries,
+        unbalancedEntryIds,
+      },
+      summary: {
+        entriesCount: entries.length,
+        totalDebit: Money.toDbString(totalDebit),
+        totalCredit: Money.toDbString(totalCredit),
+      },
+    };
+  }
+
+  async getPeriodClosingReadiness(
+    hospitalId: number,
+    periodId: number,
+  ): Promise<PeriodClosingReadiness> {
     const period = await this.prisma.financialPeriod.findFirst({
       where: { id: periodId, deletedAt: null },
       include: { financialYear: true },
@@ -269,41 +472,153 @@ export class FinancialYearsService {
       throw new NotFoundException('الفترة المالية غير موجودة.');
     }
 
-    if (period.financialYear.status !== FinancialYearStatus.OPEN) {
-      throw new BadRequestException('لا يمكن فتح فترة في سنة مالية مقفلة.');
-    }
+    return this.evaluatePeriodReadiness(this.prisma, hospitalId, period);
+  }
 
-    return this.prisma.financialPeriod.update({
-      where: { id: periodId },
-      data: {
-        isOpen: true,
-        updatedById: userId,
-      },
+  // فتح فترة مالية
+  async openPeriod(hospitalId: number, periodId: number, userId: number) {
+    const { updated, audit } = await this.prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT id FROM "FinancialPeriod"
+          WHERE id = ${periodId}
+          FOR UPDATE
+        `;
+      }
+
+      const period = await tx.financialPeriod.findFirst({
+        where: { id: periodId, deletedAt: null },
+        include: { financialYear: true },
+      });
+
+      if (!period || period.financialYear.hospitalId !== hospitalId) {
+        throw new NotFoundException('الفترة المالية غير موجودة.');
+      }
+
+      if (period.financialYear.status !== FinancialYearStatus.OPEN) {
+        throw new BadRequestException('لا يمكن فتح فترة في سنة مالية مقفلة.');
+      }
+
+      if (period.isOpen) {
+        throw new BadRequestException('الفترة المالية مفتوحة بالفعل.');
+      }
+
+      const saved = await tx.financialPeriod.update({
+        where: { id: periodId },
+        data: {
+          isOpen: true,
+          updatedById: userId,
+        },
+      });
+
+      const auditLog = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'REOPEN_FINANCIAL_PERIOD',
+        entity: 'FinancialPeriod',
+        entityId: period.id,
+        details: {
+          periodCode: period.periodCode,
+          financialYearId: period.financialYearId,
+        },
+      });
+
+      return { updated: saved, audit: auditLog };
     });
+
+    publishCommittedCriticalAudit(audit);
+    return updated;
   }
 
   // إغلاق فترة مالية
   async closePeriod(hospitalId: number, periodId: number, userId: number) {
-    const period = await this.prisma.financialPeriod.findFirst({
-      where: { id: periodId, deletedAt: null },
-      include: { financialYear: true },
+    const { updated, audit } = await this.prisma.$transaction(async (tx) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`
+          SELECT id FROM "FinancialPeriod"
+          WHERE id = ${periodId}
+          FOR UPDATE
+        `;
+      }
+
+      const period = await tx.financialPeriod.findFirst({
+        where: { id: periodId, deletedAt: null },
+        include: { financialYear: true },
+      });
+
+      if (!period || period.financialYear.hospitalId !== hospitalId) {
+        throw new NotFoundException('الفترة المالية غير موجودة.');
+      }
+
+      if (period.financialYear.status !== FinancialYearStatus.OPEN) {
+        throw new BadRequestException('لا يمكن تعديل فترات سنة مالية مقفلة.');
+      }
+
+      if (!period.isOpen) {
+        throw new BadRequestException('الفترة المالية مغلقة بالفعل.');
+      }
+
+      const readiness = await this.evaluatePeriodReadiness(
+        tx,
+        hospitalId,
+        period,
+      );
+
+      if (!readiness.canClose) {
+        const parts: string[] = [];
+        if (readiness.blockers.draftSalesInvoices > 0) {
+          parts.push(
+            `فواتير مبيعات مسودة (${readiness.blockers.draftSalesInvoices})`,
+          );
+        }
+        if (readiness.blockers.draftPurchaseInvoices > 0) {
+          parts.push(
+            `فواتير مشتريات مسودة (${readiness.blockers.draftPurchaseInvoices})`,
+          );
+        }
+        if (readiness.blockers.openCashierSessions > 0) {
+          parts.push(
+            `ورديات كاشير مفتوحة (${readiness.blockers.openCashierSessions})`,
+          );
+        }
+        if (readiness.blockers.unbalancedEntries > 0) {
+          parts.push(
+            `قيود غير متوازنة (${readiness.blockers.unbalancedEntries})`,
+          );
+        }
+        throw new BadRequestException(
+          `لا يمكن إغلاق الفترة ${period.periodCode}: توجد مستندات أو قيود معلقة (${parts.join('، ')}).`,
+        );
+      }
+
+      const saved = await tx.financialPeriod.update({
+        where: { id: periodId },
+        data: {
+          isOpen: false,
+          updatedById: userId,
+        },
+      });
+
+      const auditLog = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'CLOSE_FINANCIAL_PERIOD',
+        entity: 'FinancialPeriod',
+        entityId: period.id,
+        details: {
+          periodCode: period.periodCode,
+          financialYearId: period.financialYearId,
+          entriesCount: readiness.summary.entriesCount,
+          totalDebit: readiness.summary.totalDebit,
+          totalCredit: readiness.summary.totalCredit,
+        },
+      });
+
+      return { updated: saved, audit: auditLog };
     });
 
-    if (!period || period.financialYear.hospitalId !== hospitalId) {
-      throw new NotFoundException('الفترة المالية غير موجودة.');
-    }
-
-    if (period.financialYear.status !== FinancialYearStatus.OPEN) {
-      throw new BadRequestException('لا يمكن تعديل فترات سنة مالية مقفلة.');
-    }
-
-    return this.prisma.financialPeriod.update({
-      where: { id: periodId },
-      data: {
-        isOpen: false,
-        updatedById: userId,
-      },
-    });
+    publishCommittedCriticalAudit(audit);
+    return updated;
   }
 
   // جلب السنة المالية الحالية (مفتوحة)

@@ -23,6 +23,16 @@ import {
 
 const DEFAULT_PLUTU_BASE_URL = 'https://api.plutus.ly/api/v1/transaction';
 
+export function plutuAmount(value: string | number): string {
+  const amount = Money.decimal(value);
+  if (amount.lt('0.01') || amount.decimalPlaces() > 2) {
+    throw new BadRequestException(
+      'بوابة بلوتو (Plutu) تقبل مبالغ بحد أقصى منزلتين عشريتين فقط (0.01 د.ل) دون تقريب تلقائي',
+    );
+  }
+  return amount.toFixed(2);
+}
+
 interface PlutuApiResponse {
   status?: number;
   message?: string;
@@ -89,7 +99,7 @@ export class PlutuProvider implements IPaymentProvider {
   async initiate(ctx: InitiatePaymentContext): Promise<InitiatePaymentResult> {
     const creds = this.extractCreds(ctx.credentials);
     const baseUrl = this.resolveBaseUrl(creds);
-    const amountStr = Money.decimal(ctx.amount).toFixed(2);
+    const amountStr = plutuAmount(ctx.amount);
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
     if (ctx.methodCode === 'SADAD') {
@@ -190,7 +200,7 @@ export class PlutuProvider implements IPaymentProvider {
   async confirmOtp(ctx: ConfirmOtpContext): Promise<ConfirmPaymentOutcome> {
     const creds = this.extractCreds(ctx.credentials);
     const baseUrl = this.resolveBaseUrl(creds);
-    const amountStr = Money.decimal(ctx.amount).toFixed(2);
+    const amountStr = plutuAmount(ctx.amount);
     const gw =
       ctx.methodCode === 'SADAD'
         ? 'sadadapi'

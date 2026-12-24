@@ -145,6 +145,10 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
         findMany: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(0),
       },
+      cashierSession: {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       financialYear: {
         findFirst: jest.fn().mockResolvedValue({
           id: 2026,
@@ -226,6 +230,14 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
         ]),
         groupBy: jest.fn().mockResolvedValue([
           {
+            accountId: 101,
+            costCenterId: 5,
+            _sum: {
+              debit: new Prisma.Decimal('500.000'),
+              credit: new Prisma.Decimal('0.000'),
+            },
+          },
+          {
             accountId: 401,
             costCenterId: 5,
             _sum: {
@@ -292,6 +304,76 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
         },
       ],
     ]);
+  });
+
+  it('rejects closeFinancialYear when trial balance is unbalanced or an open cashier session exists', async () => {
+    const prismaUnbalanced = {
+      $transaction: jest.fn(
+        async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> =>
+          cb(prismaUnbalanced),
+      ),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 2026 }]),
+      invoice: { count: jest.fn().mockResolvedValue(0) },
+      purchaseInvoice: { count: jest.fn().mockResolvedValue(0) },
+      cashierSession: { count: jest.fn().mockResolvedValue(0) },
+      financialYear: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 2026,
+          hospitalId: 1,
+          name: 'FY 2026',
+          status: FinancialYearStatus.OPEN,
+          startDate: new Date('2026-01-01T00:00:00.000Z'),
+          endDate: new Date('2026-12-31T00:00:00.000Z'),
+        }),
+        update: jest.fn(),
+      },
+      financialPeriod: { count: jest.fn().mockResolvedValue(0) },
+      account: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 302,
+          type: AccountType.EQUITY,
+        }),
+        findMany: jest.fn(),
+      },
+      accountingEntryLine: {
+        groupBy: jest.fn().mockResolvedValue([
+          {
+            accountId: 401,
+            costCenterId: null,
+            _sum: {
+              debit: new Prisma.Decimal('0.000'),
+              credit: new Prisma.Decimal('100.000'),
+            },
+          },
+          {
+            accountId: 501,
+            costCenterId: null,
+            _sum: {
+              debit: new Prisma.Decimal('99.995'),
+              credit: new Prisma.Decimal('0.000'),
+            },
+          },
+        ]),
+      },
+      accountingEntry: { create: jest.fn() },
+    };
+
+    const unbalancedService = new AccountingService(
+      prismaUnbalanced as unknown as PrismaService,
+    );
+    await expect(
+      unbalancedService.closeFinancialYear(1, 9, 2026, {
+        retainedEarningsAccountId: 302,
+      }),
+    ).rejects.toThrow(/ميزان المراجعة غير متوازن/);
+    expect(prismaUnbalanced.accountingEntry.create).not.toHaveBeenCalled();
+
+    prismaUnbalanced.cashierSession.count.mockResolvedValueOnce(2);
+    await expect(
+      unbalancedService.closeFinancialYear(1, 9, 2026, {
+        retainedEarningsAccountId: 302,
+      }),
+    ).rejects.toThrow(/ورديات كاشير مفتوحة \(2\)/);
   });
 
   it('scopes getBalanceSheet P&L to the target financialYearId, preserves costCenterId on generateOpeningBalancesFromLastClosedYear, and computes getPatientsReceivablesAging with Money', async () => {

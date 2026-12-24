@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 // src/pages/FinancialYearsPage.tsx
 
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
@@ -65,6 +66,7 @@ type ApiResponse<T> = {
 
 export default function FinancialYearsPage() {
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const isRtl = i18n.language === "ar";
 
   // قائمة السنوات
@@ -265,21 +267,9 @@ export default function FinancialYearsPage() {
     }
   };
 
-  // ----- إغلاق سنة مالية -----
-  const handleCloseYear = async (yearId: number) => {
-    setUpdatingYear(true);
-    try {
-      await apiClient.patch(`/financial-years/${yearId}/status`, {
-        status: "CLOSED",
-      });
-      toast.success(t("accounting.financialYears.theFinancialyearHasClosed", "تم إغلاق السنة المالية."));
-      await fetchYears();
-    } catch (err) {
-      console.error(err);
-      toast.error(t("accounting.financialYears.anErrorOccurredWhileClosingTheFinancialy", "حدث خطأ أثناء إغلاق السنة المالية."));
-    } finally {
-      setUpdatingYear(false);
-    }
+  // ----- إغلاق سنة مالية (التوجيه إلى مسار الإقفال المحاسبي الرسمي) -----
+  const handleCloseYear = (_yearId: number) => {
+    navigate("/accounting/year-closing");
   };
 
   // ----- توليد الفترات للشهور -----
@@ -310,6 +300,43 @@ export default function FinancialYearsPage() {
   const togglePeriodOpen = async (p: FinancialPeriod) => {
     try {
       if (p.isOpen) {
+        const readinessRes = await apiClient.get<{
+          canClose: boolean;
+          blockers: {
+            draftSalesInvoices: number;
+            draftPurchaseInvoices: number;
+            openCashierSessions: number;
+            unbalancedEntries: number;
+          };
+        }>(`/financial-years/periods/${p.id}/readiness`);
+        const readiness = readinessRes.data;
+        if (!readiness.canClose) {
+          const parts: string[] = [];
+          if (readiness.blockers.draftSalesInvoices > 0) {
+            parts.push(
+              `فواتير مبيعات مسودة (${readiness.blockers.draftSalesInvoices})`,
+            );
+          }
+          if (readiness.blockers.draftPurchaseInvoices > 0) {
+            parts.push(
+              `فواتير مشتريات مسودة (${readiness.blockers.draftPurchaseInvoices})`,
+            );
+          }
+          if (readiness.blockers.openCashierSessions > 0) {
+            parts.push(
+              `ورديات كاشير مفتوحة (${readiness.blockers.openCashierSessions})`,
+            );
+          }
+          if (readiness.blockers.unbalancedEntries > 0) {
+            parts.push(
+              `قيود غير متوازنة (${readiness.blockers.unbalancedEntries})`,
+            );
+          }
+          toast.error(
+            `لا يمكن إغلاق الفترة ${p.periodCode}: توجد مستندات أو قيود معلقة (${parts.join("، ")}).`,
+          );
+          return;
+        }
         await apiClient.patch(`/financial-years/periods/${p.id}/close`);
         toast.success(t("accounting.financialYears.theFinancialPeriodHasBeenClosed", "تم إغلاق الفترة المالية."));
       } else {
@@ -319,9 +346,14 @@ export default function FinancialYearsPage() {
       if (selectedYear) {
         await fetchPeriods(selectedYear.id);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      toast.error(t("accounting.financialYears.anErrorOccurredWhileUpdatingThePeriodSta", "حدث خطأ أثناء تحديث حالة الفترة."));
+      const msg = err?.response?.data?.message;
+      toast.error(
+        typeof msg === "string" && msg.trim()
+          ? msg
+          : t("accounting.financialYears.anErrorOccurredWhileUpdatingThePeriodSta", "حدث خطأ أثناء تحديث حالة الفترة."),
+      );
     }
   };
 

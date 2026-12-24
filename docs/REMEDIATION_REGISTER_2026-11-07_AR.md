@@ -1,6 +1,23 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-24 — إصلاح فشل `E2E Shard 1/4` الدائم في ترقية الإصدار 100 و105 (`getHistoricalDumpExclusions` + `stripMissingSequenceSetvals`).**
+**2026-12-24 — إنجاز الحزمة 23.1 (المرحلة 23): حوكمة الإقفال المحاسبي الشهري والسنوي، وضبط حد الدقة العشرية للدينار الليبي (`LYD 3dp`) في بوابة `Plutu`.**
+
+- **ملخص الهندسة والإصلاحات المنفّذة:**
+  - **حوكمة السنوات والفترات المالية ([financial-years.service.ts](../server/src/financial-years/financial-years.service.ts), [financial-years.controller.ts](../server/src/financial-years/financial-years.controller.ts)):**
+    - إغلاق ثغرة إغلاق السنة المالية مباشرةً عبر `PATCH /financial-years/:id/status { status: "CLOSED" }` ومنع إعادة فتح أو تفعيل سنة مقفلة، مع قفل صف `FOR UPDATE` وتدقيق متسلسل `UPDATE_FINANCIAL_YEAR_STATUS` وبث SIEM بعد الالتزام (`publishCommittedCriticalAudit`).
+    - إضافة فحص الجاهزية `GET /financial-years/periods/:id/readiness` (`getPeriodClosingReadiness`) لفحص فواتير المبيعات والمشتريات المسودة وورديات الكاشير المفتوحة والقيود غير المتوازنة وإجماليات `Money` بثلاث خانات عشرية قبل إغلاق الفترة الشهرية.
+    - تحصين `closePeriod` و`openPeriod` بمعاملة ذرية وقفل `FOR UPDATE` ورفض الإغلاق مع وجود أي عوائق وتدقيق متسلسل (`CLOSE_FINANCIAL_PERIOD` / `REOPEN_FINANCIAL_PERIOD`) مع `@AuditInTransaction()` على مسارات الكتابة.
+  - **تحصين الإقفال السنوي ([accounting.service.ts](../server/src/accounting/accounting.service.ts), [accounting.controller.ts](../server/src/accounting/accounting.controller.ts)):** إضافة فحص `openCashierSessions` داخل `validateYearClosingPrerequisites` وعرضها في `getPendingDocumentsForClosing` (`openingAmount` و`openedAt ?? createdAt`)، وفرض توازن ميزان المراجعة للسنة كاملةً بدقة `Money` قبل إنشاء قيد الإقفال، وإضافة تدقيق متسلسل `CLOSE_FINANCIAL_YEAR` مع `@AuditInTransaction()` وبث SIEM بعد الالتزام.
+  - **حماية حد دقة الدينار الليبي في بوابة بلوتو ([plutu.provider.ts](../server/src/payment-gateway/providers/plutu.provider.ts)):** إضافة دالة `plutuAmount()` (مطابقة لعقد `dpayAmount`) لرفض المبالغ ذات الخانة العشرية الثالثة (مثل `25.125`) أو الأقل من `0.01` قبل إرسال أي طلب خارجي دون تقريب تلقائي في `initiate()` و`confirmOtp()`.
+  - **واجهة السنوات والفترات ([FinancialYearsPage.tsx](../client/src/pages/FinancialYearsPage.tsx)):** تحويل زر `إغلاق السنة` للتوجيه إلى المسار الرسمي `/accounting/year-closing` بدل التغيير المباشر للحالة، وفحص `/financial-years/periods/:id/readiness` قبل إغلاق أي فترة شهرية مع عرض أسباب المنع الفعلية.
+  - **تدقيق تبنّي `Money`:** مسح شامل أظهر `toFixed(2) = 0` و`parseFloat = 0` في جميع الوحدات المحاسبية والمالية الأساسية (`accounting`, `billing`, `cashier`, `insurance`, `rcm`, `payroll`, `purchases`, `suppliers`, `assets`, `reports`, `pharmacy`, `inventory`, `surgery`, `beds`)؛ وموضعي `plutu.provider.ts` أُحكما الآن؛ ويبقى `dpay.provider.ts` محكومًا مسبقًا بـ`dpayAmount`.
+- **الأدلة الآلية المنفّذة بعد آخر تعديل برمجي:**
+  - الخادم: `eslint` على الملفات الـ 8 (**`0` أخطاء**، تحذير قديم واحد في `accounting.controller.ts:445`)، `jest --runInBand` على 5 مجموعات (`financial-years.service`, `accounting.service`, `plutu.provider`, `dpay.provider`, `payment-gateway.service`: **`5/5` مجموعات، `33/33` اختبارًا ناجحًا**)، و`nest build` (**نجاح، `0` أخطاء**).
+  - العميل: `vitest run src/pages/FinancialYearsPage.test.tsx` (**`1/1` ملف، `2/2` اختبارات**)، `eslint` على الملفين (`0` أخطاء و`0` تحذيرات)، و`tsc -b && vite build` (**نجاح، `15.82s`**).
+  - الحراسة الساكنة: `verify-tenant-isolation.js` (**`120` متحكمًا**، نجاح).
+- **المتبقي ضمن المرحلة 23:** (1) الحزمة **23.2** (إلغاء رسوم المشغّل بالكامل بعد الترحيل، تعديل إجمالي قيمة القرار المالي بعد التسوية، التعارض بين التصحيحات والحجوزات السابقة، وإعادة التوزيع بعد الاعتماد)، (2) تشغيل `review-remediation.e2e-spec.ts` على Docker المعزول للتحقق من `closeFinancialYear` المحدّث، (3) **الاعتماد المحاسبي البشري** ومطابقة خريطة الحسابات ومستندات المشغّل الفعلي. (الحزمة 23.1 جاهزة للمراجعة والـ`commit` المحلي دون `push`).
+
+**2026-12-24 — إصلاح فشل `E2E Shard 1/4` الدائم في ترقية الإصدار 100 و105 (`getHistoricalDumpExclusions` + `stripMissingSequenceSetvals` — التزام `bcb7420`، ترقية الديمو `sha-bcb7420988bd58596c146b572cc6614b39a7d451` ناجحة عند الترحيل **111** ونسخة ما قبل الترقية `/root/saraya-demo-before.V1ft37`).**
 
 - **السبب الجذري:** إضافة أعمدة `BiometricDevice` (`27.3`، الترحيل 110) وجدولَي `NotificationChannelConfig`/`NotificationDeliveryLog` (`27.4`، الترحيل 111) تسببت في فشل استعادة `pg_dump --data-only` داخل النسخ التاريخية المجمدة (الإصدار 100 و105) بسبب جمل `COPY` للجداول الفارغة وأوامر `pg_catalog.setval` لتسلسلات الجداول غير الموجودة تاريخيًا.
 - **الإصلاح المنفّذ:**

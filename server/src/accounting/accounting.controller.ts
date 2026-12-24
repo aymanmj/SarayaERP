@@ -18,6 +18,7 @@ import {
   Delete,
 } from '@nestjs/common';
 import { AccountingService } from './accounting.service';
+import { AuditInTransaction } from '../audit/audit.decorator';
 import { CostCentersService } from './cost-centers.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
@@ -285,6 +286,7 @@ export class AccountingController {
   }
 
   @Post('financial-years/:id/close')
+  @AuditInTransaction()
   @HttpCode(200)
   async closeFinancialYear(
     @Param('id', ParseIntPipe) id: number,

@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { FinancialYearsService } from './financial-years.service';
+import { AuditInTransaction } from '../audit/audit.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
@@ -20,10 +21,6 @@ import { RequireFeature } from '../licensing/license.decorator';
 import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { CreateFinancialYearDto } from './dto/create-financial-year.dto';
 import { UpdateFinancialYearStatusDto } from './dto/update-financial-year-status.dto';
-
-type ApiOk<T> = { success: true; data: T };
-type ApiErr = { success: false; error: { code: string; message: string } };
-type ApiResponse<T> = ApiOk<T> | ApiErr;
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequireFeature(SystemFeature.ACCOUNTS)
@@ -58,6 +55,7 @@ export class FinancialYearsController {
 
   // تحديث حالة السنة المالية + تعيينها كسنة حالية
   @Patch(':id/status')
+  @AuditInTransaction()
   async updateYearStatus(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateFinancialYearStatusDto,
@@ -90,8 +88,18 @@ export class FinancialYearsController {
     return this.service.listPeriods(user.hospitalId, id);
   }
 
+  // فحص جاهزية إغلاق فترة مالية
+  @Get('periods/:id/readiness')
+  async getPeriodReadiness(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.getPeriodClosingReadiness(user.hospitalId, id);
+  }
+
   // فتح فترة
   @Patch('periods/:id/open')
+  @AuditInTransaction()
   async openPeriod(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() user: JwtPayload,
@@ -101,6 +109,7 @@ export class FinancialYearsController {
 
   // إغلاق فترة
   @Patch('periods/:id/close')
+  @AuditInTransaction()
   async closePeriod(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() user: JwtPayload,
