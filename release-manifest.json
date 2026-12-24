@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-06",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
-  "schemaMigrationHead": "20261224004500_messaging_hub_channels_and_logs",
+  "schemaMigrationHead": "20261224174000_post_closing_full_fee_waiver",
   "images": {
     "backend": "ghcr.io/aymanmj/saraya-backend",
     "frontend": "ghcr.io/aymanmj/saraya-frontend"

@@ -4609,6 +4609,191 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
     }
   }, 180000);
 
+  it('waives operator fee to 0.000 post-closing, blocks conflicting open notes, and rejects post-closing gross changes', async () => {
+    const batch = await verifySettlement(true, 'CREDIT_NOTE');
+    if (!batch) throw new Error('Missing post-closing waiver fixture');
+    const receipt = await db.nationalSettlementReceipt.findUniqueOrThrow({
+      where: { batchId: batch.batchId },
+      include: {
+        corrections: { orderBy: { revision: 'desc' }, take: 1 },
+        reviews: { orderBy: { id: 'desc' }, take: 1 },
+      },
+    });
+    const prevCorrection = receipt.corrections[0];
+    const prevReview = receipt.reviews[0];
+    const batchRow = await db.claimBatch.findUniqueOrThrow({
+      where: { id: batch.batchId },
+      select: { batchNumber: true },
+    });
+
+    const waiverNumber = randomUUID();
+    const waived = await receiveSettlementCorrection(db, randomUUID(), {
+      externalBatchId: batchRow.batchNumber,
+      originalDeliveryId: receipt.deliveryId,
+      bankTransferRef: receipt.bankReference,
+      disbursementNumber: receipt.disbursementNumber,
+      previousCorrectionNumber: prevCorrection.correctionNumber,
+      correctionNumber: waiverNumber,
+      grossApprovedAmount: '140.000',
+      clearingFeeAmount: '0.000',
+      netPayableAmount: '140.000',
+      currency: 'LYD',
+      reason: 'Full operator fee waiver after closing',
+      evidenceRef: 'WAIVER-EVD-001',
+    });
+
+    const escalateWaiver = responseBody<{ id: number }>(
+      await request(app.getHttpServer())
+        .post(`/rcm/claims/batches/${batch.batchId}/settlement-review`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          action: 'ESCALATE',
+          correctionId: waived.correctionId,
+          previousId: prevReview.id,
+          requestId: randomUUID(),
+          note: 'Escalate full fee waiver for review',
+          confirmed: true,
+        })
+        .expect(201),
+    );
+
+    const postClosed = (
+      action: 'POST_CLOSING' | 'RETURN',
+      correctionId: number,
+      previousId: number,
+    ) =>
+      request(app.getHttpServer())
+        .post(
+          action === 'POST_CLOSING'
+            ? `/rcm/claims/batches/${batch.batchId}/settlement-review/closed`
+            : `/rcm/claims/batches/${batch.batchId}/settlement-review`,
+        )
+        .auth(batch.approvalToken, { type: 'bearer' })
+        .send({
+          action,
+          correctionId,
+          previousId,
+          requestId: randomUUID(),
+          note:
+            action === 'POST_CLOSING'
+              ? 'Approve post-closing correction'
+              : 'Return gross change to supplement flow',
+          confirmed: true,
+        });
+
+    // While unposted open OperatorFeeNotes exist on the batch, POST_CLOSING must be blocked (409).
+    await postClosed(
+      'POST_CLOSING',
+      waived.correctionId,
+      escalateWaiver.id,
+    ).expect(409);
+
+    const noteBaseUrl = acceptanceNoteUrl(batch);
+    for (const openId of [batch.id, batch.extraId].filter(
+      (v): v is number => typeof v === 'number',
+    )) {
+      const op = responseBody<{ id: number }>(
+        await request(app.getHttpServer())
+          .post(`${noteBaseUrl}/${openId}/operations`)
+          .auth(batch.token, { type: 'bearer' })
+          .send({
+            kind: 'VOID',
+            requestId: randomUUID(),
+            confirmed: true,
+            reason: 'Clear open note before full fee waiver',
+            evidenceRef: 'VOID-BEFORE-WAIVER',
+          })
+          .expect(201),
+      );
+      await request(app.getHttpServer())
+        .post(`${noteBaseUrl}/${openId}/operations/${op.id}/approve`)
+        .auth(batch.approvalToken, { type: 'bearer' })
+        .send({ requestId: randomUUID(), confirmed: true })
+        .expect(201);
+    }
+
+    const waiverApproved = responseBody<{
+      id: number;
+      reversalEntryId: number | null;
+      replacementEntryId: number | null;
+    }>(
+      await postClosed(
+        'POST_CLOSING',
+        waived.correctionId,
+        escalateWaiver.id,
+      ).expect(201),
+    );
+    expect(waiverApproved.reversalEntryId).not.toBeNull();
+    expect(waiverApproved.replacementEntryId).toBeNull();
+    expect(await outstanding(db, [batch.batchId])).toEqual(['-1.125']);
+
+    // Full CREDIT_NOTE for entire original fee (1.125) succeeds under DB operator_note_guard.
+    await request(app.getHttpServer())
+      .post(noteBaseUrl)
+      .auth(batch.token, { type: 'bearer' })
+      .send({
+        kind: 'CREDIT_NOTE',
+        amount: '1.125',
+        reference: `FULL-WAIVER-${randomUUID().slice(0, 8)}`,
+        reviewId: waiverApproved.id,
+        requestId: randomUUID(),
+        confirmed: true,
+      })
+      .expect(201);
+
+    // Post-closing gross decision change must be rejected by POST_CLOSING (409) and cleanly returned (201).
+    const grossChange = await receiveSettlementCorrection(db, randomUUID(), {
+      externalBatchId: batchRow.batchNumber,
+      originalDeliveryId: receipt.deliveryId,
+      bankTransferRef: receipt.bankReference,
+      disbursementNumber: receipt.disbursementNumber,
+      previousCorrectionNumber: waiverNumber,
+      correctionNumber: randomUUID(),
+      grossApprovedAmount: '150.000',
+      clearingFeeAmount: '0.000',
+      netPayableAmount: '150.000',
+      currency: 'LYD',
+      reason: 'Gross decision total changed after settlement',
+      evidenceRef: 'GROSS-CHANGE-EVD',
+    });
+    const escalateGross = responseBody<{ id: number }>(
+      await request(app.getHttpServer())
+        .post(`/rcm/claims/batches/${batch.batchId}/settlement-review`)
+        .auth(adminToken, { type: 'bearer' })
+        .send({
+          action: 'ESCALATE',
+          correctionId: grossChange.correctionId,
+          previousId: waiverApproved.id,
+          requestId: randomUUID(),
+          note: 'Escalate gross decision change',
+          confirmed: true,
+        })
+        .expect(201),
+    );
+    await postClosed(
+      'POST_CLOSING',
+      grossChange.correctionId,
+      escalateGross.id,
+    ).expect(409);
+    const grossReviewer = await auth.createTestUser(
+      `gross-reviewer-${randomUUID().slice(0, 8)}`,
+      'synthetic',
+      { hospitalId, permissions: ['insurance:manage'] },
+    );
+    await request(app.getHttpServer())
+      .post(`/rcm/claims/batches/${batch.batchId}/settlement-review`)
+      .auth(grossReviewer.accessToken, { type: 'bearer' })
+      .send({
+        action: 'RETURN',
+        correctionId: grossChange.correctionId,
+        previousId: escalateGross.id,
+        requestId: randomUUID(),
+        note: 'Return gross change to supplement flow',
+        confirmed: true,
+      })
+      .expect(201);
+  }, 180000);
+
   it(
     'repeats a 50-note offset and reversal under concurrent HTTP approval and checks all balances',
     () => withOperatorCapacityGateway(runCapacityWorkload),

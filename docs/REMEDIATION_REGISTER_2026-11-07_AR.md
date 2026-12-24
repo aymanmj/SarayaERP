@@ -1,6 +1,26 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-24 — إنجاز الحزمة 23.1 (المرحلة 23): حوكمة الإقفال المحاسبي الشهري والسنوي، وضبط حد الدقة العشرية للدينار الليبي (`LYD 3dp`) في بوابة `Plutu`.**
+**2026-12-24 — إنجاز الحزمة 23.2 (ختام الأعمال البرمجية للمرحلة 23): الإلغاء الكامل لرسوم المشغّل بعد الترحيل (`0.000`) وإعادة فرضها، وحارس منع تعديل إجمالي القرار بعد التسوية، وحارس تعارض الإشعارات/العمليات المعلّقة، مع إثبات E2E كامل على الترحيل 112.**
+
+- **ملخص الهندسة والإصلاحات المنفّذة:**
+  - **مخطط قاعدة البيانات والمحفزات (الترحيل 112 — [migration.sql](../server/prisma/migrations/20261224174000_post_closing_full_fee_waiver/migration.sql)):**
+    - استبدال قيد `CHECK` على `NationalSettlementReview` بقيد `NationalSettlementReview_post_closing_entries_check` يسمح لقرار `POST_CLOSING` بأن يحتوي على قيد عكس فقط (عند الإلغاء الكامل `feeAmount = 0.000`) أو قيد استبدال فقط (عند إعادة فرض رسم بعد إلغاء كامل `originalFee = 0.000`) أو كليهما.
+    - تحديث محفز PostgreSQL `guard_national_review()` لفرض `(originalFee > 0) = (reversalEntryId IS NOT NULL)` و`(feeAmount > 0) = (replacementEntryId IS NOT NULL)`، ومنع وجود أي `OperatorFeeNote` مفتوحة غير مرحّلة أو أي `OperatorFeeOperation` غير معتمدة على الدفعة عند اعتماد `POST_CLOSING`.
+    - مزامنة رأس الترحيلات في [`version.ts`](../server/src/common/version.ts) و[`release-manifest.json`](../release-manifest.json).
+  - **منطق `postClosedFee` ([closed-settlement.ts](../server/src/rcm/closed-settlement.ts)):**
+    - السماح بالإلغاء الكامل لرسوم المشغّل (`0.000`) وإعادة فرض رسم بعد إلغاء كامل بدقة `Money` (ثلاث خانات عشرية).
+    - إضافة رفض صريح لتغيير إجمالي قيمة القرار المالي بعد التسوية (`grossAmount !== era.totalPaid`) مع توجيه المراجع إلى `RETURN` ومسار الطعن التكميلي `NationalAppealSupplement`.
+    - إضافة حاجز منع التعارض ضد أي إشعارات مشغّل مفتوحة غير مرحّلة أو عمليات مقاصة/عكس/إلغاء معلّقة بانتظار الاعتماد.
+- **الأدلة الآلية المنفّذة بعد آخر تعديل برمجي:**
+  - **اختبارات الوحدة والبناء:** `jest --runInBand` (`closed-settlement`, `financial-years.service`, `accounting.service`, `plutu.provider`: **`4/4` مجموعات، `16/16` اختبارًا ناجحًا**)، و`nest build` (**نجاح، `0` أخطاء**).
+  - **فحوص ESLint:** `eslint` على `closed-settlement.ts`، `closed-settlement.spec.ts`، `insurance-claims-rcm-integrity.e2e-spec.ts`، و`review-remediation.e2e-spec.ts` (**`0` أخطاء و`0` تحذيرات**).
+  - **الحراسات الساكنة:** `verify-tenant-isolation.js` (**`120` متحكمًا**)، و`check-version-sync.cjs` (**`11/11`** عند `v2.0.0` ورأس الترحيلات `20261224174000_post_closing_full_fee_waiver`).
+  - **اختبارات التكامل المعزولة (`scripts/test-isolated-repair.ps1` على Docker PostgreSQL/Redis مع جميع الـ 112 ترحيلًا):**
+    - `review-remediation.e2e-spec.ts` — **`39/39` اختبارًا ناجحًا (`49.528 s`)** شاملة إثبات رفض إقفال السنة مع وردية كاشير مفتوحة (`400`) ثم النجاح (`200`) بعد إغلاقها بضوابط `CashierSession_count_controls`.
+    - `insurance-claims-rcm-integrity.e2e-spec.ts`: التشغيل الكامل قبل تعديل صلاحية `RETURN` (`insurance:manage`): `16/17` ناجحة (كافة الـ 16 السابقة بما فيها ترحيل الإصدار 100 و105 والمقاصة المتزامنة لـ 50 إشعارًا)؛ ثم إعادة تشغيل اختبار الحزمة 23.2 (`waives operator fee to 0.000 post-closing, blocks conflicting open notes, and rejects post-closing gross changes`) بعد تصحيح الصلاحية — **`1/1` ناجح (`6.597 s`)**.
+- **حالة المرحلة 23:** اكتملت الحزمتان البرمجيتان (`23.1` التزام `fd4db00`، `23.2` جاهزة للمراجعة والـ`commit` المحلي دون `push`). **يبقى الاعتماد المحاسبي البشري المستقل ومطابقة خريطة الحسابات ومستندات المشغّل الفعلي (عند صدورها) متطلبات خارجية قبل Go-Live.**
+
+**2026-12-24 — إنجاز الحزمة 23.1 (المرحلة 23 — التزام `fd4db00`): حوكمة الإقفال المحاسبي الشهري والسنوي، وضبط حد الدقة العشرية للدينار الليبي (`LYD 3dp`) في بوابة `Plutu`.**
 
 - **ملخص الهندسة والإصلاحات المنفّذة:**
   - **حوكمة السنوات والفترات المالية ([financial-years.service.ts](../server/src/financial-years/financial-years.service.ts), [financial-years.controller.ts](../server/src/financial-years/financial-years.controller.ts)):**
