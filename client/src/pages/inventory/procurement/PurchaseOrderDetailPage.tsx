@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { apiClient } from "../../../api/apiClient";
+import { formatMoney } from "../../../utils/money";
 
 export function PurchaseOrderDetailPage() {
   const { t, i18n } = useTranslation();
@@ -196,9 +197,9 @@ export function PurchaseOrderDetailPage() {
                     <td className="py-3.5 px-4 text-center font-mono print:hidden text-slate-500">
                       {Number(item.receivedQuantity).toLocaleString()}
                     </td>
-                    <td className="py-3.5 px-4 text-left font-mono">{Number(item.unitPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}</td>
+                    <td className="py-3.5 px-4 text-left font-mono">{formatMoney(item.unitPrice)}</td>
                     <td className="py-3.5 px-4 text-left font-mono text-slate-100 print:text-black font-semibold">
-                      {Number(item.totalPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}
+                      {formatMoney(item.totalPrice)}
                     </td>
                   </tr>
                 ))}
@@ -219,16 +220,16 @@ export function PurchaseOrderDetailPage() {
           <div className="w-full md:w-auto bg-emerald-500/5 print:bg-slate-100 border border-emerald-500/10 print:border-slate-400 p-5 rounded-2xl text-left min-w-[280px]">
             <div className="flex justify-between items-center text-xs text-slate-400 print:text-slate-700 mb-1.5">
               <span>{t("inventory.purchaseOrder.details.subtotalLabel", "المجموع الفرعي:")}</span>
-              <span className="font-mono">{Number(po.totalAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}</span>
+              <span className="font-mono">{formatMoney(po.totalAmount)}</span>
             </div>
             <div className="flex justify-between items-center text-xs text-slate-400 print:text-slate-700 mb-2 pb-2 border-b border-slate-800/50 print:border-slate-300">
               <span>{t("inventory.purchaseOrder.details.taxLabel", "الضريبة / الرسوم:")}</span>
-              <span className="font-mono">0.00 {t("inventory.currencyDinar", "د.ل")}</span>
+              <span className="font-mono">{formatMoney(0)}</span>
             </div>
             <div className="flex justify-between items-center font-bold text-sm">
               <span className="text-slate-300 print:text-black">{t("inventory.purchaseOrder.details.grandTotalField", "الإجمالي الكلي:")}</span>
               <span className="text-lg text-emerald-400 print:text-emerald-700 font-mono">
-                {Number(po.totalAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}
+                {formatMoney(po.totalAmount)}
               </span>
             </div>
           </div>

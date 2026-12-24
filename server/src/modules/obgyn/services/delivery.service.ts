@@ -9,8 +9,23 @@ import { CreateDeliveryDto, DeliveryMethod } from '../dto/create-delivery.dto';
 import { ObstetricHistoryService } from './obstetric-history.service';
 import { BillingService } from '../../../billing/billing.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
-import { EncounterStatus, ChargeSource, EncounterType } from '@prisma/client';
+import {
+  EncounterStatus,
+  ChargeSource,
+  EncounterType,
+  DeliveryMethod as PrismaDeliveryMethod,
+} from '@prisma/client';
 import { Money } from '../../../common/utils/money.util';
+
+interface DeliveryChargeContext {
+  encounterId: number;
+  deliveryMethod: PrismaDeliveryMethod;
+  babyCount: number;
+}
+
+interface ObstetricHistorySummary {
+  prevCSCount: number;
+}
 
 @Injectable()
 export class DeliveryService {
@@ -184,8 +199,8 @@ export class DeliveryService {
   }
 
   private async applyDeliveryCharges(
-    delivery: any,
-    history: any,
+    delivery: DeliveryChargeContext,
+    history: ObstetricHistorySummary | null,
     hospitalId: number,
     userId: number,
   ) {
@@ -193,19 +208,19 @@ export class DeliveryService {
     let serviceCode = 'NVD_PKG'; // Default
 
     switch (delivery.deliveryMethod) {
-      case DeliveryMethod.NVD:
+      case PrismaDeliveryMethod.NVD:
         serviceCode = 'NVD_PKG';
         break;
-      case DeliveryMethod.ASSISTED_NVD:
+      case PrismaDeliveryMethod.ASSISTED_NVD:
         serviceCode = 'NVD_ASSIST_PKG';
         break;
-      case DeliveryMethod.CS_EMERGENCY:
+      case PrismaDeliveryMethod.CS_EMERGENCY:
         serviceCode = 'CS_EMERG_PKG';
         break;
-      case DeliveryMethod.VBAC:
+      case PrismaDeliveryMethod.VBAC:
         serviceCode = 'VBAC_PKG';
         break;
-      case DeliveryMethod.CS_ELECTIVE:
+      case PrismaDeliveryMethod.CS_ELECTIVE:
         // Check history for Previous CS
         if (history && history.prevCSCount > 0) {
           serviceCode = 'CS_REPEAT_PKG';

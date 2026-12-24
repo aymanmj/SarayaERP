@@ -1,5 +1,15 @@
 import axios from 'axios';
 
+interface VaultKvV2Response {
+  data?: {
+    data?: Record<string, string | undefined>;
+  };
+}
+
+function getErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 /**
  * 🚀 Legacy to Vault Seamless Migration Script
  *
@@ -22,15 +32,18 @@ async function migrateToVault() {
 
   // Check if Vault is already seeded
   try {
-    const response = await axios.get(`${vaultUrl}/v1/secret/data/saraya`, {
-      headers: { 'X-Vault-Token': vaultToken },
-      timeout: 5000,
-      validateStatus: (status) => status < 500, // Handle 404 cleanly
-    });
+    const response = await axios.get<VaultKvV2Response>(
+      `${vaultUrl}/v1/secret/data/saraya`,
+      {
+        headers: { 'X-Vault-Token': vaultToken },
+        timeout: 5000,
+        validateStatus: (status) => status < 500, // Handle 404 cleanly
+      },
+    );
 
-    if (response.status === 200 && response.data?.data?.data) {
-      const existingSecrets = response.data.data.data;
-      const legacySecrets = {
+    const existingSecrets = response.data?.data?.data;
+    if (response.status === 200 && existingSecrets) {
+      const legacySecrets: Record<string, string | undefined> = {
         DATABASE_URL: process.env.DATABASE_URL,
         JWT_SECRET: process.env.JWT_SECRET,
         JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET,
@@ -47,7 +60,9 @@ async function migrateToVault() {
       };
 
       let needsUpdate = false;
-      const updatedSecrets = { ...existingSecrets };
+      const updatedSecrets: Record<string, string | undefined> = {
+        ...existingSecrets,
+      };
 
       for (const [key, value] of Object.entries(legacySecrets)) {
         if (value && existingSecrets[key] === undefined) {
@@ -102,7 +117,7 @@ async function migrateToVault() {
       // Filter out mapped secrets to see if any exist
       const populatedSecrets = Object.fromEntries(
         Object.entries(legacySecrets).filter(
-          ([_, v]) => v !== undefined && v !== null && v !== '',
+          ([, v]) => v !== undefined && v !== null && v !== '',
         ),
       );
 
@@ -123,9 +138,10 @@ async function migrateToVault() {
           },
           { headers: { 'X-Vault-Token': vaultToken } },
         );
-      } catch (e: any) {
-        if (e.response?.status !== 400) {
-          console.log(`ℹ️ Note: KV Engine check: ${e.message}`);
+      } catch (e: unknown) {
+        const status = axios.isAxiosError(e) ? e.response?.status : undefined;
+        if (status !== 400) {
+          console.log(`ℹ️ Note: KV Engine check: ${getErrorMessage(e)}`);
         }
       }
 
@@ -147,9 +163,9 @@ async function migrateToVault() {
         '🛡️  Your system is now enterprise-grade. Please remove sensitive keys from your .env file on the host.',
       );
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error(
-      `❌ Migration check failed to connect to Vault: ${error.message}`,
+      `❌ Migration check failed to connect to Vault: ${getErrorMessage(error)}`,
     );
   }
 }

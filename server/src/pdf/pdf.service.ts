@@ -133,9 +133,14 @@ export class PdfService implements OnModuleInit, OnModuleDestroy {
       );
     });
 
-    handlebars.registerHelper('formatDate', (val) => {
+    handlebars.registerHelper('formatDate', (val: unknown) => {
       if (!val) return '-';
-      const d = new Date(val);
+      const d =
+        val instanceof Date
+          ? val
+          : typeof val === 'string' || typeof val === 'number'
+            ? new Date(val)
+            : new Date(NaN);
       if (isNaN(d.getTime())) return '-';
       const yyyy = d.getFullYear();
       const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -143,9 +148,14 @@ export class PdfService implements OnModuleInit, OnModuleDestroy {
       return `${yyyy}/${mm}/${dd}`;
     });
 
-    handlebars.registerHelper('formatDateTime', (val) => {
+    handlebars.registerHelper('formatDateTime', (val: unknown) => {
       if (!val) return '-';
-      const d = new Date(val);
+      const d =
+        val instanceof Date
+          ? val
+          : typeof val === 'string' || typeof val === 'number'
+            ? new Date(val)
+            : new Date(NaN);
       if (isNaN(d.getTime())) return '-';
       const yyyy = d.getFullYear();
       const mm = String(d.getMonth() + 1).padStart(2, '0');
@@ -155,7 +165,10 @@ export class PdfService implements OnModuleInit, OnModuleDestroy {
       return `${yyyy}/${mm}/${dd} ${hh}:${min}`;
     });
 
-    handlebars.registerHelper('inc', (value) => parseInt(value) + 1);
+    handlebars.registerHelper(
+      'inc',
+      (value: unknown) => parseInt(String(value), 10) + 1,
+    );
 
     handlebars.registerHelper('formatMoney', (val) => {
       if (val === undefined || val === null) return '0.000';
@@ -193,7 +206,10 @@ export class PdfService implements OnModuleInit, OnModuleDestroy {
   /**
    * الدالة الرئيسية لتوليد PDF
    */
-  async generatePdf(templateName: string, data: any): Promise<Buffer> {
+  async generatePdf(
+    templateName: string,
+    data: Record<string, unknown>,
+  ): Promise<Buffer> {
     // إعادة تشغيل المتصفح إذا انهار لأي سبب
     if (!this.browser || !this.browser.isConnected()) {
       this.logger.warn('⚠️ Browser disconnected, relaunching...');

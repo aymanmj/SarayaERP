@@ -11,6 +11,11 @@ import { ClaimStatus } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { ConnectivityService } from '../../common/services/connectivity.service';
 import { OutboundQueueService } from '../outbound-queue.service';
+import { Money, type MoneyValue } from '../../common/utils/money.util';
+
+function toFhirMoneyNumber(value: unknown): number {
+  return Money.toNumber(Money.roundDecimal(value as MoneyValue, 3));
+}
 
 interface ClaimDiagnosisLike {
   type?: string | null;
@@ -293,11 +298,11 @@ export class NphiesClaimService {
       },
       quantity: { value: Number(charge.quantity ?? 1) },
       unitPrice: {
-        value: Number(charge.unitPrice ?? charge.totalAmount ?? 0),
+        value: toFhirMoneyNumber(charge.unitPrice ?? charge.totalAmount ?? 0),
         currency: 'SAR',
       },
       net: {
-        value: Number(charge.totalAmount ?? 0),
+        value: toFhirMoneyNumber(charge.totalAmount ?? 0),
         currency: 'SAR',
       },
     }));
@@ -376,14 +381,17 @@ export class NphiesClaimService {
                   ],
                 },
                 unitPrice: {
-                  value: Number(claim.claimedAmount),
+                  value: toFhirMoneyNumber(claim.claimedAmount),
                   currency: 'SAR',
                 },
-                net: { value: Number(claim.claimedAmount), currency: 'SAR' },
+                net: {
+                  value: toFhirMoneyNumber(claim.claimedAmount),
+                  currency: 'SAR',
+                },
               },
             ],
       total: {
-        value: Number(claim.claimedAmount),
+        value: toFhirMoneyNumber(claim.claimedAmount),
         currency: 'SAR',
       },
     };

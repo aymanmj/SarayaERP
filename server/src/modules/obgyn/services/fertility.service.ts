@@ -4,6 +4,15 @@ import {
   BadRequestException,
   Logger,
 } from '@nestjs/common';
+import {
+  CryoItemType,
+  CycleType,
+  EmbryoStatus,
+  FertilityCaseStatus,
+  InfertilityType,
+  PregnancyResult,
+  Prisma,
+} from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
   CreateFertilityCaseDto,
@@ -55,7 +64,9 @@ export class FertilityService {
         hospitalId,
         femalePatientId: dto.femalePatientId,
         malePatientId: dto.malePatientId,
-        infertilityType: (dto.infertilityType as any) ?? 'UNEXPLAINED',
+        infertilityType:
+          (dto.infertilityType as InfertilityType) ??
+          InfertilityType.UNEXPLAINED,
         diagnosis: dto.diagnosis,
         durationYears: dto.durationYears,
         previousTreatments: dto.previousTreatments,
@@ -143,7 +154,7 @@ export class FertilityService {
     }
     return this.prisma.fertilityCase.update({
       where: { id },
-      data: { status: status as any },
+      data: { status: status as FertilityCaseStatus },
     });
   }
 
@@ -193,7 +204,7 @@ export class FertilityService {
       data: {
         fertilityCaseId: dto.fertilityCaseId,
         cycleNumber: (lastCycle?.cycleNumber ?? 0) + 1,
-        cycleType: (dto.cycleType as any) ?? 'ICSI',
+        cycleType: (dto.cycleType as CycleType) ?? CycleType.ICSI,
         protocol: dto.protocol,
         startDate: dto.startDate ? new Date(dto.startDate) : undefined,
         notes: dto.notes,
@@ -214,11 +225,24 @@ export class FertilityService {
       throw new NotFoundException('الدورة غير موجودة.');
     }
 
-    const data: any = { ...dto };
-    if (dto.eggRetrievalDate)
-      data.eggRetrievalDate = new Date(dto.eggRetrievalDate);
-    if (dto.transferDate) data.transferDate = new Date(dto.transferDate);
-    if (dto.betaHCGDate) data.betaHCGDate = new Date(dto.betaHCGDate);
+    const {
+      pregnancyResult,
+      eggRetrievalDate,
+      transferDate,
+      betaHCGDate,
+      ...rest
+    } = dto;
+    const data: Prisma.IVFCycleUpdateInput = {
+      ...rest,
+      ...(pregnancyResult !== undefined
+        ? { pregnancyResult: pregnancyResult as PregnancyResult }
+        : {}),
+      ...(eggRetrievalDate
+        ? { eggRetrievalDate: new Date(eggRetrievalDate) }
+        : {}),
+      ...(transferDate ? { transferDate: new Date(transferDate) } : {}),
+      ...(betaHCGDate ? { betaHCGDate: new Date(betaHCGDate) } : {}),
+    };
 
     return this.prisma.iVFCycle.update({
       where: { id: cycleId },
@@ -266,7 +290,7 @@ export class FertilityService {
         day: dto.day,
         grade: dto.grade,
         fragmentation: dto.fragmentation,
-        status: (dto.status as any) ?? 'DEVELOPING',
+        status: (dto.status as EmbryoStatus) ?? EmbryoStatus.DEVELOPING,
         notes: dto.notes,
       },
     });
@@ -287,7 +311,7 @@ export class FertilityService {
 
     return this.prisma.embryoRecord.update({
       where: { id: embryoId },
-      data: { status: status as any },
+      data: { status: status as EmbryoStatus },
     });
   }
 
@@ -706,7 +730,7 @@ export class FertilityService {
       data: {
         canisterId: dto.canisterId,
         patientId: dto.patientId,
-        itemType: dto.itemType as any,
+        itemType: dto.itemType as CryoItemType,
         freezeDate: dto.freezeDate ? new Date(dto.freezeDate) : new Date(),
         caneCode: dto.caneCode,
         gobletColor: dto.gobletColor,

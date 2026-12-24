@@ -1,5 +1,27 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-25 — إنجاز النقطة 2 (`QA01 Wave 9`: خفض خط أساس `ESLint` بالخادم بنسبة `30%` من `448` ← `314` خطأً + التدقيق والترحيل النهائي لمواضع `Money` الحرجة).** *(عقب تثبيت النقطة 1 في الالتزام `83cbe33`.)*
+
+- **`QA01 Wave 9` — تصفير أخطاء `ESLint` بالكامل عبر أعلى 10 ملفات دينًا في الخادم (بدون أي `eslint-disable` أو إضعاف قواعد):**
+  - [lab-orders.controller.spec.ts](../server/src/lab-orders/lab-orders.controller.spec.ts) (`0` أخطاء)
+  - [antenatal-care.service.ts](../server/src/modules/obgyn/services/antenatal-care.service.ts) (`0` أخطاء — واجهة `AntenatalCareWithPatient` وتعداد `PregnancyRisk`)
+  - [delivery.service.ts](../server/src/modules/obgyn/services/delivery.service.ts) (`0` أخطاء — `PrismaDeliveryMethod` وواجهات `DeliveryChargeContext`/`ObstetricHistorySummary`)
+  - [fertility.service.ts](../server/src/modules/obgyn/services/fertility.service.ts) (`0` أخطاء — تعدادات `InfertilityType`/`FertilityCaseStatus`/`CycleType`/`EmbryoStatus`/`CryoItemType`/`PregnancyResult` و`Prisma.IVFCycleUpdateInput`)
+  - [ai-coding.service.ts](../server/src/clinical/ai-coding/ai-coding.service.ts) (`0` أخطاء — معالجة أخطاء `unknown` وحارس نوع وثيقة التأمين)
+  - [dashboard.service.ts](../server/src/dashboard/dashboard.service.ts) (`0` أخطاء — `Prisma.PaymentWhereInput` وأنواع دقيقة للاتجاه الأسبوعي والأنشطة)
+  - [outbound.consumer.ts](../server/src/integration/outbound.consumer.ts) (`0` أخطاء)
+  - [pdf.service.ts](../server/src/pdf/pdf.service.ts) (`0` أخطاء — أنواع `unknown` لـ Handlebars و`Record<string, unknown>` لبيانات QR/PDF)
+  - [vault-migration.ts](../server/src/scripts/vault-migration.ts) (`0` أخطاء — واجهة `VaultKvV2Response` و`axios.isAxiosError`)
+  - [full-cycle.e2e-spec.ts](../server/test/full-cycle.e2e-spec.ts) (`0` أخطاء — نوع `Server` وأنواع صريحة لردود `supertest`)
+  - **تشديد خط الأساس ([eslint-baseline.json](../server/eslint-baseline.json)):** انخفض من **`448` خطأً (`324` تحذيرًا)** إلى **`314` خطأً (`297` تحذيرًا)** عبر `845` ملفًا (**خفض `134` خطأً**، أي **`-29.9%`**).
+- **تدقيق مكتبة الأموال (`Money`) الشامل وترحيل المواضع المتبقية:**
+  - **الخادم (`server/src`):** تم مسح جميع الملفات النشطة؛ وتم ترحيل آخر موضع مالي نشط خام خارج طبقة العرض/التحويل الداخلي في [nphies-claim.service.ts](../server/src/integration/nphies/nphies-claim.service.ts) (`toFhirMoneyNumber` عبر `Money.toNumber(Money.roundDecimal(value, 3))` لـ `unitPrice` و`net` و`total`). *(ملاحظة: باقي نتائج المسح في `labs`/`cdss`/`icu`/`radiology`/`vitals`/`fhir` تخص قراءات طبية ومخبرية غير مالية وليست مبالغ مالية.)*
+  - **العميل (`client/src`):** ترقية عرض أسعار أمر الشراء في [PurchaseOrderDetailPage.tsx](../client/src/pages/inventory/procurement/PurchaseOrderDetailPage.tsx) من `Number(...).toLocaleString(..., minimumFractionDigits: 2)` إلى **`formatMoney(...)`** بدقة **`3` خانات عشرية (د.ل)**.
+  - **المتبقي المفتوح ضمن `client/` (تحسين عرض ثانوي فقط وليس حسابًا ماليًا):** مواضع عرض وتنسيق أو إدخال رقمي ثانوية في `37` ملف واجهة (مثل `InventoryReportsHubPage.tsx`, `AccountLedgerPage.tsx`, `PlanRulesPage.tsx`, `OpeningBalancesPage.tsx`, `BedManagementSettingsPage.tsx`) يمكن توحيدها تدريجيًا في موجات تلميع لاحقة.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `server/`: `tsc --noEmit` (**`0` أخطاء**)، `npm run lint:ci` (**`PASS` — `314` خطأً قديمًا، `297` تحذيرًا**)، `nest build` (**`PASS`**)، `jest` للوحدات المتأثرة (**`6/6` مجموعات، `35/35` اختبارًا**).
+  - `client/`: `eslint` على `PurchaseOrderDetailPage.tsx` (**`0` أخطاء**)، `npm run build` (`tsc -b && vite build` — **`PASS`**).
+
 **2026-12-24 — إنجاز النقطة 1 من الجاهزية التشغيلية (`OPS09` للنسخ الخارجي ومراقبة المناوب + تحديث حزمة `UAT-01` إلى 9 مسارات / 48 حالة) + تثبيت تحقق `SMART-on-FHIR` الحيّ (`71f999b`).**
 
 - **التحقق الحيّ بعد تحديث `nginx.demo.conf` (`71f999b` على `demo.alsarayatech.ly`):**

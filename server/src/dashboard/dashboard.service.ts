@@ -1,6 +1,7 @@
 // src/dashboard/dashboard.service.ts
 
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   BedStatus,
@@ -145,7 +146,7 @@ export class DashboardService {
     ]);
 
     // 2. ✅ حساب الإيرادات
-    const revenueQuery: any = {
+    const revenueQuery: Prisma.PaymentWhereInput = {
       hospitalId,
       paidAt: { gte: periodStart, lte: periodEnd },
     };
@@ -333,7 +334,12 @@ export class DashboardService {
 
   // دالة للحصول على بيانات الأسبوعي
   private async getWeeklyTrend(hospitalId: number, weekStart: Date) {
-    const days: any[] = [];
+    const days: Array<{
+      day: string;
+      revenue: number;
+      visits: number;
+      admissions: number;
+    }> = [];
     const dayNames = [
       'الأحد',
       'الإثنين',
@@ -474,7 +480,7 @@ export class DashboardService {
       BLOCKED: 'محجوز',
     };
 
-    const colors = {
+    const colors: Record<string, string> = {
       AVAILABLE: '#10b981',
       OCCUPIED: '#38bdf8',
       CLEANING: '#f59e0b',
@@ -482,8 +488,9 @@ export class DashboardService {
       BLOCKED: '#818cf8',
     };
 
+    const statusLabelMap: Record<string, string> = statusNames;
     return bedStatuses.map((status) => ({
-      status: statusNames[status.status] || status.status,
+      status: statusLabelMap[status.status] || status.status,
       count: status._count.status,
       color: colors[status.status] || '#6b7280',
     }));
@@ -493,9 +500,14 @@ export class DashboardService {
   private async getHourlyActivity(
     hospitalId: number,
     startDate: Date,
-    endDate: Date,
+    _endDate: Date,
   ) {
-    const hourlyData: any[] = [];
+    void _endDate;
+    const hourlyData: Array<{
+      hour: string;
+      visits: number;
+      appointments: number;
+    }> = [];
 
     for (let hour = 8; hour <= 17; hour++) {
       const hourStart = new Date(startDate);
@@ -592,7 +604,14 @@ export class DashboardService {
       }),
     ]);
 
-    const activities: any[] = [];
+    const activities: Array<{
+      id: string;
+      type: string;
+      patientName: string;
+      description: string;
+      timestamp: string;
+      priority: string;
+    }> = [];
 
     // تحويل الإدخالات إلى أنشطة
     recentAdmissions.forEach((admission) => {
@@ -652,7 +671,7 @@ export class DashboardService {
     // ترتيب الأنشطة حسب الوقت
     return activities
       .sort(
-        (a: any, b: any) =>
+        (a, b) =>
           new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
       )
       .slice(0, 20); // أقصى 20 نشاط

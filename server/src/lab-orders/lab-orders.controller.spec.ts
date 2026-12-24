@@ -10,7 +10,11 @@ import type { JwtPayload } from '../auth/jwt-payload.type';
 describe('LabOrdersController', () => {
   let encounterController: LabOrdersController;
   let generalController: LabOrdersGeneralController;
-  let labOrdersService: any;
+  let labOrdersService: {
+    listForEncounter: jest.Mock;
+    createForEncounter: jest.Mock;
+    getWorklist: jest.Mock;
+  };
 
   beforeEach(async () => {
     labOrdersService = {
@@ -82,7 +86,13 @@ describe('LabOrdersController', () => {
   it('loads worklist for the authenticated hospital', async () => {
     labOrdersService.getWorklist.mockResolvedValue([{ id: 3 }]);
 
-    const mockUser = { hospitalId: 4 } as any;
+    const mockUser: JwtPayload = {
+      sub: 8,
+      hospitalId: 4,
+      username: 'lab',
+      roles: [],
+      permissions: [],
+    };
     const result = await generalController.worklist(mockUser);
 
     expect(result).toEqual([{ id: 3 }]);

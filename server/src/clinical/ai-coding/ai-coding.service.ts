@@ -206,9 +206,10 @@ export class AiCodingService implements OnModuleInit {
       try {
         await this.vaultService.refreshKeys();
         apiKey = await this.vaultService.getOptionalSecret('GEMINI_API_KEY');
-      } catch (error: any) {
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
         this.logger.warn(
-          `Unable to refresh Vault secrets for Gemini key: ${error.message}`,
+          `Unable to refresh Vault secrets for Gemini key: ${message}`,
         );
       }
     }
@@ -521,11 +522,12 @@ ${sanitizedClinicalNote}
           });
 
           diagnosesSaved++;
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
           this.logger.warn(
-            `⚠️ Failed to save diagnosis ${dx.code}: ${err.message}`,
+            `⚠️ Failed to save diagnosis ${dx.code}: ${message}`,
           );
-          warnings.push(`تعذر حفظ التشخيص ${dx.code}: ${err.message}`);
+          warnings.push(`تعذر حفظ التشخيص ${dx.code}: ${message}`);
         }
       }
 
@@ -578,9 +580,14 @@ ${sanitizedClinicalNote}
           }
 
           // Get price from the price list (considers insurance if applicable)
-          const insurancePolicyId = encounter.patient?.insurancePolicy?.isActive
-            ? (encounter.patient.insurancePolicy as any).id
-            : null;
+          const policy = encounter.patient?.insurancePolicy as
+            | { id?: number; isActive?: boolean }
+            | null
+            | undefined;
+          const insurancePolicyId =
+            policy?.isActive && typeof policy.id === 'number'
+              ? policy.id
+              : null;
 
           const explodedItems =
             await this.servicesService.explodeServiceCharges(
@@ -625,11 +632,12 @@ ${sanitizedClinicalNote}
           this.logger.log(
             `💰 Auto-billed CPT ${px.code} (encounter #${encounterId})`,
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
           this.logger.warn(
-            `⚠️ Failed to save procedure ${px.code}: ${err.message}`,
+            `⚠️ Failed to save procedure ${px.code}: ${message}`,
           );
-          warnings.push(`تعذر إضافة الإجراء ${px.code}: ${err.message}`);
+          warnings.push(`تعذر إضافة الإجراء ${px.code}: ${message}`);
         }
       }
     });
@@ -644,13 +652,15 @@ ${sanitizedClinicalNote}
         this.logger.log(
           `Generated Invoice for AI-coded CPT procedures on Encounter #${encounterId}`,
         );
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        const stack = err instanceof Error ? err.stack : undefined;
         this.logger.error(
-          `Failed to generate invoice for AI-coded CPT procedures on Encounter #${encounterId}: ${err.message}`,
-          err.stack,
+          `Failed to generate invoice for AI-coded CPT procedures on Encounter #${encounterId}: ${message}`,
+          stack,
         );
         warnings.push(
-          `تم حفظ الإجراءات، ولكن تعذر إنشاء الفاتورة التلقائية: ${err.message}`,
+          `تم حفظ الإجراءات، ولكن تعذر إنشاء الفاتورة التلقائية: ${message}`,
         );
       }
     }

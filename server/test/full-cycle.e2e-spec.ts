@@ -1,15 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import type { Server } from 'node:http';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { resetDatabase } from './db-reset';
 import { AuthHelper } from './auth-helper';
 import { JwtService } from '@nestjs/jwt';
-import { ServiceType, OrderStatus, LabResultStatus } from '@prisma/client';
 
 describe('Full Cycle E2E Simulation', () => {
   let app: INestApplication;
+  let httpServer: Server;
   let prisma: PrismaService;
   let authHelper: AuthHelper;
   let jwt: JwtService;
@@ -18,7 +19,6 @@ describe('Full Cycle E2E Simulation', () => {
   let doctorToken: string;
   let labTechToken: string;
   let receptionistToken: string;
-  let accountantToken: string;
 
   // Data IDs
   let patientId: number;
@@ -37,6 +37,7 @@ describe('Full Cycle E2E Simulation', () => {
       new ValidationPipe({ whitelist: true, transform: true }),
     );
     await app.init();
+    httpServer = app.getHttpServer() as Server;
 
     prisma = app.get<PrismaService>(PrismaService);
     jwt = app.get<JwtService>(JwtService);
@@ -134,7 +135,7 @@ describe('Full Cycle E2E Simulation', () => {
       doctorToken = await createUser('dr_house', 'DOCTOR');
       labTechToken = await createUser('lab_guy', 'LAB_TECH');
       receptionistToken = await createUser('recep_lady', 'RECEPTION');
-      accountantToken = await createUser('money_man', 'ACCOUNTANT');
+      await createUser('money_man', 'ACCOUNTANT');
     } catch (e) {
       console.error('SETUP FAILED:', e);
       throw e;
@@ -147,7 +148,7 @@ describe('Full Cycle E2E Simulation', () => {
 
   // --- Step 1: Reception ---
   it('1. Receptionist registers a patient', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer)
       .post('/patients')
       .set('Authorization', `Bearer ${receptionistToken}`)
       .send({
@@ -160,13 +161,14 @@ describe('Full Cycle E2E Simulation', () => {
       })
       .expect(201);
 
-    patientId = res.body.id;
+    const body = res.body as { id: number };
+    patientId = body.id;
     expect(patientId).toBeDefined();
   });
 
   // --- Step 2: Reception Create Encounter ---
   it('2. Receptionist creates an Encounter (OPD)', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer)
       .post('/encounters')
       .set('Authorization', `Bearer ${receptionistToken}`)
       .send({
@@ -177,7 +179,8 @@ describe('Full Cycle E2E Simulation', () => {
       })
       .expect(201);
 
-    encounterId = res.body.id;
+    const body = res.body as { id: number };
+    encounterId = body.id;
     expect(encounterId).toBeDefined();
   });
 
@@ -188,7 +191,7 @@ describe('Full Cycle E2E Simulation', () => {
       data: { code: 'J00', nameEn: 'Cold', isActive: true },
     });
 
-    const res = await request(app.getHttpServer())
+    await request(httpServer)
       .post(`/diagnosis/encounter/${encounterId}`)
       .set('Authorization', `Bearer ${doctorToken}`)
       .send({
@@ -201,7 +204,7 @@ describe('Full Cycle E2E Simulation', () => {
 
   // --- Step 4: Doctor Orders Lab Test ---
   it('4. Doctor orders a Lab Test (CBC)', async () => {
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer)
       .post(`/lab/encounters/${encounterId}/orders`)
       .set('Authorization', `Bearer ${doctorToken}`)
       .send({
@@ -211,14 +214,15 @@ describe('Full Cycle E2E Simulation', () => {
       .expect(201);
 
     // Should create 1 order
-    expect(res.body).toHaveLength(1);
-    expect(res.body[0].test.code).toBe('85025');
+    const createdOrders = res.body as Array<{ test: { code: string } }>;
+    expect(createdOrders).toHaveLength(1);
+    expect(createdOrders[0].test.code).toBe('85025');
   });
 
   // --- Step 5: Lab Tech Completes Order ---
   it('5. Lab Tech views worklist (optional) and completes order', async () => {
     // 5a. Get orders to find the ID
-    const listRes = await request(app.getHttpServer())
+    const listRes = await request(httpServer)
       .get(`/lab/encounters/${encounterId}/orders`)
       .set('Authorization', `Bearer ${labTechToken}`)
       .expect(200);
@@ -228,7 +232,7 @@ describe('Full Cycle E2E Simulation', () => {
     const parentOrderId = ordersList[0].orderId;
 
     // 5a-paywall: Unpaid OPD lab order must be blocked before cashier payment
-    await request(app.getHttpServer())
+    await request(httpServer)
       .patch(`/lab/orders/${labOrderId}/complete`)
       .set('Authorization', `Bearer ${labTechToken}`)
       .send({
@@ -245,7 +249,7 @@ describe('Full Cycle E2E Simulation', () => {
     });
 
     // 5b. Complete it
-    const res = await request(app.getHttpServer())
+    const res = await request(httpServer)
       .patch(`/lab/orders/${labOrderId}/complete`)
       .set('Authorization', `Bearer ${labTechToken}`)
       .send({
@@ -255,7 +259,8 @@ describe('Full Cycle E2E Simulation', () => {
       })
       .expect(200);
 
-    expect(res.body.resultStatus).toBe('COMPLETED');
+    const completed = res.body as { resultStatus: string };
+    expect(completed.resultStatus).toBe('COMPLETED');
   });
 
   // --- Step 6: Accountant Views Invoice ---

@@ -6,10 +6,18 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
+import { PregnancyRisk } from '@prisma/client';
 import {
   CreateAntenatalCareDto,
   CreateAntenatalVisitDto,
 } from '../dto/antenatal-care.dto';
+
+interface AntenatalCareWithPatient {
+  id: number;
+  patientId: number;
+  partnerRhFactor: string | null;
+  patient?: { fullName: string | null; mrn: string | null } | null;
+}
 
 @Injectable()
 export class AntenatalCareService {
@@ -71,7 +79,7 @@ export class AntenatalCareService {
         rhFactor: dto.rhFactor,
         partnerRhFactor: dto.partnerRhFactor,
         rhIncompatible,
-        riskLevel: riskLevel as any,
+        riskLevel: riskLevel as PregnancyRisk,
         riskFactors: dto.riskFactors,
         notes: dto.notes,
       },
@@ -93,7 +101,7 @@ export class AntenatalCareService {
    * إرسال تنبيهات Rh عند تسجيل حمل لأم Rh-
    */
   private async sendRhNegativeAlerts(
-    care: any,
+    care: AntenatalCareWithPatient,
     hospitalId: number,
     doctorId: number,
   ) {
@@ -165,7 +173,7 @@ export class AntenatalCareService {
       data: {
         partnerRhFactor,
         rhIncompatible,
-        riskLevel: riskLevel as any,
+        riskLevel,
       },
     });
 
