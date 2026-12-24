@@ -1,5 +1,9 @@
 import { run, psql } from './isolated-postgres';
-import { prepareMigration } from './migration-rehearsal';
+import {
+  getHistoricalDumpExclusions,
+  prepareMigration,
+  stripMissingSequenceSetvals,
+} from './migration-rehearsal';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -46,17 +50,11 @@ export function rehearseOffsetUpgrade() {
   const sql = (target: string, input: string) => psql(container, target, input);
   const args = ['exec', container];
   try {
-    const dump = run('docker', [
-      ...args,
-      'pg_dump',
-      '-U',
-      'saraya_test',
-      '-d',
+    const excludedTables = getHistoricalDumpExclusions(
+      container,
       sourceDatabase,
-      '--data-only',
-      '--no-owner',
-      '--no-acl',
-      ...[
+      database,
+      [
         '_prisma_migrations',
         'OperatorFeeOffsetMember',
         'NationalClaimAppeal',
@@ -65,9 +63,30 @@ export function rehearseOffsetUpgrade() {
         'SupplementResultDelivery',
         'NationalAppealSupplement',
         'DischargeSummary',
+        'BiometricDevice',
+        'NotificationChannelConfig',
+        'NotificationDeliveryLog',
         ...Object.keys(projected),
-      ].map((table) => `--exclude-table-data=public."${table}"`),
-    ]);
+      ],
+    );
+    const dump = stripMissingSequenceSetvals(
+      container,
+      database,
+      run('docker', [
+        ...args,
+        'pg_dump',
+        '-U',
+        'saraya_test',
+        '-d',
+        sourceDatabase,
+        '--data-only',
+        '--no-owner',
+        '--no-acl',
+        ...excludedTables.map(
+          (table) => `--exclude-table-data=public."${table}"`,
+        ),
+      ]),
+    );
     const copies = Object.entries(projected)
       .map(([table, columns]) => {
         const csv = sql(

@@ -1,6 +1,10 @@
 import { PrismaClient } from '@prisma/client';
 import { run, psql } from './isolated-postgres';
-import { prepareMigration } from './migration-rehearsal';
+import {
+  getHistoricalDumpExclusions,
+  prepareMigration,
+  stripMissingSequenceSetvals,
+} from './migration-rehearsal';
 
 const tables = [
   'NationalAppealSupplement',
@@ -40,24 +44,39 @@ export async function withSupplementUpgrade(
   try {
     // Both scenarios use only 21.3-compatible bank statements. The new outbox
     // must be populated by the real migration, not copied from the test app.
-    const dump = run('docker', [
-      'exec',
+    const excludedTables = getHistoricalDumpExclusions(
       container,
-      'pg_dump',
-      '-U',
-      'saraya_test',
-      '-d',
       sourceDatabase,
-      '--data-only',
-      '--no-owner',
-      '--no-acl',
-      ...[
+      database,
+      [
         '_prisma_migrations',
         'SupplementReversal',
         'SupplementResultDelivery',
         'DischargeSummary',
-      ].map((table) => `--exclude-table-data=public."${table}"`),
-    ]);
+        'BiometricDevice',
+        'NotificationChannelConfig',
+        'NotificationDeliveryLog',
+      ],
+    );
+    const dump = stripMissingSequenceSetvals(
+      container,
+      database,
+      run('docker', [
+        'exec',
+        container,
+        'pg_dump',
+        '-U',
+        'saraya_test',
+        '-d',
+        sourceDatabase,
+        '--data-only',
+        '--no-owner',
+        '--no-acl',
+        ...excludedTables.map(
+          (table) => `--exclude-table-data=public."${table}"`,
+        ),
+      ]),
+    );
     sql(
       `BEGIN; SET LOCAL session_replication_role='replica';\n${dump}\nCOMMIT;`,
     );

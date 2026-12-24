@@ -120,3 +120,114 @@ export function prepareMigration(historicalHead: string, upgradedHead: string) {
     throw error;
   }
 }
+
+function readPublicSchemaColumns(
+  container: string,
+  database: string,
+): Map<string, Set<string>> {
+  const raw = psql(
+    container,
+    database,
+    `SELECT table_name, string_agg(column_name, ',' ORDER BY column_name)
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+     GROUP BY table_name
+     ORDER BY table_name;`,
+  ).trim();
+  const tables = new Map<string, Set<string>>();
+  if (!raw) {
+    return tables;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const sep = line.indexOf('|');
+    if (sep <= 0) {
+      continue;
+    }
+    const tableName = line.slice(0, sep);
+    const cols = line
+      .slice(sep + 1)
+      .split(',')
+      .filter(Boolean);
+    tables.set(tableName, new Set(cols));
+  }
+  return tables;
+}
+
+/**
+ * Exclude explicit tables plus any future unrelated table/column drift that is
+ * completely empty in sourceDatabase. Populated drifted tables are never
+ * auto-excluded so real RCM migration regressions still fail loudly.
+ */
+export function getHistoricalDumpExclusions(
+  container: string,
+  sourceDatabase: string,
+  historicalDatabase: string,
+  explicitExclusions: readonly string[],
+): string[] {
+  const sourceColumns = readPublicSchemaColumns(container, sourceDatabase);
+  const historicalColumns = readPublicSchemaColumns(
+    container,
+    historicalDatabase,
+  );
+  const excluded = new Set(explicitExclusions);
+
+  for (const [tableName, cols] of sourceColumns.entries()) {
+    if (excluded.has(tableName)) {
+      continue;
+    }
+    const targetCols = historicalColumns.get(tableName);
+    const isDrifted =
+      !targetCols || Array.from(cols).some((col) => !targetCols.has(col));
+    if (!isDrifted) {
+      continue;
+    }
+    const escapedTable = tableName.replace(/"/g, '""');
+    const hasRows = psql(
+      container,
+      sourceDatabase,
+      `SELECT EXISTS (SELECT 1 FROM public."${escapedTable}" LIMIT 1);`,
+    ).trim();
+    if (hasRows === 'f') {
+      excluded.add(tableName);
+    }
+  }
+
+  return Array.from(excluded);
+}
+
+/**
+ * pg_dump --data-only still emits pg_catalog.setval(...) for sequences owned
+ * by tables excluded via --exclude-table-data. Drop setval lines whose
+ * sequence does not exist in the historical target schema.
+ */
+export function stripMissingSequenceSetvals(
+  container: string,
+  historicalDatabase: string,
+  dumpSql: string,
+): string {
+  const raw = psql(
+    container,
+    historicalDatabase,
+    `SELECT c.relname
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind = 'S';`,
+  ).trim();
+  const existingSequences = new Set(
+    raw ? raw.split(/\r?\n/).filter(Boolean) : [],
+  );
+  return dumpSql
+    .split(/\r?\n/)
+    .filter((line) => {
+      const match =
+        /^SELECT pg_catalog\.setval\('public\.(?:"([^"]+)"|([^',]+))',/.exec(
+          line,
+        );
+      if (!match) {
+        return true;
+      }
+      const seqName = (match[1] ?? match[2] ?? '').replace(/""/g, '"');
+      return existingSequences.has(seqName);
+    })
+    .join('\n');
+}
