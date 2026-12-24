@@ -26,6 +26,8 @@ describe('PlutuProvider LYD precision boundary & webhook HMAC', () => {
     await expect(
       provider.initiate({
         hospitalId: 1,
+        transactionId: 1,
+        invoiceId: 100,
         mode: PaymentGatewayMode.SANDBOX,
         credentials: baseCreds,
         methodCode: 'SADAD',
@@ -33,6 +35,7 @@ describe('PlutuProvider LYD precision boundary & webhook HMAC', () => {
         currency: 'LYD',
         idempotencyKey: 'key-1',
         returnUrl: 'https://demo.alsarayatech.ly/return',
+        cancelUrl: 'https://demo.alsarayatech.ly/cancel',
         callbackUrl: 'https://demo.alsarayatech.ly/webhook',
         mobileNumber: '0911234567',
         birthYear: '1990',
@@ -42,6 +45,8 @@ describe('PlutuProvider LYD precision boundary & webhook HMAC', () => {
     await expect(
       provider.confirmOtp({
         hospitalId: 1,
+        transactionId: 1,
+        invoiceId: 100,
         mode: PaymentGatewayMode.SANDBOX,
         credentials: baseCreds,
         methodCode: 'SADAD',

@@ -1278,6 +1278,31 @@ describe('Review RV01–RV13: independent financial, medication and live-session
       data: { isOpen: false },
     });
 
+    // Package 23.1 guard: closing a financial year with an OPEN cashier session must fail (400).
+    await request(app.getHttpServer())
+      .post(`/accounting/financial-years/${fy.id}/close`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ retainedEarningsAccountId: equityAcc.id })
+      .expect(400);
+
+    const openSession = await db.cashierSession.findUniqueOrThrow({
+      where: { id: sessionId },
+      select: { reviewedById: true },
+    });
+    const closedAt = new Date();
+    await db.cashierSession.update({
+      where: { id: sessionId },
+      data: {
+        status: 'CLOSED',
+        countedAmount: 0,
+        countedAt: closedAt,
+        countedById: userId,
+        countReason: 'Synthetic year-closing count',
+        closedById: openSession.reviewedById!,
+        closedAt,
+      },
+    });
+
     const closeRes = await request(app.getHttpServer())
       .post(`/accounting/financial-years/${fy.id}/close`)
       .set('Authorization', `Bearer ${token}`)
