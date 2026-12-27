@@ -1,6 +1,7 @@
-import React from "react";
-import { LogOut, ShieldCheck } from "lucide-react";
+import React, { useState } from "react";
+import { Code2, LogOut, ShieldCheck } from "lucide-react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { DeveloperPortalPage } from "./pages/DeveloperPortalPage";
 import { LoginPage } from "./pages/LoginPage";
 import { OperatorConsolePage } from "./pages/OperatorConsolePage";
 import { PayerPortalPage } from "./pages/PayerPortalPage";
@@ -9,6 +10,11 @@ import { RegulatorPortalPage } from "./pages/RegulatorPortalPage";
 
 export const PortalRouter: React.FC = () => {
   const { user, loading, logout } = useAuth();
+  const [showDeveloperPortal, setShowDeveloperPortal] = useState(false);
+
+  if (showDeveloperPortal) {
+    return <DeveloperPortalPage onBack={() => setShowDeveloperPortal(false)} />;
+  }
 
   if (loading) {
     return (
@@ -19,7 +25,9 @@ export const PortalRouter: React.FC = () => {
   }
 
   if (!user) {
-    return <LoginPage />;
+    return (
+      <LoginPage onOpenDeveloperPortal={() => setShowDeveloperPortal(true)} />
+    );
   }
 
   return (
@@ -34,12 +42,21 @@ export const PortalRouter: React.FC = () => {
             {user.fullName} · {user.actorType}
           </span>
         </div>
-        <button
-          onClick={logout}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
-        >
-          <LogOut className="h-3.5 w-3.5" /> تسجيل الخروج
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowDeveloperPortal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/60 px-3 py-1.5 text-xs text-sky-300 hover:bg-sky-950/60"
+          >
+            <Code2 className="h-3.5 w-3.5" /> بوابة المطورين
+          </button>
+          <button
+            onClick={logout}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+          >
+            <LogOut className="h-3.5 w-3.5" /> تسجيل الخروج
+          </button>
+        </div>
       </header>
 
       <main className="max-w-6xl mx-auto p-6">

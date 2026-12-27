@@ -2028,4 +2028,89 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     );
     expect(codes).toContain('NCHIC-ERR-005');
   });
+
+  it('executes Phase 29 partner onboarding, automated 7-check conformance, certification, partner health, and version recertification', async () => {
+    const server = app.getHttpServer();
+
+    // 1) External HIS vendor submits onboarding application publicly
+    const submitRes = await request(server)
+      .post('/api/v1/developer/applications')
+      .send({
+        partnerType: 'PROVIDER',
+        organizationCode: 'HOSP-EXT-PHASE29',
+        nameAr: 'مركز طرابلس الطبي الخارجي',
+        nameEn: 'Tripoli External Medical Center',
+        hisVendorName: 'OpenMed HIS v4',
+        licenseNumber: 'LIC-LY-2026-991',
+        contactName: 'Eng. Omar Ali',
+        contactEmail: 'integration@tripoli-ext.ly',
+        contactPhone: '+218910009911',
+        webhookUrl: 'https://his.tripoli-ext.ly/nchic/webhook',
+        mtlsSubjectDn: 'CN=hosp-ext-phase29.nchic.ly,O=Tripoli External',
+      })
+      .expect(201);
+
+    const appId = submitRes.body.id as number;
+    const appNumber = submitRes.body.applicationNumber as string;
+    expect(appNumber).toMatch(/^ONB-LY-\d{4}-[A-F0-9]{8}$/);
+    expect(submitRes.body.status).toBe('SUBMITTED');
+
+    // 2) Operator cannot certify before conformance suite passes
+    await request(server)
+      .post(`/api/v1/operator/onboarding/applications/${appId}/certify`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({})
+      .expect(400);
+
+    // 3) Developer runs automated 7-check conformance suite linked to the application
+    const confRes = await request(server)
+      .post('/api/v1/developer/sandbox/conformance')
+      .send({ applicationNumber: appNumber })
+      .expect(200);
+    expect(confRes.body.persisted).toBe(true);
+    expect(confRes.body.status).toBe('PASSED');
+    expect(confRes.body.passedChecks).toBe(7);
+    expect(confRes.body.totalChecks).toBe(7);
+    expect(confRes.body.readyForCertification).toBe(true);
+
+    // 4) Operator certifies partner and receives certificate number + chained audit
+    const certRes = await request(server)
+      .post(`/api/v1/operator/onboarding/applications/${appId}/certify`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ reviewNotes: 'Approved for Phase 29 acceptance' })
+      .expect(201);
+    expect(certRes.body.status).toBe('CERTIFIED');
+    expect(certRes.body.certifiedIgVersion).toBe('1.0.0');
+    expect(certRes.body.certificateNumber).toMatch(/^NCHIC-CERT-\d{4}-[A-F0-9]{8}$/);
+
+    // 5) Operator reads live partner connection health matrix
+    const healthRes = await request(server)
+      .get('/api/v1/operator/onboarding/partner-health')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(healthRes.body.igVersion).toBe('1.0.0');
+    expect(Array.isArray(healthRes.body.providers)).toBe(true);
+    expect(Array.isArray(healthRes.body.payers)).toBe(true);
+
+    // 6) Trigger recertification when a new IG version is published
+    const recertRes = await request(server)
+      .post('/api/v1/operator/onboarding/recertify-outdated')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ newIgVersion: '2.0.0', reason: 'FHIR IG v2.0 rollout' })
+      .expect(201);
+    expect(recertRes.body.affectedCount).toBeGreaterThanOrEqual(1);
+
+    const statusAfter = await request(server)
+      .get(`/api/v1/developer/applications/${appNumber}`)
+      .expect(200);
+    expect(statusAfter.body.status).toBe('RECERTIFICATION_REQUIRED');
+    expect(statusAfter.body.targetIgVersion).toBe('2.0.0');
+
+    // Audit chain integrity remains intact
+    const verifyAudit = await request(server)
+      .get('/api/v1/operator/audit/verify')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(verifyAudit.body.valid).toBe(true);
+  });
 });

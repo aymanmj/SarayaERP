@@ -1,5 +1,21 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-27 — إنجاز المرحلة 29 من مسار المنصة الوطنية `NCHIC`: تأهيل واعتماد الشركاء وبوابة المطورين والـ `Sandbox` ومحرك المطابقة الآلي (`7` فحوص) والترحيل `0010_partner_onboarding_certification`.** *(عقب تثبيت المرحلة 28 في الالتزام `32bff2f`.)*
+
+- **قاعدة البيانات والترحيل `0010`:**
+  - تحديث [schema.prisma](../clearinghouse-server/prisma/schema.prisma) وإنشاء [migration.sql](../clearinghouse-server/prisma/migrations/0010_partner_onboarding_certification/migration.sql): `OnboardingStatus`, `ConformanceRunStatus`, `PartnerOnboardingApplication`, `ConformanceTestRun` مع ربط اختياري بـ `ProviderOrganization` و`PayerOrganization`.
+- **خادم المقاصة (`OnboardingModule`):**
+  - إنشاء [onboarding.dto.ts](../clearinghouse-server/src/onboarding/onboarding.dto.ts) و[onboarding.service.ts](../clearinghouse-server/src/onboarding/onboarding.service.ts) و[onboarding.controller.ts](../clearinghouse-server/src/onboarding/onboarding.controller.ts) و[onboarding.module.ts](../clearinghouse-server/src/onboarding/onboarding.module.ts) وربطها في [app.module.ts](../clearinghouse-server/src/app.module.ts).
+  - مسارات المطورين (`DeveloperPortalController`): `POST /api/v1/developer/applications`, `GET /api/v1/developer/applications/:applicationNumber`, `POST /api/v1/developer/sandbox/conformance` (**`7` فحوص آلية**: `Claim`, `PreAuth`, `Coverage`, كشف رفض `NCHIC-ERR-005`, كشف رفض `NCHIC-ERR-003`, توازن `ERA` وبصمة `SHA-256` للمرفق, وفحص النقل `HMAC-SHA256` ثابت الزمن / صيغة `mTLS Subject DN`).
+  - مسارات المشغّل (`OperatorOnboardingController` مع `AuditChainService`): اعتماد الشريك ومنع الإصدار قبل اجتياز المطابقة (`NCHIC-CERT-...` وصلاحية سنة)، الرفض، **إعادة الاعتماد الجماعية عند ترقية إصدار `IG` (`recertify-outdated`)**، ومصفوفة صحة اتصال كل منشأة وضامن (`partner-health`).
+- **واجهة بوابة المطورين (`clearinghouse-client`):**
+  - إنشاء [DeveloperPortalPage.tsx](../clearinghouse-client/src/pages/DeveloperPortalPage.tsx) (`3` تبويبات: دليل التكامل و`Profiles`/`CodeSystems`، مختبر `$validate Sandbox` التفاعلي، والتقديم ومتابعة الطلب وتشغيل المطابقة الآلية `7/7`) وربطها في [App.tsx](../clearinghouse-client/src/App.tsx) و[LoginPage.tsx](../clearinghouse-client/src/pages/LoginPage.tsx).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `clearinghouse-server`: `prisma validate` و`prisma generate` (**`PASS`**)، `typecheck` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `jest` (**`4/4` مجموعات، `19/19` اختبارًا** شاملة [onboarding.service.spec.ts](../clearinghouse-server/src/onboarding/onboarding.service.spec.ts)).
+  - `clearinghouse-client`: `vitest run` (**`2/2` ملفات، `17/17` اختبارًا** شاملة [DeveloperPortalPage.test.tsx](../clearinghouse-client/src/pages/DeveloperPortalPage.test.tsx))، `tsc --noEmit && vite build` (**`PASS`**، `3.35s`).
+  - `scripts/test-clearinghouse-e2e.ps1` (Docker المعزول بجميع الترحيلات الـ **`10`** حتى `0010_partner_onboarding_certification`): **`PASS — 13/13` اختبارًا** (`11.09s`) شاملًا دورة التأهيل الكاملة (تقديم طلب خارجي ← منع الاعتماد قبل المطابقة `400` ← اجتياز `7/7` ← إصدار شهادة `NCHIC-CERT-...` وتدقيق السلسلة ← مصفوفة `partner-health` ← تفعيل إعادة الاعتماد عند الترقية إلى `2.0.0`).
+- **الخطوة التالية:** تثبيت المرحلة 29، ثم الانتقال إلى **المرحلة 30** (الرقابة الوطنية والتحليلات ومكافحة الاحتيال).
+
 **2026-12-25 — إنجاز المرحلة 28 من مسار المنصة الوطنية `NCHIC`: الإطار الوطني لتبادل البيانات الصحية (`FHIR R4 IG v1.0.0`، `7` ملفات تعريف وطنية، `5` قواميس أكواد، `10` أمثلة ذهبية، أداة التحقق الآلي `POST /api/v1/fhir/$validate`، ودليل التكامل الوطني الليبي).** *(عقب تثبيت النقطة 2 في الالتزام `3ae5819`.)*
 
 - **ملفات التعريف والقواميس الوطنية ([libya-national-profiles.ts](../clearinghouse-server/src/fhir/libya-national-profiles.ts)):**

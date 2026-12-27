@@ -1,8 +1,12 @@
 import React, { useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { Code2, ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 
-export const LoginPage: React.FC = () => {
+type LoginPageProps = {
+  onOpenDeveloperPortal?: () => void;
+};
+
+export const LoginPage: React.FC<LoginPageProps> = ({ onOpenDeveloperPortal }) => {
   const { login } = useAuth();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -91,6 +95,19 @@ export const LoginPage: React.FC = () => {
             {submitting ? "جارٍ التحقق..." : "تسجيل الدخول"}
           </button>
         </form>
+
+        {onOpenDeveloperPortal && (
+          <div className="mt-5 pt-4 border-t border-slate-800 text-center">
+            <button
+              type="button"
+              onClick={onOpenDeveloperPortal}
+              className="inline-flex items-center gap-1.5 text-xs text-sky-400 hover:text-sky-300 transition"
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              بوابة المطورين والـ Sandbox (FHIR R4)
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

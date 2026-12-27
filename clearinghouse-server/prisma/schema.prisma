@@ -128,6 +128,19 @@ enum SettlementChannel {
   BANK_TRANSFER
 }
 
+enum OnboardingStatus {
+  SUBMITTED
+  IN_CONFORMANCE
+  CERTIFIED
+  REJECTED
+  RECERTIFICATION_REQUIRED
+}
+
+enum ConformanceRunStatus {
+  PASSED
+  FAILED
+}
+
 model ProviderOrganization {
   id            Int       @id @default(autoincrement())
   code          String    @unique
@@ -152,6 +165,7 @@ model ProviderOrganization {
   settlements        SettlementDisbursement[]
   communications     ClinicalCommunication[]
   platformInvoices   PlatformBillingInvoice[]
+  onboardingApplications PartnerOnboardingApplication[]
 }
 
 model PayerOrganization {
@@ -178,6 +192,7 @@ model PayerOrganization {
   appeals             ClaimAppeal[]
   settlements         SettlementDisbursement[]
   communications      ClinicalCommunication[]
+  onboardingApplications PartnerOnboardingApplication[]
   platformInvoices    PlatformBillingInvoice[]
 }
 
@@ -664,4 +679,57 @@ model ChainedAuditLog {
 
   @@index([createdAt])
   @@index([entityType, entityId])
+}
+
+model PartnerOnboardingApplication {
+  id                   Int               @id @default(autoincrement())
+  applicationNumber    String            @unique
+  partnerType          ActorType
+  organizationCode     String
+  nameAr               String
+  nameEn               String
+  hisVendorName        String
+  licenseNumber        String
+  contactName          String
+  contactEmail         String
+  contactPhone         String
+  webhookUrl           String?
+  mtlsSubjectDn        String?
+  targetIgVersion      String            @default("1.0.0")
+  status               OnboardingStatus  @default(SUBMITTED)
+  certifiedIgVersion   String?
+  certificateNumber    String?           @unique
+  certifiedAt          DateTime?
+  recertificationDueAt DateTime?
+  reviewNotes          String?
+  providerOrgId        Int?
+  payerOrgId           Int?
+  reviewedByUserId     Int?
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  providerOrg     ProviderOrganization? @relation(fields: [providerOrgId], references: [id])
+  payerOrg        PayerOrganization?    @relation(fields: [payerOrgId], references: [id])
+  conformanceRuns ConformanceTestRun[]
+
+  @@index([status, createdAt])
+  @@index([organizationCode])
+}
+
+model ConformanceTestRun {
+  id              Int                  @id @default(autoincrement())
+  runCode         String               @unique
+  applicationId   Int
+  igVersion       String
+  status          ConformanceRunStatus
+  totalChecks     Int
+  passedChecks    Int
+  failedChecks    Int
+  checksJson      Json
+  executedByActor String
+  createdAt       DateTime             @default(now())
+
+  application PartnerOnboardingApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, createdAt])
 }
