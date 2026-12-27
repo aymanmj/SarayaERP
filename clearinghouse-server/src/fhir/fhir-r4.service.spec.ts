@@ -143,4 +143,114 @@ describe('FhirR4Service', () => {
     });
     expect(comm.payload[1]).not.toHaveProperty('contentAttachment.hash');
   });
+
+  it('exposes 7 Libya national FHIR R4 profiles, 5 CodeSystems, IG summary, and CapabilityStatement validate operation', () => {
+    const ig = service.getImplementationGuide('https://clearinghouse.alsarayatech.ly');
+    expect(ig.version).toBe('1.0.0');
+    expect(ig.deprecationPolicy.breakingChangeNoticeDays).toBe(180);
+    expect(ig.profiles).toHaveLength(7);
+    expect(ig.codeSystems).toHaveLength(5);
+
+    const profiles = service.listProfiles();
+    expect(profiles).toHaveLength(7);
+    expect(profiles.map((p) => p.id)).toContain('LibyaNationalClaim');
+    expect(profiles.map((p) => p.id)).toContain('LibyaNationalPreAuth');
+    expect(service.getProfileById('LibyaNationalPaymentReconciliation')?.type).toBe(
+      'PaymentReconciliation',
+    );
+
+    const codeSystems = service.listCodeSystems();
+    expect(codeSystems).toHaveLength(5);
+    expect(service.getCodeSystemById('nchic-error-codes')?.concept.length).toBe(15);
+    expect(service.getCodeSystemById('nchic-denial-reasons')?.concept.length).toBeGreaterThanOrEqual(9);
+
+    const cap = service.buildCapabilityStatement('https://clearinghouse.alsarayatech.ly');
+    expect(cap.implementationGuide).toEqual([
+      'https://nchic.gov.ly/fhir/ImplementationGuide/libya-nchic-r4|1.0.0',
+    ]);
+    expect(cap.rest[0].operation[0].name).toBe('validate');
+  });
+
+  it('validates all canonical golden examples accurately via validateResource()', () => {
+    const examples = service.listExamples();
+    expect(examples.length).toBeGreaterThanOrEqual(10);
+
+    for (const ex of examples) {
+      const outcome = service.validateResource(ex.resource);
+      expect(outcome.resourceType).toBe('OperationOutcome');
+      const errorIssues = outcome.issue.filter((i) => i.severity === 'error');
+      const errorCodes = errorIssues.flatMap(
+        (i) => i.details?.coding?.map((c) => c.code) ?? [],
+      );
+      if (ex.expectedValid) {
+        expect(errorIssues).toEqual([]);
+        expect(outcome.issue.some((i) => i.severity === 'information')).toBe(true);
+      } else {
+        for (const expectedCode of ex.expectedErrorCodes) {
+          expect(errorCodes).toContain(expectedCode);
+        }
+      }
+    }
+  });
+
+  it('rejects LYD >3 decimals, ERA mismatch, invalid attachment SHA-256, and validates Bundles recursively', () => {
+    const badDecimals = service.getExampleByName('claim-valid')!.resource;
+    const outcomeDecimals = service.validateResource({
+      ...badDecimals,
+      item: [
+        {
+          sequence: 1,
+          productOrService: { coding: [{ code: 'LAB-A1C' }] },
+          net: { value: 12.3456, currency: 'LYD' },
+        },
+      ],
+      total: { value: 12.3456, currency: 'LYD' },
+    });
+    expect(
+      outcomeDecimals.issue.flatMap((i) => i.details?.coding?.map((c) => c.code) ?? []),
+    ).toContain('NCHIC-ERR-004');
+
+    const validEra = service.getExampleByName('payment-reconciliation-valid')!.resource;
+    const badEra = service.validateResource({
+      ...validEra,
+      paymentAmount: { value: 990, currency: 'LYD' },
+    });
+    expect(
+      badEra.issue.flatMap((i) => i.details?.coding?.map((c) => c.code) ?? []),
+    ).toContain('NCHIC-ERR-009');
+
+    const validComm = service.getExampleByName('communication-response-valid')!.resource;
+    const badComm = service.validateResource({
+      ...validComm,
+      payload: [
+        { contentString: 'Attached' },
+        {
+          contentAttachment: {
+            title: 'bad.pdf',
+            extension: [
+              {
+                url: 'https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256',
+                valueBase64Binary: Buffer.from('short').toString('base64'),
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(
+      badComm.issue.flatMap((i) => i.details?.coding?.map((c) => c.code) ?? []),
+    ).toContain('NCHIC-ERR-007');
+
+    const bundleOutcome = service.validateResource({
+      resourceType: 'Bundle',
+      type: 'collection',
+      entry: [
+        { resource: service.getExampleByName('claim-valid')!.resource },
+        { resource: service.getExampleByName('claim-invalid-sum-mismatch')!.resource },
+      ],
+    });
+    expect(
+      bundleOutcome.issue.flatMap((i) => i.details?.coding?.map((c) => c.code) ?? []),
+    ).toContain('NCHIC-ERR-005');
+  });
 });

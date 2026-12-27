@@ -1,5 +1,21 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-25 — إنجاز المرحلة 28 من مسار المنصة الوطنية `NCHIC`: الإطار الوطني لتبادل البيانات الصحية (`FHIR R4 IG v1.0.0`، `7` ملفات تعريف وطنية، `5` قواميس أكواد، `10` أمثلة ذهبية، أداة التحقق الآلي `POST /api/v1/fhir/$validate`، ودليل التكامل الوطني الليبي).** *(عقب تثبيت النقطة 2 في الالتزام `3ae5819`.)*
+
+- **ملفات التعريف والقواميس الوطنية ([libya-national-profiles.ts](../clearinghouse-server/src/fhir/libya-national-profiles.ts)):**
+  - **`7` ملفات تعريف (`StructureDefinition`):** `LibyaNationalClaim`, `LibyaNationalPreAuth`, `LibyaNationalClaimResponse`, `LibyaNationalCoverage`, `LibyaNationalPaymentReconciliation`, `LibyaNationalCommunicationRequest`, `LibyaNationalCommunication`.
+  - **`5` قواميس أكواد (`CodeSystem`):** `nchic-error-codes` (`NCHIC-ERR-001`..`015` ثنائية اللغة مع `httpStatus`)، `nchic-denial-reasons` (`9` أسباب رفض)، `nchic-service-categories` (`11` فئة)، `nchic-communication-categories` (`5` فئات)، `nchic-currency-policy` (`LYD`, 3 خانات عشرية، `ROUND_HALF_EVEN`).
+  - **`10` أمثلة ذهبية** (مقبولة ومرفوضة عمدًا: `claim-invalid-sum-mismatch`, `claim-invalid-icd10`) وملخص `ImplementationGuide` (`SemVer 2.0.0`, سياسة إشعار **`180` يومًا** للتغييرات الكاسرة).
+- **محرك التحقق ونقاط النهاية ودعم `application/fhir+json`:**
+  - ترقية [fhir-r4.service.ts](../clearinghouse-server/src/fhir/fhir-r4.service.ts): إضافة `validateResource()` (إعادة `OperationOutcome` قياسي مع أكواد `NCHIC-ERR-*` وفحص `Money` بدقة `3` خانات لـ `LYD` وتوازن بنود المطالبة وصافي `ERA` بما يشمل `adjustment` و`ICD-10` وبصمة `SHA-256` للمرفقات وفحص `Bundle` التكراري)، وتحديث `CapabilityStatement` (`implementationGuide` + عملية `validate`).
+  - ترقية [fhir-metadata.controller.ts](../clearinghouse-server/src/fhir/fhir-metadata.controller.ts): نشر المسارات `/api/v1/fhir/{ig,profiles,profiles/:id,codesystems,codesystems/:id,examples,examples/:name,$validate}` مع ترويسة `X-NCHIC-IG-Version: 1.0.0`.
+  - ترقية [communication-body.ts](../clearinghouse-server/src/common/communication-body.ts): إضافة محلّل JSON مخصص يقبل `application/fhir+json` على `/api/v1/fhir/$validate` (معالجة فجوة Express الافتراضية للعملاء الخارجيين).
+  - توثيق [NCHIC_LIBYA_INTEGRATION_GUIDE_AR.md](NCHIC_LIBYA_INTEGRATION_GUIDE_AR.md).
+- **التحقق الآلي المنفّذ بعد آخر تعديل:**
+  - `clearinghouse-server`: `typecheck` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `jest` (**`3/3` مجموعات، `16/16` اختبارًا** متضمنة فحص جميع الأمثلة الذهبية الـ `10` والـ `Bundle` التكراري).
+  - `scripts/test-clearinghouse-e2e.ps1` (Docker المعزول بجميع الترحيلات الـ **`9`**): **`PASS — 12/12` اختبارًا** (`6.42s`) بما فيها استدعاء `POST /api/v1/fhir/$validate` بصيغة `application/fhir+json`.
+- **الخطوة التالية في مسار `NCHIC`:** المرحلة **29** (بوابة المطورين والـ `Sandbox` والتأهيل والاعتماد الآلي للشركاء).
+
 **2026-12-25 — إنجاز النقطة 2 (`QA01 Wave 9`: خفض خط أساس `ESLint` بالخادم بنسبة `30%` من `448` ← `314` خطأً + التدقيق والترحيل النهائي لمواضع `Money` الحرجة).** *(عقب تثبيت النقطة 1 في الالتزام `83cbe33`.)*
 
 - **`QA01 Wave 9` — تصفير أخطاء `ESLint` بالكامل عبر أعلى 10 ملفات دينًا في الخادم (بدون أي `eslint-disable` أو إضعاف قواعد):**

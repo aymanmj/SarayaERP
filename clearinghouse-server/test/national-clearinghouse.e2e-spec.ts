@@ -1972,4 +1972,60 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
     await balance('0.000', '8.111');
     await batch('expired', [[1, '0.001']]).expect(400);
   });
+
+  it('publishes Libya NCHIC FHIR R4 IG, profiles, CodeSystems, examples, and validates resources via /$validate', async () => {
+    const server = app.getHttpServer();
+    const igRes = await request(server).get('/api/v1/fhir/ig').expect(200);
+    expect(igRes.headers['x-nchic-ig-version']).toBe('1.0.0');
+    expect(igRes.body.resourceType).toBe('ImplementationGuide');
+    expect(igRes.body.profiles).toHaveLength(7);
+    expect(igRes.body.codeSystems).toHaveLength(5);
+
+    const profilesRes = await request(server).get('/api/v1/fhir/profiles').expect(200);
+    expect(profilesRes.body.resourceType).toBe('Bundle');
+    expect(profilesRes.body.total).toBe(7);
+
+    const claimProfile = await request(server)
+      .get('/api/v1/fhir/profiles/LibyaNationalClaim')
+      .expect(200);
+    expect(claimProfile.body.resourceType).toBe('StructureDefinition');
+    expect(claimProfile.body.type).toBe('Claim');
+
+    const errorCs = await request(server)
+      .get('/api/v1/fhir/codesystems/nchic-error-codes')
+      .expect(200);
+    expect(errorCs.body.resourceType).toBe('CodeSystem');
+    expect(errorCs.body.concept.length).toBe(15);
+
+    const validClaimRes = await request(server)
+      .get('/api/v1/fhir/examples/claim-valid')
+      .expect(200);
+    const validateOk = await request(server)
+      .post('/api/v1/fhir/$validate')
+      .set('Content-Type', 'application/fhir+json')
+      .send(validClaimRes.body)
+      .expect(200);
+    expect(validateOk.body.resourceType).toBe('OperationOutcome');
+    expect(
+      validateOk.body.issue.some((i: { severity: string }) => i.severity === 'error'),
+    ).toBe(false);
+    expect(
+      validateOk.body.issue.some((i: { severity: string }) => i.severity === 'information'),
+    ).toBe(true);
+
+    const invalidClaimRes = await request(server)
+      .get('/api/v1/fhir/examples/claim-invalid-sum-mismatch')
+      .expect(200);
+    const validateBad = await request(server)
+      .post('/api/v1/fhir/$validate')
+      .set('Content-Type', 'application/fhir+json')
+      .send(invalidClaimRes.body)
+      .expect(200);
+    expect(validateBad.body.resourceType).toBe('OperationOutcome');
+    const codes = validateBad.body.issue.flatMap(
+      (i: { details?: { coding?: Array<{ code: string }> } }) =>
+        i.details?.coding?.map((c) => c.code) ?? [],
+    );
+    expect(codes).toContain('NCHIC-ERR-005');
+  });
 });

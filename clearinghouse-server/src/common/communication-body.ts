@@ -8,4 +8,13 @@ export function configureCommunicationBody(app: INestApplication) {
   const parse = json({ limit: '14mb' });
   const parseAttachments: RequestHandler = (req, res, next) => parse(req, res, next);
   app.use(/^\/api\/v1\/provider\/communications\/\d+\/respond\/?$/, parseAttachments);
+
+  // Allow standard HL7 FHIR media type (`application/fhir+json`) on FHIR endpoints
+  const parseFhir = json({
+    limit: '2mb',
+    type: ['application/fhir+json', 'application/json'],
+  });
+  const parseFhirPayload: RequestHandler = (req, res, next) =>
+    parseFhir(req, res, next);
+  app.use(/^\/api\/v1\/fhir\/\$validate\/?$/, parseFhirPayload);
 }
