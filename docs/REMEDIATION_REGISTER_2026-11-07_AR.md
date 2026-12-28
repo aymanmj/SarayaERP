@@ -1,5 +1,19 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-29 — الموجة 1 من توحيد الواجهات (`UI/UX Audit`): تطوير وتنسيق جميع اللوحات الفرعية الخام المتبقية في نظام السرايا الطبي (`9` مكونات).**
+
+- **المكونات المطوّرة والموحّدة (الوضع النهاري/الزمردي والداكن):**
+  - **الفوترة والسريرية:** [InvoiceAdjustmentsPanel.tsx](../client/src/components/InvoiceAdjustmentsPanel.tsx) (بطاقة ترويسة + شبكة مؤشرات + نموذج طلب وحقول مؤطرة + شارات حالة وأزرار اعتماد/رفض/إلغاء مع بقاء القراءة فقط خالية من الأزرار)، و[StructuredSOAPNote.tsx](../client/src/components/clinical/StructuredSOAPNote.tsx) (إضافة `border` صريح لحقول `textarea` الخمسة وتوحيد التبديل والأزرار).
+  - **العمليات الجراحية:** [SurgerySourcePolicy.tsx](../client/src/components/surgery/SurgerySourcePolicy.tsx) (توحيدها مع `PharmacySourcePolicy` و`ConsumptionSourcePolicy` مع شارات حالة وتنبيهات `role="alert"`)، و[SurgeryConsumableForm.tsx](../client/src/components/surgery/SurgeryConsumableForm.tsx) (بطاقة منظمة وحقول مؤطرة وشريط إرشادي مع إبقاء زر إرسال واحد ومنطق `requestId` المجمّد).
+  - **حزمة متابعة سحب التشغيلات (`Batch Recall` — `5` لوحات):** [RecallFollowupPanel.tsx](../client/src/components/inventory/RecallFollowupPanel.tsx)، [RecallContactHistory.tsx](../client/src/components/inventory/RecallContactHistory.tsx)، [RecallSupplierReceipts.tsx](../client/src/components/inventory/RecallSupplierReceipts.tsx)، [RecallDisposals.tsx](../client/src/components/inventory/RecallDisposals.tsx)، و[RecallDisposalInvestigation.tsx](../client/src/components/inventory/RecallDisposalInvestigation.tsx).
+- **التحقق المنفّذ (بعد آخر تعديل):**
+  - `eslint` على الملفات الـ `9`: **`0` أخطاء، `0` تحذيرات** (بعد إزالة 3 تعليقات `eslint-disable` غير مستخدمة في `StructuredSOAPNote.tsx`).
+  - `vitest run`: **`8/8` ملفات، `30/30 PASS`** (`4.09s` — تشمل `InvoiceAdjustmentsPanel`, `InvoiceDetailsPage`, `SurgerySourcePolicy`, `SurgeryConsumableForm`, `SurgeryCaseDetailsPage`, `RecallFollowupPanel`, `RecallDisposals`, `RecallDisposalInvestigation`).
+  - `npm run build` (`tsc -b && vite build`): **`PASS`** (`12.03s`).
+- **المتبقي ضمن مسار الواجهات:**
+  - استكمال إضافة صنف `border` في صفحات النساء والولادة والخصوبة (`AntenatalCarePage`, `DeliveryRegistrationPage`, `FertilityDashboardPage`, `ObstetricHistoryCard`) و`BackupSettingsPage` و`DailyAssessmentForm` / `IcuFlowsheet` إن رغب صاحب النظام.
+  - **الموجة 2:** إعادة تصميم واجهات **المنصة الوطنية للتأمين (`clearinghouse-client`)** بهوية سيادية تدعم الوضعين النهاري والداكن وقائمة جانبية منظّمة لجميع البوابات الخمس.
+
 **2026-12-28 — توحيد وتطوير واجهات `4` شاشات + إصلاح خلفية النوافذ المنبثقة في الوضع النهاري + إزالة كافة حقول إدخال `UserId` الرقمية الخام (`AccountingJournalPage` و`HrFinancialModal`).**
 
 - **الخادم (`server`):**
