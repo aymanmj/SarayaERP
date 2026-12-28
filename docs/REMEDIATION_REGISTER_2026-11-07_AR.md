@@ -1,5 +1,21 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-29 — الموجة 2: إعادة تصميم واجهات المنصة الوطنية للتأمين والمقاصة (`clearinghouse-client` — `Libya NCHIC`) بهوية سيادية مزدوجة الثيم.** *(عقب تثبيت الموجة 1 محليًا في الالتزام `5311d99`.)*
+
+- **النظام البصري والهوية السيادية:**
+  - إضافة خط `Cairo` (`400..800`) في [index.html](../clearinghouse-client/index.html) وبناء [ThemeContext.tsx](../clearinghouse-client/src/context/ThemeContext.tsx) بثيمين (`sovereign-light` افتراضيًا و`sovereign-dark`) مع حفظ الاختيار في `localStorage("nchic_theme")` وتوافق كامل عند الاختبار المعزول.
+  - إعادة بناء [index.css](../clearinghouse-client/src/index.css) بمتغيرات الألوان النهارية والداكنة وحماية التباين وغطاء النوافذ المنبثقة وحماية الألواح الكحلية السيادية (`.nchic-sidebar` و`.nchic-login-showcase`).
+- **شاشة الدخول والغلاف السيادي:**
+  - إعادة تصميم [LoginPage.tsx](../clearinghouse-client/src/pages/LoginPage.tsx) بتخطيط منقسم (لوحة عرض سيادية تعرض الأطراف الأربعة ومعايير `FHIR R4 IG v1.0.0 / mTLS / LYD 3dp` + نموذج دخول مؤطر مع مبدّل ثيم ورابط بوابة المطورين).
+  - ترقية [App.tsx](../clearinghouse-client/src/App.tsx) بغلاف سيادي يضم قائمة جانبية كحلية مكتبية + درج جوال + شريط علوي ثابت بمبدّل ثيم وشارة اتصال وعزل تام لبيانات الطرف المسجّل دخوله فقط دون تكرار أسماء الأزرار.
+- **تطوير البوابات الخمس:**
+  - [RegulatorPortalPage.tsx](../clearinghouse-client/src/pages/RegulatorPortalPage.tsx): ترويسة سيادية `LISA` وشارة `Read-Only` وبطاقات مؤشرات ملوّنة وأشرطة تقدم لنسب القبول و`SLA` وأسباب الرفض وشارات خطورة لتنبيهات الاحتيال.
+  - [DeveloperPortalPage.tsx](../clearinghouse-client/src/pages/DeveloperPortalPage.tsx): ترويسة موحدة وشريط تبويبات بارز لبوابات الدليل و`$validate Sandbox` والاعتماد الآلي `7/7`.
+  - [OperatorConsolePage.tsx](../clearinghouse-client/src/pages/OperatorConsolePage.tsx)، [ProviderPortalPage.tsx](../clearinghouse-client/src/pages/ProviderPortalPage.tsx)، و[PayerPortalPage.tsx](../clearinghouse-client/src/pages/PayerPortalPage.tsx): ترويسات تنفيذية وبطاقات مؤشرات فورية وأشرطة تبويبات منظّمة مع الحفاظ الكامل على عقود `API` والاختبارات.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `clearinghouse-client`: `vitest run` (**`4/4` ملفات، `19/19 PASS`** — تشمل `App.test.tsx`, `DeveloperPortalPage.test.tsx`, `RegulatorPortalPage.test.tsx`, و[ThemeContext.test.tsx](../clearinghouse-client/src/context/ThemeContext.test.tsx))؛ `npm run build` (`tsc --noEmit && vite build` — **`PASS`**، `3.28s`).
+  - **ملاحظة أمانة:** بانتظار المعاينة البصرية الحيّة من صاحب النظام بعد الموافقة على الـ commit والترقية.
+
 **2026-12-29 — الموجة 1 من توحيد الواجهات (`UI/UX Audit`): تطوير وتنسيق جميع اللوحات الفرعية الخام المتبقية في نظام السرايا الطبي (`9` مكونات).**
 
 - **المكونات المطوّرة والموحّدة (الوضع النهاري/الزمردي والداكن):**

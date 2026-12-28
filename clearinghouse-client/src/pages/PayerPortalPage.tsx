@@ -597,30 +597,62 @@ export const PayerPortalPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex items-center gap-3">
-        <Landmark className="h-6 w-6 text-emerald-400" />
-        <div>
-          <h2 className="text-base font-bold text-slate-100">
-            بوابة مراجعة الجهة الضامنة / صندوق التأمين الصحي العام (Payer / PHIF Portal)
-          </h2>
-          <p className="text-xs text-slate-400">
-            عرض موحد للمطالبات والموافقات الواردة من جميع المستشفيات المتعاقدة مع عزل كامل لملفات الشركات الأخرى
-          </p>
+      <div className="nchic-card rounded-2xl p-5 md:p-6 space-y-5 border-t-4 border-t-emerald-500">
+        <div className="flex flex-wrap items-center gap-3.5">
+          <div className="p-3 rounded-2xl bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+            <Landmark className="h-6 w-6" />
+          </div>
+          <div>
+            <h2 className="text-base md:text-lg font-extrabold text-slate-100">
+              بوابة مراجعة الجهة الضامنة / صندوق التأمين الصحي العام (Payer / PHIF Portal)
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+              عرض موحد للمطالبات والموافقات الواردة من جميع المستشفيات المتعاقدة مع عزل كامل لملفات الشركات الأخرى
+            </p>
+          </div>
+        </div>
+
+        {/* Live Payer Inbox KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-sky">
+            <div className="text-slate-400">الموافقات المسبقة الواردة</div>
+            <div className="text-xl font-extrabold text-sky-400 font-mono tabular-nums mt-0.5">
+              {preAuths.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-emerald">
+            <div className="text-slate-400">دفعات المطالبات</div>
+            <div className="text-xl font-extrabold text-emerald-400 font-mono tabular-nums mt-0.5">
+              {batches.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-amber">
+            <div className="text-slate-400">الطعون التأمينية</div>
+            <div className="text-xl font-extrabold text-amber-400 font-mono tabular-nums mt-0.5">
+              {appeals.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-indigo">
+            <div className="text-slate-400">الاستيضاحات والمراسلات</div>
+            <div className="text-xl font-extrabold text-indigo-400 font-mono tabular-nums mt-0.5">
+              {communications.length}
+            </div>
+          </div>
         </div>
       </div>
 
       {message && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-4 py-2.5 text-xs text-emerald-200">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/50 px-4 py-3 text-xs text-emerald-300 font-medium">
           {message}
         </div>
       )}
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/50 px-4 py-3 text-xs text-rose-300 font-medium">
           {error}
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+      <div className="nchic-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-slate-200">
             صندوق وارد الموافقات المسبقة العابر للمستشفيات ({preAuths.length})

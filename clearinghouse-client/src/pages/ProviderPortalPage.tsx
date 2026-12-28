@@ -477,68 +477,115 @@ export const ProviderPortalPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Building2 className="h-6 w-6 text-sky-400" />
-          <div>
-            <h2 className="text-base font-bold text-slate-100">
-              بوابة مقدم الخدمة الصحية (Provider Portal)
-            </h2>
-            <p className="text-xs text-slate-400">
-              فحص الأهلية اللحظي، الموافقات المسبقة، إرسال دفعات المطالبات FHIR R4، ومتابعة العقود الشبكية
-            </p>
+      {/* Executive Portal Header */}
+      <div className="nchic-card rounded-2xl p-5 md:p-6 space-y-5 border-t-4 border-t-sky-500">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="p-3 rounded-2xl bg-sky-500/15 text-sky-400 border border-sky-500/30 shrink-0">
+              <Building2 className="h-6 w-6" />
+            </div>
+            <div>
+              <h2 className="text-base md:text-lg font-extrabold text-slate-100">
+                بوابة مقدم الخدمة الصحية (Provider Portal)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                فحص الأهلية اللحظي، الموافقات المسبقة، إرسال دفعات المطالبات FHIR R4، ومتابعة العقود الشبكية
+              </p>
+            </div>
           </div>
         </div>
-        <div className="flex gap-2 text-xs">
-          <button
-            onClick={() => setTab("preauth")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "preauth" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            الأهلية والموافقات ({preAuths.length})
-          </button>
-          <button
-            onClick={() => setTab("batches")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "batches" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            دفعات المطالبات ({batches.length})
-          </button>
-          <button
-            onClick={() => setTab("appeals")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "appeals" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            الطعون ({appeals.length})
-          </button>
-          <button
-            onClick={() => setTab("communications")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "communications" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            الاستيضاحات والمرفقات ({communications.length})
-          </button>
-          <button
-            onClick={() => setTab("events")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "events" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            صندوق الأحداث (Polling: {polledEvents.length})
-          </button>
-          <button
-            onClick={() => setTab("contracts")}
-            className={`rounded-xl px-3 py-1.5 font-semibold ${
-              tab === "contracts" ? "bg-sky-600 text-white" : "bg-slate-800 text-slate-300"
-            }`}
-          >
-            العقود ({contracts.length})
-          </button>
+
+        {/* Live Status Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-sky">
+            <div className="text-slate-400">الموافقات المسبقة</div>
+            <div className="text-xl font-extrabold text-sky-400 font-mono tabular-nums mt-0.5">
+              {preAuths.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-emerald">
+            <div className="text-slate-400">دفعات المطالبات</div>
+            <div className="text-xl font-extrabold text-emerald-400 font-mono tabular-nums mt-0.5">
+              {batches.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-amber">
+            <div className="text-slate-400">الطعون المقدمة</div>
+            <div className="text-xl font-extrabold text-amber-400 font-mono tabular-nums mt-0.5">
+              {appeals.length}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 nchic-kpi-indigo">
+            <div className="text-slate-400">الاستيضاحات والمرفقات</div>
+            <div className="text-xl font-extrabold text-indigo-400 font-mono tabular-nums mt-0.5">
+              {communications.length}
+            </div>
+          </div>
         </div>
+      </div>
+
+      {/* Segmented Tab Rail */}
+      <div className="nchic-card rounded-2xl p-2 flex flex-wrap gap-1.5 text-xs">
+        <button
+          onClick={() => setTab("preauth")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "preauth"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          الأهلية والموافقات ({preAuths.length})
+        </button>
+        <button
+          onClick={() => setTab("batches")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "batches"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          دفعات المطالبات ({batches.length})
+        </button>
+        <button
+          onClick={() => setTab("appeals")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "appeals"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          الطعون ({appeals.length})
+        </button>
+        <button
+          onClick={() => setTab("communications")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "communications"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          الاستيضاحات والمرفقات ({communications.length})
+        </button>
+        <button
+          onClick={() => setTab("events")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "events"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          صندوق الأحداث (Polling: {polledEvents.length})
+        </button>
+        <button
+          onClick={() => setTab("contracts")}
+          className={`rounded-xl px-3.5 py-2 font-bold transition cursor-pointer ${
+            tab === "contracts"
+              ? "bg-sky-600 text-white shadow-sm"
+              : "text-slate-300 hover:bg-slate-800"
+          }`}
+        >
+          العقود ({contracts.length})
+        </button>
       </div>
 
       {message && (

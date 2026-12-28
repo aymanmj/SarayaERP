@@ -685,27 +685,29 @@ export const OperatorConsolePage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <Network className="h-7 w-7 text-indigo-400" />
+      <div className="nchic-card rounded-2xl p-5 md:p-6 flex flex-wrap items-center justify-between gap-4 border-t-4 border-t-indigo-500">
+        <div className="flex items-center gap-3.5">
+          <div className="p-3 rounded-2xl bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 shrink-0">
+            <Network className="h-6 w-6" />
+          </div>
           <div>
-            <h2 className="text-base font-bold text-slate-100">
+            <h2 className="text-base md:text-lg font-extrabold text-slate-100">
               مركز قيادة مشغّل المنصة الوطنية للتأمين الصحي (NCHIC Operator Console)
             </h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
               تسجيل المستشفيات وشركات التأمين وصندوق التأمين العام، وإبرام العقود الشبكية، وإصدار مفاتيح التكامل OAuth2/mTLS/HMAC
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3 text-xs">
-          <div className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-950 flex items-center gap-1.5">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="px-3.5 py-2 rounded-xl border border-slate-700 bg-slate-950/70 flex items-center gap-1.5 font-medium">
+            <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
             <span>سلامة سلسلة التدقيق:</span>
             <span
               className={
                 dashboard?.auditIntegrity.valid
                   ? "text-emerald-400 font-bold"
-                  : "text-amber-300 font-bold"
+                  : "text-amber-400 font-bold"
               }
             >
               {dashboard
@@ -717,13 +719,13 @@ export const OperatorConsolePage: React.FC = () => {
           </div>
           <button
             onClick={() => void handleExpireStaleReservations()}
-            className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-3 py-1.5 hover:bg-amber-900/50 text-amber-200 inline-flex items-center gap-1.5"
+            className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 hover:bg-amber-500/20 text-amber-400 font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> تحرير حجوزات السقف المنتهية
           </button>
           <button
             onClick={() => void loadAll()}
-            className="rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800 text-slate-200 inline-flex items-center gap-1.5"
+            className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 hover:bg-slate-800 text-slate-200 font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
           >
             <RefreshCw className="h-3.5 w-3.5" /> تحديث
           </button>
@@ -731,15 +733,15 @@ export const OperatorConsolePage: React.FC = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+      <div className="nchic-card rounded-2xl p-2 flex flex-wrap gap-1.5">
         {tabs.map((tab) => (
           <button
             key={tab.id}
             onClick={() => setActiveTab(tab.id)}
-            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
               activeTab === tab.id
-                ? "bg-indigo-600 text-white shadow-lg shadow-indigo-950/50"
-                : "bg-slate-900 text-slate-300 border border-slate-800 hover:bg-slate-800"
+                ? "bg-indigo-600 text-white shadow-sm"
+                : "text-slate-300 hover:bg-slate-800"
             }`}
           >
             {tab.icon}
@@ -749,12 +751,12 @@ export const OperatorConsolePage: React.FC = () => {
       </div>
 
       {notice && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-4 py-2.5 text-xs text-emerald-200">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/60 px-4 py-3 text-xs text-emerald-300 font-medium">
           {notice}
         </div>
       )}
       {error && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-4 py-2.5 text-xs text-rose-200">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-4 py-3 text-xs text-rose-300 font-medium">
           {error}
         </div>
       )}
@@ -763,27 +765,27 @@ export const OperatorConsolePage: React.FC = () => {
       {activeTab === "overview" && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-xs">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-slate-400">مقدمو الخدمة النشطون</div>
-              <div className="text-2xl font-bold text-sky-400 mt-1">
+            <div className="nchic-card nchic-kpi-sky rounded-2xl p-4">
+              <div className="text-slate-400 font-medium">مقدمو الخدمة النشطون</div>
+              <div className="text-2xl font-extrabold text-sky-400 mt-1.5 font-mono tabular-nums">
                 {dashboard?.counts.providers ?? providers.length}
               </div>
             </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-slate-400">الضامنون وصندوق التأمين</div>
-              <div className="text-2xl font-bold text-emerald-400 mt-1">
+            <div className="nchic-card nchic-kpi-emerald rounded-2xl p-4">
+              <div className="text-slate-400 font-medium">الضامنون وصندوق التأمين</div>
+              <div className="text-2xl font-extrabold text-emerald-400 mt-1.5 font-mono tabular-nums">
                 {dashboard?.counts.payers ?? payers.length}
               </div>
             </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-slate-400">العقود الشبكية النشطة</div>
-              <div className="text-2xl font-bold text-indigo-400 mt-1">
+            <div className="nchic-card nchic-kpi-indigo rounded-2xl p-4">
+              <div className="text-slate-400 font-medium">العقود الشبكية النشطة</div>
+              <div className="text-2xl font-extrabold text-indigo-400 mt-1.5 font-mono tabular-nums">
                 {dashboard?.counts.activeContracts ?? contracts.length}
               </div>
             </div>
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-              <div className="text-slate-400">الوثائق الوطنية ومفاتيح API</div>
-              <div className="text-2xl font-bold text-amber-400 mt-1">
+            <div className="nchic-card nchic-kpi-amber rounded-2xl p-4">
+              <div className="text-slate-400 font-medium">الوثائق الوطنية ومفاتيح API</div>
+              <div className="text-2xl font-extrabold text-amber-400 mt-1.5 font-mono tabular-nums">
                 {dashboard?.counts.activePolicies ?? policies.length} /{" "}
                 {dashboard?.counts.integrationClients ?? clients.length}
               </div>
