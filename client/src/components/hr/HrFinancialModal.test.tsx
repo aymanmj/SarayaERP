@@ -18,20 +18,52 @@ vi.mock("sonner", () => ({
   },
 }));
 
+const sampleEmployees = [
+  {
+    id: 5,
+    fullName: "Dr. Ali",
+    username: "dr.ali",
+    payBasis: "MONTHLY",
+    basicSalary: "3000.000",
+    hourlyRate: "50.000",
+    fixedShift6hRate: "80.000",
+    fixedShift12hRate: "150.000",
+    fixedShift24hRate: "280.000",
+    isTaxExempt: false,
+  },
+  {
+    id: 9,
+    fullName: "Nurse Sara",
+    username: "nurse.sara",
+    payBasis: "MONTHLY",
+    basicSalary: "2000.000",
+    hourlyRate: "35.000",
+    fixedShift6hRate: "60.000",
+    fixedShift12hRate: "120.000",
+    fixedShift24hRate: "220.000",
+    isTaxExempt: false,
+  },
+];
+
 describe("HrFinancialModal (CAP11 — PayBasis, Advances, Deductions & EOS)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it("updates employee pay basis classification to HOURLY", async () => {
-    vi.mocked(apiClient.get).mockResolvedValue({ data: [] } as never);
+    vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
+      if (url.includes("/employees-compensation")) {
+        return { data: sampleEmployees } as never;
+      }
+      return { data: [] } as never;
+    });
     vi.mocked(apiClient.patch).mockResolvedValueOnce({ data: { id: 5 } } as never);
 
     render(<HrFinancialModal onClose={vi.fn()} />);
 
-    fireEvent.change(await screen.findByPlaceholderText("معرّف الموظف (User ID)"), {
-      target: { value: "5" },
-    });
+    const empSelect = await screen.findByLabelText("اختر الموظف لتصنيف الصرف");
+    await screen.findByRole("option", { name: "Dr. Ali (dr.ali)" });
+    fireEvent.change(empSelect, { target: { value: "5" } });
     fireEvent.change(screen.getByDisplayValue("مرتب شهري (MONTHLY)"), {
       target: { value: "HOURLY" },
     });
@@ -47,6 +79,9 @@ describe("HrFinancialModal (CAP11 — PayBasis, Advances, Deductions & EOS)", ()
 
   it("approves pending employee advance and previews end-of-service indemnity", async () => {
     vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
+      if (url.includes("/employees-compensation")) {
+        return { data: sampleEmployees } as never;
+      }
       if (url.includes("/advances")) {
         return {
           data: [
@@ -94,7 +129,7 @@ describe("HrFinancialModal (CAP11 — PayBasis, Advances, Deductions & EOS)", ()
     });
 
     fireEvent.click(screen.getByRole("button", { name: /تصفية نهاية الخدمة/i }));
-    fireEvent.change(screen.getByPlaceholderText("معرّف الموظف (نهاية الخدمة)"), {
+    fireEvent.change(screen.getByLabelText("اختر الموظف لنهاية الخدمة"), {
       target: { value: "9" },
     });
     fireEvent.click(screen.getByRole("button", { name: /معاينة الحساب/i }));

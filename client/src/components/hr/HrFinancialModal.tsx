@@ -274,7 +274,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
       role="dialog"
       aria-modal="true"
       aria-label="السلف والاستقطاعات وتصنيف الصرف ونهاية الخدمة"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
     >
       <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-5xl max-h-[92vh] overflow-y-auto p-6 text-slate-100 space-y-5">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
@@ -331,12 +331,28 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
         {tab === "compensation" && (
           <div className="space-y-4">
             <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                placeholder="معرّف الموظف (User ID)"
+              <select
+                aria-label="اختر الموظف لتصنيف الصرف"
                 value={compUserId}
-                onChange={(e) => setCompUserId(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs"
-              />
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setCompUserId(nextId);
+                  const found = employees.find((emp) => String(emp.id) === nextId);
+                  if (found) {
+                    setPayBasis(found.payBasis);
+                    setHourlyRate(String(found.hourlyRate ?? "50"));
+                    setShift12Rate(String(found.fixedShift12hRate ?? "150"));
+                  }
+                }}
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="">-- اختر الموظف --</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {emp.fullName} ({emp.username})
+                  </option>
+                ))}
+              </select>
               <select
                 value={payBasis}
                 onChange={(e) => setPayBasis(e.target.value as "MONTHLY" | "HOURLY" | "FIXED_SHIFT")}
@@ -375,12 +391,19 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
         {tab === "advances" && (
           <div className="space-y-4">
             <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                placeholder="معرّف الموظف (للسلفة)"
+              <select
+                aria-label="اختر الموظف للسلفة"
                 value={advUserId}
                 onChange={(e) => setAdvUserId(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs"
-              />
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="">-- اختر الموظف --</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {emp.fullName} ({emp.username})
+                  </option>
+                ))}
+              </select>
               <input
                 placeholder="مبلغ السلفة"
                 value={advAmount}
@@ -443,12 +466,19 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
         {tab === "deductions" && (
           <div className="space-y-4">
             <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-5 gap-3">
-              <input
-                placeholder="معرّف الموظف (للاستقطاع)"
+              <select
+                aria-label="اختر الموظف للاستقطاع"
                 value={dedUserId}
                 onChange={(e) => setDedUserId(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs"
-              />
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="">-- اختر الموظف --</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {emp.fullName} ({emp.username})
+                  </option>
+                ))}
+              </select>
               <select
                 value={dedKind}
                 onChange={(e) => setDedKind(e.target.value as "DEDUCTION" | "ALLOWANCE")}
@@ -494,12 +524,19 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
         {tab === "settlements" && (
           <div className="space-y-4">
             <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
-              <input
-                placeholder="معرّف الموظف (نهاية الخدمة)"
+              <select
+                aria-label="اختر الموظف لنهاية الخدمة"
                 value={eosUserId}
                 onChange={(e) => setEosUserId(e.target.value)}
-                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs"
-              />
+                className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100"
+              >
+                <option value="">-- اختر الموظف --</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {emp.fullName} ({emp.username})
+                  </option>
+                ))}
+              </select>
               <input
                 type="date"
                 value={eosDate}

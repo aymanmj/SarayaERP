@@ -1,5 +1,22 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-28 — توحيد وتطوير واجهات `4` شاشات + إصلاح خلفية النوافذ المنبثقة في الوضع النهاري + إزالة كافة حقول إدخال `UserId` الرقمية الخام (`AccountingJournalPage` و`HrFinancialModal`).**
+
+- **الخادم (`server`):**
+  - إضافة `listJournalUsers(hospitalId)` في [accounting.service.ts](../server/src/accounting/accounting.service.ts) ونقطة النهاية `GET /accounting/journal-users` في [accounting.controller.ts](../server/src/accounting/accounting.controller.ts) (محمية بـ `JwtAuthGuard` + `PermissionsGuard` + `accounting:manage` ومقيّدة بـ `hospitalId`) لإرجاع `{ id, fullName, username, isActive }`.
+  - إضافة اختبار وحدة مخصص في [accounting.service.spec.ts](../server/src/accounting/accounting.service.spec.ts).
+- **التصميم والهوية الموحدة (`client`):**
+  - **إصلاح عالمي لخلفية النوافذ المنبثقة في الوضع النهاري/الزمردي:** إضافة قاعدة `.fixed.inset-0` في [daylight-compat.css](../client/src/styles/daylight-compat.css) لمنع تحوّل غطاء النوافذ الداكن إلى لون أبيض باهت.
+  - **السندات المالية:** إعادة هيكلة [VoucherModal.tsx](../client/src/components/vouchers/VoucherModal.tsx) بخلفية `bg-black/60 backdrop-blur-sm`، وتثبيت الترويسة والتذييل (زرا «حفظ كمسودة» و«إلغاء الأمر» خارج الحيز القابل للتمرير)، وإضافة `border` صريح لكل حقل، مع ضبط إدخال المبلغ والتحقق قبل الحفظ؛ وتوحيد [VouchersListPage.tsx](../client/src/pages/vouchers/VouchersListPage.tsx).
+  - **دفتر اليومية العامة:** تطوير [AccountingJournalPage.tsx](../client/src/pages/AccountingJournalPage.tsx) واستبدال حقل `<input type="number" placeholder="UserId">` بقائمة اختيار مستخدمي المنشأة (`fullName (username)`)، وإضافة جميع وحدات `AccountingSourceModule` الـ `16` الفعلية مع حذف `PHARMACY` غير الصالح، وتوحيد عرض المبالغ والإجماليات بـ `formatMoney`/`Money.sumPosted` بدقة `3` خانات عشرية (LYD)، وإصلاح التصفية وإعادة الضبط وتحديث نافذة تفاصيل القيد.
+  - **متابعة استهلاك مواد الخدمات:** تنسيق وتوحيد [ConsumptionOperationsPage.tsx](../client/src/pages/inventory/ConsumptionOperationsPage.tsx) و[ConsumptionSourcePolicy.tsx](../client/src/pages/inventory/ConsumptionSourcePolicy.tsx) ببطاقات وأزرار وحقول مؤطرة وشارات حالة واضحة مع الحفاظ الكامل على عقود وإتاحة الاختبارات.
+  - **استلام أمر شراء (`GRN`):** تطوير [CreateGoodsReceiptPage.tsx](../client/src/pages/inventory/procurement/CreateGoodsReceiptPage.tsx) ببطاقات موحدة وحالة جدول فارغ واضحة وحقول كمية/تشغيلة/صلاحية مؤطرة مع الإبقاء التام على ضوابط الاستلام الجزئي و`requestId` وإعادة المحاولة المجمّدة.
+  - **إزالة آخر حقول `User ID` الرقمية في نافذة الموارد البشرية:** استبدال حقول إدخال `معرّف الموظف` الأربعة في [HrFinancialModal.tsx](../client/src/components/hr/HrFinancialModal.tsx) بقوائم اختيار `<select>` من الموظفين المحمّلين مع تعبئة تلقائية لبيانات تصنيف الصرف، وتحديث [HrFinancialModal.test.tsx](../client/src/components/hr/HrFinancialModal.test.tsx).
+- **الاختبارات والتحقق المنفّذ:**
+  - `server`: `tsc --noEmit` (`0` أخطاء)، `jest src/accounting/accounting.service.spec.ts --runInBand` (**`6/6 PASS`**)، `eslint --quiet` على الملفات الثلاثة (`0` أخطاء)، `nest build` (**`PASS`**)، `npm run lint:ci` (**`PASS`** — `845` ملفًا، **`212`** خطأً قديمًا، **`277`** تحذيرًا؛ صفر أخطاء جديدة).
+  - `client`: `eslint` على الملفات الـ `10` المعدّلة والمضافة (**`0` أخطاء، `0` تحذيرات**)، `vitest run` (**`5/5` ملفات، `14/14 PASS`** تشمل [AccountingJournalPage.test.tsx](../client/src/pages/AccountingJournalPage.test.tsx) و[VoucherModal.test.tsx](../client/src/components/vouchers/VoucherModal.test.tsx) و`ConsumptionOperationsPage.test.tsx` و`CreateGoodsReceiptPage.test.tsx` و`HrFinancialModal.test.tsx`)، `npm run build` (`tsc -b && vite build` — **`PASS`**، `16.39s`).
+  - **ملاحظة أمانة:** بانتظار المعاينة البصرية الحيّة من صاحب النظام بعد الموافقة على الـ commit والترقية؛ لا يُعد هذا التحديث بديلًا عن الفحص اليدوي للشاشات على المتصفح.
+
 **2026-12-28 — التحقق الحيّ للنظامين على VPS (`c1a4363`) + تفعيل إنذارات المناوب الحيّة (`OPS09` Telegram) + التطوير الشامل لمنظومة المرتجعات (`R1`/`R2`/`R3`) + النقطة 2 (`QA01 Wave 10`: خفض `ESLint` من `314` ← `212` خطأً وتوحيد `8` صفحات عميل على `Money`/`formatMoney`).**
 
 - **التحقق الحيّ المؤكد بعد ترقية النظامين على الخادم (`vmi3800219` — `sha-c1a436380dd42ff1f9fc7cdf156044c0b90e864f`):**

@@ -737,4 +737,44 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
       },
     ]);
   });
+
+  it('lists journal users strictly scoped to the caller hospital', async () => {
+    const mockUsers = [
+      {
+        id: 1,
+        fullName: 'أحمد علي',
+        username: 'ahmed.ali',
+        isActive: true,
+      },
+      {
+        id: 2,
+        fullName: 'سمر سالم',
+        username: 'samar.salem',
+        isActive: false,
+      },
+    ];
+    const findManyMock = jest.fn().mockResolvedValue(mockUsers);
+    const prismaMock = {
+      user: {
+        findMany: findManyMock,
+      },
+    };
+    const service = new AccountingService(
+      prismaMock as unknown as PrismaService,
+    );
+
+    const result = await service.listJournalUsers(7);
+
+    expect(findManyMock).toHaveBeenCalledWith({
+      where: { hospitalId: 7 },
+      select: {
+        id: true,
+        fullName: true,
+        username: true,
+        isActive: true,
+      },
+      orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
+    });
+    expect(result).toEqual(mockUsers);
+  });
 });

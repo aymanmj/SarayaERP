@@ -4705,6 +4705,26 @@ export class AccountingService {
     };
   }
 
+  async listJournalUsers(hospitalId: number): Promise<
+    {
+      id: number;
+      fullName: string;
+      username: string;
+      isActive: boolean;
+    }[]
+  > {
+    return this.prisma.user.findMany({
+      where: { hospitalId },
+      select: {
+        id: true,
+        fullName: true,
+        username: true,
+        isActive: true,
+      },
+      orderBy: [{ isActive: 'desc' }, { fullName: 'asc' }],
+    });
+  }
+
   async listJournalEntries(
     hospitalId: number,
     params: {

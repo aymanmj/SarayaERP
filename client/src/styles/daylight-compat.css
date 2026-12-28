@@ -123,6 +123,21 @@
   background-color: var(--saraya-surface-muted);
 }
 
+/* Keep full-screen modal backdrop overlays genuinely dark in daylight themes */
+:is(html[data-theme="clinical-light"], html[data-theme="clinical-emerald"])
+  .fixed.inset-0:is(
+    .bg-slate-950\/95,
+    .bg-slate-950\/90,
+    .bg-slate-950\/80,
+    .bg-slate-950\/75,
+    .bg-slate-950\/70,
+    .bg-slate-950\/60,
+    .bg-slate-900\/80,
+    .bg-slate-900\/70
+  ) {
+  background-color: rgba(15, 23, 42, 0.55);
+}
+
 :is(html[data-theme="clinical-light"], html[data-theme="clinical-emerald"])
   .hover\:bg-white\/\[0\.02\]:not(.saraya-exec-sidebar *):hover,
 :is(html[data-theme="clinical-light"], html[data-theme="clinical-emerald"])

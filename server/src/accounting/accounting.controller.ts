@@ -350,6 +350,32 @@ export class AccountingController {
     }
   }
 
+  @Get('journal-users')
+  @HttpCode(200)
+  async listJournalUsers(
+    @Req() req: { user: JwtPayload },
+  ): Promise<
+    ApiResponse<
+      { id: number; fullName: string; username: string; isActive: boolean }[]
+    >
+  > {
+    try {
+      const users = await this.accountingService.listJournalUsers(
+        req.user.hospitalId,
+      );
+      return { success: true, data: users };
+    } catch (err) {
+      this.logger.error('Error listing journal users', err);
+      return {
+        success: false,
+        error: {
+          code: 'JOURNAL_USERS_FAILED',
+          message: 'فشل في تحميل قائمة المستخدمين.',
+        },
+      };
+    }
+  }
+
   @Get('journal')
   @HttpCode(200)
   async listJournalEntries(
