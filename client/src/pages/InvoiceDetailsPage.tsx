@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ArrowRight,
@@ -274,11 +274,17 @@ export default function InvoiceDetailsPage() {
     (typeof i18n?.dir === "function" ? i18n.dir() : "rtl") === "rtl";
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
 
-  const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
-  const [returnReason, setReturnReason] = useState("");
   const [showGovernancePanels, setShowGovernancePanels] = useState(false);
+
+  const openGovernanceSection = () => {
+    setShowGovernancePanels(true);
+    setTimeout(() => {
+      document
+        .getElementById("invoice-governance-section")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
+  };
 
   const {
     data,
@@ -294,29 +300,6 @@ export default function InvoiceDetailsPage() {
       return res.data;
     },
     enabled: !!id,
-  });
-
-  const createReturnMutation = useMutation({
-    mutationFn: async () => {
-      await apiClient.post(`/billing/invoices/${id}/return`, {
-        reason: returnReason,
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["invoice", id] });
-      toast.success(
-        t("treasury.invoiceDetails.toast.returnSuccess", "تم إنشاء المرتجع بنجاح"),
-      );
-      setIsReturnModalOpen(false);
-      setReturnReason("");
-    },
-    onError: (err: any) => {
-      console.error(err);
-      toast.error(
-        err.response?.data?.message ||
-          t("treasury.invoiceDetails.toast.returnError", "فشل إنشاء المرتجع"),
-      );
-    },
   });
 
   const summary = useMemo(() => {
@@ -383,11 +366,6 @@ export default function InvoiceDetailsPage() {
       isInsured: insShare.gt(0),
     };
   }, [data]);
-
-  const handleCreateReturn = () => {
-    if (!id || !returnReason) return;
-    createReturnMutation.mutate();
-  };
 
   const handleDownloadPdf = async () => {
     if (!id) return;
@@ -569,14 +547,11 @@ export default function InvoiceDetailsPage() {
             creditNotes.length === 0 && (
               <button
                 type="button"
-                disabled
-                title={t(
-                  "treasury.invoiceDetails.legacyReturnDisabled",
-                  "مسار المرتجع القديم موقوف لحين استكمال التسوية والاسترداد المعتمدين",
-                )}
-                className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800/60 text-slate-400 border border-slate-700/60 cursor-not-allowed"
+                onClick={openGovernanceSection}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 inline-flex items-center gap-1.5 cursor-pointer"
               >
-                {t("treasury.invoiceDetails.returnUnavailable", "المرتجع موقوف مؤقتًا")}
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                التصحيح والاسترداد (4 عيون)
               </button>
             )}
 
@@ -886,44 +861,6 @@ export default function InvoiceDetailsPage() {
         </div>
       </div>
 
-      {/* Return Modal */}
-      {isReturnModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="w-[400px] bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl p-6">
-            <h2 className="text-xl font-bold mb-4 text-rose-400">
-              {t("treasury.invoiceDetails.returnModalTitle", "إنشاء مرتجع / استرداد")}
-            </h2>
-            <p className="text-sm text-slate-400 mb-4">
-              سيتم إنشاء فاتورة مرتجع (Credit Note) وعكس القيود المحاسبية بالكامل. يرجى إدخال سبب
-              المرتجع أدناه.
-            </p>
-            <textarea
-              className="w-full h-24 bg-slate-950 border border-slate-800 rounded-xl p-3 text-sm focus:outline-none focus:border-rose-500/50 mb-4"
-              placeholder={t("treasury.invoiceDetails.returnReasonPlaceholder", "سبب المرتجع...")}
-              value={returnReason}
-              onChange={(e) => setReturnReason(e.target.value)}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsReturnModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-sm bg-slate-800 hover:bg-slate-700 text-slate-300"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={handleCreateReturn}
-                disabled={!returnReason}
-                className="px-4 py-2 rounded-xl text-sm bg-rose-600 hover:bg-rose-500 text-white disabled:opacity-50"
-              >
-                تأكيد المرتجع
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Line Items Table */}
       <div className="saraya-card bg-slate-900/60 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
@@ -1208,7 +1145,10 @@ export default function InvoiceDetailsPage() {
       </div>
 
       {/* Collapsible Governance Section: Adjustments & Refunds (Collapsed by default to keep detail view uncluttered) */}
-      <div className="saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden">
+      <div
+        id="invoice-governance-section"
+        className="saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl overflow-hidden"
+      >
         <button
           type="button"
           onClick={() => setShowGovernancePanels((prev) => !prev)}

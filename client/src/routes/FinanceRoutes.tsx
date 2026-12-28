@@ -49,6 +49,9 @@ const NewPurchaseReturnPage = lazy(
 const PurchaseReturnsPage = lazy(
   () => import("../pages/PurchaseReturnsPage"),
 );
+const PatientRefundsPage = lazy(
+  () => import("../pages/PatientRefundsPage"),
+);
 const InventoryTransfersPage = lazy(
   () => import("../pages/InventoryTransfersPage"),
 );
@@ -101,6 +104,7 @@ export const FinanceRoutes = (
       element={<CashierClosedShiftsPage />}
     />
     <Route path="/invoices" element={<InvoicesListPage />} />
+    <Route path="/billing/refunds" element={<PatientRefundsPage />} />
     <Route
       path="/billing/invoices/:id"
       element={<InvoiceDetailsPage />}

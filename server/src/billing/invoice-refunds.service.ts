@@ -4,9 +4,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { PaymentMethod, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { Money } from '../common/utils/money.util';
+import { tafqeetArabic } from '../common/utils/tafqeet.util';
 import {
   financialPeriod,
   lockFinancialInvoice,
@@ -29,6 +30,16 @@ import {
 } from '../cashier/cash-control';
 
 const RESERVED = ['PENDING', 'APPROVED', 'DISBURSING'];
+const ALLOWED_REFUND_STATUSES = new Set([
+  'PENDING',
+  'APPROVED',
+  'DISBURSING',
+  'EXECUTED',
+  'REJECTED',
+  'CANCELLED',
+]);
+const ALLOWED_PAYMENT_METHODS = new Set<string>(Object.values(PaymentMethod));
+
 @Injectable()
 export class InvoiceRefundsService {
   constructor(private readonly prisma: PrismaService) {}
@@ -43,6 +54,292 @@ export class InvoiceRefundsService {
         },
       },
     });
+  }
+
+  async listAll(
+    hospitalId: number,
+    params: {
+      status?: string;
+      method?: string;
+      search?: string;
+      fromDate?: string;
+      toDate?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const page = Math.max(1, Math.trunc(params.page || 1));
+    const limit = Math.min(100, Math.max(1, Math.trunc(params.limit || 20)));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.InvoiceRefundWhereInput = { hospitalId };
+
+    if (params.status && params.status !== 'ALL') {
+      if (!ALLOWED_REFUND_STATUSES.has(params.status)) {
+        throw new BadRequestException('حالة الاسترداد غير صالحة');
+      }
+      where.status = params.status;
+    }
+
+    if (params.method && params.method !== 'ALL') {
+      if (!ALLOWED_PAYMENT_METHODS.has(params.method)) {
+        throw new BadRequestException('طريقة الدفع غير صالحة');
+      }
+      where.method = params.method as PaymentMethod;
+    }
+
+    if (params.fromDate || params.toDate) {
+      const createdAt: Prisma.DateTimeFilter = {};
+      if (params.fromDate) {
+        const start = new Date(
+          /^\d{4}-\d{2}-\d{2}$/.test(params.fromDate)
+            ? `${params.fromDate}T00:00:00.000Z`
+            : params.fromDate,
+        );
+        if (Number.isNaN(start.getTime())) {
+          throw new BadRequestException('تاريخ البداية غير صالح');
+        }
+        createdAt.gte = start;
+      }
+      if (params.toDate) {
+        const end = new Date(
+          /^\d{4}-\d{2}-\d{2}$/.test(params.toDate)
+            ? `${params.toDate}T23:59:59.999Z`
+            : params.toDate,
+        );
+        if (Number.isNaN(end.getTime())) {
+          throw new BadRequestException('تاريخ النهاية غير صالح');
+        }
+        createdAt.lte = end;
+      }
+      where.createdAt = createdAt;
+    }
+
+    const search = params.search?.trim();
+    if (search) {
+      const or: Prisma.InvoiceRefundWhereInput[] = [
+        { reason: { contains: search, mode: 'insensitive' } },
+        { executionReference: { contains: search, mode: 'insensitive' } },
+        {
+          invoice: {
+            patient: { fullName: { contains: search, mode: 'insensitive' } },
+          },
+        },
+        {
+          invoice: {
+            patient: { mrn: { contains: search, mode: 'insensitive' } },
+          },
+        },
+      ];
+      if (/^\d+$/.test(search)) {
+        const numeric = Number(search);
+        if (Number.isSafeInteger(numeric) && numeric > 0) {
+          or.push({ id: numeric }, { invoiceId: numeric });
+        }
+      }
+      where.OR = or;
+    }
+
+    const [rows, totalCount, reservedAgg, executedAgg] = await Promise.all([
+      this.prisma.invoiceRefund.findMany({
+        where,
+        orderBy: { id: 'desc' },
+        skip,
+        take: limit,
+        include: {
+          invoice: {
+            select: {
+              id: true,
+              currency: true,
+              patient: { select: { id: true, fullName: true, mrn: true } },
+            },
+          },
+          requestedBy: { select: { id: true, fullName: true } },
+          reviewedBy: { select: { id: true, fullName: true } },
+          executedBy: { select: { id: true, fullName: true } },
+        },
+      }),
+      this.prisma.invoiceRefund.count({ where }),
+      this.prisma.invoiceRefund.aggregate({
+        where: { hospitalId, status: { in: RESERVED } },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+      this.prisma.invoiceRefund.aggregate({
+        where: { hospitalId, status: 'EXECUTED' },
+        _sum: { amount: true },
+        _count: { _all: true },
+      }),
+    ]);
+
+    return {
+      items: rows.map((row) => ({
+        id: row.id,
+        invoiceId: row.invoiceId,
+        adjustmentId: row.adjustmentId,
+        paymentId: row.paymentId,
+        status: row.status,
+        method: row.method,
+        amount: Money.toDbString(row.amount),
+        currency: row.invoice.currency || 'LYD',
+        reason: row.reason,
+        reviewReason: row.reviewReason,
+        executionReference: row.executionReference,
+        postingEntryId: row.postingEntryId,
+        createdAt: row.createdAt,
+        approvedAt: row.approvedAt,
+        executedAt: row.executedAt,
+        invoice: row.invoice,
+        requestedBy: row.requestedBy,
+        reviewedBy: row.reviewedBy,
+        executedBy: row.executedBy,
+      })),
+      meta: {
+        totalCount,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      },
+      summary: {
+        totalCount,
+        reservedCount: reservedAgg._count._all,
+        reservedAmount: Money.toDbString(reservedAgg._sum.amount ?? 0),
+        executedCount: executedAgg._count._all,
+        executedAmount: Money.toDbString(executedAgg._sum.amount ?? 0),
+      },
+    };
+  }
+
+  async getVoucher(hospitalId: number, invoiceId: number, refundId: number) {
+    const refund = await this.prisma.invoiceRefund.findFirst({
+      where: { id: refundId, hospitalId, invoiceId },
+      include: {
+        invoice: {
+          select: {
+            id: true,
+            status: true,
+            currency: true,
+            totalAmount: true,
+            discountAmount: true,
+            paidAmount: true,
+            patientShare: true,
+            insuranceShare: true,
+            createdAt: true,
+            patient: {
+              select: { id: true, fullName: true, mrn: true, phone: true },
+            },
+            encounter: { select: { id: true, type: true, status: true } },
+          },
+        },
+        adjustment: {
+          select: {
+            id: true,
+            kind: true,
+            status: true,
+            previousAmount: true,
+            correctedAmount: true,
+            delta: true,
+            reason: true,
+            postingEntryId: true,
+          },
+        },
+        payment: {
+          select: {
+            id: true,
+            amount: true,
+            method: true,
+            paidAt: true,
+            reference: true,
+          },
+        },
+        requestedBy: { select: { id: true, fullName: true } },
+        reviewedBy: { select: { id: true, fullName: true } },
+        executedBy: { select: { id: true, fullName: true } },
+        postingEntry: {
+          select: {
+            id: true,
+            entryDate: true,
+            description: true,
+            lines: {
+              orderBy: { id: 'asc' },
+              select: {
+                id: true,
+                debit: true,
+                credit: true,
+                account: { select: { id: true, code: true, name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!refund) {
+      throw new NotFoundException(
+        'سند الاسترداد غير موجود ضمن الفاتورة والمنشأة',
+      );
+    }
+
+    const currency = refund.invoice.currency || 'LYD';
+    const fixedAmount = Money.toFixed(Money.fromPrisma(refund.amount), 3);
+    const [rawDinar, dirhamPart] = fixedAmount.split('.');
+    const dinarPart = rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const amountInWords = tafqeetArabic(Money.fromPrisma(refund.amount), {
+      currency,
+    });
+
+    return {
+      id: refund.id,
+      hospitalId: refund.hospitalId,
+      invoiceId: refund.invoiceId,
+      adjustmentId: refund.adjustmentId,
+      paymentId: refund.paymentId,
+      status: refund.status,
+      method: refund.method,
+      amount: Money.toDbString(refund.amount),
+      currency,
+      dinarPart,
+      dirhamPart,
+      amountInWords,
+      reason: refund.reason,
+      reviewReason: refund.reviewReason,
+      executionReference: refund.executionReference,
+      executionEvidence: refund.executionEvidence,
+      createdAt: refund.createdAt,
+      approvedAt: refund.approvedAt,
+      executedAt: refund.executedAt,
+      postingEntryId: refund.postingEntryId,
+      requestedBy: refund.requestedBy,
+      reviewedBy: refund.reviewedBy,
+      executedBy: refund.executedBy,
+      invoice: {
+        ...refund.invoice,
+        totalAmount: Money.toDbString(refund.invoice.totalAmount),
+        discountAmount: Money.toDbString(refund.invoice.discountAmount),
+        paidAmount: Money.toDbString(refund.invoice.paidAmount),
+        patientShare: Money.toDbString(refund.invoice.patientShare),
+        insuranceShare: Money.toDbString(refund.invoice.insuranceShare),
+      },
+      adjustment: {
+        ...refund.adjustment,
+        previousAmount: Money.toDbString(refund.adjustment.previousAmount),
+        correctedAmount: Money.toDbString(refund.adjustment.correctedAmount),
+        delta: Money.toDbString(refund.adjustment.delta),
+      },
+      payment: {
+        ...refund.payment,
+        amount: Money.toDbString(refund.payment.amount),
+      },
+      postingEntry: refund.postingEntry
+        ? {
+            ...refund.postingEntry,
+            lines: refund.postingEntry.lines.map((line) => ({
+              ...line,
+              debit: Money.toDbString(line.debit),
+              credit: Money.toDbString(line.credit),
+            })),
+          }
+        : null,
+    };
   }
   private async capacity(
     tx: Prisma.TransactionClient,

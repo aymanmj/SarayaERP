@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RotateCcw } from "lucide-react";
+import { Printer, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { apiClient } from "../api/apiClient";
@@ -526,6 +526,17 @@ export function InvoiceRefundsPanel({
                     {t("refunds.execute", "تسجيل استرداد منفذ")}
                   </button>
                 )}
+              {row.status === "EXECUTED" && (
+                <a
+                  href={`/invoices/${invoiceId}/refunds/${row.id}/print`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/30 text-xs font-bold text-teal-300"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  {t("refunds.printVoucher", "طباعة سند الاسترداد")}
+                </a>
+              )}
             </div>
           </article>
         ))}

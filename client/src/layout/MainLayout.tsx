@@ -369,6 +369,7 @@ export function MainLayout() {
       items: [
         { label: "الخزينة (POS)", path: "/cashier", access: "billing:payments:collect", translationKey: "cashier" },
         { label: "سجل الفواتير", path: "/invoices", access: "billing:invoices:view", translationKey: "invoices" },
+        { label: "سجل الاستردادات والمرتجعات", path: "/billing/refunds", access: "billing:invoices:view", translationKey: "patientRefunds" },
         { label: "تقرير الكاشير اليومي", path: "/cashier/reports/daily", access: "billing:payments:collect", translationKey: "cashierReport" },
         { label: "تقرير المستخدمين", path: "/cashier/reports/by-cashier", access: "billing:payments:collect", translationKey: "userReport" },
         { label: "الشفتات المقفولة", path: "/cashier/shifts", access: "billing:payments:collect", translationKey: "closedShifts" },

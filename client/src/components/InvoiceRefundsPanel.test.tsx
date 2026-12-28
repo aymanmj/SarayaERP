@@ -219,4 +219,27 @@ describe("Refund custody panel", () => {
     await screen.findByText("Synthetic evidence");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
+
+  it("renders a printable refund voucher link for EXECUTED refunds", async () => {
+    user.id = 4;
+    user.permissions.splice(0, user.permissions.length, "cashier:view");
+    vi.mocked(apiClient.get).mockResolvedValue({
+      data: {
+        ...response,
+        items: [
+          {
+            ...row,
+            status: "EXECUTED",
+            executionReference: "BANK-REF-55",
+            postingEntryId: 91,
+          },
+        ],
+      },
+    });
+    open();
+    const link = await screen.findByRole("link", {
+      name: /طباعة سند الاسترداد/,
+    });
+    expect(link).toHaveAttribute("href", "/invoices/9/refunds/5/print");
+  });
 });

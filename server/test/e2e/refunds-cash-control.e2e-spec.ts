@@ -1249,4 +1249,92 @@ describe('Refunds and physical cash custody (PostgreSQL e2e)', () => {
     });
     expect(recoveredCustody.closedById).not.toBe(recoveredCustody.countedById);
   });
+
+  it('serves printable refund voucher with 4-eyes actors, tafqeet, balanced journal, and history register with tenant isolation', async () => {
+    await open();
+    const id = await approved('30.000');
+    await prepare(id).expect(201);
+    await execute(id).expect(201);
+
+    const voucherRes = await get(
+      `/billing/invoices/${invoiceId}/refunds/${id}/voucher`,
+      maker,
+    ).expect(200);
+    const voucher = voucherRes.body as {
+      id: number;
+      invoiceId: number;
+      status: string;
+      amount: string;
+      currency: string;
+      dinarPart: string;
+      dirhamPart: string;
+      amountInWords: string;
+      requestedBy: { fullName: string };
+      reviewedBy: { fullName: string };
+      executedBy: { fullName: string };
+      postingEntry: { lines: { debit: string; credit: string }[] };
+    };
+    expect(voucher).toMatchObject({
+      id,
+      invoiceId,
+      status: 'EXECUTED',
+      amount: '30.000',
+      currency: 'LYD',
+      dinarPart: '30',
+      dirhamPart: '000',
+    });
+    expect(typeof voucher.amountInWords).toBe('string');
+    expect(voucher.amountInWords.length).toBeGreaterThan(0);
+    expect(voucher.requestedBy.fullName).toBeTruthy();
+    expect(voucher.reviewedBy.fullName).toBeTruthy();
+    expect(voucher.executedBy.fullName).toBeTruthy();
+    expect(voucher.postingEntry.lines).toHaveLength(2);
+
+    const historyRes = await get(
+      '/cashier/refund-worklist/history?status=EXECUTED',
+      maker,
+    ).expect(200);
+    const history = historyRes.body as {
+      items: { id: number; amount: string; status: string }[];
+      summary: { executedCount: number; executedAmount: string };
+    };
+    expect(history.items).toHaveLength(1);
+    expect(history.items[0]).toMatchObject({
+      id,
+      amount: '30.000',
+      status: 'EXECUTED',
+    });
+    expect(history.summary).toMatchObject({
+      executedCount: 1,
+      executedAmount: '30.000',
+    });
+
+    const foreign = await prisma.hospital.create({
+      data: {
+        code: 'FOREIGN-R2-' + randomUUID().slice(0, 6),
+        name: 'Foreign Hospital R2',
+      },
+    });
+    const foreignActor = await new AuthHelper(
+      prisma,
+      app.get(JwtService),
+    ).createTestUser('refund-voucher-foreign', 'synthetic', {
+      hospitalId: foreign.id,
+      permissions: ['cashier:view'],
+    });
+    await get(
+      `/billing/invoices/${invoiceId}/refunds/${id}/voucher`,
+      foreignActor.accessToken,
+    ).expect(404);
+    const foreignHistory = await get(
+      '/cashier/refund-worklist/history',
+      foreignActor.accessToken,
+    ).expect(200);
+    const foreignHistoryBody = foreignHistory.body as {
+      items: unknown[];
+      summary: { executedAmount: string };
+    };
+    expect(foreignHistoryBody.items).toHaveLength(0);
+    expect(foreignHistoryBody.summary.executedAmount).toBe('0.000');
+  });
 });

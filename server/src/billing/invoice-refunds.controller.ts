@@ -64,6 +64,21 @@ export class InvoiceRefundsController {
   ) {
     return this.service.list(user.hospitalId, invoiceId);
   }
+  @Get(':id/voucher')
+  @Permissions(
+    'billing:view',
+    'cashier:view',
+    'cashier:refunds:request',
+    'cashier:refunds:approve',
+    'cashier:refunds:execute',
+  )
+  voucher(
+    @Param('invoiceId', ParseIntPipe) invoiceId: number,
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.service.getVoucher(user.hospitalId, invoiceId, id);
+  }
   @Post()
   @Permissions('cashier:refunds:request')
   @AuditInTransaction()

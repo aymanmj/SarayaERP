@@ -175,4 +175,56 @@ describe("InvoiceDetailsPage (Multi-channel settlement ledger & governance accor
     expect(screen.getByTestId("mock-adjustments-panel")).toBeInTheDocument();
     expect(screen.getByTestId("mock-refunds-panel")).toBeInTheDocument();
   });
+
+  it("opens governance adjustments and refunds panels when clicking the header button", async () => {
+    vi.mocked(apiClient.get).mockResolvedValueOnce({
+      data: {
+        invoice: {
+          id: 8,
+          status: "PAID",
+          totalAmount: "100.000",
+          discountAmount: "0.000",
+          paidAmount: "100.000",
+          insuranceShare: "0.000",
+          patientShare: "100.000",
+          currency: "LYD",
+          createdAt: "2026-12-11T08:00:00.000Z",
+        },
+        encounter: { id: 8, type: "OPD", status: "CLOSED" },
+        patient: { id: 5, fullName: "مريض تجريبي", mrn: "MRN-8" },
+        charges: [],
+        payments: [],
+        claims: [],
+        insuranceSettlements: [],
+        insuranceWriteOffs: [],
+        creditNotes: [],
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/billing/invoices/8"]}>
+          <Routes>
+            <Route
+              path="/billing/invoices/:id"
+              element={<InvoiceDetailsPage />}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByText(/تفاصيل الفاتورة #8/)).toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByTestId("mock-adjustments-panel"),
+    ).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /التصحيح والاسترداد \(4 عيون\)/ }),
+    );
+    expect(screen.getByTestId("mock-adjustments-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("mock-refunds-panel")).toBeInTheDocument();
+  });
 });
