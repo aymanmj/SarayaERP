@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Code2,
+  Moon,
   Play,
   ShieldAlert,
+  Sun,
   XCircle,
 } from "lucide-react";
 import { clhApi as api } from "../api/client";
+import { useNchicTheme } from "../context/ThemeContext";
 
 type IgSummary = {
   version: string;
@@ -78,6 +81,7 @@ type DeveloperPortalPageProps = {
 };
 
 export const DeveloperPortalPage: React.FC<DeveloperPortalPageProps> = ({ onBack }) => {
+  const { isLight, toggleTheme } = useNchicTheme();
   const [tab, setTab] = useState<"ig" | "validate" | "onboarding">("ig");
   const [ig, setIg] = useState<IgSummary | null>(null);
   const [igError, setIgError] = useState<string | null>(null);
@@ -254,15 +258,35 @@ export const DeveloperPortalPage: React.FC<DeveloperPortalPageProps> = ({ onBack
               </p>
             </div>
           </div>
-          {onBack && (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
+              onClick={toggleTheme}
+              aria-label={isLight ? "التبديل للوضع الداكن" : "التبديل للوضع النهاري"}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
             >
-              <ArrowRight className="h-3.5 w-3.5" /> العودة إلى البوابة
+              {isLight ? (
+                <>
+                  <Moon className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">داكن</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">نهاري</span>
+                </>
+              )}
             </button>
-          )}
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800 transition cursor-pointer"
+              >
+                <ArrowRight className="h-3.5 w-3.5" /> العودة إلى البوابة
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="nchic-card rounded-2xl p-2 flex flex-wrap gap-2">

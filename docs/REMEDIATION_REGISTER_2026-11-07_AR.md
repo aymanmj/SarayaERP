@@ -14,7 +14,7 @@
   - [OperatorConsolePage.tsx](../clearinghouse-client/src/pages/OperatorConsolePage.tsx)، [ProviderPortalPage.tsx](../clearinghouse-client/src/pages/ProviderPortalPage.tsx)، و[PayerPortalPage.tsx](../clearinghouse-client/src/pages/PayerPortalPage.tsx): ترويسات تنفيذية وبطاقات مؤشرات فورية وأشرطة تبويبات منظّمة مع الحفاظ الكامل على عقود `API` والاختبارات.
 - **التحقق المنفّذ بعد آخر تعديل:**
   - `clearinghouse-client`: `vitest run` (**`4/4` ملفات، `19/19 PASS`** — تشمل `App.test.tsx`, `DeveloperPortalPage.test.tsx`, `RegulatorPortalPage.test.tsx`, و[ThemeContext.test.tsx](../clearinghouse-client/src/context/ThemeContext.test.tsx))؛ `npm run build` (`tsc --noEmit && vite build` — **`PASS`**، `3.28s`).
-  - **ملاحظة أمانة:** بانتظار المعاينة البصرية الحيّة من صاحب النظام بعد الموافقة على الـ commit والترقية.
+  - **إصلاح لاحق من المعاينة الحيّة (`2026-12-29`):** فصل متغيرات `--color-slate-*` والألوان الدلالية داخل `html[data-theme="sovereign-light"]` فقط (إصلاح تسربها للوضع الداكن من `:root`)، إضافة درجات التباين `-100/-50` لتباين رسائل `$validate OperationOutcome` النهارية، تثبيت القائمة الجانبية (`sticky top-0 h-screen`)، وإضافة مبدّل الثيم في بوابة المطورين. بانتظار اعتماد `commit` الإصلاح البصري والترقية لـ `saraya-clearinghouse`.
 
 **2026-12-29 — الموجة 1 من توحيد الواجهات (`UI/UX Audit`): تطوير وتنسيق جميع اللوحات الفرعية الخام المتبقية في نظام السرايا الطبي (`9` مكونات).**
 

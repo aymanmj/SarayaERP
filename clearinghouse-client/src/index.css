@@ -1,7 +1,19 @@
 @import "tailwindcss";
 
 /* ── Libya NCHIC Sovereign Design System (Dual Theme: Daylight Default + Executive Dark) ── */
-:root,
+:root {
+  color-scheme: light;
+  --nchic-canvas: #f2f5f9;
+  --nchic-surface: #ffffff;
+  --nchic-surface-muted: #f7fafc;
+  --nchic-border: #d7e1ec;
+  --nchic-border-strong: #b9cadb;
+  --nchic-text: #0f172a;
+  --nchic-text-muted: #475569;
+  --nchic-accent: #047857;
+  --nchic-accent-soft: rgba(4, 120, 87, 0.11);
+}
+
 html[data-theme="sovereign-light"] {
   color-scheme: light;
   --nchic-canvas: #f2f5f9;
@@ -14,7 +26,7 @@ html[data-theme="sovereign-light"] {
   --nchic-accent: #047857;
   --nchic-accent-soft: rgba(4, 120, 87, 0.11);
 
-  /* Remap slate neutral tokens for clean institutional daylight surfaces */
+  /* Remap slate neutral tokens ONLY in sovereign-light so dark mode retains true Tailwind dark scales */
   --color-slate-950: #f2f5f9;
   --color-slate-900: #ffffff;
   --color-slate-800: #e2e8f0;
@@ -27,13 +39,15 @@ html[data-theme="sovereign-light"] {
   --color-slate-100: #0f172a;
   --color-slate-50: #020617;
 
-  /* Chromatic daylight readability scales */
+  /* Chromatic daylight readability scales (including high-contrast -100/-50 ink tones) */
   --color-emerald-950: #ecfdf5;
   --color-emerald-900: #d1fae5;
   --color-emerald-800: #a7f3d0;
   --color-emerald-400: #059669;
   --color-emerald-300: #047857;
   --color-emerald-200: #065f46;
+  --color-emerald-100: #064e3b;
+  --color-emerald-50: #022c22;
 
   --color-sky-950: #f0f9ff;
   --color-sky-900: #e0f2fe;
@@ -41,6 +55,8 @@ html[data-theme="sovereign-light"] {
   --color-sky-400: #0284c7;
   --color-sky-300: #0369a1;
   --color-sky-200: #075985;
+  --color-sky-100: #0c4a6e;
+  --color-sky-50: #082f49;
 
   --color-indigo-950: #eef2ff;
   --color-indigo-900: #e0e7ff;
@@ -48,6 +64,8 @@ html[data-theme="sovereign-light"] {
   --color-indigo-400: #4f46e5;
   --color-indigo-300: #4338ca;
   --color-indigo-200: #3730a3;
+  --color-indigo-100: #312e81;
+  --color-indigo-50: #1e1b4b;
 
   --color-amber-950: #fffbeb;
   --color-amber-900: #fef3c7;
@@ -55,6 +73,8 @@ html[data-theme="sovereign-light"] {
   --color-amber-400: #d97706;
   --color-amber-300: #b45309;
   --color-amber-200: #92400e;
+  --color-amber-100: #78350f;
+  --color-amber-50: #451a03;
 
   --color-rose-950: #fff1f2;
   --color-rose-900: #ffe4e6;
@@ -62,6 +82,8 @@ html[data-theme="sovereign-light"] {
   --color-rose-400: #e11d48;
   --color-rose-300: #be123c;
   --color-rose-200: #9f1239;
+  --color-rose-100: #881337;
+  --color-rose-50: #4c0519;
 
   --color-violet-950: #f5f3ff;
   --color-violet-900: #ede9fe;
@@ -69,6 +91,8 @@ html[data-theme="sovereign-light"] {
   --color-violet-400: #7c3aed;
   --color-violet-300: #6d28d9;
   --color-violet-200: #5b21b6;
+  --color-violet-100: #4c1d95;
+  --color-violet-50: #2e1065;
 }
 
 html[data-theme="sovereign-dark"] {
@@ -212,6 +236,17 @@ html[data-theme="sovereign-light"]
 html[data-theme="sovereign-light"]
   :is(.bg-slate-950\/90, .bg-slate-950\/80, .bg-slate-950\/70, .bg-slate-950\/60, .bg-slate-950\/50):not(.nchic-sidebar):not(.nchic-sidebar *):not(.nchic-login-showcase):not(.nchic-login-showcase *) {
   background-color: var(--nchic-surface-muted);
+}
+
+/* Crisp pastel status alert fills in daylight mode */
+html[data-theme="sovereign-light"] :is(.bg-emerald-950\/40, .bg-emerald-950\/50, .bg-emerald-950\/60) {
+  background-color: #ecfdf5;
+}
+html[data-theme="sovereign-light"] :is(.bg-rose-950\/40, .bg-rose-950\/50, .bg-rose-950\/60) {
+  background-color: #fff1f2;
+}
+html[data-theme="sovereign-light"] :is(.bg-amber-950\/40, .bg-amber-950\/50, .bg-amber-950\/60) {
+  background-color: #fffbeb;
 }
 
 /* Keep modal overlays genuinely dark in daylight mode */

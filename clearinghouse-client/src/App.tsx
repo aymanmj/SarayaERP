@@ -81,7 +81,7 @@ export const PortalRouter: React.FC = () => {
   return (
     <div className="min-h-screen flex bg-slate-950 text-slate-100" dir="rtl">
       {/* Desktop Sovereign Sidebar */}
-      <aside className="nchic-sidebar hidden lg:flex lg:flex-col w-72 shrink-0 border-l border-slate-800/70 select-none">
+      <aside className="nchic-sidebar hidden lg:flex lg:flex-col w-72 shrink-0 sticky top-0 h-screen overflow-y-auto custom-scrollbar border-l border-slate-800/70 select-none">
         <div className="p-5 border-b border-white/10">
           <div className="flex items-center gap-3">
             <div className="h-11 w-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center text-emerald-300 shrink-0">
