@@ -1,0 +1,69 @@
+# ==============================================================================
+# Saraya NCHIC — National Clearinghouse SLA & High-Availability Alert Rules
+# ==============================================================================
+
+groups:
+  - name: nchic-ha-and-sla
+    rules:
+      - alert: NchicInstanceDown
+        expr: up{job="nchic-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "إحدى عقد المنصة الوطنية NCHIC غير متاحة"
+          description: "An NCHIC API replica has been unreachable by Prometheus for over 1 minute."
+
+      - alert: NchicDatabaseDown
+        expr: nchic_database_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "قاعدة بيانات المنصة الوطنية NCHIC غير متاحة"
+          description: "PostgreSQL readiness probe failed on an NCHIC node for over 1 minute."
+
+      - alert: NchicRedisDown
+        expr: nchic_redis_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "مخزن Redis لمعدل الطلبات في NCHIC غير متاح"
+          description: "Redis quota store ping failed on an NCHIC node for over 1 minute."
+
+      - alert: NchicOutboxDeadLetterGrowing
+        expr: nchic_outbox_dead_letter > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "وجود رسائل Outbox عالقة في Dead Letter"
+          description: "One or more NCHIC webhook deliveries reached DEAD_LETTER and need operator replay."
+
+      - alert: NchicOutboxBacklogStale
+        expr: nchic_outbox_oldest_pending_age_seconds > 300
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "تراكم رسائل Outbox المعلّقة لأكثر من 5 دقائق"
+          description: "Oldest pending/retrying NCHIC outbox message exceeds 300 seconds."
+
+      - alert: NchicHighErrorRate
+        expr: (sum(rate(nchic_http_errors_5xx_total[5m])) / clamp_min(sum(rate(nchic_http_requests_total[5m])), 0.001)) * 100 > 2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ارتفاع معدل أخطاء 5xx في المنصة الوطنية فوق 2%"
+          description: "Aggregate 5xx error ratio across NCHIC API nodes exceeded 2% over 5 minutes."
+
+      - alert: NchicSlaLatencyBreached
+        expr: max(nchic_http_latency_p95_ms) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "تجاوز زمن الاستجابة P95 لاتفاقية SLA (أكثر من 1000ms)"
+          description: "Rolling P95 latency exceeded 1000ms on at least one NCHIC API node."

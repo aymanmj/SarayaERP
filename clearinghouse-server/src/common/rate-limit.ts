@@ -133,6 +133,25 @@ export class ClearinghouseRateLimits implements OnModuleDestroy {
       );
   }
 
+  async checkRedisHealth(): Promise<{
+    status: 'up' | 'down';
+    latencyMs: number;
+  }> {
+    const start = Date.now();
+    try {
+      const pong = await this.redis.ping();
+      return {
+        status: pong === 'PONG' ? 'up' : 'down',
+        latencyMs: Date.now() - start,
+      };
+    } catch {
+      return {
+        status: 'down',
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+
   async claims(
     provider: number,
     operation: 'validate' | 'submit',

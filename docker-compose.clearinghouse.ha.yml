@@ -1,0 +1,225 @@
+# ==============================================================================
+# Saraya National Health Insurance Clearinghouse (NCHIC)
+# High Availability & Horizontal Scaling Topology (Phase 31)
+# - Active/Active stateless API nodes behind Nginx least_conn load balancer
+# - Safe concurrent Outbox workers (PostgreSQL FOR UPDATE SKIP LOCKED)
+# - PgBouncer transaction pooling
+# - PostgreSQL 15 primary with WAL streaming replication & PITR readiness
+# - Shared Redis 7 AOF rate-limit & quota store
+# ==============================================================================
+
+x-logging: &default_logging
+  driver: "json-file"
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-server-common: &server_common
+  image: ghcr.io/${GITHUB_REPOSITORY_OWNER:-aymanmj}/saraya-clearinghouse-server:${IMAGE_TAG:?IMAGE_TAG is required (pinned release/sha)}
+  restart: unless-stopped
+  depends_on:
+    clearinghouse_pgbouncer:
+      condition: service_healthy
+    clearinghouse_redis:
+      condition: service_healthy
+  environment: &server_env
+    NODE_ENV: production
+    PORT: 4100
+    CLEARINGHOUSE_REDIS_HOST: clearinghouse_redis
+    CLEARINGHOUSE_REDIS_PORT: 6379
+    CLEARINGHOUSE_REDIS_PASSWORD: ${CLEARINGHOUSE_REDIS_PASSWORD:?CLEARINGHOUSE_REDIS_PASSWORD is required}
+    CLEARINGHOUSE_MAX_BATCH_CLAIMS: ${CLEARINGHOUSE_MAX_BATCH_CLAIMS:-100}
+    CLEARINGHOUSE_CLAIM_BURST: ${CLEARINGHOUSE_CLAIM_BURST:-400}
+    CLEARINGHOUSE_CLAIMS_PER_SECOND: ${CLEARINGHOUSE_CLAIMS_PER_SECOND:-25}
+    DATABASE_URL: "postgresql://${CLEARINGHOUSE_DB_USER:-clh_admin}:${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}@clearinghouse_pgbouncer:5432/${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}?schema=public&pgbouncer=true"
+    DIRECT_DATABASE_URL: "postgresql://${CLEARINGHOUSE_DB_USER:-clh_admin}:${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}@clearinghouse_pg_primary:5432/${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}?schema=public"
+    CLEARINGHOUSE_PUBLIC_ORIGIN: ${CLEARINGHOUSE_PUBLIC_ORIGIN:?CLEARINGHOUSE_PUBLIC_ORIGIN is required}
+    CLEARINGHOUSE_ATTACHMENT_KEY: ${CLEARINGHOUSE_ATTACHMENT_KEY:?CLEARINGHOUSE_ATTACHMENT_KEY is required}
+    CLEARINGHOUSE_JWT_SECRET: ${CLEARINGHOUSE_JWT_SECRET:?CLEARINGHOUSE_JWT_SECRET is required}
+    CLEARINGHOUSE_FALLBACK_HMAC_SECRET: ${CLEARINGHOUSE_FALLBACK_HMAC_SECRET:?CLEARINGHOUSE_FALLBACK_HMAC_SECRET is required}
+    CLEARINGHOUSE_CORS_ORIGIN: ${CLEARINGHOUSE_CORS_ORIGIN:?CLEARINGHOUSE_CORS_ORIGIN is required}
+    OUTBOX_WORKER_ENABLED: "true"
+    OUTBOX_POLL_INTERVAL_MS: ${OUTBOX_POLL_INTERVAL_MS:-3000}
+    TZ: Africa/Tripoli
+  networks:
+    - clearinghouse_ha_net
+    - quota_ha_net
+  healthcheck:
+    test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4100/api/v1/health/ready > /dev/null || exit 1"]
+    interval: 15s
+    timeout: 5s
+    retries: 5
+    start_period: 25s
+  logging: *default_logging
+
+services:
+  clearinghouse_pg_primary:
+    image: postgres:15-alpine
+    container_name: saraya_nchic_pg_primary
+    restart: unless-stopped
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - wal_keep_size=512
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=300
+      - -c
+      - archive_command=/bin/sh -c 'test ! -f /wal_archive/%f && cp %p /wal_archive/%f'
+      - -c
+      - max_locks_per_transaction=512
+      - -c
+      - max_connections=250
+    environment:
+      POSTGRES_USER: ${CLEARINGHOUSE_DB_USER:-clh_admin}
+      POSTGRES_PASSWORD: ${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}
+      POSTGRES_DB: ${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}
+      TZ: Africa/Tripoli
+    volumes:
+      - nchic_pg_primary_data:/var/lib/postgresql/data
+      - nchic_pg_wal_archive:/wal_archive
+    networks:
+      - clearinghouse_ha_net
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${CLEARINGHOUSE_DB_USER:-clh_admin} -d ${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default_logging
+
+  clearinghouse_pg_replica:
+    image: postgres:15-alpine
+    container_name: saraya_nchic_pg_replica
+    profiles: ["ha-replica"]
+    restart: unless-stopped
+    depends_on:
+      clearinghouse_pg_primary:
+        condition: service_healthy
+    environment:
+      PGUSER: ${CLEARINGHOUSE_REPLICATION_USER:-replicator}
+      PGPASSWORD: ${CLEARINGHOUSE_REPLICATION_PASSWORD:?CLEARINGHOUSE_REPLICATION_PASSWORD is required}
+      PRIMARY_HOST: clearinghouse_pg_primary
+      TZ: Africa/Tripoli
+    volumes:
+      - nchic_pg_replica_data:/var/lib/postgresql/data
+      - nchic_pg_wal_archive:/wal_archive:ro
+    networks:
+      - clearinghouse_ha_net
+    logging: *default_logging
+
+  clearinghouse_pgbouncer:
+    image: edoburu/pgbouncer:v1.23.1-p0
+    container_name: saraya_nchic_pgbouncer
+    restart: unless-stopped
+    depends_on:
+      clearinghouse_pg_primary:
+        condition: service_healthy
+    environment:
+      DB_HOST: clearinghouse_pg_primary
+      DB_PORT: 5432
+      DB_USER: ${CLEARINGHOUSE_DB_USER:-clh_admin}
+      DB_PASSWORD: ${CLEARINGHOUSE_DB_PASSWORD:?CLEARINGHOUSE_DB_PASSWORD is required}
+      DB_NAME: ${CLEARINGHOUSE_DB_NAME:-saraya_clearinghouse}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: 1000
+      DEFAULT_POOL_SIZE: 40
+      MIN_POOL_SIZE: 10
+      RESERVE_POOL_SIZE: 10
+      AUTH_TYPE: scram-sha-256
+    networks:
+      - clearinghouse_ha_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *default_logging
+
+  clearinghouse_redis:
+    image: redis:7-alpine
+    container_name: saraya_nchic_redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${CLEARINGHOUSE_REDIS_PASSWORD:?CLEARINGHOUSE_REDIS_PASSWORD is required}
+    command: ["sh", "-ec", 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - nchic_redis_data:/data
+    networks:
+      - quota_ha_net
+    healthcheck:
+      test: ["CMD-SHELL", 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging: *default_logging
+
+  clearinghouse_server_1:
+    <<: *server_common
+    container_name: saraya_nchic_server_1
+    environment:
+      <<: *server_env
+      INSTANCE_ID: nchic-node-1
+
+  clearinghouse_server_2:
+    <<: *server_common
+    container_name: saraya_nchic_server_2
+    environment:
+      <<: *server_env
+      INSTANCE_ID: nchic-node-2
+
+  clearinghouse_client:
+    image: ghcr.io/${GITHUB_REPOSITORY_OWNER:-aymanmj}/saraya-clearinghouse-client:${IMAGE_TAG:?IMAGE_TAG is required (pinned release/sha)}
+    container_name: saraya_nchic_client
+    restart: unless-stopped
+    depends_on:
+      clearinghouse_server_1:
+        condition: service_healthy
+    networks:
+      - clearinghouse_ha_net
+    logging: *default_logging
+
+  clearinghouse_edge:
+    image: nginx:1.27-alpine
+    container_name: saraya_nchic_edge
+    restart: unless-stopped
+    depends_on:
+      clearinghouse_server_1:
+        condition: service_healthy
+      clearinghouse_server_2:
+        condition: service_healthy
+      clearinghouse_client:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${CLEARINGHOUSE_EDGE_PORT:-8095}:80"
+    volumes:
+      - ./docker/clearinghouse-nginx-ha.conf:/etc/nginx/nginx.conf:ro
+      - ./docker/clearinghouse-tunnel-realip.conf:/etc/nginx/saraya-trust/tunnel.conf:ro
+    networks:
+      - clearinghouse_ha_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/api/v1/health/ready > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging: *default_logging
+
+networks:
+  clearinghouse_ha_net:
+    driver: bridge
+  quota_ha_net:
+    internal: true
+
+volumes:
+  nchic_pg_primary_data:
+  nchic_pg_replica_data:
+  nchic_pg_wal_archive:
+  nchic_redis_data:

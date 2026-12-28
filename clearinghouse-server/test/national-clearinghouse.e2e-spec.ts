@@ -2220,4 +2220,95 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       .expect(200);
     expect(verifyAudit.body.valid).toBe(true);
   });
+
+  it('executes Phase 31 multi-hospital concurrency, liveness/readiness probes, Prometheus metrics, and per-partner SLA reporting', async () => {
+    const server = app.getHttpServer();
+
+    // 1) Register two additional hospitals to verify concurrent multi-partner load
+    const h3 = await request(server)
+      .post('/api/v1/operator/providers')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        code: 'HOSP-SCALE-03',
+        nameAr: 'مستشفى بنغازي التخصصي',
+        nameEn: 'Benghazi Specialty Hospital',
+        hisVendor: 'EXTERNAL_HIS',
+        licenseNumber: 'LIC-SCALE-03',
+      })
+      .expect(201);
+    const h4 = await request(server)
+      .post('/api/v1/operator/providers')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        code: 'HOSP-SCALE-04',
+        nameAr: 'مركز مصراتة الطبي',
+        nameEn: 'Misrata Medical Center',
+        hisVendor: 'SARAYA_ERP',
+        licenseNumber: 'LIC-SCALE-04',
+      })
+      .expect(201);
+    expect(h3.body.id).toBeDefined();
+    expect(h4.body.id).toBeDefined();
+
+    // 2) Fire 24 parallel requests across multiple actors/endpoints (FHIR, $validate, regulator, operator)
+    const validClaim = (
+      await request(server).get('/api/v1/fhir/examples/claim-valid').expect(200)
+    ).body;
+
+    const parallelOps = [
+      ...Array.from({ length: 6 }, () =>
+        request(server).get('/api/v1/fhir/ig').expect(200),
+      ),
+      ...Array.from({ length: 6 }, () =>
+        request(server)
+          .post('/api/v1/fhir/$validate')
+          .set('Content-Type', 'application/fhir+json')
+          .send(validClaim)
+          .expect(200),
+      ),
+      ...Array.from({ length: 6 }, () =>
+        request(server)
+          .get('/api/v1/intelligence/dashboard')
+          .set('Authorization', `Bearer ${regulatorToken}`)
+          .expect(200),
+      ),
+      ...Array.from({ length: 6 }, () =>
+        request(server)
+          .get('/api/v1/operator/onboarding/partner-health')
+          .set('Authorization', `Bearer ${operatorToken}`)
+          .expect(200),
+      ),
+    ];
+    const results = await Promise.all(parallelOps);
+    expect(results).toHaveLength(24);
+
+    // 3) Liveness & Readiness probes
+    const liveRes = await request(server).get('/api/v1/health/live').expect(200);
+    expect(liveRes.body.alive).toBe(true);
+    expect(liveRes.body.service).toBe('saraya-national-clearinghouse');
+
+    const readyRes = await request(server).get('/api/v1/health/ready').expect(200);
+    expect(readyRes.body.ready).toBe(true);
+    expect(readyRes.body.checks.database.status).toBe('up');
+    expect(readyRes.body.checks.redis.status).toBe('up');
+
+    // 4) Prometheus metrics exposition
+    const metricsRes = await request(server)
+      .get('/api/v1/health/metrics')
+      .expect(200);
+    expect(metricsRes.text).toContain('nchic_database_up');
+    expect(metricsRes.text).toContain('nchic_redis_up');
+    expect(metricsRes.text).toContain('nchic_http_requests_total');
+    expect(metricsRes.text).toContain('nchic_partner_p95_ms');
+
+    // 5) Operator SLA report
+    const slaRes = await request(server)
+      .get('/api/v1/operator/sla-metrics')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(slaRes.body.global.requests).toBeGreaterThanOrEqual(24);
+    expect(slaRes.body.global.errors5xx).toBe(0);
+    expect(slaRes.body.global.slaStatus).toBe('COMPLIANT');
+    expect(Array.isArray(slaRes.body.partners)).toBe(true);
+  });
 });

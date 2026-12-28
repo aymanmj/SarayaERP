@@ -1,5 +1,23 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-28 — إنجاز المرحلة 31 (ختام مسار الهندسة الوطنية `NCHIC` 28–31): تأهيل البنية التحتية للتشغيل الوطني والتوافر العالي (`ObservabilityModule` + `HA Compose` + `Nginx least_conn LB` + `SLA Alerts`).** *(عقب تثبيت المرحلة 30 في الالتزام `6c09e55`.)*
+
+- **طبقة الرصد واتفاقيات مستوى الخدمة (`ObservabilityModule`):**
+  - تحديث [rate-limit.ts](../clearinghouse-server/src/common/rate-limit.ts) بإضافة `checkRedisHealth()`.
+  - إنشاء [sla-metrics.service.ts](../clearinghouse-server/src/observability/sla-metrics.service.ts) و[partner-telemetry.interceptor.ts](../clearinghouse-server/src/observability/partner-telemetry.interceptor.ts) و[observability.controller.ts](../clearinghouse-server/src/observability/observability.controller.ts) و[observability.module.ts](../clearinghouse-server/src/observability/observability.module.ts) وتسجيلها في [app.module.ts](../clearinghouse-server/src/app.module.ts).
+  - مسارات جديدة: `GET /api/v1/health/live`، `GET /api/v1/health/ready` (`503` عند سقوط DB أو Redis)، `GET /api/v1/health/metrics` (مقاييس Prometheus مع عمر أقدم رسالة `Outbox` ومعدل `P95` لكل شريك)، و`GET /api/v1/operator/sla-metrics` (`COMPLIANT`/`BREACHED` لكل مقدم خدمة وضامن).
+- **بنية التوافر العالي والتوسّع الأفقي والتنبيهات:**
+  - إنشاء [docker-compose.clearinghouse.ha.yml](../docker-compose.clearinghouse.ha.yml) (عقدتان فعالتان `nchic-node-1`/`nchic-node-2` + `PgBouncer transaction pool` + `PostgreSQL 15` بـ `wal_level=replica` و`archive_timeout=300` وملف `Standby` + `Redis 7 AOF` مشترك وأوسمة صور مثبّتة وحراس `:?`).
+  - إنشاء [clearinghouse-nginx-ha.conf](../docker/clearinghouse-nginx-ha.conf) (`least_conn`, `proxy_next_upstream`, حجب `/api/v1/health/metrics` داخليًا) وتحديث [clearinghouse-nginx.conf](../docker/clearinghouse-nginx.conf) لإضافة نفس الحجب وفحوص `live/ready`.
+  - إنشاء [nchic.alert.rules.yml](../monitoring/nchic.alert.rules.yml) (`7` قواعد إنذار)، وفاحص [nchic-ha-preflight.cjs](../scripts/nchic-ha-preflight.cjs) مع [nchic-ha-preflight.test.cjs](../tests/nchic-ha-preflight.test.cjs)، ودليل [NCHIC_NATIONAL_HA_ARCHITECTURE_AR.md](NCHIC_NATIONAL_HA_ARCHITECTURE_AR.md).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `clearinghouse-server`: `typecheck` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `jest` (**`6/6` مجموعات، `23/23` اختبارًا** شاملة [sla-metrics.service.spec.ts](../clearinghouse-server/src/observability/sla-metrics.service.spec.ts)).
+  - `scripts/nchic-ha-preflight.cjs`: **`PASS`**.
+  - `node --test tests/nchic-ha-preflight.test.cjs`: **`PASS — 4/4`**.
+  - `promtool` (`prom/prometheus:v2.55.1` على `monitoring/nchic.alert.rules.yml`): **`PASS — SUCCESS: 7 rules found`**.
+  - `scripts/test-clearinghouse-e2e.ps1` (Docker المعزول بجميع الترحيلات الـ **`11`** حتى `0011_national_fraud_intelligence`): **`PASS — 15/15` اختبارًا** (`10.70s`) شاملًا تسجيل مستشفيين إضافيين و**`24` طلبًا متزامنًا** وفحوص `/api/v1/health/{live,ready,metrics}` وتقرير `/api/v1/operator/sla-metrics` (`errors5xx: 0`, `slaStatus: COMPLIANT`).
+  - **حد الأمانة التشغيلية:** التحويل الفيزيائي بين مركزي بيانات حقيقيين (`Multi-DC Chaos Drill`) يُنفَّذ لاحقًا عند توفير البنية التحتية الوطنية الفعلية.
+
 **2026-12-27 — إنجاز المرحلة 30 من مسار المنصة الوطنية `NCHIC`: الرقابة الوطنية والتحليلات ومكافحة الاحتيال (`IntelligenceModule` + الترحيل `0011_national_fraud_intelligence` + ترقية بوابة `LISA`).** *(عقب تثبيت المرحلة 29 في الالتزام `0e7c99f`.)*
 
 - **قاعدة البيانات والترحيل `0011`:**
