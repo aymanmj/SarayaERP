@@ -141,6 +141,29 @@ enum ConformanceRunStatus {
   FAILED
 }
 
+enum FraudRuleType {
+  DUPLICATE_CLAIM
+  AMOUNT_OUTLIER
+  OVERUTILIZATION
+  SERVICE_FREQUENCY
+  SETTLEMENT_DELAY
+}
+
+enum FraudSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum FraudAlertStatus {
+  OPEN
+  UNDER_INVESTIGATION
+  CONFIRMED_FRAUD
+  FALSE_POSITIVE
+  RESOLVED
+}
+
 model ProviderOrganization {
   id            Int       @id @default(autoincrement())
   code          String    @unique
@@ -166,6 +189,7 @@ model ProviderOrganization {
   communications     ClinicalCommunication[]
   platformInvoices   PlatformBillingInvoice[]
   onboardingApplications PartnerOnboardingApplication[]
+  fraudAlerts        FraudAlert[]
 }
 
 model PayerOrganization {
@@ -193,6 +217,7 @@ model PayerOrganization {
   settlements         SettlementDisbursement[]
   communications      ClinicalCommunication[]
   onboardingApplications PartnerOnboardingApplication[]
+  fraudAlerts         FraudAlert[]
   platformInvoices    PlatformBillingInvoice[]
 }
 
@@ -288,6 +313,7 @@ model NationalBeneficiaryPolicy {
   preAuthCases PreAuthCase[]
   claims       ClaimEnvelope[]
   appeals      ClaimAppeal[]
+  fraudAlerts  FraudAlert[]
 
   @@unique([payerOrgId, policyNumber, memberNumber])
   @@index([nationalId, payerOrgId])
@@ -406,6 +432,7 @@ model ClaimBatchEnvelope {
   claims     ClaimEnvelope[]
   appeals    ClaimAppeal[]
   settlement SettlementDisbursement?
+  fraudAlerts FraudAlert[]
 
   @@unique([providerOrgId, externalBatchId])
   @@index([payerOrgId, status])
@@ -440,6 +467,7 @@ model ClaimEnvelope {
   preAuthCase    PreAuthCase?              @relation(fields: [preAuthCaseId], references: [id])
   appeals        ClaimAppeal[]
   communications ClinicalCommunication[]
+  fraudAlerts    FraudAlert[]
 
   @@unique([providerOrgId, externalClaimId])
   @@index([preAuthCaseId])
@@ -732,4 +760,39 @@ model ConformanceTestRun {
   application PartnerOnboardingApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
 
   @@index([applicationId, createdAt])
+}
+
+model FraudAlert {
+  id               Int              @id @default(autoincrement())
+  alertCode        String           @unique
+  dedupeKey        String           @unique
+  ruleType         FraudRuleType
+  severity         FraudSeverity
+  status           FraudAlertStatus @default(OPEN)
+  riskScore        Int
+  providerOrgId    Int?
+  payerOrgId       Int?
+  policyId         Int?
+  claimEnvelopeId  Int?
+  batchId          Int?
+  amountAtRisk     Decimal          @db.Decimal(19, 3)
+  summaryAr        String
+  summaryEn        String
+  evidenceJson     Json
+  assignedToUserId Int?
+  resolutionNotes  String?
+  reviewedAt       DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  provider      ProviderOrganization?      @relation(fields: [providerOrgId], references: [id])
+  payer         PayerOrganization?         @relation(fields: [payerOrgId], references: [id])
+  policy        NationalBeneficiaryPolicy? @relation(fields: [policyId], references: [id])
+  claimEnvelope ClaimEnvelope?             @relation(fields: [claimEnvelopeId], references: [id])
+  batch         ClaimBatchEnvelope?        @relation(fields: [batchId], references: [id])
+
+  @@index([status, severity, createdAt])
+  @@index([ruleType, createdAt])
+  @@index([providerOrgId, status])
+  @@index([payerOrgId, status])
 }

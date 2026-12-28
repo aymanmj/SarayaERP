@@ -2113,4 +2113,111 @@ describe('National Health Insurance Clearinghouse (E2E Acceptance)', () => {
       .expect(200);
     expect(verifyAudit.body.valid).toBe(true);
   });
+
+  it('executes Phase 30 national intelligence, idempotent fraud scanning, regulator read-only enforcement, and investigation workflow', async () => {
+    const server = app.getHttpServer();
+
+    // Seed two duplicate claims plus one high-value outlier under an existing policy/provider/payer
+    const existingBatch = await prisma.claimBatchEnvelope.findFirstOrThrow();
+    const baseClaimData = {
+      batchId: existingBatch.id,
+      providerOrgId: existingBatch.providerOrgId,
+      payerOrgId: existingBatch.payerOrgId,
+      policyId: (await prisma.nationalBeneficiaryPolicy.findFirstOrThrow()).id,
+      icd10Code: 'M54.5',
+      serviceCodes: ['RAD-MRI-LUMBAR'],
+      status: 'RECEIVED' as const,
+      fhirClaimResource: { resourceType: 'Claim' },
+    };
+
+    await prisma.claimEnvelope.create({
+      data: {
+        ...baseClaimData,
+        claimNumber: 'CLM-FRD-DUP-1',
+        externalClaimId: 'EXT-FRD-DUP-1',
+        claimedAmount: '6200.000',
+      },
+    });
+    await prisma.claimEnvelope.create({
+      data: {
+        ...baseClaimData,
+        claimNumber: 'CLM-FRD-DUP-2',
+        externalClaimId: 'EXT-FRD-DUP-2',
+        claimedAmount: '6200.000',
+      },
+    });
+
+    // 1) Regulator is strictly read-only: cannot run scan or mutate alerts
+    await request(server)
+      .post('/api/v1/intelligence/fraud-alerts/scan')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .send({})
+      .expect(403);
+
+    // 2) Operator runs fraud scan (detects duplicate + high-value outlier)
+    const scan1 = await request(server)
+      .post('/api/v1/intelligence/fraud-alerts/scan')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ highValueThresholdLyd: '5000.000' })
+      .expect(200);
+    expect(scan1.body.newAlertsCreated).toBeGreaterThanOrEqual(2);
+    expect(scan1.body.alertsByRule.DUPLICATE_CLAIM).toBeGreaterThanOrEqual(1);
+    expect(scan1.body.alertsByRule.AMOUNT_OUTLIER).toBeGreaterThanOrEqual(2);
+
+    // 3) Re-running scan is 100% idempotent
+    const scan2 = await request(server)
+      .post('/api/v1/intelligence/fraud-alerts/scan')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ highValueThresholdLyd: '5000.000' })
+      .expect(200);
+    expect(scan2.body.newAlertsCreated).toBe(0);
+
+    // 4) Regulator reads intelligence dashboard and fraud alerts cleanly
+    const dashRes = await request(server)
+      .get('/api/v1/intelligence/dashboard')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(200);
+    expect(dashRes.body.qualityMetrics).toBeDefined();
+    expect(dashRes.body.settlementAging.buckets['0_7_DAYS']).toBeDefined();
+    expect(dashRes.body.fraudSummary.totalAlerts).toBeGreaterThanOrEqual(2);
+
+    const listRes = await request(server)
+      .get('/api/v1/intelligence/fraud-alerts')
+      .set('Authorization', `Bearer ${regulatorToken}`)
+      .expect(200);
+    const dupAlert = listRes.body.alerts.find(
+      (a: { ruleType: string }) => a.ruleType === 'DUPLICATE_CLAIM',
+    );
+    expect(dupAlert).toBeDefined();
+
+    // 5) Operator investigates and confirms fraud (notes required on terminal transition)
+    await request(server)
+      .patch(`/api/v1/intelligence/fraud-alerts/${dupAlert.id}`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ status: 'UNDER_INVESTIGATION' })
+      .expect(200);
+
+    await request(server)
+      .patch(`/api/v1/intelligence/fraud-alerts/${dupAlert.id}`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({ status: 'CONFIRMED_FRAUD' })
+      .expect(400);
+
+    const confirmed = await request(server)
+      .patch(`/api/v1/intelligence/fraud-alerts/${dupAlert.id}`)
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .send({
+        status: 'CONFIRMED_FRAUD',
+        resolutionNotes: 'Confirmed duplicate MRI billing after human audit',
+      })
+      .expect(200);
+    expect(confirmed.body.status).toBe('CONFIRMED_FRAUD');
+
+    // Audit chain stays valid
+    const verifyAudit = await request(server)
+      .get('/api/v1/operator/audit/verify')
+      .set('Authorization', `Bearer ${operatorToken}`)
+      .expect(200);
+    expect(verifyAudit.body.valid).toBe(true);
+  });
 });

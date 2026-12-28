@@ -1,5 +1,22 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-27 — إنجاز المرحلة 30 من مسار المنصة الوطنية `NCHIC`: الرقابة الوطنية والتحليلات ومكافحة الاحتيال (`IntelligenceModule` + الترحيل `0011_national_fraud_intelligence` + ترقية بوابة `LISA`).** *(عقب تثبيت المرحلة 29 في الالتزام `0e7c99f`.)*
+
+- **قاعدة البيانات والترحيل `0011`:**
+  - تحديث [schema.prisma](../clearinghouse-server/prisma/schema.prisma) وإنشاء [migration.sql](../clearinghouse-server/prisma/migrations/0011_national_fraud_intelligence/migration.sql): `FraudRuleType`, `FraudSeverity`, `FraudAlertStatus`, وجدول `FraudAlert` مع قيود `CHECK` (`riskScore 0..100`, `amountAtRisk >= 0`) ومفتاح منع التكرار `dedupeKey`.
+- **خادم المقاصة (`IntelligenceModule` بدقة `Money` الكاملة):**
+  - إنشاء [intelligence.dto.ts](../clearinghouse-server/src/intelligence/intelligence.dto.ts) و[intelligence.service.ts](../clearinghouse-server/src/intelligence/intelligence.service.ts) و[intelligence.controller.ts](../clearinghouse-server/src/intelligence/intelligence.controller.ts) و[intelligence.module.ts](../clearinghouse-server/src/intelligence/intelligence.module.ts) وربطها في [app.module.ts](../clearinghouse-server/src/app.module.ts).
+  - **محرك كشف الاحتيال الحتمي المتكرر (`POST /api/v1/intelligence/fraud-alerts/scan`):** 5 قواعد (`DUPLICATE_CLAIM`, `AMOUNT_OUTLIER`, `OVERUTILIZATION`, `SERVICE_FREQUENCY`, `SETTLEMENT_DELAY`) مع `dedupeKey` يمنع ازدواج التنبيهات وتوثيق `AuditChainService`.
+  - **إدارة التحقيقات البشرية (`PATCH /api/v1/intelligence/fraud-alerts/:id`):** فرض `resolutionNotes` عند الإغلاق أو التأكيد (`CONFIRMED_FRAUD`/`FALSE_POSITIVE`/`RESOLVED`) وحصر التعديل بالمشغّل مع بقاء `REGULATOR` للقراءة فقط (`403`).
+  - **لوحة الرقابة الوطنية (`GET /api/v1/intelligence/dashboard`):** نسب القبول والرفض وانقلاب الطعون، تحليل أسباب الرفض، بطاقات أداء مقدمي الخدمات والضامنين، وأعمار وتأخر التسويات المالية (`0-7d`, `8-14d`, `15-30d`, `>30d`).
+- **الواجهة (`clearinghouse-client`):**
+  - ترقية [RegulatorPortalPage.tsx](../clearinghouse-client/src/pages/RegulatorPortalPage.tsx) بعرض مؤشرات جودة الخدمة الوطنية وتحليل الرفض وأعمار التسويات وبطاقات مقدمي الخدمات وحالات الاشتباه بصيغة قراءة فقط مع توافق خلفي كامل.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `clearinghouse-server`: `prisma validate` & `generate` (**`PASS`**)، `typecheck` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `jest` (**`5/5` مجموعات، `21/21` اختبارًا** شاملة [intelligence.service.spec.ts](../clearinghouse-server/src/intelligence/intelligence.service.spec.ts)).
+  - `scripts/test-clearinghouse-e2e.ps1` (Docker المعزول بجميع الترحيلات الـ **`11`** حتى `0011_national_fraud_intelligence`): **`PASS — 14/14` اختبارًا** (`7.31s`).
+  - `clearinghouse-client`: `vitest run` (**`3/3` ملفات، `18/18` اختبارًا** شاملة [RegulatorPortalPage.test.tsx](../clearinghouse-client/src/pages/RegulatorPortalPage.test.tsx))، `tsc --noEmit && vite build` (**`PASS`**، `2.66s`).
+- **الخطوة التالية:** تثبيت المرحلة 30، ثم الانتقال إلى **المرحلة 31** (تأهيل البنية التحتية للتشغيل الوطني والتوافر العالي `HA`).
+
 **2026-12-27 — إنجاز المرحلة 29 من مسار المنصة الوطنية `NCHIC`: تأهيل واعتماد الشركاء وبوابة المطورين والـ `Sandbox` ومحرك المطابقة الآلي (`7` فحوص) والترحيل `0010_partner_onboarding_certification`.** *(عقب تثبيت المرحلة 28 في الالتزام `32bff2f`.)*
 
 - **قاعدة البيانات والترحيل `0010`:**
