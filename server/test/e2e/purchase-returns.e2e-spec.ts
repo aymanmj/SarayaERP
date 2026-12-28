@@ -1380,4 +1380,90 @@ describe('Atomic purchase returns and supplier reconciliation (PostgreSQL)', () 
     expect(total._sum.totalAmount?.toString()).toBe('0.003');
     await ret(0.001).expect(400);
   });
+
+  it('lists and retrieves purchase return details with Arabic tafqeet, balanced journal, RBAC, and tenant isolation', async () => {
+    const id = idOf(await ret(3).expect(201));
+
+    const listRes = await get(
+      `/purchases/returns?supplierId=${supplierId}&search=Synthetic`,
+    ).expect(200);
+    const listBody = listRes.body as {
+      items: { id: number }[];
+      summary: {
+        totalReturnsCount: number;
+        completedCount: number;
+        totalReturnedAmount: string;
+      };
+    };
+    expect(listBody.summary).toMatchObject({
+      totalReturnsCount: 1,
+      completedCount: 1,
+      totalReturnedAmount: '30.000',
+    });
+    expect(listBody.items).toHaveLength(1);
+    expect(listBody.items[0].id).toBe(id);
+
+    const detailRes = await get(`/purchases/returns/${id}`).expect(200);
+    const detailBody = detailRes.body as {
+      id: number;
+      status: string;
+      netAmount: string;
+      currency: string;
+      dinarPart: string;
+      dirhamPart: string;
+      amountInWords: string;
+      accountingEntry: { lines: unknown[] };
+      lines: unknown[];
+    };
+    expect(detailBody).toMatchObject({
+      id,
+      status: 'COMPLETED',
+      netAmount: '30.000',
+      currency: 'LYD',
+      dinarPart: '30',
+      dirhamPart: '000',
+    });
+    expect(typeof detailBody.amountInWords).toBe('string');
+    expect(detailBody.amountInWords.length).toBeGreaterThan(0);
+    expect(detailBody.accountingEntry.lines).toHaveLength(2);
+    expect(detailBody.lines).toHaveLength(1);
+
+    await request(app.getHttpServer())
+      .get('/purchases/returns')
+      .set('Authorization', 'Bearer ' + reader)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/purchases/returns/${id}`)
+      .set('Authorization', 'Bearer ' + reader)
+      .expect(403);
+
+    const foreign = await db.hospital.create({
+      data: {
+        code: 'FOREIGN-R1-' + randomUUID().slice(0, 6),
+        name: 'Foreign Hospital R1',
+      },
+    });
+    const auth = new AuthHelper(db, app.get(JwtService));
+    const foreignActor = await auth.createTestUser(
+      'purchase-return-foreign-reader',
+      'synthetic',
+      { hospitalId: foreign.id, permissions: ['purchases:manage'] },
+    );
+
+    const foreignList = await request(app.getHttpServer())
+      .get('/purchases/returns')
+      .set('Authorization', 'Bearer ' + foreignActor.accessToken)
+      .expect(200);
+    const foreignListBody = foreignList.body as {
+      items: unknown[];
+      summary: { totalReturnedAmount: string };
+    };
+    expect(foreignListBody.items).toHaveLength(0);
+    expect(foreignListBody.summary.totalReturnedAmount).toBe('0.000');
+
+    await request(app.getHttpServer())
+      .get(`/purchases/returns/${id}`)
+      .set('Authorization', 'Bearer ' + foreignActor.accessToken)
+      .expect(404);
+  });
 });

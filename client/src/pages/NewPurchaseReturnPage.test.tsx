@@ -156,4 +156,18 @@ describe("Supplier purchase return line and retry contract", () => {
       screen.getByRole("button", { name: "حفظ وإصدار المرتجع" }),
     ).toBeDisabled();
   });
+
+  it("displays live 3-decimal LYD estimated return total using Money precision", async () => {
+    open();
+    fireEvent.change(await screen.findByLabelText("الكمية المرجعة #11"), {
+      target: { value: "1.500" },
+    });
+    fireEvent.change(screen.getByLabelText("الكمية المرجعة #12"), {
+      target: { value: "2.250" },
+    });
+    // 1.500 * 10 + 2.250 * 20 = 15.000 + 45.000 = 60.000 LYD
+    expect(screen.getByTestId("estimated-return-total")).toHaveTextContent(
+      "60.000",
+    );
+  });
 });

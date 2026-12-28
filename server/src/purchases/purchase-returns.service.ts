@@ -5,8 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma } from '@prisma/client';
+import { Prisma, PurchaseReturnStatus } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
+import { tafqeetArabic } from '../common/utils/tafqeet.util';
 import { cashTransaction, evidence } from '../cashier/cash-control';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
@@ -30,6 +31,300 @@ type ReturnInput = {
 @Injectable()
 export class PurchaseReturnsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async listReturns(
+    hospitalId: number,
+    params: {
+      search?: string;
+      supplierId?: number;
+      status?: PurchaseReturnStatus;
+      fromDate?: string;
+      toDate?: string;
+      page?: number;
+      limit?: number;
+    },
+  ) {
+    const page = Math.max(1, Math.trunc(params.page || 1));
+    const limit = Math.min(100, Math.max(1, Math.trunc(params.limit || 20)));
+    const skip = (page - 1) * limit;
+
+    const where: Prisma.PurchaseReturnWhereInput = { hospitalId };
+    if (params.supplierId) where.supplierId = params.supplierId;
+    if (params.status) where.status = params.status;
+
+    if (params.fromDate || params.toDate) {
+      const returnDate: Prisma.DateTimeFilter = {};
+      if (params.fromDate) {
+        const start = new Date(
+          /^\d{4}-\d{2}-\d{2}$/.test(params.fromDate)
+            ? `${params.fromDate}T00:00:00.000Z`
+            : params.fromDate,
+        );
+        if (Number.isNaN(start.getTime()))
+          throw new BadRequestException('تاريخ البداية غير صالح');
+        returnDate.gte = start;
+      }
+      if (params.toDate) {
+        const end = new Date(
+          /^\d{4}-\d{2}-\d{2}$/.test(params.toDate)
+            ? `${params.toDate}T23:59:59.999Z`
+            : params.toDate,
+        );
+        if (Number.isNaN(end.getTime()))
+          throw new BadRequestException('تاريخ النهاية غير صالح');
+        returnDate.lte = end;
+      }
+      where.returnDate = returnDate;
+    }
+
+    const search = params.search?.trim();
+    if (search) {
+      const or: Prisma.PurchaseReturnWhereInput[] = [
+        { reason: { contains: search, mode: 'insensitive' } },
+        { supplier: { name: { contains: search, mode: 'insensitive' } } },
+        { supplier: { code: { contains: search, mode: 'insensitive' } } },
+        {
+          purchaseInvoice: {
+            invoiceNumber: { contains: search, mode: 'insensitive' },
+          },
+        },
+      ];
+      if (/^\d+$/.test(search)) {
+        const numeric = Number(search);
+        if (Number.isSafeInteger(numeric) && numeric > 0) {
+          or.push({ id: numeric }, { purchaseInvoiceId: numeric });
+        }
+      }
+      where.OR = or;
+    }
+
+    const [rows, totalCount, completedCount, sumAgg] = await Promise.all([
+      this.prisma.purchaseReturn.findMany({
+        where,
+        orderBy: [{ returnDate: 'desc' }, { id: 'desc' }],
+        skip,
+        take: limit,
+        include: {
+          supplier: { select: { id: true, name: true, code: true } },
+          purchaseInvoice: {
+            select: {
+              id: true,
+              invoiceNumber: true,
+              currency: true,
+              warehouse: { select: { id: true, name: true } },
+            },
+          },
+          accountingEntry: {
+            select: { id: true, entryDate: true, postingKey: true },
+          },
+          lines: {
+            orderBy: { id: 'asc' },
+            select: {
+              id: true,
+              productId: true,
+              quantity: true,
+              unitPrice: true,
+              totalAmount: true,
+              product: { select: { id: true, code: true, name: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.purchaseReturn.count({ where }),
+      this.prisma.purchaseReturn.count({
+        where: { ...where, status: PurchaseReturnStatus.COMPLETED },
+      }),
+      this.prisma.purchaseReturn.aggregate({
+        where: { ...where, status: PurchaseReturnStatus.COMPLETED },
+        _sum: { netAmount: true },
+      }),
+    ]);
+
+    const userIds = [
+      ...new Set(
+        rows
+          .map((row) => row.createdById)
+          .filter((id): id is number => id !== null),
+      ),
+    ];
+    const users = userIds.length
+      ? await this.prisma.user.findMany({
+          where: { id: { in: userIds }, hospitalId },
+          select: { id: true, fullName: true },
+        })
+      : [];
+    const userMap = new Map(users.map((u) => [u.id, u]));
+
+    const items = rows.map((row) => ({
+      id: row.id,
+      hospitalId: row.hospitalId,
+      supplierId: row.supplierId,
+      purchaseInvoiceId: row.purchaseInvoiceId,
+      returnDate: row.returnDate,
+      status: row.status,
+      reason: row.reason,
+      totalAmount: Money.toDbString(row.totalAmount),
+      vatAmount: Money.toDbString(row.vatAmount),
+      netAmount: Money.toDbString(row.netAmount),
+      currency: row.purchaseInvoice.currency || 'LYD',
+      createdById: row.createdById,
+      createdBy: row.createdById
+        ? (userMap.get(row.createdById) ?? null)
+        : null,
+      supplier: row.supplier,
+      purchaseInvoice: row.purchaseInvoice,
+      accountingEntry: row.accountingEntry,
+      lines: row.lines.map((line) => ({
+        ...line,
+        quantity: Money.toDbString(line.quantity),
+        unitPrice: Money.toUnitDbString(line.unitPrice),
+        totalAmount: Money.toDbString(line.totalAmount),
+      })),
+    }));
+
+    return {
+      items,
+      meta: {
+        totalCount,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(totalCount / limit)),
+      },
+      summary: {
+        totalReturnsCount: totalCount,
+        completedCount,
+        totalReturnedAmount: Money.toDbString(sumAgg._sum.netAmount ?? 0),
+      },
+    };
+  }
+
+  async getReturnById(hospitalId: number, returnId: number) {
+    const ret = await this.prisma.purchaseReturn.findFirst({
+      where: { id: returnId, hospitalId },
+      include: {
+        supplier: {
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            phone: true,
+            email: true,
+            address: true,
+          },
+        },
+        purchaseInvoice: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            invoiceDate: true,
+            currency: true,
+            status: true,
+            totalAmount: true,
+            netAmount: true,
+            warehouse: { select: { id: true, name: true } },
+          },
+        },
+        accountingEntry: {
+          select: {
+            id: true,
+            entryDate: true,
+            description: true,
+            postingKey: true,
+            lines: {
+              orderBy: { id: 'asc' },
+              select: {
+                id: true,
+                debit: true,
+                credit: true,
+                account: { select: { id: true, code: true, name: true } },
+              },
+            },
+          },
+        },
+        lines: {
+          orderBy: { id: 'asc' },
+          include: {
+            product: { select: { id: true, code: true, name: true } },
+            purchaseInvoiceLine: {
+              select: {
+                id: true,
+                quantity: true,
+                unitPrice: true,
+                batchNumber: true,
+                expiryDate: true,
+              },
+            },
+            productStock: {
+              select: { id: true, batchNumber: true, expiryDate: true },
+            },
+          },
+        },
+      },
+    });
+    if (!ret) {
+      throw new NotFoundException('مرتجع المشتريات غير موجود في المنشأة');
+    }
+
+    const createdBy = ret.createdById
+      ? await this.prisma.user.findFirst({
+          where: { id: ret.createdById, hospitalId },
+          select: { id: true, fullName: true },
+        })
+      : null;
+
+    const currency = ret.purchaseInvoice.currency || 'LYD';
+    const fixedAmount = Money.toFixed(Money.fromPrisma(ret.netAmount), 3);
+    const [rawDinar, dirhamPart] = fixedAmount.split('.');
+    const dinarPart = rawDinar.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    const amountInWords = tafqeetArabic(Money.fromPrisma(ret.netAmount), {
+      currency,
+    });
+
+    return {
+      id: ret.id,
+      hospitalId: ret.hospitalId,
+      supplierId: ret.supplierId,
+      purchaseInvoiceId: ret.purchaseInvoiceId,
+      returnDate: ret.returnDate,
+      status: ret.status,
+      reason: ret.reason,
+      createdById: ret.createdById,
+      createdBy,
+      createdAt: ret.createdAt,
+      updatedAt: ret.updatedAt,
+      accountingEntryId: ret.accountingEntryId,
+      totalAmount: Money.toDbString(ret.totalAmount),
+      vatAmount: Money.toDbString(ret.vatAmount),
+      netAmount: Money.toDbString(ret.netAmount),
+      currency,
+      amountInWords,
+      dinarPart,
+      dirhamPart,
+      supplier: ret.supplier,
+      purchaseInvoice: {
+        ...ret.purchaseInvoice,
+        totalAmount: Money.toDbString(ret.purchaseInvoice.totalAmount),
+        netAmount: Money.toDbString(ret.purchaseInvoice.netAmount),
+      },
+      accountingEntry: ret.accountingEntry
+        ? {
+            ...ret.accountingEntry,
+            lines: ret.accountingEntry.lines.map((line) => ({
+              ...line,
+              debit: Money.toDbString(line.debit),
+              credit: Money.toDbString(line.credit),
+            })),
+          }
+        : null,
+      lines: ret.lines.map((line) => ({
+        ...line,
+        quantity: Money.toDbString(line.quantity),
+        unitPrice: Money.toUnitDbString(line.unitPrice),
+        totalAmount: Money.toDbString(line.totalAmount),
+      })),
+    };
+  }
+
   async createReturn(hospitalId: number, userId: number, dto: ReturnInput) {
     const reason = evidence(dto.reason);
     if (

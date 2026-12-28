@@ -433,6 +433,7 @@ export function MainLayout() {
         { label: "استلام بضاعة (GRN)", path: "/inventory/procurement/grn/new", access: "inventory:stock:manage", translationKey: "grn", group: "المشتريات والموردون" },
         { label: "الموردون", path: "/suppliers", access: "purchases:suppliers:manage", translationKey: "suppliers", group: "المشتريات والموردون" },
         { label: "فواتير المشتريات", path: "/purchases/invoices", access: "purchases:invoices:manage", translationKey: "purchaseInvoices", group: "المشتريات والموردون" },
+        { label: "مرتجعات المشتريات", path: "/purchases/returns", access: "purchases:invoices:manage", translationKey: "purchaseReturns", group: "المشتريات والموردون" },
         { label: "تحليل ذمم الموردين", path: "/suppliers/aging", access: "purchases:dashboard:view", translationKey: "supplierAging", group: "المشتريات والموردون" },
 
         { label: "البيانات الأساسية (الأصناف)", path: "/inventory/master-data/products", access: "inventory:stock:manage", translationKey: "products", group: "البيانات الأساسية والإعدادات" },

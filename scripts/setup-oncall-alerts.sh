@@ -97,7 +97,14 @@ chmod 700 -- "$ALERTS_DIR/scripts/render-alertmanager-config.sh"
 
 AM_OUT="$ALERTS_DIR/alertmanager.generated.yml"
 OUTPUT_PATH="$AM_OUT" bash "$ALERTS_DIR/scripts/render-alertmanager-config.sh"
-chmod 600 -- "$AM_OUT"
+if [[ "$(id -u)" -eq 0 ]]; then
+  chown 0:65534 -- "$AM_OUT"
+  chmod 640 -- "$AM_OUT"
+else
+  chmod 600 -- "$AM_OUT"
+fi
+chmod 755 -- "$ALERTS_DIR/monitoring"
+chmod 644 -- "$ALERTS_DIR/monitoring/prometheus.vps.yml" "$ALERTS_DIR/monitoring/alert.rules.yml"
 
 if [[ "${SKIP_DOCKER_VALIDATE:-false}" != "true" ]] && command -v docker >/dev/null 2>&1; then
   STAGED_ABS="$(cd -- "$ALERTS_DIR" && pwd -P)"
