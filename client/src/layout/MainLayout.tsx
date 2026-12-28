@@ -414,6 +414,7 @@ export function MainLayout() {
         { label: "لوحة تحكم المخزون", path: "/inventory/dashboard", access: "inventory:stock:view", translationKey: "stockDashboard", group: "المخزون والمراقبة" },
         { label: "تنبيهات المخزون والنواقص", path: "/inventory/alerts", access: "inventory:stock:view", translationKey: "inventoryAlerts", group: "المخزون والمراقبة" },
         { label: "مخزون الصيدلية", path: "/pharmacy/stock", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "pharmacyStock", group: "المخزون والمراقبة" },
+        { label: "مرتجعات العنابر والأدوية (JCI)", path: "/inventory/ward-returns", access: "inventory:view", translationKey: "wardReturns", group: "المخزون والمراقبة" },
         { label: "تقارير المخزون والصيدلية", path: "/reports/inventory-pharmacy", access: "inventory:view", translationKey: "inventoryPharmacyReports", group: "المخزون والمراقبة" },
         { label: "تقرير حركات الصيدلية", path: "/pharmacy/stock-report", access: "pharmacy:inventory:view", requiredModule: "PHARMACY", translationKey: "stockReport", group: "المخزون والمراقبة" },
 

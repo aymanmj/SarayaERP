@@ -31,6 +31,11 @@ const InventoryAlertsPage = lazy(() =>
     default: m.InventoryAlertsPage,
   })),
 );
+const WardStockReturnsPage = lazy(() =>
+  import("../pages/inventory/WardStockReturnsPage").then((m) => ({
+    default: m.WardStockReturnsPage,
+  })),
+);
 
 const MaterialRequestsPage = lazy(() =>
   import("../pages/inventory/MaterialRequestsPage").then((m) => ({
@@ -102,6 +107,7 @@ export const InventoryRoutes = (
     {/* Supply Chain Dashboard */}
     <Route path="/inventory/dashboard" element={<InventoryDashboardPage />} />
     <Route path="/inventory/alerts" element={<InventoryAlertsPage />} />
+    <Route path="/inventory/ward-returns" element={<WardStockReturnsPage />} />
     <Route path="/inventory/consumption-operations" element={<ConsumptionOperationsPage />} />
 
     {/* Warehouse Management */}

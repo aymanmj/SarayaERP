@@ -155,6 +155,12 @@ export class ControlledConsignmentController {
     );
   }
 
+  @Get('ward-returns/lookups')
+  @Permissions('inventory:view', 'pharmacy:view')
+  getWardReturnLookups(@CurrentUser() user: JwtPayload) {
+    return this.governanceService.getWardReturnLookups(user.hospitalId);
+  }
+
   @Get('ward-returns')
   @Permissions('inventory:view', 'pharmacy:view')
   listWardReturns(@CurrentUser() user: JwtPayload) {

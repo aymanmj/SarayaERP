@@ -5,13 +5,16 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AccountingSourceModule,
   Prisma,
+  ProductType,
   PurchaseInvoiceStatus,
   StockTransactionType,
   SystemAccountKey,
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
+import { financialPeriod } from '../accounting/financial-posting';
 import { Money } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
@@ -715,6 +718,42 @@ export class ControlledConsignmentService {
   // 3. Ward Stock Returns (Nurse Request -> Independent Pharmacist Approval)
   // =========================================================================
 
+  async getWardReturnLookups(hospitalId: number) {
+    const [warehouses, products, wards] = await Promise.all([
+      this.prisma.warehouse.findMany({
+        where: { hospitalId, isActive: true },
+        select: { id: true, code: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.product.findMany({
+        where: { hospitalId, isActive: true, isDeleted: false },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          type: true,
+          costPrice: true,
+        },
+        orderBy: { name: 'asc' },
+        take: 500,
+      }),
+      this.prisma.ward.findMany({
+        where: { hospitalId, isActive: true },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    return {
+      warehouses,
+      products: products.map((product) => ({
+        ...product,
+        costPrice: Money.toUnitDbString(product.costPrice),
+      })),
+      wards,
+    };
+  }
+
   async listWardReturns(hospitalId: number) {
     return this.prisma.wardStockReturn.findMany({
       where: { hospitalId },
@@ -823,7 +862,7 @@ export class ControlledConsignmentService {
       const existing = await tx.wardStockReturn.findFirst({
         where: { id: returnId, hospitalId },
         include: {
-          product: { select: { id: true, costPrice: true } },
+          product: { select: { id: true, type: true, costPrice: true } },
         },
       });
       if (!existing) {
@@ -840,6 +879,7 @@ export class ControlledConsignmentService {
 
       const now = new Date();
       let stockTransactionId: number | null = null;
+      let accountingEntryId: number | null = null;
       let nextStatus: 'APPROVED_RESTOCKED' | 'REJECTED_DESTROY' =
         'REJECTED_DESTROY';
 
@@ -917,6 +957,78 @@ export class ControlledConsignmentService {
           where: { id: existing.productId },
           data: { stockOnHand: { increment: new Prisma.Decimal(qtyStr) } },
         });
+
+        // Balanced accounting reversal (Dr Inventory / Cr COGS) when hospital accounting is configured
+        const hasFinancialYear =
+          (await tx.financialYear.count({ where: { hospitalId } })) > 0;
+        if (hasFinancialYear && totalCostDec.gt(0)) {
+          const { financialYear, period } = await financialPeriod(
+            tx,
+            hospitalId,
+            now,
+          );
+          let invKey: SystemAccountKey = SystemAccountKey.INVENTORY_DRUGS;
+          let cogsKey: SystemAccountKey = SystemAccountKey.COGS_DRUGS;
+          if (existing.product.type === ProductType.SUPPLY) {
+            invKey = SystemAccountKey.INVENTORY_SUPPLIES;
+            cogsKey = SystemAccountKey.COGS_SUPPLIES;
+          } else if (existing.product.type === ProductType.LAB_REAGENT) {
+            invKey = SystemAccountKey.INVENTORY_LAB;
+            cogsKey = SystemAccountKey.COGS_LAB;
+          }
+          const [invMapping, cogsMapping] = await Promise.all([
+            tx.systemAccountMapping.findFirst({
+              where: {
+                hospitalId,
+                key: invKey,
+                isActive: true,
+                account: { hospitalId, isActive: true },
+              },
+              select: { accountId: true },
+            }),
+            tx.systemAccountMapping.findFirst({
+              where: {
+                hospitalId,
+                key: cogsKey,
+                isActive: true,
+                account: { hospitalId, isActive: true },
+              },
+              select: { accountId: true },
+            }),
+          ]);
+          if (invMapping && cogsMapping) {
+            const totalStr = Money.toDbString(totalCostDec);
+            const journal = await tx.accountingEntry.create({
+              data: {
+                hospitalId,
+                postingKey: `ward-return:${hospitalId}:${existing.id}`,
+                sourceModule: AccountingSourceModule.INVENTORY,
+                sourceId: existing.id,
+                entryDate: now,
+                financialYearId: financialYear.id,
+                financialPeriodId: period.id,
+                createdById: reviewedById,
+                description: `مرتجع عنبر معتمد #${existing.id} — إعادة للمخزون`,
+                lines: {
+                  create: [
+                    {
+                      accountId: invMapping.accountId,
+                      debit: totalStr,
+                      credit: '0.000',
+                    },
+                    {
+                      accountId: cogsMapping.accountId,
+                      debit: '0.000',
+                      credit: totalStr,
+                    },
+                  ],
+                },
+              },
+            });
+            accountingEntryId = journal.id;
+          }
+        }
+
         nextStatus = 'APPROVED_RESTOCKED';
       }
 
@@ -948,11 +1060,15 @@ export class ControlledConsignmentService {
           decision: dto.decision,
           status: nextStatus,
           stockTransactionId,
+          accountingEntryId,
           quantity: Money.toDbString(existing.quantity),
         },
       });
 
-      return { wardReturn: updated, audit: auditEntry };
+      return {
+        wardReturn: { ...updated, accountingEntryId },
+        audit: auditEntry,
+      };
     });
 
     publishCommittedCriticalAudit(audit);

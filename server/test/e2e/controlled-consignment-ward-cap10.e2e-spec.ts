@@ -388,4 +388,210 @@ describe('CAP10 Controlled Substances, Consignment Stock & Ward Stock Returns (M
       .send({ decision: 'REJECT_DESTROY' })
       .expect(404);
   });
+
+  it('provides ward return lookups and posts balanced Dr Inventory / Cr COGS journal atomically on APPROVE_RESTOCK when accounting is configured', async () => {
+    const pharmacist = await auth.createTestUser('r3-pharm', 'Pass123!', {
+      permissions: [
+        'inventory:view',
+        'inventory:manage',
+        'pharmacy:view',
+        'pharmacy:manage',
+      ],
+    });
+    const hospitalId = pharmacist.user.hospitalId;
+    const nurse = await auth.createTestUser('r3-nurse', 'Pass123!', {
+      hospitalId,
+      permissions: [
+        'inventory:view',
+        'inventory:manage',
+        'pharmacy:view',
+        'pharmacy:manage',
+      ],
+    });
+
+    const year = new Date().getUTCFullYear();
+    const fy = await db.financialYear.create({
+      data: {
+        hospitalId,
+        code: 'R3-FY',
+        name: String(year),
+        startDate: new Date(`${year}-01-01T00:00:00.000Z`),
+        endDate: new Date(`${year}-12-31T23:59:59.999Z`),
+        status: 'OPEN',
+        isCurrent: true,
+      },
+    });
+    const period = await db.financialPeriod.create({
+      data: {
+        financialYearId: fy.id,
+        periodCode: 'R3-P1',
+        periodIndex: 1,
+        monthStartDate: new Date(`${year}-01-01T00:00:00.000Z`),
+        monthEndDate: new Date(`${year}-12-31T23:59:59.999Z`),
+        numberOfDays: 365,
+        isOpen: true,
+      },
+    });
+
+    const invAccount = await db.account.create({
+      data: {
+        hospitalId,
+        code: '1401-R3',
+        name: 'Drug Inventory R3',
+        type: 'ASSET',
+      },
+    });
+    const cogsAccount = await db.account.create({
+      data: {
+        hospitalId,
+        code: '5101-R3',
+        name: 'Drug COGS R3',
+        type: 'EXPENSE',
+      },
+    });
+    await db.systemAccountMapping.createMany({
+      data: [
+        { hospitalId, key: 'INVENTORY_DRUGS', accountId: invAccount.id },
+        { hospitalId, key: 'COGS_DRUGS', accountId: cogsAccount.id },
+      ],
+    });
+
+    const warehouse = await db.warehouse.create({
+      data: { hospitalId, code: 'WH-R3', name: 'Main Pharmacy R3' },
+    });
+    const ward = await db.ward.create({
+      data: { hospitalId, name: 'Surgical Ward A' },
+    });
+    const product = await db.product.create({
+      data: {
+        hospitalId,
+        code: 'MED-R3',
+        name: 'Ceftriaxone 1g R3',
+        type: 'DRUG',
+        costPrice: '8.2500',
+        sellPrice: '15.0000',
+        stockOnHand: '10.000',
+      },
+    });
+
+    const lookupsRes = await request(app.getHttpServer())
+      .get('/inventory/governance/ward-returns/lookups')
+      .auth(nurse.accessToken, { type: 'bearer' })
+      .expect(200);
+    const lookups = lookupsRes.body as {
+      warehouses: { id: number }[];
+      products: { id: number; costPrice: string }[];
+      wards: { id: number }[];
+    };
+    expect(lookups.warehouses.map((w) => w.id)).toContain(warehouse.id);
+    expect(lookups.wards.map((w) => w.id)).toContain(ward.id);
+    expect(lookups.products.find((p) => p.id === product.id)?.costPrice).toBe(
+      '8.2500',
+    );
+
+    const createRes = await request(app.getHttpServer())
+      .post('/inventory/governance/ward-returns')
+      .auth(nurse.accessToken, { type: 'bearer' })
+      .send({
+        warehouseId: warehouse.id,
+        wardId: ward.id,
+        productId: product.id,
+        batchNumber: 'LOT-R3',
+        expiryDate: `${year + 2}-06-01T00:00:00.000Z`,
+        quantity: 6,
+        reason: 'Intact unopened vials returned from ward',
+        sealIntact: true,
+        coldChainMaintained: true,
+      })
+      .expect(201);
+    const returnId = (createRes.body as { id: number }).id;
+
+    const reviewRes = await request(app.getHttpServer())
+      .post(`/inventory/governance/ward-returns/${returnId}/review`)
+      .auth(pharmacist.accessToken, { type: 'bearer' })
+      .send({
+        decision: 'APPROVE_RESTOCK',
+        reviewNotes: 'Approved and posted to ledger',
+      })
+      .expect(201);
+    const reviewBody = reviewRes.body as {
+      status: string;
+      accountingEntryId: number | null;
+    };
+    expect(reviewBody.status).toBe('APPROVED_RESTOCKED');
+    expect(reviewBody.accountingEntryId).toBeGreaterThan(0);
+
+    const journal = await db.accountingEntry.findUniqueOrThrow({
+      where: { postingKey: `ward-return:${hospitalId}:${returnId}` },
+      include: { lines: { orderBy: { id: 'asc' } } },
+    });
+    expect(journal.lines).toHaveLength(2);
+    expect(journal.lines[0]).toMatchObject({
+      accountId: invAccount.id,
+    });
+    expect(journal.lines[0].debit.toFixed(3)).toBe('49.500');
+    expect(journal.lines[0].credit.toFixed(3)).toBe('0.000');
+    expect(journal.lines[1]).toMatchObject({
+      accountId: cogsAccount.id,
+    });
+    expect(journal.lines[1].debit.toFixed(3)).toBe('0.000');
+    expect(journal.lines[1].credit.toFixed(3)).toBe('49.500');
+
+    // Rejected return creates NO journal entry
+    const rejectedRes = await request(app.getHttpServer())
+      .post('/inventory/governance/ward-returns')
+      .auth(nurse.accessToken, { type: 'bearer' })
+      .send({
+        warehouseId: warehouse.id,
+        wardId: ward.id,
+        productId: product.id,
+        batchNumber: 'LOT-BAD',
+        quantity: 2,
+        reason: 'Damaged seal returned',
+        sealIntact: false,
+        coldChainMaintained: true,
+      })
+      .expect(201);
+    const rejectedId = (rejectedRes.body as { id: number }).id;
+    await request(app.getHttpServer())
+      .post(`/inventory/governance/ward-returns/${rejectedId}/review`)
+      .auth(pharmacist.accessToken, { type: 'bearer' })
+      .send({ decision: 'REJECT_DESTROY', reviewNotes: 'Destroyed' })
+      .expect(201);
+    expect(
+      await db.accountingEntry.findUnique({
+        where: { postingKey: `ward-return:${hospitalId}:${rejectedId}` },
+      }),
+    ).toBeNull();
+
+    // Closed financial period rolls back restock atomically
+    await db.financialPeriod.update({
+      where: { id: period.id },
+      data: { isOpen: false },
+    });
+    const closedRetRes = await request(app.getHttpServer())
+      .post('/inventory/governance/ward-returns')
+      .auth(nurse.accessToken, { type: 'bearer' })
+      .send({
+        warehouseId: warehouse.id,
+        productId: product.id,
+        batchNumber: 'LOT-CLOSED',
+        expiryDate: `${year + 2}-06-01T00:00:00.000Z`,
+        quantity: 3,
+        reason: 'Closed period test',
+        sealIntact: true,
+        coldChainMaintained: true,
+      })
+      .expect(201);
+    const closedRetId = (closedRetRes.body as { id: number }).id;
+    await request(app.getHttpServer())
+      .post(`/inventory/governance/ward-returns/${closedRetId}/review`)
+      .auth(pharmacist.accessToken, { type: 'bearer' })
+      .send({ decision: 'APPROVE_RESTOCK' })
+      .expect(400);
+    const stockAfterRollback = await db.product.findUniqueOrThrow({
+      where: { id: product.id },
+    });
+    expect(stockAfterRollback.stockOnHand.toFixed(3)).toBe('16.000');
+  });
 });
