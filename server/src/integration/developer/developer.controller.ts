@@ -16,6 +16,9 @@ import { PermissionsGuard } from '../../auth/permissions.guard';
 import { Permissions } from '../../auth/permissions.decorator';
 import { RequireFeature } from '../../licensing/license.decorator';
 import { SystemFeature } from '../../licensing/enums/system-features.enum';
+import type { JwtPayload } from '../../auth/jwt-payload.type';
+
+type AuthedRequest = { user: JwtPayload };
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @RequireFeature(SystemFeature.API_GATEWAY)
@@ -26,7 +29,7 @@ export class DeveloperController {
 
   @Post('apps')
   async registerApp(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Body() body: { name: string; redirectUris: string[] },
   ) {
     return this.developerService.registerApp(
@@ -37,13 +40,13 @@ export class DeveloperController {
   }
 
   @Get('apps')
-  async listApps(@Req() req: any) {
+  async listApps(@Req() req: AuthedRequest) {
     return this.developerService.listApps(req.user.hospitalId);
   }
 
   @Patch('apps/:id')
   async updateApp(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body()
     body: { name?: string; redirectUris?: string[]; isActive?: boolean },
@@ -52,13 +55,16 @@ export class DeveloperController {
   }
 
   @Delete('apps/:id')
-  async deleteApp(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+  async deleteApp(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.developerService.deleteApp(id, req.user.hospitalId);
   }
 
   @Post('apps/:id/scopes')
   async addScope(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { scope: string },
   ) {
@@ -67,7 +73,7 @@ export class DeveloperController {
 
   @Delete('apps/:id/scopes/:scopeId')
   async removeScope(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Param('scopeId', ParseIntPipe) scopeId: number,
   ) {
@@ -76,7 +82,7 @@ export class DeveloperController {
 
   @Post('apps/:id/keys')
   async generateApiKey(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() body: { name?: string; expiresDays?: number },
   ) {
@@ -90,7 +96,7 @@ export class DeveloperController {
 
   @Delete('apps/:id/keys/:keyId')
   async revokeApiKey(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Param('keyId', ParseIntPipe) keyId: number,
   ) {

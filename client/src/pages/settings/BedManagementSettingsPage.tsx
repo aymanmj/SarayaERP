@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Edit2, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { formatMoney } from "../../utils/money";
 
 // Types
 type ServiceItemLite = { id: number; name: string; defaultPrice: number };
@@ -273,7 +274,7 @@ export default function BedManagementSettingsPage() {
                     <span>{t("beds.genderLabel")} {ward.gender === "Men" ? t("beds.genderMen") : ward.gender === "Women" ? t("beds.genderWomen") : t("beds.genderMixed")}</span>
                     <span>•</span>
                     <span>
-                      {t("beds.rateLabel")} {ward.serviceItem ? <span className="text-emerald-400 font-bold">{Number(ward.serviceItem.defaultPrice).toFixed(3)} LYD</span> : <span className="text-rose-400">{t("beds.unpriced")}</span>}
+                      {t("beds.rateLabel")} {ward.serviceItem ? <span className="text-emerald-400 font-bold">{formatMoney(ward.serviceItem.defaultPrice, false, 3)} LYD</span> : <span className="text-rose-400">{t("beds.unpriced")}</span>}
                     </span>
                     {ward.department && <><span>•</span><span>{t("beds.deptLabel")} {ward.department.name}</span></>}
                   </div>
@@ -400,7 +401,7 @@ export default function BedManagementSettingsPage() {
                 <label className="text-xs text-slate-400 block mb-1">{t("beds.pricingService")}</label>
                 <select className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-sm focus:outline-none focus:border-sky-500 transition text-white" value={wardForm.serviceItemId} onChange={(e) => setWardForm({ ...wardForm, serviceItemId: e.target.value })}>
                   <option value="">{t("beds.selectPricingService")}</option>
-                   {services.map((s) => <option key={s.id} value={s.id}>{s.name} ({Number(s.defaultPrice).toFixed(3)} د.ل)</option>)}
+                   {services.map((s) => <option key={s.id} value={s.id}>{s.name} ({formatMoney(s.defaultPrice, true, 3)})</option>)}
                 </select>
                 <p className="text-[10px] text-slate-500 mt-1">{t("beds.pricingNote")}</p>
               </div>

@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { getVoucher, Voucher, VoucherType } from '../../services/vouchersService';
 import PrintLayout from '../../components/print/PrintLayout';
+import { formatMoney } from '../../utils/money';
 
 export default function PrintVoucherPage() {
   const { t, i18n } = useTranslation();
@@ -27,7 +28,7 @@ export default function PrintVoucherPage() {
   if (!voucher) return <div className="p-8 text-center text-red-500">{t("accounting.vouchers.print.documentNotFound", "سند غير موجود")}</div>;
 
   const isReceipt = voucher.type === VoucherType.RECEIPT;
-  const title = isReceipt ? t("accounting.vouchers.print.permissionToCollectQadiya", "إذن قبض נقدية") : t("accounting.vouchers.print.permissionToDisburseCash", "إذن صرف نقدية");
+  const title = isReceipt ? t("accounting.vouchers.print.permissionToCollectQadiya", "إذن قبض نقدية") : t("accounting.vouchers.print.permissionToDisburseCash", "إذن صرف نقدية");
   const subtitle = isReceipt ? 'Receipt Voucher' : 'Payment Voucher';
 
   return (
@@ -47,7 +48,7 @@ export default function PrintVoucherPage() {
         </div>
         <div className="flex gap-4 items-center border-2 border-gray-300 p-3 rounded bg-gray-50">
           <span className="font-bold text-gray-600 w-24">{t("accounting.vouchers.print.amount", "المبلغ:")}</span>
-          <span className="font-black text-2xl tracking-wide">{Number(voucher.amount).toFixed(3)} {t("accounting.vouchers.print.lyd", "د.ل")}</span>
+          <span className="font-black text-2xl tracking-wide">{formatMoney(voucher.amount, false, 3)} {t("accounting.vouchers.print.lyd", "د.ل")}</span>
         </div>
         <div className="flex gap-4 items-center border-2 border-gray-300 p-3 rounded bg-gray-50">
           <span className="font-bold text-gray-600 w-24">{t("accounting.vouchers.print.referenceNumber", "رقم المرجع:")}</span>
@@ -65,7 +66,7 @@ export default function PrintVoucherPage() {
 
         <div className="flex">
           <span className="font-bold text-gray-700 w-48 shrink-0">{t("accounting.vouchers.print.anAmountOf", "مبلغاً وقدره:")}</span>
-          <span className="flex-1 border-b border-dashed border-gray-400 font-bold px-2">{Number(voucher.amount).toFixed(3)} {t("accounting.vouchers.print.onlyLyd", "دينار ليبي فقط لا غير")}</span>
+          <span className="flex-1 border-b border-dashed border-gray-400 font-bold px-2">{formatMoney(voucher.amount, false, 3)} {t("accounting.vouchers.print.onlyLyd", "دينار ليبي فقط لا غير")}</span>
         </div>
 
         <div className="flex">

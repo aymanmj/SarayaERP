@@ -5,6 +5,13 @@
 // =====================================================================
 
 import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import type {
+  FamilyRelation,
+  MedicationSource,
+  ProblemSeverity,
+  ProblemType,
+  SmokingStatus,
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -68,8 +75,8 @@ export class ClinicalProfileService {
         createdById: userId,
         description: dto.description,
         diagnosisCodeId: dto.diagnosisCodeId,
-        type: (dto.type as any) ?? 'ACTIVE',
-        severity: dto.severity as any,
+        type: (dto.type as ProblemType) ?? 'ACTIVE',
+        severity: dto.severity as ProblemSeverity | undefined,
         onsetDate: dto.onsetDate ? new Date(dto.onsetDate) : undefined,
         resolvedDate: dto.resolvedDate ? new Date(dto.resolvedDate) : undefined,
         notes: dto.notes,
@@ -121,8 +128,8 @@ export class ClinicalProfileService {
       where: { id: problemId },
       data: {
         description: dto.description,
-        type: dto.type as any,
-        severity: dto.severity as any,
+        type: dto.type as ProblemType | undefined,
+        severity: dto.severity as ProblemSeverity | undefined,
         resolvedDate: dto.resolvedDate ? new Date(dto.resolvedDate) : undefined,
         notes: dto.notes,
         isChronic: dto.isChronic,
@@ -196,7 +203,7 @@ export class ClinicalProfileService {
       create: {
         patientId,
         hospitalId,
-        smokingStatus: dto.smokingStatus as any,
+        smokingStatus: dto.smokingStatus as SmokingStatus | undefined,
         alcoholUse: dto.alcoholUse,
         occupation: dto.occupation,
         exerciseLevel: dto.exerciseLevel,
@@ -206,7 +213,7 @@ export class ClinicalProfileService {
         adlStatus: dto.adlStatus,
       },
       update: {
-        smokingStatus: dto.smokingStatus as any,
+        smokingStatus: dto.smokingStatus as SmokingStatus | undefined,
         alcoholUse: dto.alcoholUse,
         occupation: dto.occupation,
         exerciseLevel: dto.exerciseLevel,
@@ -285,7 +292,7 @@ export class ClinicalProfileService {
       data: {
         patientId,
         hospitalId,
-        relation: dto.relation as any,
+        relation: dto.relation as FamilyRelation,
         condition: dto.condition,
         ageOfOnset: dto.ageOfOnset,
         isDeceased: dto.isDeceased ?? false,
@@ -338,7 +345,7 @@ export class ClinicalProfileService {
         reason: dto.reason,
         startDate: dto.startDate ? new Date(dto.startDate) : undefined,
         isActive: dto.isActive ?? true,
-        source: (dto.source as any) ?? 'PATIENT_REPORTED',
+        source: (dto.source as MedicationSource) ?? 'PATIENT_REPORTED',
         notes: dto.notes,
       },
       include: {
@@ -498,7 +505,14 @@ export class ClinicalProfileService {
         where: { encounter: { patientId, hospitalId } },
         include: {
           createdBy: { select: { id: true, fullName: true } },
-          encounter: { select: { id: true, type: true, createdAt: true, department: { select: { name: true } } } },
+          encounter: {
+            select: {
+              id: true,
+              type: true,
+              createdAt: true,
+              department: { select: { name: true } },
+            },
+          },
         },
         orderBy: { createdAt: 'desc' },
       }),

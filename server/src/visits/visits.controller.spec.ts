@@ -1,14 +1,18 @@
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { VisitsController } from './visits.controller';
 import { VisitsService } from './visits.service';
 
 describe('VisitsController', () => {
   let controller: VisitsController;
-  let visitsService: any;
+  let visitsService: {
+    createVisit: jest.Mock;
+    listForEncounter: jest.Mock;
+  };
 
-  const user = {
+  const user: JwtPayload = {
     sub: 18,
     hospitalId: 2,
     roles: ['DOCTOR'],
@@ -40,14 +44,12 @@ describe('VisitsController', () => {
   it('creates a visit using the authenticated doctor id', async () => {
     visitsService.createVisit.mockResolvedValue({ id: 70 });
 
-    const result = await controller.create(
-      {
-        encounterId: 10,
-        notes: 'Patient stable',
-        diagnosisText: 'Viral syndrome',
-      } as any,
-      user as any,
-    );
+    const dto: Parameters<VisitsController['create']>[0] = {
+      encounterId: 10,
+      notes: 'Patient stable',
+      diagnosisText: 'Viral syndrome',
+    };
+    const result = await controller.create(dto, user);
 
     expect(result).toEqual({ id: 70 });
     expect(visitsService.createVisit).toHaveBeenCalledWith({
@@ -59,7 +61,7 @@ describe('VisitsController', () => {
     });
   });
 
-  it('rejects invalid encounter ids when listing visits', async () => {
+  it('rejects invalid encounter ids when listing visits', () => {
     expect(() => controller.listForEncounter('NaN', user)).toThrow(
       BadRequestException,
     );

@@ -15,6 +15,9 @@ import { NotificationsService } from './notifications.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
+
+type AuthedRequest = { user: JwtPayload };
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('notifications')
@@ -23,7 +26,10 @@ export class NotificationsController {
 
   @Permissions('notifications:view')
   @Get()
-  async getMyNotifications(@Req() req: any, @Query('unread') unread?: string) {
+  async getMyNotifications(
+    @Req() req: AuthedRequest,
+    @Query('unread') unread?: string,
+  ) {
     return this.service.getUserNotifications(
       req.user.hospitalId,
       req.user.sub,
@@ -34,7 +40,7 @@ export class NotificationsController {
   @Permissions('notifications:manage')
   @Post('devices')
   async registerDevice(
-    @Req() req: any,
+    @Req() req: AuthedRequest,
     @Body() body: { token: string; platform?: string },
   ) {
     if (!body.token) {
@@ -46,7 +52,7 @@ export class NotificationsController {
   // ✅ TEST ENDPOINT
   @Permissions('notifications:manage')
   @Post('test-push')
-  async testPush(@Req() req: any) {
+  async testPush(@Req() req: AuthedRequest) {
     return this.service.create(
       req.user.hospitalId,
       req.user.sub,
@@ -57,13 +63,16 @@ export class NotificationsController {
 
   @Permissions('notifications:manage')
   @Patch(':id/read')
-  async markRead(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+  async markRead(
+    @Req() req: AuthedRequest,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
     return this.service.markAsRead(req.user.hospitalId, req.user.sub, id);
   }
 
   @Permissions('notifications:manage')
   @Patch('read-all')
-  async markAllRead(@Req() req: any) {
+  async markAllRead(@Req() req: AuthedRequest) {
     return this.service.markAllRead(req.user.hospitalId, req.user.sub);
   }
 }

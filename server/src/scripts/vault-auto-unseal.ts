@@ -9,7 +9,12 @@ import * as path from 'path';
  * Initializes Vault if it's fresh and unseals it if it's sealed.
  * Saves the cluster keys securely to a local volume mapping.
  */
-async function autoUnsealVault() {
+interface VaultKeysFile {
+  keys: string[];
+  root_token: string;
+}
+
+async function autoUnsealVault(): Promise<void> {
   const vaultUrl = process.env.VAULT_ADDR || 'http://127.0.0.1:8200';
   const keysPath =
     process.env.VAULT_KEYS_PATH || '/app/data/keys/vault-cluster.json';
@@ -23,15 +28,17 @@ async function autoUnsealVault() {
           timeout: 2000,
         });
         break;
-      } catch (e) {
+      } catch {
         console.log(`⏳ Waiting for Vault API... (${i + 1}/10)`);
         await new Promise((r) => setTimeout(r, 2000));
       }
     }
 
     // 1. Check Initialization Status
-    const initRes = await axios.get(`${vaultUrl}/v1/sys/init`);
-    let keys: { keys: string[]; root_token: string } | null = null;
+    const initRes = await axios.get<{ initialized?: boolean }>(
+      `${vaultUrl}/v1/sys/init`,
+    );
+    let keys: VaultKeysFile | null = null;
 
     if (!initRes.data.initialized) {
       console.log('🔄 Vault is Uninitialized. Initializing Vault cluster...');
@@ -41,7 +48,10 @@ async function autoUnsealVault() {
         secret_threshold: 3,
       };
 
-      const res = await axios.post(`${vaultUrl}/v1/sys/init`, payload);
+      const res = await axios.post<VaultKeysFile>(
+        `${vaultUrl}/v1/sys/init`,
+        payload,
+      );
 
       keys = {
         keys: res.data.keys,
@@ -63,7 +73,7 @@ async function autoUnsealVault() {
       console.log('✅ Vault is already initialized.');
       // Load keys from file if exists
       if (fs.existsSync(keysPath)) {
-        keys = JSON.parse(fs.readFileSync(keysPath, 'utf8'));
+        keys = JSON.parse(fs.readFileSync(keysPath, 'utf8')) as VaultKeysFile;
       } else {
         console.error(
           `❌ Vault is initialized but keys file (${keysPath}) is missing! Cannot auto-unseal or fetch root token. ` +
@@ -74,15 +84,18 @@ async function autoUnsealVault() {
     }
 
     // 2. Check Seal Status
-    const sealRes = await axios.get(`${vaultUrl}/v1/sys/seal-status`);
+    const sealRes = await axios.get<{ sealed?: boolean }>(
+      `${vaultUrl}/v1/sys/seal-status`,
+    );
     if (sealRes.data.sealed) {
       console.log('🔓 Vault is Sealed. Auto-unsealing now...');
 
       let unsealed = false;
-      for (const key of keys!.keys) {
-        const unsealRes = await axios.post(`${vaultUrl}/v1/sys/unseal`, {
-          key,
-        });
+      for (const key of keys?.keys ?? []) {
+        const unsealRes = await axios.post<{ sealed?: boolean }>(
+          `${vaultUrl}/v1/sys/unseal`,
+          { key },
+        );
         if (!unsealRes.data.sealed) {
           unsealed = true;
           break;
@@ -100,10 +113,11 @@ async function autoUnsealVault() {
 
     // Export the token so the entrypoint can inject it
     console.log(`VAULT_ROOT_TOKEN_READY`);
-  } catch (error: any) {
-    console.error(`❌ Vault Auto-Unseal Error: ${error.message}`);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`❌ Vault Auto-Unseal Error: ${message}`);
     process.exit(1);
   }
 }
 
-autoUnsealVault();
+void autoUnsealVault();

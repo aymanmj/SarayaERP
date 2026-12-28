@@ -6,6 +6,7 @@ import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
+import { formatMoney } from "../utils/money";
 
 type AssetStatus = "IN_SERVICE" | "UNDER_MAINTENANCE" | "RETIRED" | "SOLD";
 
@@ -156,10 +157,10 @@ export default function AssetsPage() {
                   {formatDate(a.purchaseDate)}
                 </td>
                 <td className="px-4 py-3 text-amber-300">
-                  {Number(a.purchaseCost).toLocaleString()}
+                  {formatMoney(a.purchaseCost, false, 3)}
                 </td>
                 <td className="px-4 py-3 text-emerald-300 font-bold">
-                  {Number(a.currentValue).toLocaleString()}
+                  {formatMoney(a.currentValue, false, 3)}
                 </td>
                 <td className="px-4 py-3">
                   <span

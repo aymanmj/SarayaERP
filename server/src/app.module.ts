@@ -114,8 +114,19 @@ import { ArchiveModule } from './archive/archive.module'; // ✅ [NEW] Electroni
       global: true,
       middleware: {
         mount: true,
-        setup: (cls, req: any) => {
-          const forwarded = req.headers['x-forwarded-for'];
+        setup: (
+          cls,
+          req: {
+            headers?: Record<string, string | string[] | undefined>;
+            ip?: string;
+            connection?: { remoteAddress?: string };
+            socket?: { remoteAddress?: string };
+          },
+        ) => {
+          const forwardedHeader = req.headers?.['x-forwarded-for'];
+          const forwarded = Array.isArray(forwardedHeader)
+            ? forwardedHeader[0]
+            : forwardedHeader;
           cls.set(
             'ipAddress',
             forwarded

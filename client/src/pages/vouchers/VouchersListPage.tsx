@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { Plus, Check, X, Printer, Edit } from 'lucide-react';
 import { getVouchers, createVoucher, updateVoucher, postVoucher, cancelVoucher, Voucher, VoucherType, VoucherStatus } from '../../services/vouchersService';
 import VoucherModal from '../../components/vouchers/VoucherModal';
+import { formatMoney } from '../../utils/money';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 
@@ -137,7 +138,7 @@ export default function VouchersListPage() {
                     <td className="py-4 px-5 text-slate-300">{new Date(v.date).toLocaleDateString('ar-LY')}</td>
                     <td className="py-4 px-5 text-slate-200">{v.account?.name}</td>
                     <td className="py-4 px-5 text-slate-300">{v.payeeOrPayer || '-'}</td>
-                    <td className="py-4 px-5 font-bold text-amber-100">{Number(v.amount).toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })} {t("accounting.vouchers.print.lyd", "LYD")}</td>
+                    <td className="py-4 px-5 font-bold text-amber-100">{formatMoney(v.amount, false, 3)} {t("accounting.vouchers.print.lyd", "LYD")}</td>
                     <td className="py-4 px-5">
                       {v.status === VoucherStatus.DRAFT && <span className="bg-slate-800 text-slate-300 px-2.5 py-1 rounded-md text-xs border border-slate-700">{t("accounting.vouchers.list.draft", "Draft")}</span>}
                       {v.status === VoucherStatus.POSTED && <span className="bg-emerald-900/30 text-emerald-400 px-2.5 py-1 rounded-md text-xs border border-emerald-800/50">{t("accounting.vouchers.list.deported", "Posted")}</span>}

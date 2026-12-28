@@ -80,7 +80,9 @@ describe('FhirAuthGuard', () => {
     const result = await guard.canActivate(context);
     expect(result).toBe(true);
 
-    const req = context.switchToHttp().getRequest();
+    const req = context.switchToHttp().getRequest<{
+      smartContext?: { patient?: string; scope?: string };
+    }>();
     expect(req.smartContext).toBeDefined();
     expect(req.smartContext?.patient).toBe('123'); // Patient isolation context is set
     expect(req.smartContext?.scope).toBe('patient/*.read');
@@ -99,7 +101,9 @@ describe('FhirAuthGuard', () => {
     const result = await guard.canActivate(context);
     expect(result).toBe(true);
 
-    const req = context.switchToHttp().getRequest();
+    const req = context.switchToHttp().getRequest<{
+      smartContext?: { patient?: string; scope?: string };
+    }>();
     expect(req.smartContext).toBeDefined();
     expect(req.smartContext?.patient).toBeUndefined(); // Represents system level
   });

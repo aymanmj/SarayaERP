@@ -3,17 +3,15 @@ import {
   Get,
   Post,
   Body,
-  Patch,
   Param,
-  Delete,
   ParseIntPipe,
-  Req,
   UseGuards,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { DischargeSummaryService } from './discharge-summary.service';
 import { CreateDischargeSummaryDto } from './dto/discharge-summary.dto';
 
@@ -28,7 +26,7 @@ export class DischargeSummaryController {
   @Get('admission/:admissionId')
   getOrCreateDraft(
     @Param('admissionId', ParseIntPipe) admissionId: number,
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
   ) {
     return this.dischargeSummaryService.getOrCreateDraft(
       admissionId,
@@ -40,7 +38,7 @@ export class DischargeSummaryController {
   @Post()
   saveSummary(
     @Body() dto: CreateDischargeSummaryDto,
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
   ) {
     if (dto.hospitalId !== user.hospitalId) {
       throw new Error('Hospital ID mismatch');
@@ -50,7 +48,10 @@ export class DischargeSummaryController {
 
   @Permissions('discharge:manage')
   @Post(':id/sign')
-  signOff(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: any) {
+  signOff(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
     return this.dischargeSummaryService.signOff(id, user.hospitalId);
   }
 }

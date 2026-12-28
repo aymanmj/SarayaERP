@@ -287,14 +287,16 @@ export class RegistriesService {
 
   // --- Helper Methods ---
 
-  private async evaluateCriteria(criteriaList: any[]): Promise<number[]> {
+  private async evaluateCriteria(
+    criteriaList: { type?: string; value?: string }[],
+  ): Promise<number[]> {
     if (!criteriaList || criteriaList.length === 0) return [];
 
     const matchingPatientIds = new Set<number>();
 
     // Simplistic evaluation: Get all patients that have the diagnosis if criteria is DIAGNOSIS
     for (const criteria of criteriaList) {
-      if (criteria.type === 'DIAGNOSIS') {
+      if (criteria.type === 'DIAGNOSIS' && criteria.value) {
         const encounterDiagnoses =
           await this.prisma.encounterDiagnosis.findMany({
             where: { diagnosisCode: { code: criteria.value } },
@@ -311,7 +313,11 @@ export class RegistriesService {
 
   private async checkPatientGap(
     patientId: number,
-    rule: any,
+    rule: {
+      frequencyDays: number;
+      targetType: string;
+      targetValue: string;
+    },
   ): Promise<boolean> {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - rule.frequencyDays);

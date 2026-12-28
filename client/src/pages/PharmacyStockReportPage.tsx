@@ -582,7 +582,7 @@ export default function PharmacyStockReportPage() {
                         : signed.toFixed(3)}
                     </td>
                     <td className="px-4 py-2.5 font-mono text-slate-300 whitespace-nowrap">
-                      {Number(tRow.unitCost).toFixed(4)}
+                      {Money.toUnitDbString(tRow.unitCost ?? 0)}
                     </td>
                     <td className="px-4 py-2.5 font-mono font-bold text-slate-100 whitespace-nowrap">
                       {formatMoney(tRow.totalCostText ?? tRow.totalCost)}

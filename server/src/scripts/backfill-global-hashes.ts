@@ -25,12 +25,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
-import {
-  createHash,
-  createCipheriv,
-  createDecipheriv,
-  scryptSync,
-} from 'crypto';
+import { createHash, createDecipheriv, scryptSync } from 'crypto';
 
 const prisma = new PrismaClient();
 const DRY_RUN = process.env.DRY_RUN === '1';
@@ -129,7 +124,10 @@ async function main() {
         continue;
       }
 
-      const updateData: any = {};
+      const updateData: {
+        nationalIdHash?: string;
+        identityNumberHash?: string;
+      } = {};
       if (
         correctNationalIdHash &&
         gp.nationalIdHash !== correctNationalIdHash
@@ -156,9 +154,10 @@ async function main() {
         console.log(`✅ GP #${gp.id} "${gp.fullName}" → hashes updated`);
       }
       updated++;
-    } catch (error: any) {
+    } catch (error: unknown) {
       errors++;
-      console.error(`❌ GP #${gp.id}: ${error.message}`);
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`❌ GP #${gp.id}: ${message}`);
     }
   }
 
@@ -191,7 +190,7 @@ async function main() {
       });
       if (!gp) continue;
 
-      const syncData: any = {};
+      const syncData: { phoneHash?: string; emailHash?: string } = {};
       if (lp.phoneHash && !gp.phoneHash) {
         syncData.phoneHash = lp.phoneHash;
       }
@@ -215,9 +214,10 @@ async function main() {
         );
       }
       syncCount++;
-    } catch (error: any) {
+    } catch (error: unknown) {
       errors++;
-      console.error(`❌ LP #${lp.id}: ${error.message}`);
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`❌ LP #${lp.id}: ${message}`);
     }
   }
 

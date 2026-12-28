@@ -5,6 +5,7 @@ import { useEffect, useState, useMemo } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
+import { formatMoney } from "../utils/money";
 
 type ServiceItem = {
   id: number;
@@ -239,7 +240,7 @@ export default function PriceListDetailsPage() {
 
                     {/* السعر الأساسي (Read only) */}
                     <td className="p-3 text-center text-slate-400 bg-slate-900/30">
-                      {Number(row.defaultPrice).toFixed(3)}
+                      {formatMoney(row.defaultPrice, false, 3)}
                     </td>
 
                     {/* السعر المخصص (Editable) */}

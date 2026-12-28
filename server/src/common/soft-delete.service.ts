@@ -2,8 +2,18 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 
 interface SoftDeleteOptions {
   notFoundMessage: string;
-  where: any; // شروط البحث عن السجل (مثلاً { id, hospitalId, isDeleted: false })
-  extraUpdateData?: any; // حقول إضافية نريد تعديلها (مثلاً isActive: false)
+  where: Record<string, unknown>; // شروط البحث عن السجل (مثلاً { id, hospitalId, isDeleted: false })
+  extraUpdateData?: Record<string, unknown>; // حقول إضافية نريد تعديلها (مثلاً isActive: false)
+}
+
+interface SoftDeleteDelegate {
+  findFirst: (args: {
+    where: Record<string, unknown>;
+  }) => Promise<{ id: number } | null>;
+  update: (args: {
+    where: { id: number };
+    data: Record<string, unknown>;
+  }) => Promise<unknown>;
 }
 
 /**
@@ -17,7 +27,7 @@ export class SoftDeleteService {
    * delegate هو كائن Prisma مثل prisma.patient أو prisma.encounter أو prisma.serviceItem ...
    */
   async softDelete(
-    delegate: { findFirst: Function; update: Function },
+    delegate: SoftDeleteDelegate,
     options: SoftDeleteOptions,
     userId: number,
   ) {

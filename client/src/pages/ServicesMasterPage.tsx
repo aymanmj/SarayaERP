@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
+import { formatMoney } from "../utils/money";
 
 type ServiceCategory = { id: number; name: string; description?: string };
 
@@ -254,7 +255,7 @@ export default function ServicesMasterPage() {
                     </div>
                   ) : (
                     <span className="text-amber-300 font-bold">
-                      {Number(s.defaultPrice).toFixed(3)}
+                      {formatMoney(s.defaultPrice, false, 3)}
                     </span>
                   )}
                 </td>

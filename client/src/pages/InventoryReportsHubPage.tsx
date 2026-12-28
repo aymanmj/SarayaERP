@@ -37,7 +37,7 @@ import {
   SarayaReportPrintFooter,
   SarayaReportPrintHeader,
 } from "@/components/print/SarayaReportPrintChrome";
-import { formatMoney } from "@/utils/money";
+import { Money, formatMoney } from "@/utils/money";
 import { useAuth } from "@/hooks/useAuth";
 
 type ReportTab =
@@ -241,7 +241,7 @@ export default function InventoryReportsHubPage() {
         r.productCode ?? "",
         r.productType,
         Number(r.quantity).toFixed(3),
-        Number(r.avgUnitCost).toFixed(4),
+        Money.toUnitDbString(r.avgUnitCost ?? 0),
         r.costValueText,
         r.retailValueText,
         r.potentialMarginText,
@@ -722,7 +722,7 @@ export default function InventoryReportsHubPage() {
                         {Number(r.quantity).toFixed(3)}
                       </td>
                       <td className="p-3 font-mono text-slate-300 whitespace-nowrap">
-                        {Number(r.avgUnitCost).toFixed(4)}
+                        {Money.toUnitDbString(r.avgUnitCost ?? 0)}
                       </td>
                       <td className="p-3 font-mono font-bold text-emerald-400 whitespace-nowrap">
                         {formatMoney(r.costValueText)}

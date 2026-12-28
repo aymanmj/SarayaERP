@@ -13,11 +13,6 @@
     "src/analytics/analytics.service.spec.ts": {
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/app.module.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 1,
-      "@typescript-eslint/no-unsafe-call": 2,
-      "@typescript-eslint/no-unsafe-member-access": 6
-    },
     "src/attendance/attendance.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
       "@typescript-eslint/no-unsafe-member-access": 4,
@@ -39,10 +34,6 @@
     "src/clinical-pathways/clinical-pathways.service.ts": {
       "@typescript-eslint/no-unsafe-member-access": 2
     },
-    "src/clinical-profile/clinical-profile.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 8,
-      "prettier/prettier": 1
-    },
     "src/clinical-profile/dto/clinical-profile.dto.ts": {
       "@typescript-eslint/no-unused-vars": 2
     },
@@ -56,10 +47,6 @@
     },
     "src/clinical/registries/dto/upsert-registry.dto.ts": {
       "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/clinical/registries/registries.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-member-access": 5
     },
     "src/clinical/scheduling/resources.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 2
@@ -84,12 +71,6 @@
       "@typescript-eslint/no-unsafe-member-access": 1,
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/common/soft-delete.service.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 4,
-      "@typescript-eslint/no-unsafe-call": 2,
-      "@typescript-eslint/no-unsafe-function-type": 2,
-      "@typescript-eslint/no-unsafe-member-access": 1
-    },
     "src/dashboard/dashboard.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 4
     },
@@ -98,10 +79,6 @@
     },
     "src/departments/departments.service.ts": {
       "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/discharge-summary/discharge-summary.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 4,
-      "@typescript-eslint/no-unused-vars": 3
     },
     "src/discharge-summary/discharge-summary.service.ts": {
       "@typescript-eslint/no-unsafe-member-access": 4,
@@ -118,13 +95,6 @@
     },
     "src/icu/icu.service.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1
-    },
-    "src/integration/developer/developer.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 8
-    },
-    "src/integration/fhir/fhir.auth.guard.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-member-access": 5
     },
     "src/integration/integration.listener.ts": {
       "@typescript-eslint/require-await": 2
@@ -167,9 +137,6 @@
     },
     "src/note-templates/note-templates.controller.ts": {
       "@typescript-eslint/no-unsafe-member-access": 5
-    },
-    "src/notifications/notifications.controller.ts": {
-      "@typescript-eslint/no-unsafe-member-access": 9
     },
     "src/nursing/nursing.service.spec.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1
@@ -241,11 +208,6 @@
       "@typescript-eslint/no-unsafe-assignment": 2,
       "@typescript-eslint/no-unused-vars": 1
     },
-    "src/scripts/backfill-global-hashes.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 2,
-      "@typescript-eslint/no-unsafe-member-access": 6,
-      "@typescript-eslint/no-unused-vars": 1
-    },
     "src/scripts/dedup-global-patients.ts": {
       "@typescript-eslint/no-unsafe-member-access": 2
     },
@@ -255,11 +217,6 @@
     "src/scripts/migrate-to-mpi.ts": {
       "@typescript-eslint/no-unsafe-assignment": 1,
       "@typescript-eslint/no-unsafe-member-access": 3
-    },
-    "src/scripts/vault-auto-unseal.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 3,
-      "@typescript-eslint/no-unsafe-member-access": 6,
-      "@typescript-eslint/no-unused-vars": 1
     },
     "src/services/services.service.ts": {
       "@typescript-eslint/no-unused-vars": 1
@@ -280,19 +237,6 @@
     },
     "src/transfers/transfers.service.ts": {
       "@typescript-eslint/no-unused-vars": 1
-    },
-    "src/visits/visits.controller.spec.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 1,
-      "@typescript-eslint/no-unsafe-call": 2,
-      "@typescript-eslint/no-unsafe-member-access": 4,
-      "@typescript-eslint/require-await": 1
-    },
-    "src/websocket/nursing.gateway.ts": {
-      "@typescript-eslint/no-unsafe-assignment": 3,
-      "@typescript-eslint/no-unsafe-member-access": 3,
-      "@typescript-eslint/no-unsafe-return": 2,
-      "@typescript-eslint/no-unused-vars": 1,
-      "@typescript-eslint/restrict-template-expressions": 1
     },
     "test/audit.interceptor.spec.ts": {
       "@typescript-eslint/no-unsafe-function-type": 1,

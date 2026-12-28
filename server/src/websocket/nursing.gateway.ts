@@ -110,15 +110,17 @@ export class NursingGateway
         nurseId: user.id,
         nurseName: user.username,
       });
-    } catch (error) {
-      console.error('❌ Connection unauthorized:', error.message);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('❌ Connection unauthorized:', message);
       client.disconnect();
     }
   }
 
   handleDisconnect(client: Socket) {
-    const userId = client.data.userId;
-    const hospitalId = client.data.hospitalId;
+    const data = client.data as { userId?: number; hospitalId?: number };
+    const userId = data.userId;
+    const hospitalId = data.hospitalId;
 
     if (userId && hospitalId) {
       // Notify others
@@ -343,7 +345,7 @@ export class NursingGateway
       },
     });
 
-    const pendingMeds: any[] = [];
+    const pendingMeds: typeof activePrescriptions = [];
     const now = Date.now();
 
     for (const item of activePrescriptions) {
@@ -352,7 +354,6 @@ export class NursingGateway
         : 0;
 
       let isDue = false;
-      let reason = '';
 
       // Basic frequency logic
       switch (item.frequency) {
@@ -360,34 +361,29 @@ export class NursingGateway
           // Due if last admin was > 20 hours ago (buffer allowed)
           if (now - lastAdmin > 20 * 60 * 60 * 1000) {
             isDue = true;
-            reason = 'Daily dose due';
           }
           break;
         case 'BID':
           // Due if last admin > 10 hours
           if (now - lastAdmin > 10 * 60 * 60 * 1000) {
             isDue = true;
-            reason = 'BID dose due';
           }
           break;
         case 'TID':
           // Due if last admin > 6 hours
           if (now - lastAdmin > 6 * 60 * 60 * 1000) {
             isDue = true;
-            reason = 'TID dose due';
           }
           break;
         case 'QID':
           // Due if last admin > 4 hours
           if (now - lastAdmin > 4 * 60 * 60 * 1000) {
             isDue = true;
-            reason = 'QID dose due';
           }
           break;
         case 'ONCE':
           if (lastAdmin === 0) {
             isDue = true;
-            reason = 'One-time dose not given';
           }
           break;
       }
@@ -401,7 +397,16 @@ export class NursingGateway
   }
 
   private async getCriticalAlerts(hospitalId: number) {
-    const criticalAlerts: any[] = [];
+    const criticalAlerts: {
+      type: string;
+      vitalSignId: number;
+      patientName: string;
+      mrn: string;
+      location: string;
+      message: string;
+      timestamp: string;
+      encounterId: number;
+    }[] = [];
 
     try {
       // 1. Check Vital Signs from the last 4 hours
@@ -447,7 +452,7 @@ export class NursingGateway
           vital.temperature &&
           (Number(vital.temperature) > 38.5 || Number(vital.temperature) < 35.0)
         ) {
-          issues.push(`Temp: ${vital.temperature}°C`);
+          issues.push(`Temp: ${String(vital.temperature)}°C`);
         }
 
         // O2 Sat < 92%
