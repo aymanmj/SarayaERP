@@ -472,6 +472,7 @@ model ClaimEnvelope {
   @@unique([providerOrgId, externalClaimId])
   @@index([preAuthCaseId])
   @@index([batchId, status])
+  @@index([policyId, icd10Code, createdAt], map: "ClaimEnvelope_policyId_icd10Code_createdAt_idx")
 }
 
 model ClaimAppeal {

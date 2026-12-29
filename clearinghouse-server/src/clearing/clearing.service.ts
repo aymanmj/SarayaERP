@@ -352,7 +352,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
       if (dto.currency && dto.currency !== policy.currency)
         throw new BadRequestException('عملة الموافقة لا تطابق الوثيقة');
       const caseNumber = `PA-LY-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`;
-      const fhirClaimPayload =
+      const baseFhirClaim =
         dto.fhirClaim ??
         this.fhir.buildClaimResource({
           id: caseNumber,
@@ -379,6 +379,55 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           ],
           totalAmount: dto.requestedAmount,
         });
+
+      const attachmentRefs = (dto.attachments ?? []).map((att) => ({
+        ...(att.attachmentId !== undefined
+          ? { attachmentId: att.attachmentId }
+          : {}),
+        category: att.category?.trim() || 'MEDICAL_REPORT',
+        filename: att.filename.trim(),
+        contentType: att.contentType.trim(),
+        sizeBytes: att.sizeBytes,
+        sha256: att.sha256.toLowerCase(),
+      }));
+
+      const existingSupportingInfo = Array.isArray(
+        (baseFhirClaim as Record<string, unknown>).supportingInfo,
+      )
+        ? ((baseFhirClaim as Record<string, unknown>)
+            .supportingInfo as unknown[])
+        : [];
+
+      const fhirClaimPayload: Record<string, unknown> =
+        attachmentRefs.length > 0 && existingSupportingInfo.length === 0
+          ? {
+              ...baseFhirClaim,
+              supportingInfo: attachmentRefs.map((att, idx) => ({
+                sequence: idx + 1,
+                category: {
+                  coding: [
+                    {
+                      system:
+                        'http://terminology.hl7.org/CodeSystem/claiminformationcategory',
+                      code: 'attachment',
+                    },
+                  ],
+                },
+                valueAttachment: {
+                  contentType: att.contentType,
+                  title: att.filename,
+                  size: att.sizeBytes,
+                  hash: Buffer.from(att.sha256, 'hex').toString('base64'),
+                },
+                extension: [
+                  {
+                    url: 'https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256',
+                    valueString: att.sha256,
+                  },
+                ],
+              })),
+            }
+          : baseFhirClaim;
 
       const created = await tx.preAuthCase.create({
         data: {
@@ -444,6 +493,10 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           caseNumber: created.caseNumber,
           requestedAmount: Money.toDbString(created.requestedAmount),
           sourceSystem: created.sourceSystem,
+          attachmentCount: attachmentRefs.length,
+          ...(attachmentRefs.length > 0
+            ? { attachmentSha256s: attachmentRefs.map((a) => a.sha256) }
+            : {}),
         },
       });
 
@@ -4252,6 +4305,18 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           category: created.category,
           questionText: created.questionText,
           dueAt: dueAt ? dueAt.toISOString() : null,
+          ...(created.preAuthCase?.caseNumber
+            ? { caseNumber: created.preAuthCase.caseNumber }
+            : {}),
+          ...(created.claimEnvelope?.claimNumber
+            ? { claimNumber: created.claimEnvelope.claimNumber }
+            : {}),
+          ...(created.claimEnvelope?.externalClaimId
+            ? { externalClaimId: created.claimEnvelope.externalClaimId }
+            : {}),
+          ...(created.appeal?.appealNumber
+            ? { appealNumber: created.appeal.appealNumber }
+            : {}),
           fhirCommunicationRequest: fhirRequestResource,
         },
       });

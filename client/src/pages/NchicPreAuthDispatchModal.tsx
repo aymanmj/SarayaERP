@@ -402,16 +402,28 @@ export function NchicPreAuthDispatchModal({
     setDispatchLoading(true);
     try {
       // Upload any newly staged attachments to Saraya's governed attachment store first
+      const uploadedAttachmentIds: number[] = [];
       for (const file of pendingFiles) {
         const formData = new FormData();
         formData.append("category", "MEDICAL_REPORT");
         formData.append("title", file.name);
         formData.append("file", file);
-        await apiClient.post(
+        const uploadRes = await apiClient.post<{ id?: number }>(
           `/insurance/pre-auth/${auth.id}/attachments`,
           formData,
         );
+        if (typeof uploadRes?.data?.id === "number") {
+          uploadedAttachmentIds.push(uploadRes.data.id);
+        }
       }
+      const attachmentIds = Array.from(
+        new Set([
+          ...existingAttachments
+            .map((att) => att.id)
+            .filter((attId): attId is number => typeof attId === "number"),
+          ...uploadedAttachmentIds,
+        ]),
+      );
 
       const { data } = await apiClient.post<{ caseNumber?: string }>(
         `/rcm/claims/clearinghouse/pre-auths/${auth.id}/dispatch`,
@@ -430,6 +442,7 @@ export function NchicPreAuthDispatchModal({
             ...(d.display ? { display: d.display } : {}),
             isPrimary: d.isPrimary,
           })),
+          ...(attachmentIds.length > 0 ? { attachmentIds } : {}),
         },
       );
 

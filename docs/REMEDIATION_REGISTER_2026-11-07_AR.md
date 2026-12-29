@@ -1,6 +1,24 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-30 — الخطوة 2: تجهيز حزمة التأسيس الموقعي الآلية للمستشفى الأول (`On-Premise LAN Site Setup Kit`).** *(عقب تثبيت الخطوة 1 وإصلاحات `DR Vault` في الالتزام المحلي `eb29bf5`.)*
+**2026-12-30 — الخطوة 3 (المسار `B` — `NCHIC` والجوال): إغلاق مرفقات الموافقة الوطنية وحدث `COMMUNICATION_REQUESTED` وإضافة النافذة الزمنية وفهرس `runFraudScan` وتدقيق `control-plane`.** *(عقب تثبيت الخطوة 2 في الالتزام المحلي `2d9b41c`.)*
+
+- **مرفقات الموافقة الوطنية وبصمات `SHA-256` (`server` + `client` + `clearinghouse-server`):**
+  - [claim.controller.ts](../server/src/rcm/claim.controller.ts) و[national-clearinghouse-connector.service.ts](../server/src/rcm/national-clearinghouse-connector.service.ts): دعم `attachmentIds?: number[]` (حتى `20` مرفقًا) مع رفض المعرّفات المحذوفة/الأجنبية (`Fail-Closed`)، وتمرير `attachments` ومراجع `FHIR R4 supportingInfo` (`valueAttachment.hash` + امتداد `attachment-sha256`).
+  - [NchicPreAuthDispatchModal.tsx](../client/src/pages/NchicPreAuthDispatchModal.tsx): تجميع معرّفات المرفقات القائمة والمرفوعة حديثًا وتمريرها ضمن `attachmentIds` عند `/dispatch`.
+  - [clearing.dto.ts](../clearinghouse-server/src/clearing/clearing.dto.ts) و[clearing.service.ts](../clearinghouse-server/src/clearing/clearing.service.ts): إضافة `PreAuthAttachmentRefDto`، حفظ مراجع المرفقات ضمن `fhirClaimPayload.supportingInfo` وتدقيق `attachmentCount`/`attachmentSha256s`.
+- **معالجة حدث الاستيضاح `COMMUNICATION_REQUESTED`:**
+  - تحديث [clearing.service.ts](../clearinghouse-server/src/clearing/clearing.service.ts) لتضمين `caseNumber`/`claimNumber`/`externalClaimId`/`appealNumber` في حمولة الـ Outbox عند توفرها، وتحديث [national-clearinghouse-connector.service.ts](../server/src/rcm/national-clearinghouse-connector.service.ts) لاستقبال الحدث وتوثيق قيد تدقيق متسلسل باسم النظام (`userId: null, clientName: 'NCHIC'`) مع إقرار الحالات غير المطابقة بـ `200` (`matched: false`) بدل رمي `400` ودفعها إلى `DEAD_LETTER`.
+- **توسيع محرك كشف الاحتيال الوطني (`NCHIC Phase 30`):**
+  - إضافة `lookbackDays?: number` (افتراضيًا `90` يومًا) في [intelligence.dto.ts](../clearinghouse-server/src/intelligence/intelligence.dto.ts) و[intelligence.service.ts](../clearinghouse-server/src/intelligence/intelligence.service.ts) لتقييد استعلام `claimEnvelope.findMany` بنافذة زمنية، مع فهرس مركب `ClaimEnvelope_policyId_icd10Code_createdAt_idx` في [schema.prisma](../clearinghouse-server/prisma/schema.prisma) والترحيل **`0012_fraud_scan_lookback_index`** ([migration.sql](../clearinghouse-server/prisma/migrations/0012_fraud_scan_lookback_index/migration.sql)).
+- **تحديث `cross-spawn` في `mobile`:** التحقق من [package-lock.json](../mobile/package-lock.json) أثبت أن `cross-spawn` مثبّت بالفعل على **`7.0.6`** (آمن ولا يحتاج تعديلًا).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `server`: `tsc --noEmit` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `jest src/rcm/national-clearinghouse-connector.service.spec.ts` (**`PASS` — `17/17`**)، `npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`**).
+  - `client`: `eslint NchicPreAuthDispatchModal.tsx` (**`0` أخطاء**)، `vitest PreAuthPage.test.tsx` (**`PASS` — `17/17`**)، `vite build` (**`PASS`، `17.55s`**).
+  - `clearinghouse-server`: `prisma validate` و`prisma generate` (`v6.19.3`) و`tsc --noEmit` (**`0` أخطاء**) و`jest` (**`PASS` — `6/6` مجموعات، `23/23` اختبارًا**) و`nest build` (**`PASS`**).
+- **مراجعة لوحة تحكم الاشتراكات (`control-plane` — `https://licenses.alsarayatech.ly/`):** سبب عدم ظهور الرابط أن الحاوية غير مشغّلة/غير منشورة بعد عبر Tunnel/Nginx على الـ VPS (`docker-compose.control-plane.yml` مربوط بـ `127.0.0.1:4100` فقط)، ورُصدت `6` فجوات للتطوير في الخطوة `4`: غياب `MEDICAL_CENTER` من الواجهة، غياب خيار `offlineMode` من الواجهة، تسمية وقيمة افتراضية قديمة `maxUsers=120` بدل `maxWorkstations=60`، غياب تنزيل `.lic` وعرض `public.key` بنقرة واحدة، محدودية معدل الدخول بـ `req.socket.remoteAddress` خلف الوكيل العكسي مع غياب فحص `Origin` (CSRF) وحارس عدم فراغ كلمة مرور المدير، وغياب النسخ الاحتياطي لمفتاح `private.key` وقاعدة `control-plane.sqlite`.
+- **الحالة:** الخطوة `3` جاهزة في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي ثم الانتقال إلى **الخطوة `4` (تطوير ونشر `control-plane`)**.
+
+**2026-12-30 — الخطوة 2 (الالتزام المحلي `2d9b41c`): تجهيز حزمة التأسيس الموقعي الآلية للمستشفى الأول (`On-Premise LAN Site Setup Kit`).** *(عقب تثبيت الخطوة 1 وإصلاحات `DR Vault` في الالتزام المحلي `eb29bf5`.)*
 
 - **سكربت التهيئة الآلي [init-onprem-hospital-site.sh](../scripts/init-onprem-hospital-site.sh):** يولّد خارج Git:
   - `Root CA` داخلية (`certs/ca.crt`/`ca.key`) + شهادتَي `X.509 v3 SAN` لـ `Nginx HTTPS LAN` (`nginx.crt`/`nginx.key` ونسختَي `fullchain.pem`/`privkey.pem` المطابقتين لـ `nginx.conf`) و`Vault TLS` (`vault.crt`/`vault.key`).
@@ -9,7 +27,7 @@
   - `secrets/bootstrap-admin-password` + `dr-tenant.env.template` + `run-offsite-sync.sh` + `saraya-offsite-sync.cron` جاهزة للربط المزدوج (`NAS` محلي + `Saraya Managed DR Vault`).
 - **الدليل الميداني الموحّد:** [ON_PREMISE_HOSPITAL_SITE_SETUP_RUNBOOK_2026-12-30_AR.md](ON_PREMISE_HOSPITAL_SITE_SETUP_RUNBOOK_2026-12-30_AR.md) (دون تكرار `UAT-01` أو `Cutover`).
 - **التحقق المنفّذ:** [onprem-site-setup.test.cjs](../tests/onprem-site-setup.test.cjs) + `offsite-backup-and-alerts.test.cjs` + `release-versioning.test.cjs` (**`PASS` — `15/15` اختبارًا، `6.16s`**، شاملةً `openssl verify` لسلسلة الشهادات والـ `SAN` و`runProductionPreflight` بصفر أخطاء وصفر تحذيرات `VAULT_ADDR`/`VAULT_CACERT`/`COOKIE_SECURE`) و`production-preflight.cjs` (**`PASS`**).
-- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي قبل الانتقال إلى **الخطوة 3 (المسار `B`: `NCHIC` `COMMUNICATION_REQUESTED`/مرفقات الموافقة الوطنية + نافذة `runFraudScan` الزمنية + تحديث `cross-spawn` في `mobile`)**.
+- **الحالة:** تم التثبيت محليًا في الالتزام **`2d9b41c`**، واكتملت بعدها **الخطوة `3` (المسار `B`)** أعلاه.
 
 **2026-12-30 — الترقية الحية لمرشح الإطلاق `v2.0.0-rc1` (`b3a77e1`) وتأهيل وإثبات `Saraya Managed DR Vault` (`pgsty/minio` + `Object Lock WORM`) + إصلاح `Fail-Closed` في `offsite-backup-sync.sh` (الالتزام المحلي `eb29bf5`).**
 

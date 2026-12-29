@@ -74,6 +74,7 @@ export type ClearinghousePreAuthDispatchInput = {
   clinicalJustification?: string;
   services?: ClearinghousePreAuthServiceInput[];
   diagnoses?: ClearinghousePreAuthDiagnosisInput[];
+  attachmentIds?: number[];
 };
 
 export type ClearinghouseAppealDispatchInput = {
@@ -1167,8 +1168,53 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
           },
         ];
 
+    const requestedAttachmentIds = input.attachmentIds
+      ? Array.from(new Set(input.attachmentIds))
+      : undefined;
+    const attachmentRecords =
+      typeof this.prisma.preAuthorizationAttachment?.findMany === 'function'
+        ? await this.prisma.preAuthorizationAttachment.findMany({
+            where: {
+              hospitalId,
+              preAuthId,
+              retiredAt: null,
+              ...(requestedAttachmentIds?.length
+                ? { id: { in: requestedAttachmentIds } }
+                : {}),
+            },
+            orderBy: { id: 'asc' },
+            select: {
+              id: true,
+              category: true,
+              originalFileName: true,
+              contentType: true,
+              sizeBytes: true,
+              sha256: true,
+            },
+          })
+        : [];
+    if (
+      requestedAttachmentIds?.length &&
+      attachmentRecords.length !== requestedAttachmentIds.length
+    ) {
+      throw new BadRequestException(
+        'أحد المرفقات المحددة غير موجود أو محذوف أو لا ينتمي لهذا الطلب ضمن المنشأة',
+      );
+    }
+    const attachmentRefs = attachmentRecords.map((att) => ({
+      attachmentId: att.id,
+      category: att.category,
+      filename: att.originalFileName,
+      contentType: att.contentType,
+      sizeBytes: att.sizeBytes,
+      sha256: att.sha256.toLowerCase(),
+    }));
+
     const shouldAttachRichFhir = Boolean(
-      input.services?.length || input.diagnoses?.length || input.priority,
+      input.services?.length ||
+        input.diagnoses?.length ||
+        input.priority ||
+        attachmentRefs.length > 0,
     );
 
     const fhirClaim = shouldAttachRichFhir
@@ -1267,6 +1313,34 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
             value: Money.toNumber(Money.roundDecimal(totalAmountDec)),
             currency: 'LYD',
           },
+          ...(attachmentRefs.length > 0
+            ? {
+                supportingInfo: attachmentRefs.map((att, idx) => ({
+                  sequence: idx + 1,
+                  category: {
+                    coding: [
+                      {
+                        system:
+                          'http://terminology.hl7.org/CodeSystem/claiminformationcategory',
+                        code: 'attachment',
+                      },
+                    ],
+                  },
+                  valueAttachment: {
+                    contentType: att.contentType,
+                    title: att.filename,
+                    size: att.sizeBytes,
+                    hash: Buffer.from(att.sha256, 'hex').toString('base64'),
+                  },
+                  extension: [
+                    {
+                      url: 'https://nchic.gov.ly/fhir/StructureDefinition/attachment-sha256',
+                      valueString: att.sha256,
+                    },
+                  ],
+                })),
+              }
+            : {}),
         }
       : undefined;
 
@@ -1291,6 +1365,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       requestedAmount: Money.toDbString(totalAmountDec),
       currency: 'LYD',
       priority,
+      ...(attachmentRefs.length > 0 ? { attachments: attachmentRefs } : {}),
       ...(fhirClaim ? { fhirClaim } : {}),
     });
 
@@ -2164,6 +2239,170 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
         preAuthId: preAuth.id,
         caseNumber,
         status: 'EXPIRED',
+        deliveryId: headers.deliveryId,
+        receivedAt: new Date().toISOString(),
+      };
+    }
+
+    if (normalizedEvent === 'COMMUNICATION_REQUESTED') {
+      const communicationNumber =
+        typeof payload?.communicationNumber === 'string'
+          ? payload.communicationNumber.trim()
+          : '';
+      const questionText =
+        typeof payload?.questionText === 'string'
+          ? payload.questionText.trim()
+          : '';
+      const category =
+        typeof payload?.category === 'string' && payload.category.trim()
+          ? payload.category.trim()
+          : 'GENERAL';
+      const payerCode =
+        typeof payload?.payerCode === 'string' && payload.payerCode.trim()
+          ? payload.payerCode.trim()
+          : null;
+      const dueAt =
+        typeof payload?.dueAt === 'string' && payload.dueAt.trim()
+          ? payload.dueAt.trim()
+          : null;
+      const communicationId =
+        typeof payload?.communicationId === 'number'
+          ? payload.communicationId
+          : null;
+
+      if (!communicationNumber || !questionText) {
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: false,
+          eventType: 'COMMUNICATION_REQUESTED',
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+
+      const fhirReq =
+        payload?.fhirCommunicationRequest &&
+        typeof payload.fhirCommunicationRequest === 'object'
+          ? (payload.fhirCommunicationRequest as {
+              about?: Array<{ reference?: unknown }>;
+            })
+          : undefined;
+      const aboutRefs = Array.isArray(fhirReq?.about)
+        ? fhirReq.about
+            .map((a) => (typeof a?.reference === 'string' ? a.reference : ''))
+            .filter(Boolean)
+        : [];
+      const extractRefValue = (prefix: string) => {
+        const hit = aboutRefs.find((ref) => ref.startsWith(prefix));
+        return hit ? hit.slice(prefix.length).trim() : '';
+      };
+
+      const caseNumber =
+        (typeof payload?.caseNumber === 'string'
+          ? payload.caseNumber.trim()
+          : '') ||
+        extractRefValue('Claim/') ||
+        extractRefValue('PreAuth/');
+      const externalRequestId =
+        typeof payload?.externalRequestId === 'string'
+          ? payload.externalRequestId.trim()
+          : '';
+      const claimNumber =
+        (typeof payload?.claimNumber === 'string'
+          ? payload.claimNumber.trim()
+          : '') || extractRefValue('Claim/');
+
+      let targetHospitalId: number | null = null;
+      let targetEntity: 'PreAuthorization' | 'Claim' | null = null;
+      let targetEntityId: number | null = null;
+
+      if (
+        (caseNumber || externalRequestId) &&
+        typeof this.prisma.preAuthorization?.findFirst === 'function'
+      ) {
+        const extMatch = /^SARAYA-PA-(\d+)-(\d+)$/.exec(externalRequestId);
+        const preAuthWhere = caseNumber
+          ? { authCode: caseNumber }
+          : extMatch
+            ? {
+                hospitalId: Number(extMatch[1]),
+                id: Number(extMatch[2]),
+              }
+            : null;
+        if (preAuthWhere) {
+          const preAuthMatch = await this.prisma.preAuthorization.findFirst({
+            where: preAuthWhere,
+            select: { id: true, hospitalId: true },
+          });
+          if (preAuthMatch) {
+            targetHospitalId = preAuthMatch.hospitalId;
+            targetEntity = 'PreAuthorization';
+            targetEntityId = preAuthMatch.id;
+          }
+        }
+      }
+
+      if (
+        !targetEntity &&
+        claimNumber &&
+        typeof this.prisma.claim?.findFirst === 'function'
+      ) {
+        const claimMatch = await this.prisma.claim.findFirst({
+          where: { claimNumber },
+          select: { id: true, hospitalId: true },
+        });
+        if (claimMatch) {
+          targetHospitalId = claimMatch.hospitalId;
+          targetEntity = 'Claim';
+          targetEntityId = claimMatch.id;
+        }
+      }
+
+      if (
+        targetHospitalId !== null &&
+        targetEntity &&
+        targetEntityId !== null
+      ) {
+        await this.prisma.$transaction(async (tx) => {
+          await appendChainedAuditInTransaction(tx, {
+            hospitalId: targetHospitalId,
+            userId: null,
+            clientName: 'NCHIC',
+            entity: targetEntity,
+            entityId: targetEntityId,
+            action: 'INGEST_CLEARINGHOUSE_COMMUNICATION_REQUESTED',
+            details: {
+              communicationId,
+              communicationNumber,
+              category,
+              questionText,
+              dueAt,
+              payerCode,
+              deliveryId: headers.deliveryId,
+            },
+          });
+        });
+
+        return {
+          ok: true,
+          acknowledged: true,
+          matched: true,
+          eventType: 'COMMUNICATION_REQUESTED',
+          communicationNumber,
+          entity: targetEntity,
+          entityId: targetEntityId,
+          deliveryId: headers.deliveryId,
+          receivedAt: new Date().toISOString(),
+        };
+      }
+
+      return {
+        ok: true,
+        acknowledged: true,
+        matched: false,
+        eventType: 'COMMUNICATION_REQUESTED',
+        communicationNumber,
         deliveryId: headers.deliveryId,
         receivedAt: new Date().toISOString(),
       };

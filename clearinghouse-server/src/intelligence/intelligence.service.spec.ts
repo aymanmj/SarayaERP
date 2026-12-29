@@ -87,6 +87,11 @@ describe('IntelligenceService (Phase 30 Fraud Detection & Oversight)', () => {
 
     const service = new IntelligenceService(prisma, auditChain);
     const first = await service.runFraudScan(operatorActor);
+    expect(first.lookbackDays).toBe(90);
+    expect(typeof first.lookbackFrom).toBe('string');
+    const findManyCalls = (prisma.claimEnvelope.findMany as jest.Mock).mock
+      .calls as [{ where?: { createdAt?: { gte?: Date } } }];
+    expect(findManyCalls[0][0].where?.createdAt?.gte).toBeInstanceOf(Date);
     expect(first.newAlertsCreated).toBeGreaterThanOrEqual(3);
     expect(first.alertsByRule.DUPLICATE_CLAIM).toBeGreaterThanOrEqual(1);
     expect(first.alertsByRule.AMOUNT_OUTLIER).toBe(1);

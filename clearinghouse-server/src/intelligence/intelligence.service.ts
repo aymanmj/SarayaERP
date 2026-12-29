@@ -78,9 +78,20 @@ export class IntelligenceService {
       dto.overutilizationClaimThreshold ?? 5;
     const serviceFrequencyThreshold = dto.serviceFrequencyThreshold ?? 3;
     const settlementSlaDays = dto.settlementSlaDays ?? 14;
+    const effectiveLookbackDays = Math.max(
+      dto.lookbackDays ?? 90,
+      duplicateWindowDays,
+      overutilizationWindowDays,
+    );
+    const lookbackFrom = new Date(
+      Date.now() - effectiveLookbackDays * 86_400_000,
+    );
 
     const [claims, unsettledBatches] = await Promise.all([
       this.prisma.claimEnvelope.findMany({
+        where: {
+          createdAt: { gte: lookbackFrom },
+        },
         select: {
           id: true,
           claimNumber: true,
@@ -393,6 +404,8 @@ export class IntelligenceService {
         entityType: 'FraudAlert',
         entityId: 0,
         details: {
+          lookbackDays: effectiveLookbackDays,
+          lookbackFrom: lookbackFrom.toISOString(),
           scannedClaims: claims.length,
           scannedBatches: unsettledBatches.length,
           newAlertsCreated: freshCandidates.length,
@@ -403,6 +416,8 @@ export class IntelligenceService {
     });
 
     return {
+      lookbackDays: effectiveLookbackDays,
+      lookbackFrom: lookbackFrom.toISOString(),
       scannedClaims: claims.length,
       scannedBatches: unsettledBatches.length,
       newAlertsCreated: freshCandidates.length,

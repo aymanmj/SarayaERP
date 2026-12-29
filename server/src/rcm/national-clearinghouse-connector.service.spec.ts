@@ -1723,4 +1723,254 @@ describe('NationalClearinghouseConnectorService', () => {
     );
     expect(userFindFirst).not.toHaveBeenCalled();
   });
+
+  it('forwards active PreAuth attachment references and SHA-256 digests in dispatch payload and FHIR supportingInfo, rejecting foreign IDs', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'client-1';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'secret-1';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-secret-1';
+
+    const sampleSha = 'a'.repeat(64);
+    const attFindMany = jest.fn().mockResolvedValue([
+      {
+        id: 71,
+        category: 'MEDICAL_REPORT',
+        originalFileName: 'mri-report.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 24576,
+        sha256: sampleSha,
+      },
+    ]);
+
+    const txMock = {
+      preAuthorization: {
+        update: jest.fn().mockResolvedValue({
+          id: 50,
+          status: 'PENDING',
+          authCode: 'PA-2026-0050',
+        }),
+      },
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+    };
+
+    const prismaMock = {
+      preAuthorization: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 50,
+          hospitalId: 1,
+          status: 'PENDING',
+          requestedAmount: '250.000',
+          notes: 'MRI justification',
+          hospital: { id: 1, code: 'HOSP-01', name: 'Saraya Hospital' },
+          patient: {
+            id: 9,
+            mrn: 'MRN-9',
+            fullName: 'Omar Patient',
+            globalPatientId: 'GPI-9',
+            insuranceMemberId: 'MEM-9',
+          },
+          policy: {
+            id: 3,
+            policyNumber: 'POL-3',
+            insuranceProviderId: 2,
+            provider: { id: 2, code: 'LY-PHIF', name: 'PHIF' },
+          },
+          serviceItem: {
+            id: 12,
+            code: 'RAD-MRI',
+            cptCode: '70551',
+            name: 'Brain MRI',
+          },
+        }),
+      },
+      preAuthorizationAttachment: {
+        findMany: attFindMany,
+      },
+      $transaction: jest.fn((fn: (tx: typeof txMock) => Promise<unknown>) =>
+        fn(txMock),
+      ),
+    } as unknown as PrismaService;
+
+    let capturedPreAuthBody: Record<string, unknown> | null = null;
+    jest.spyOn(global, 'fetch').mockImplementation((input, init) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      if (url.endsWith('/oauth/token')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ access_token: 'tok-123' }),
+          text: () => Promise.resolve(''),
+        } as Response);
+      }
+      if (url.endsWith('/provider/pre-auths')) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        capturedPreAuthBody = JSON.parse(rawBody) as Record<string, unknown>;
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          json: () =>
+            Promise.resolve({
+              id: 800,
+              caseNumber: 'PA-2026-0050',
+              status: 'PENDING',
+            }),
+          text: () => Promise.resolve(''),
+        } as Response);
+      }
+      return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+    });
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    await service.dispatchPreAuthToClearinghouse(1, 5, 50, {
+      payerCode: 'LY-PHIF',
+      requestId: '11111111-1111-4111-8111-111111111111',
+      icd10Code: 'R51',
+      attachmentIds: [71],
+    });
+
+    expect(attFindMany).toHaveBeenCalledTimes(1);
+    const body = capturedPreAuthBody as unknown as {
+      attachments?: Array<{ attachmentId: number; sha256: string }>;
+      fhirClaim?: {
+        supportingInfo?: Array<{
+          valueAttachment?: { hash?: string; title?: string };
+          extension?: Array<{ valueString?: string }>;
+        }>;
+      };
+    };
+    expect(body.attachments).toEqual([
+      {
+        attachmentId: 71,
+        category: 'MEDICAL_REPORT',
+        filename: 'mri-report.pdf',
+        contentType: 'application/pdf',
+        sizeBytes: 24576,
+        sha256: sampleSha,
+      },
+    ]);
+    expect(body.fhirClaim?.supportingInfo?.[0]?.valueAttachment?.title).toBe(
+      'mri-report.pdf',
+    );
+    expect(body.fhirClaim?.supportingInfo?.[0]?.valueAttachment?.hash).toBe(
+      Buffer.from(sampleSha, 'hex').toString('base64'),
+    );
+    expect(
+      body.fhirClaim?.supportingInfo?.[0]?.extension?.[0]?.valueString,
+    ).toBe(sampleSha);
+
+    // Reject foreign / retired attachmentIds (DB returns empty array)
+    attFindMany.mockResolvedValueOnce([]);
+    await expect(
+      service.dispatchPreAuthToClearinghouse(1, 5, 50, {
+        payerCode: 'LY-PHIF',
+        requestId: '22222222-2222-4222-8222-222222222222',
+        icd10Code: 'R51',
+        attachmentIds: [999],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('handles COMMUNICATION_REQUESTED webhook with system audit when matched and acknowledges cleanly when unmatched', async () => {
+    const auditCreate = jest.fn().mockResolvedValue({ id: 77 });
+    const txMock = {
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: auditCreate,
+      },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+    };
+    const preAuthFindFirst = jest
+      .fn()
+      .mockResolvedValueOnce({ id: 50, hospitalId: 1 })
+      .mockResolvedValueOnce(null);
+
+    const prismaMock = {
+      preAuthorization: { findFirst: preAuthFindFirst },
+      claim: { findFirst: jest.fn().mockResolvedValue(null) },
+      $transaction: jest.fn((fn: (tx: typeof txMock) => Promise<unknown>) =>
+        fn(txMock),
+      ),
+    } as unknown as PrismaService;
+
+    const service = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+    const deliveryId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const headers = {
+      deliveryId,
+      timestamp: new Date().toISOString(),
+      signature: `sha256=${'b'.repeat(64)}`,
+    };
+
+    const matched = await service.ingestMachineWebhookEvent(
+      'COMMUNICATION_REQUESTED',
+      headers,
+      {
+        communicationId: 12,
+        communicationNumber: 'COM-2026-0012',
+        caseNumber: 'PA-2026-0050',
+        payerCode: 'LY-PHIF',
+        category: 'CLINICAL_CLARIFICATION',
+        questionText: 'Please attach signed radiology impression.',
+      },
+    );
+
+    expect(matched).toMatchObject({
+      ok: true,
+      acknowledged: true,
+      matched: true,
+      eventType: 'COMMUNICATION_REQUESTED',
+      communicationNumber: 'COM-2026-0012',
+      entity: 'PreAuthorization',
+      entityId: 50,
+    });
+    const auditArg = auditCreate.mock.calls[0] as [
+      {
+        data: {
+          hospitalId: number;
+          userId: null;
+          clientName: string;
+          action: string;
+        };
+      },
+    ];
+    expect(auditArg[0].data.hospitalId).toBe(1);
+    expect(auditArg[0].data.userId).toBeNull();
+    expect(auditArg[0].data.clientName).toBe('NCHIC');
+    expect(auditArg[0].data.action).toBe(
+      'INGEST_CLEARINGHOUSE_COMMUNICATION_REQUESTED',
+    );
+
+    // Unmatched request must return 200-equivalent ack (never 400 -> DEAD_LETTER)
+    const unmatched = await service.ingestMachineWebhookEvent(
+      'COMMUNICATION_REQUESTED',
+      headers,
+      {
+        communicationNumber: 'COM-2026-9999',
+        caseNumber: 'PA-UNKNOWN',
+        questionText: 'Follow-up inquiry.',
+      },
+    );
+    expect(unmatched).toMatchObject({
+      ok: true,
+      acknowledged: true,
+      matched: false,
+      eventType: 'COMMUNICATION_REQUESTED',
+      communicationNumber: 'COM-2026-9999',
+    });
+  });
 });

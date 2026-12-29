@@ -57,6 +57,13 @@ export class RunFraudScanDto {
   @Min(1)
   @Max(90)
   settlementSlaDays?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  lookbackDays?: number;
 }
 
 export class UpdateFraudAlertDto {

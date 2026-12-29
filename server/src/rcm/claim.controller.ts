@@ -384,6 +384,13 @@ class DispatchPreAuthToClearinghouseDto {
   @ValidateNested({ each: true })
   @Type(() => DispatchPreAuthDiagnosisItemDto)
   diagnoses?: DispatchPreAuthDiagnosisItemDto[];
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  attachmentIds?: number[];
 }
 
 class DispatchClaimAppealToClearinghouseDto {

@@ -58,6 +58,36 @@ export class CheckEligibilityDto {
   memberNumber!: string;
 }
 
+export class PreAuthAttachmentRefDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  attachmentId?: number;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  category?: string;
+
+  @IsString()
+  @MinLength(1)
+  filename!: string;
+
+  @IsString()
+  @MinLength(3)
+  contentType!: string;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  sizeBytes!: number;
+
+  @IsString()
+  @Matches(/^[a-fA-F0-9]{64}$/)
+  sha256!: string;
+}
+
 export class SubmitPreAuthDto {
   @IsString()
   @MinLength(4)
@@ -111,6 +141,13 @@ export class SubmitPreAuthDto {
   @IsOptional()
   @IsObject()
   fhirClaim?: Record<string, unknown>;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => PreAuthAttachmentRefDto)
+  attachments?: PreAuthAttachmentRefDto[];
 }
 
 export class ClaimSubmissionItemDto {
