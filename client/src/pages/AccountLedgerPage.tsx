@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
+import { formatMoney } from "../utils/money";
 import { formatDate } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
 
@@ -34,7 +35,7 @@ type LedgerResponse = {
 
 function formatNumber(n: number | undefined | null) {
   if (typeof n !== "number" || Number.isNaN(n)) return "0.000";
-  return n.toFixed(3);
+  return formatMoney(n, false, 3);
 }
 
 export default function AccountLedgerPage() {

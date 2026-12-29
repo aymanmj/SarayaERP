@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { apiClient as api } from '../../../api/apiClient';
 import { inventoryApi } from '../../../api/inventoryApi';
+import { formatMoney } from '../../../utils/money';
 
 const BoxIcon = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22.08V12"/></svg>
@@ -181,7 +182,7 @@ export function ProductsMasterDataPage() {
                       <td className="py-3 px-2 text-slate-300">{p.category?.name || '-'}</td>
                       <td className="py-3 px-2 text-center text-slate-400">{p.type}</td>
                       <td className="py-3 px-2 text-center text-emerald-400 bg-emerald-500/10 rounded">{p.baseUom?.name || '-'}</td>
-                      <td className="py-3 px-2 text-left font-mono text-slate-300">{Number(p.costPrice).toFixed(3)}</td>
+                      <td className="py-3 px-2 text-left font-mono text-slate-300">{formatMoney(p.costPrice, false, 3)}</td>
                       <td className="py-3 px-2 text-center font-mono font-medium text-slate-200">{Number(p.stockOnHand).toFixed(2)}</td>
                     </tr>
                   ))}

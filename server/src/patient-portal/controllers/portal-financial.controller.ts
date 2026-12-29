@@ -34,6 +34,8 @@ import {
 } from '../../payment-gateway/dto/payment-gateway.dto';
 import { PaymentGatewayService } from '../../payment-gateway/payment-gateway.service';
 
+type PortalPatientPayload = { sub: number; hospitalId: number };
+
 @ApiTags('Patient Portal — Financial')
 @ApiBearerAuth()
 @UseGuards(PatientAuthGuard)
@@ -49,7 +51,7 @@ export class PortalFinancialController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getInvoices(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -63,7 +65,7 @@ export class PortalFinancialController {
   @Get('invoices/:id')
   @ApiOperation({ summary: 'تفصيل فاتورة' })
   async getInvoiceById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.getInvoiceById(patient.sub, id);
@@ -74,7 +76,7 @@ export class PortalFinancialController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getPayments(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -87,20 +89,20 @@ export class PortalFinancialController {
 
   @Get('balance')
   @ApiOperation({ summary: 'الرصيد المستحق' })
-  async getBalance(@CurrentPatient() patient: any) {
+  async getBalance(@CurrentPatient() patient: PortalPatientPayload) {
     return this.portalService.getOutstandingBalance(patient.sub);
   }
 
   @Get('insurance')
   @ApiOperation({ summary: 'بيانات التأمين' })
-  async getInsurance(@CurrentPatient() patient: any) {
+  async getInsurance(@CurrentPatient() patient: PortalPatientPayload) {
     return this.portalService.getInsuranceInfo(patient.sub);
   }
 
   @Post('pay/:id')
   @ApiOperation({ summary: 'دفع فاتورة' })
   async payInvoice(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: { amount: number; paymentMethod: string },
   ) {

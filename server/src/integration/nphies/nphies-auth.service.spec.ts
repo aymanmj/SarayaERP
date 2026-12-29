@@ -20,17 +20,20 @@ describe('NphiesAuthService', () => {
   // ===========================================
   describe('Without mTLS certificates', () => {
     let service: NphiesAuthService;
-    let httpService: HttpService;
+    let httpPost: jest.Mock;
+    let httpGet: jest.Mock;
 
     beforeEach(async () => {
+      httpPost = jest.fn();
+      httpGet = jest.fn();
       const module: TestingModule = await Test.createTestingModule({
         providers: [
           NphiesAuthService,
           {
             provide: HttpService,
             useValue: {
-              post: jest.fn(),
-              get: jest.fn(),
+              post: httpPost,
+              get: httpGet,
             },
           },
           {
@@ -50,7 +53,6 @@ describe('NphiesAuthService', () => {
       }).compile();
 
       service = module.get<NphiesAuthService>(NphiesAuthService);
-      httpService = module.get<HttpService>(HttpService);
     });
 
     it('should initialize without crashing when certs are missing', () => {
@@ -63,7 +65,7 @@ describe('NphiesAuthService', () => {
 
     describe('getAccessToken', () => {
       it('should call OAuth2 token endpoint and return access_token', async () => {
-        (httpService.post as jest.Mock).mockReturnValue(
+        httpPost.mockReturnValue(
           of({
             data: { access_token: 'test-token-123', expires_in: 3600 },
           }),
@@ -74,7 +76,7 @@ describe('NphiesAuthService', () => {
       });
 
       it('should cache token and not re-fetch on second call', async () => {
-        (httpService.post as jest.Mock).mockReturnValue(
+        httpPost.mockReturnValue(
           of({
             data: { access_token: 'cached-token', expires_in: 3600 },
           }),
@@ -84,11 +86,11 @@ describe('NphiesAuthService', () => {
         await service.getAccessToken();
 
         // Only one HTTP call (first fetch)
-        expect(httpService.post).toHaveBeenCalledTimes(1);
+        expect(httpPost).toHaveBeenCalledTimes(1);
       });
 
       it('should throw when token endpoint fails', async () => {
-        (httpService.post as jest.Mock).mockReturnValue(
+        httpPost.mockReturnValue(
           throwError(() => ({
             response: { data: { error_description: 'invalid_client' } },
             message: 'fail',
@@ -104,7 +106,7 @@ describe('NphiesAuthService', () => {
     describe('sendFhirRequest', () => {
       it('should send POST request with correct headers', async () => {
         // Mock token fetch
-        (httpService.post as jest.Mock)
+        httpPost
           .mockReturnValueOnce(
             of({ data: { access_token: 'my-token', expires_in: 3600 } }),
           )
@@ -121,7 +123,11 @@ describe('NphiesAuthService', () => {
         expect(result).toEqual({ resourceType: 'Bundle', entry: [] });
 
         // Verify second call (FHIR request) has correct headers
-        const fhirCall = (httpService.post as jest.Mock).mock.calls[1];
+        const fhirCall = httpPost.mock.calls[1] as [
+          string,
+          unknown,
+          { headers: Record<string, string> },
+        ];
         expect(fhirCall[0]).toBe(
           'https://test.nphies.sa/nphies-fs/Claim/$submit',
         );
@@ -133,7 +139,7 @@ describe('NphiesAuthService', () => {
 
       it('should retry once on 401 (expired token)', async () => {
         // First: token fetch
-        (httpService.post as jest.Mock)
+        httpPost
           .mockReturnValueOnce(
             of({ data: { access_token: 'old-token', expires_in: 3600 } }),
           )
@@ -153,20 +159,18 @@ describe('NphiesAuthService', () => {
 
         const result = await service.sendFhirRequest('/test', {});
         expect(result).toEqual({ resourceType: 'Bundle' });
-        expect(httpService.post).toHaveBeenCalledTimes(4);
+        expect(httpPost).toHaveBeenCalledTimes(4);
       });
 
       it('should send GET request when method is GET', async () => {
-        (httpService.post as jest.Mock).mockReturnValueOnce(
+        httpPost.mockReturnValueOnce(
           of({ data: { access_token: 'token', expires_in: 3600 } }),
         );
-        (httpService.get as jest.Mock).mockReturnValueOnce(
-          of({ data: { status: 'active' } }),
-        );
+        httpGet.mockReturnValueOnce(of({ data: { status: 'active' } }));
 
         const result = await service.sendFhirRequest('/claim/123', null, 'GET');
         expect(result).toEqual({ status: 'active' });
-        expect(httpService.get).toHaveBeenCalledTimes(1);
+        expect(httpGet).toHaveBeenCalledTimes(1);
       });
     });
   });

@@ -27,6 +27,8 @@ import { CurrentPatient } from '../auth/current-patient.decorator';
 import { PortalRefillService } from '../refill/portal-refill.service';
 import { RequestRefillDto } from '../dto/portal.dto';
 
+type PortalPatientPayload = { sub: number; hospitalId: number };
+
 @ApiTags('Patient Portal — Refills')
 @ApiBearerAuth()
 @UseGuards(PatientAuthGuard)
@@ -37,7 +39,7 @@ export class PortalRefillController {
   @Post()
   @ApiOperation({ summary: 'طلب تجديد وصفة' })
   async requestRefill(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Body() dto: RequestRefillDto,
   ) {
     return this.refillService.requestRefill(
@@ -52,7 +54,7 @@ export class PortalRefillController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getRefillRequests(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -66,7 +68,7 @@ export class PortalRefillController {
   @Get(':id')
   @ApiOperation({ summary: 'تفاصيل طلب تجديد' })
   async getRefillById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.refillService.getRefillById(patient.sub, id);
@@ -75,7 +77,7 @@ export class PortalRefillController {
   @Delete(':id')
   @ApiOperation({ summary: 'إلغاء طلب تجديد معلق' })
   async cancelRefill(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.refillService.cancelRefill(patient.sub, id);

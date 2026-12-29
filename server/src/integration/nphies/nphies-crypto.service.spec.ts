@@ -114,7 +114,7 @@ describe('NphiesCryptoService', () => {
       const base64 = headerPart.replace(/-/g, '+').replace(/_/g, '/');
       const decoded = JSON.parse(
         Buffer.from(base64, 'base64').toString('utf8'),
-      );
+      ) as { alg: string; typ: string };
 
       expect(decoded.alg).toBe('RS256');
       expect(decoded.typ).toBe('JWT');
@@ -128,7 +128,7 @@ describe('NphiesCryptoService', () => {
       const base64 = payloadPart.replace(/-/g, '+').replace(/_/g, '/');
       const decoded = JSON.parse(
         Buffer.from(base64, 'base64').toString('utf8'),
-      );
+      ) as { id: string; eventCoding: { code: string } };
 
       expect(decoded.id).toBe('msg-001');
       expect(decoded.eventCoding.code).toBe('test');

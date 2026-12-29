@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { portalApi } from '../../api/portalApi';
 import { usePortalAuthStore } from '../../stores/portalAuthStore';
+import { formatMoney } from '../../utils/money';
 import {
   Calendar, FlaskConical, CreditCard, MessageSquare,
   Pill, AlertTriangle, Shield, Activity, Loader2
@@ -103,7 +104,7 @@ export default function PortalDashboard() {
           <div className="portal-card-body">
             <h3>الرصيد المالي</h3>
             <p className="portal-card-value">
-              {d?.financial?.outstandingBalance?.toFixed(3)} {d?.financial?.currency}
+              {formatMoney(d?.financial?.outstandingBalance ?? 0, false, 3)} {d?.financial?.currency}
             </p>
             <p className="portal-card-sub">
               {d?.financial?.unpaidInvoices} فواتير غير مدفوعة

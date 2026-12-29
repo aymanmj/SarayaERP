@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/apiClient";
+import { formatMoney as formatLydMoney } from "../utils/money";
 import { useNavigate } from "react-router-dom";
 import { Printer, Wallet } from "lucide-react";
 import { formatDate } from "@/lib/utils";
@@ -47,8 +48,7 @@ function formatDateInput(d: Date) {
 
 function formatMoney(value: number) {
   const sign = value < 0 ? "-" : "";
-  const abs = Math.abs(value);
-  return `${sign}LYD ${abs.toFixed(3)}`;
+  return `${sign}LYD ${formatLydMoney(Math.abs(value), false, 3)}`;
 }
 
 export default function BalanceSheetPage() {

@@ -8,12 +8,12 @@ import { Sensitive } from '../src/audit/audit.decorator';
 
 describe('AuditInterceptor', () => {
   let interceptor: AuditInterceptor;
-  let auditService: AuditService;
-  let reflector: Reflector;
+  let logMock: jest.Mock;
 
   beforeEach(async () => {
+    logMock = jest.fn();
     const auditServiceMock = {
-      log: jest.fn(),
+      log: logMock,
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -25,15 +25,13 @@ describe('AuditInterceptor', () => {
     }).compile();
 
     interceptor = module.get<AuditInterceptor>(AuditInterceptor);
-    auditService = module.get<AuditService>(AuditService);
-    reflector = module.get<Reflector>(Reflector);
   });
 
   const createMockContext = (
     method: string,
     path: string,
-    handler: Function,
-    classRef: any,
+    handler: (...args: unknown[]) => unknown,
+    classRef: object,
   ) => {
     return {
       switchToHttp: () => ({
@@ -56,10 +54,10 @@ describe('AuditInterceptor', () => {
   };
 
   it('should log mutation requests (POST)', (done) => {
-    const context = createMockContext('POST', '/test', () => {}, {});
+    const context = createMockContext('POST', '/test', () => undefined, {});
 
     interceptor.intercept(context, next).subscribe(() => {
-      expect(auditService.log).toHaveBeenCalled();
+      expect(logMock).toHaveBeenCalled();
       done();
     });
   });
@@ -69,16 +67,32 @@ describe('AuditInterceptor', () => {
       @Sensitive('VIEW_SENSITIVE')
       testMethod() {}
     }
-    const handler = new TestClass().testMethod;
+    const instance = new TestClass();
+    const handler = (...args: unknown[]) => {
+      void args;
+      return instance.testMethod();
+    };
+    const descriptor = Object.getOwnPropertyDescriptor(
+      TestClass.prototype,
+      'testMethod',
+    );
+    const decoratedHandler = (descriptor?.value ?? handler) as (
+      ...args: unknown[]
+    ) => unknown;
 
     // Jest spy to mock Reflector behavior if needed, but Test.createTestingModule handles it if we use standard decorators.
     // However, since we are testing the interceptor which USES the reflector, we rely on the reflector finding the metadata.
     // Standard Reflector should work with the decorator if defined properly.
 
-    const context = createMockContext('GET', '/sensitive', handler, TestClass);
+    const context = createMockContext(
+      'GET',
+      '/sensitive',
+      decoratedHandler,
+      TestClass,
+    );
 
     interceptor.intercept(context, next).subscribe(() => {
-      expect(auditService.log).toHaveBeenCalledWith(
+      expect(logMock).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'VIEW_SENSITIVE',
         }),
@@ -88,10 +102,10 @@ describe('AuditInterceptor', () => {
   });
 
   it('should NOT log normal GET requests without decoration', (done) => {
-    const context = createMockContext('GET', '/normal', () => {}, {});
+    const context = createMockContext('GET', '/normal', () => undefined, {});
 
     interceptor.intercept(context, next).subscribe(() => {
-      expect(auditService.log).not.toHaveBeenCalled();
+      expect(logMock).not.toHaveBeenCalled();
       done();
     });
   });

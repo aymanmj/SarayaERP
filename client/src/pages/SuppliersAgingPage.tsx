@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient } from "../api/apiClient";
+import { formatMoney as formatLydMoney } from "../utils/money";
 import { formatDate } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
 
@@ -35,7 +36,7 @@ type SuppliersAgingResponse = {
 };
 
 function formatMoney(v: number) {
-  return (v ?? 0).toFixed(3);
+  return formatLydMoney(v ?? 0, false, 3);
 }
 
 function buildSuppliersAgingCsv(data: SuppliersAgingResponse, t: any): string {

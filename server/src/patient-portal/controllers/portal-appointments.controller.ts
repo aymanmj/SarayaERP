@@ -26,6 +26,8 @@ import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
 import { BookAppointmentDto } from '../dto/portal.dto';
 
+type PortalPatientPayload = { sub: number; hospitalId: number };
+
 @ApiTags('Patient Portal — Appointments')
 @ApiBearerAuth()
 @UseGuards(PatientAuthGuard)
@@ -38,7 +40,7 @@ export class PortalAppointmentsController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getAppointments(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -52,7 +54,7 @@ export class PortalAppointmentsController {
   @Get(':id')
   @ApiOperation({ summary: 'تفاصيل موعد' })
   async getAppointmentById(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.getAppointmentById(patient.sub, id);
@@ -64,7 +66,7 @@ export class PortalAppointmentsController {
     description: 'يسمح للمريض بحجز موعد مع طبيب محدد',
   })
   async bookAppointment(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Body() dto: BookAppointmentDto,
   ) {
     return this.portalService.bookAppointment(
@@ -77,7 +79,7 @@ export class PortalAppointmentsController {
   @Patch(':id/cancel')
   @ApiOperation({ summary: 'إلغاء موعد' })
   async cancelAppointment(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.portalService.cancelAppointment(patient.sub, id);

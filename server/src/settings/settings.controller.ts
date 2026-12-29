@@ -242,7 +242,7 @@ export class SettingsController {
   async updateOrganization(
     @CurrentUser() user: JwtPayload,
     @Body() dto: UpdateOrganizationSettingsDto,
-    @Req() req: any, // Extract from raw request to bypass ValidationPipe stripping
+    @Req() req: { body?: Record<string, unknown> }, // Extract from raw request to bypass ValidationPipe stripping
   ) {
     // نفكك العنوان الكامل ونخزّنه في addressLine1 مؤقتًا
     const addressLine1 = dto.address?.trim() || null;
@@ -254,14 +254,15 @@ export class SettingsController {
 
     const printHeaderFooter =
       rawPrintHeaderFooter !== undefined
-        ? String(rawPrintHeaderFooter) === 'true'
+        ? rawPrintHeaderFooter === true || rawPrintHeaderFooter === 'true'
         : (dto.printHeaderFooter ?? true);
 
     // Parse booleans strictly, supporting both boolean and string "true" / "false"
-    const parseBool = (val: any, defaultVal?: boolean) => {
+    const parseBool = (val: unknown, defaultVal?: boolean) => {
       if (val === undefined || val === null) return defaultVal;
       if (typeof val === 'boolean') return val;
-      return String(val).toLowerCase() === 'true';
+      if (typeof val === 'string') return val.toLowerCase() === 'true';
+      return defaultVal ?? false;
     };
 
     const mpiEnableFederation = parseBool(

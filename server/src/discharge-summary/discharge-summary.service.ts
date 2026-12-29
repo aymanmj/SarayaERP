@@ -5,10 +5,7 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  CreateDischargeSummaryDto,
-  UpdateDischargeSummaryDto,
-} from './dto/discharge-summary.dto';
+import { CreateDischargeSummaryDto } from './dto/discharge-summary.dto';
 
 @Injectable()
 export class DischargeSummaryService {
@@ -114,11 +111,15 @@ export class DischargeSummaryService {
     // افتراض بعض الأدوية كمسودة
     const medsArray = (admission.encounter?.prescriptions ?? []).flatMap((p) =>
       p.items.map((i) => {
-        const doseStr = String(
-          (i as any).dose || (i as any).dosage || '',
-        ).trim();
-        const freqStr = String((i as any).frequency || '').trim();
-        const durStr = String((i as any).duration || '').trim();
+        const med = i as {
+          dose?: string | null;
+          dosage?: string | null;
+          frequency?: string | null;
+          duration?: string | null;
+        };
+        const doseStr = String(med.dose || med.dosage || '').trim();
+        const freqStr = String(med.frequency || '').trim();
+        const durStr = String(med.duration || '').trim();
         const details = [doseStr, freqStr, durStr ? `for ${durStr}` : '']
           .filter(Boolean)
           .join(' ');

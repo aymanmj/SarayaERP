@@ -4,6 +4,7 @@ import { RefundReportSummary, type RefundReportFields } from '../components/Refu
 import { useEffect, useState, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
+import { formatMoney as formatLydMoney } from "../utils/money";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { formatDate } from "@/lib/utils";
@@ -73,8 +74,7 @@ function formatDateTime(iso?: string | null, locale: string = "ar") {
 }
 
 function formatMoney(val: number | string | null | undefined) {
-  const num = Number(val ?? 0);
-  return num.toFixed(3);
+  return formatLydMoney(val ?? 0, false, 3);
 }
 
 export default function CashierUserReportPage() {

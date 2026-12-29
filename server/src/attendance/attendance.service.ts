@@ -154,7 +154,7 @@ export class AttendanceService {
         } else {
           errors++;
         }
-      } catch (e) {
+      } catch {
         errors++;
       }
     }
@@ -167,7 +167,7 @@ export class AttendanceService {
     dateTo?: Date,
     userId?: number,
   ) {
-    const where: any = {
+    const where: Prisma.AttendanceRecordWhereInput = {
       OR: [
         { hospitalId },
         { user: { hospitalId } },
@@ -176,9 +176,10 @@ export class AttendanceService {
     };
     if (userId) where.userId = userId;
     if (dateFrom || dateTo) {
-      where.date = {};
-      if (dateFrom) where.date.gte = dateFrom;
-      if (dateTo) where.date.lte = dateTo;
+      const dateFilter: Prisma.DateTimeFilter = {};
+      if (dateFrom) dateFilter.gte = dateFrom;
+      if (dateTo) dateFilter.lte = dateTo;
+      where.date = dateFilter;
     }
     return this.prisma.attendanceRecord.findMany({
       where,

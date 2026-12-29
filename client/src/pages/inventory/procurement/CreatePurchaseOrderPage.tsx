@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { apiClient } from "../../../api/apiClient";
 import { inventoryApi } from "../../../api/inventoryApi";
+import { formatMoney, Money } from "../../../utils/money";
 
 interface POItem {
   productId: string;
@@ -76,7 +77,13 @@ export function CreatePurchaseOrderPage() {
   };
 
   const calculateGrandTotal = () => {
-    return items.reduce((sum, item) => sum + (item.quantity * item.unitPrice), 0);
+    return Money.sumPosted(
+      ...items.map(
+        (item) =>
+          Money.postedUnitLine(item.unitPrice || 0, item.quantity || 0)
+            .totalPriceDb,
+      ),
+    ).toString();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -265,7 +272,15 @@ export function CreatePurchaseOrderPage() {
                         />
                       </td>
                       <td className={`py-3 px-4 font-mono text-emerald-400 font-semibold ${isRtl ? "text-left" : "text-right"}`}>
-                        {(item.quantity * item.unitPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}
+                        {formatMoney(
+                          Money.postedUnitLine(
+                            item.unitPrice || 0,
+                            item.quantity || 0,
+                          ).totalPriceDb,
+                          false,
+                          3,
+                        )}{" "}
+                        {t("inventory.currencyDinar", "د.ل")}
                       </td>
                       <td className="py-3 px-4 text-center">
                         <button
@@ -286,7 +301,7 @@ export function CreatePurchaseOrderPage() {
           {/* Grand Total Bar */}
           <div className="bg-slate-900/60 p-4 border-t border-slate-800 flex justify-between items-center text-sm font-semibold">
             <span className="text-slate-400">{t("inventory.purchaseOrder.create.grandTotalLabel", "إجمالي قيمة أمر الشراء:")}</span>
-            <span className="text-xl text-emerald-400 font-mono">{calculateGrandTotal().toLocaleString(undefined, { minimumFractionDigits: 2 })} {t("inventory.currencyDinar", "د.ل")}</span>
+            <span className="text-xl text-emerald-400 font-mono">{formatMoney(calculateGrandTotal(), false, 3)} {t("inventory.currencyDinar", "د.ل")}</span>
           </div>
         </div>
 

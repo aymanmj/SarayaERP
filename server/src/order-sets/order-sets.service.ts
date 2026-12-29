@@ -743,11 +743,10 @@ export class OrderSetsService {
         });
         results.labOrders.push(...labResults);
         results.total += labResults.length;
-      } catch (err: any) {
-        this.logger.warn(
-          `Error dispatching Lab Orders in OrderSet: ${err.message}`,
-        );
-        results.skipped.push(`LAB_BATCH: خطأ - ${err.message}`);
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`Error dispatching Lab Orders in OrderSet: ${errMsg}`);
+        results.skipped.push(`LAB_BATCH: خطأ - ${errMsg}`);
       }
     }
 
@@ -767,11 +766,10 @@ export class OrderSetsService {
         );
         results.radiologyOrders.push(...radResults);
         results.total += radResults.length;
-      } catch (err: any) {
-        this.logger.warn(
-          `Error dispatching Rad Orders in OrderSet: ${err.message}`,
-        );
-        results.skipped.push(`RADIOLOGY_BATCH: خطأ - ${err.message}`);
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        this.logger.warn(`Error dispatching Rad Orders in OrderSet: ${errMsg}`);
+        results.skipped.push(`RADIOLOGY_BATCH: خطأ - ${errMsg}`);
       }
     }
 
@@ -804,7 +802,7 @@ export class OrderSetsService {
           });
         results.prescriptions.push(prescription);
         results.total += medicationItems.length;
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof BadRequestException) {
           const response = err.getResponse() as
             | { code?: string }
@@ -817,10 +815,11 @@ export class OrderSetsService {
             throw err;
           }
         }
+        const errMsg = err instanceof Error ? err.message : String(err);
         this.logger.warn(
-          `Error executing order set medication batch: ${err.message}`,
+          `Error executing order set medication batch: ${errMsg}`,
         );
-        results.skipped.push(`MEDICATION_BATCH: خطأ - ${err.message}`);
+        results.skipped.push(`MEDICATION_BATCH: خطأ - ${errMsg}`);
       }
     }
 

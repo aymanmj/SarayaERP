@@ -9,14 +9,16 @@ import {
   Req,
   Query,
   UseGuards,
-  BadRequestException,
 } from '@nestjs/common';
 import { SuppliersService } from './suppliers.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
 import { Type } from 'class-transformer';
+
+type AuthenticatedRequest = { user: JwtPayload };
 
 class CreateSupplierDto {
   @IsString()
@@ -89,31 +91,34 @@ export class SuppliersController {
   constructor(private suppliers: SuppliersService) {}
 
   @Get()
-  async list(@Req() req: any) {
-    const hospitalId = req.user.hospitalId as number;
+  async list(@Req() req: AuthenticatedRequest) {
+    const hospitalId = req.user.hospitalId;
     return this.suppliers.listSuppliers(hospitalId);
   }
 
   @Post()
-  async create(@Req() req: any, @Body() dto: CreateSupplierDto) {
-    const hospitalId = req.user.hospitalId as number;
+  async create(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateSupplierDto,
+  ) {
+    const hospitalId = req.user.hospitalId;
     return this.suppliers.createSupplier(hospitalId, dto);
   }
 
   @Patch(':id')
   async update(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: UpdateSupplierDto,
   ) {
-    const hospitalId = req.user.hospitalId as number;
+    const hospitalId = req.user.hospitalId;
     return this.suppliers.updateSupplier(hospitalId, id, dto);
   }
 
   // ✅ الأفضل نخلي aging قبل statement (ترتيب فقط)
   @Get('aging')
-  async aging(@Req() req: any, @Query('asOf') asOf?: string) {
-    const hospitalId = req.user.hospitalId as number;
+  async aging(@Req() req: AuthenticatedRequest, @Query('asOf') asOf?: string) {
+    const hospitalId = req.user.hospitalId;
 
     let asOfDate: Date | undefined;
 
@@ -130,12 +135,12 @@ export class SuppliersController {
 
   @Get(':id/statement')
   async statement(
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
     @Param('id', ParseIntPipe) id: number,
     @Query('from') from?: string,
     @Query('to') to?: string,
   ) {
-    const hospitalId = req.user.hospitalId as number;
+    const hospitalId = req.user.hospitalId;
 
     let fromDate: Date | undefined;
     let toDate: Date | undefined;

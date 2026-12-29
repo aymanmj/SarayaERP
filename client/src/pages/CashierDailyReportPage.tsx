@@ -4,6 +4,7 @@ import { RefundReportSummary, type RefundReportFields } from '../components/Refu
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
+import { formatMoney as formatLydMoney } from "../utils/money";
 import { DatePicker } from "@/components/ui/date-picker";
 
 type PaymentMethod = "CASH" | "CARD" | "TRANSFER" | "INSURANCE" | "OTHER";
@@ -40,8 +41,7 @@ function formatDateTime(iso?: string | null, locale: string = "ar") {
 }
 
 function formatMoney(val: number | string | null | undefined) {
-  const num = Number(val ?? 0);
-  return num.toFixed(3);
+  return formatLydMoney(val ?? 0, false, 3);
 }
 
 function getTodayDateStr() {

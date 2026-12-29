@@ -27,6 +27,8 @@ import { CurrentPatient } from '../auth/current-patient.decorator';
 import { PortalMessagingService } from '../messaging/portal-messaging.service';
 import { SendMessageDto } from '../dto/portal.dto';
 
+type PortalPatientPayload = { sub: number; hospitalId: number };
+
 @ApiTags('Patient Portal — Messages')
 @ApiBearerAuth()
 @UseGuards(PatientAuthGuard)
@@ -37,7 +39,7 @@ export class PortalMessagingController {
   @Post()
   @ApiOperation({ summary: 'إرسال رسالة للطبيب' })
   async sendMessage(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Body() dto: SendMessageDto,
   ) {
     return this.messagingService.sendMessage(
@@ -52,7 +54,7 @@ export class PortalMessagingController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getThreads(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
@@ -65,7 +67,7 @@ export class PortalMessagingController {
 
   @Get('unread-count')
   @ApiOperation({ summary: 'عدد الرسائل غير المقروءة' })
-  async getUnreadCount(@CurrentPatient() patient: any) {
+  async getUnreadCount(@CurrentPatient() patient: PortalPatientPayload) {
     return this.messagingService.getUnreadCount(patient.sub);
   }
 
@@ -74,7 +76,7 @@ export class PortalMessagingController {
   @ApiQuery({ name: 'page', required: false, type: Number })
   @ApiQuery({ name: 'limit', required: false, type: Number })
   async getThreadMessages(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('threadId') threadId: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
@@ -90,7 +92,7 @@ export class PortalMessagingController {
   @Patch(':id/read')
   @ApiOperation({ summary: 'تعليم رسالة كمقروءة' })
   async markAsRead(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PortalPatientPayload,
     @Param('id', ParseIntPipe) id: number,
   ) {
     return this.messagingService.markAsRead(patient.sub, id);

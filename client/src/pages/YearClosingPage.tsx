@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
+import { formatMoney } from "../utils/money";
 
 type FinancialYearLite = {
   id: number;
@@ -133,7 +134,7 @@ export default function YearClosingPage() {
 
       const data = res.data.data;
       alert(
-        t("accounting.yearClosing.closeYearSuccessDetails", "تم إقفال السنة المالية بنجاح.\nإجمالي الإيرادات: {{revenue}} LYD\nإجمالي المصروفات: {{expense}} LYD\nصافي الربح/الخسارة: {{netProfit}} LYD", { revenue: data.totalRevenue.toFixed(3), expense: data.totalExpense.toFixed(3), netProfit: data.netProfit.toFixed(3) })
+        t("accounting.yearClosing.closeYearSuccessDetails", "تم إقفال السنة المالية بنجاح.\nإجمالي الإيرادات: {{revenue}} LYD\nإجمالي المصروفات: {{expense}} LYD\nصافي الربح/الخسارة: {{netProfit}} LYD", { revenue: formatMoney(data.totalRevenue, false, 3), expense: formatMoney(data.totalExpense, false, 3), netProfit: formatMoney(data.netProfit, false, 3) })
       );
 
       // تحديث البيانات بعد الإقفال

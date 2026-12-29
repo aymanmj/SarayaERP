@@ -8,7 +8,6 @@ import * as bcrypt from 'bcrypt';
 
 describe('PatientOtpService', () => {
   let service: PatientOtpService;
-  let prisma: any;
 
   const mockPrisma = {
     patient: {
@@ -46,7 +45,6 @@ describe('PatientOtpService', () => {
     }).compile();
 
     service = module.get<PatientOtpService>(PatientOtpService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 
@@ -127,7 +125,7 @@ describe('PatientOtpService', () => {
           where: expect.objectContaining({
             patientId: 1,
             verified: false,
-          }),
+          }) as unknown,
         }),
       );
     });
@@ -141,8 +139,10 @@ describe('PatientOtpService', () => {
 
       await service.requestOtp('MRN-0001', '0912345678');
 
-      const createCall = mockPrisma.patientOtp.create.mock.calls[0][0];
-      const storedCode = createCall.data.code;
+      const firstCall = mockPrisma.patientOtp.create.mock.calls[0] as [
+        { data: { code: string } },
+      ];
+      const storedCode = firstCall[0].data.code;
 
       // Verify it's a bcrypt hash (starts with $2b$ or similar)
       expect(storedCode).toMatch(/^\$2[aby]?\$/);

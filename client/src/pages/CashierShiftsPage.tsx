@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
+import { formatMoney as formatLydMoney } from "../utils/money";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -37,8 +38,7 @@ function formatDateTime(iso?: string | null) {
 // Local formatDateOnly removed
 
 function formatMoney(val: number | string | null | undefined) {
-  const num = Number(val ?? 0);
-  return num.toFixed(3);
+  return formatLydMoney(val ?? 0, false, 3);
 }
 
 export default function CashierShiftsPage() {

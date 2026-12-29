@@ -7,6 +7,7 @@ import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
+import { formatMoney } from "../utils/money";
 
 type FinancialYearStatus = "DRAFT" | "OPEN" | "CLOSED";
 
@@ -137,7 +138,7 @@ export default function FinancialYearsPage() {
         r.toFinancialYearCode || t("accounting.financialYears.yearHash", "السنة #{{id}}", { id: r.toFinancialYearId });
 
       toast.success(
-        t("accounting.financialYears.generateOpeningBalancesSuccessDetail", "تم توليد الأرصدة الافتتاحية بنجاح من {{fromLabel}} إلى {{toLabel}}.\nرقم القيد الافتتاحي: {{openingEntryId}}\nإجمالي مدين: {{debit}}\nإجمالي دائن: {{credit}}", { fromLabel, toLabel, openingEntryId: r.openingEntryId, debit: r.totalDebit.toFixed(3), credit: r.totalCredit.toFixed(3) }),
+        t("accounting.financialYears.generateOpeningBalancesSuccessDetail", "تم توليد الأرصدة الافتتاحية بنجاح من {{fromLabel}} إلى {{toLabel}}.\nرقم القيد الافتتاحي: {{openingEntryId}}\nإجمالي مدين: {{debit}}\nإجمالي دائن: {{credit}}", { fromLabel, toLabel, openingEntryId: r.openingEntryId, debit: formatMoney(r.totalDebit, false, 3), credit: formatMoney(r.totalCredit, false, 3) }),
       );
 
       // 🔄 إعادة تحميل السنوات (في حال تغيّر شيء في الحالة مستقبلاً)

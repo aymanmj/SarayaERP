@@ -91,15 +91,21 @@ describe('AiCodingService', () => {
   });
 
   describe('ensureModelLoaded', () => {
+    type InternalAiCodingService = {
+      ensureModelLoaded: () => Promise<boolean>;
+    };
+    type MockGenAIInstance = { getGenerativeModel: jest.Mock };
+
     it('should initialize GoogleGenerativeAI with vault key', async () => {
-      // @ts-ignore
-      const success = await service.ensureModelLoaded();
+      const success = await (
+        service as unknown as InternalAiCodingService
+      ).ensureModelLoaded();
       expect(success).toBe(true);
       expect(GoogleGenerativeAI).toHaveBeenCalledWith('vault-test-key');
 
       // Default instantiation options
       const genAIInstance = (GoogleGenerativeAI as jest.Mock).mock.results[0]
-        .value;
+        ?.value as MockGenAIInstance;
       expect(genAIInstance.getGenerativeModel).toHaveBeenCalledWith(
         {
           model: 'gemini-2.5-flash',
@@ -122,12 +128,13 @@ describe('AiCodingService', () => {
         return undefined;
       });
 
-      // @ts-ignore
-      const success = await service.ensureModelLoaded();
+      const success = await (
+        service as unknown as InternalAiCodingService
+      ).ensureModelLoaded();
       expect(success).toBe(true);
 
       const genAIInstance = (GoogleGenerativeAI as jest.Mock).mock.results[0]
-        .value;
+        ?.value as MockGenAIInstance;
       expect(genAIInstance.getGenerativeModel).toHaveBeenCalledWith(
         {
           model: 'gemini-2.5-flash',
