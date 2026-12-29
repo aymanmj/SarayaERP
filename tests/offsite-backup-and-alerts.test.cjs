@@ -235,15 +235,42 @@ test('offsite-backup-sync.sh and offsite-backup-restore.sh complete local encryp
     assert.equal(receipt.includesUploads, true);
     assert.equal(receipt.transport, 'local');
 
+    const fakeBinDir = path.join(tmpDir, 'bin');
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakePgRestore = path.join(fakeBinDir, 'pg_restore');
+    const pgRestoreMarker = path.join(tmpDir, 'pg_restore.called');
+    fs.writeFileSync(
+      fakePgRestore,
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'if [[ "${1:-}" != "--file=/dev/null" ]]; then',
+        '  echo "unexpected pg_restore args: $*" >&2',
+        '  exit 2',
+        'fi',
+        'PAYLOAD="$(cat)"',
+        'if [[ "$PAYLOAD" != "-- synthetic custom dump payload" ]]; then',
+        '  echo "unexpected pg_restore payload: $PAYLOAD" >&2',
+        '  exit 3',
+        'fi',
+        `printf 'ok\\n' > "${toPosixPath(pgRestoreMarker)}"`,
+        'exit 0',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
     const restoreOut = execFileSync(bashExe, [toPosixPath(RESTORE_SCRIPT)], {
       env: {
         ...baseEnv,
+        PATH: `${toPosixPath(fakeBinDir)}:${process.env.PATH || ''}`,
         BACKUP_STAMP: stamp,
         RESTORE_OUTPUT_DIR: toPosixPath(restoredDir),
       },
       encoding: 'utf8',
     });
     assert.match(restoreOut, /OFFSITE_RESTORE_VERIFIED/);
+    assert.equal(fs.existsSync(pgRestoreMarker), true);
     assert.equal(fs.readFileSync(path.join(restoredDir, dbName)).equals(dbGzip), true);
     assert.equal(fs.readFileSync(path.join(restoredDir, uploadsName)).equals(uploadsTarGz), true);
   } finally {
