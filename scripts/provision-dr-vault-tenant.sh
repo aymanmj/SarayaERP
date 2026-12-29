@@ -40,8 +40,12 @@ POLICY_NAME="saraya-dr-append-${TENANT_SLUG}"
 TMP_POLICY="$(mktemp "${TMPDIR:-/tmp}/.saraya-dr-policy.XXXXXXXX.json")"
 trap 'rm -f -- "$TMP_POLICY"' EXIT
 
-# Strictly append-only policy: PutObject + ListBucket + GetBucketLocation.
-# Explicitly NO s3:DeleteObject, NO s3:DeleteBucket, NO s3:PutObjectRetention, NO s3:BypassGovernanceRetention.
+# Immutable write/read policy: PutObject + GetObject (needed by rclone/aws HeadObject
+# checks before/after upload) + ListBucket + GetBucketLocation.
+# Zero-Knowledge SROBK1 encryption keeps contents unreadable without the hospital passphrase,
+# and COMPLIANCE Object Lock WORM blocks any modification or deletion until retention expires.
+# Explicitly NO s3:DeleteObject, NO s3:DeleteObjectVersion, NO s3:DeleteBucket,
+# NO s3:PutObjectRetention, NO s3:BypassGovernanceRetention.
 cat >"$TMP_POLICY" <<EOF
 {
   "Version": "2012-10-17",
@@ -59,7 +63,8 @@ cat >"$TMP_POLICY" <<EOF
     {
       "Effect": "Allow",
       "Action": [
-        "s3:PutObject"
+        "s3:PutObject",
+        "s3:GetObject"
       ],
       "Resource": [
         "arn:aws:s3:::${BUCKET}/*"

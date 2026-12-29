@@ -475,13 +475,63 @@ test('offsite-backup-sync.sh supports dual-target local mirror and preserves mir
   }
 });
 
-test('Saraya Managed DR Vault compose and tenant provisioning script enforce WORM and append-only IAM', () => {
+test('offsite-backup-sync.sh fails closed when rclone copyto fails even if lsf exits 0 empty', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-obk-copyfail-'));
+  const backupDir = path.join(tmpDir, 'backups');
+  const mirrorDir = path.join(tmpDir, 'mirror');
+  const fakeBinDir = path.join(tmpDir, 'fakebin');
+  fs.mkdirSync(backupDir, { recursive: true });
+  fs.mkdirSync(mirrorDir, { recursive: true });
+  fs.mkdirSync(fakeBinDir, { recursive: true });
+
+  const bashExe = resolveBashExecutable();
+  try {
+    const stamp = '2026-12-30_00-10-00';
+    const dbName = `saraya_backup_${stamp}.sql.gz`;
+    const dbGzip = zlib.gzipSync(Buffer.from('-- synthetic db\n'));
+    fs.writeFileSync(path.join(backupDir, dbName), dbGzip);
+    const dbSha = crypto.createHash('sha256').update(dbGzip).digest('hex');
+    fs.writeFileSync(path.join(backupDir, `${dbName}.sha256`), `${dbSha}  ${dbName}\n`);
+
+    // Simulate rclone copyto returning 403 while subsequent lsf exits 0 with empty stdout.
+    const fakeRclone = path.join(fakeBinDir, 'rclone');
+    fs.writeFileSync(
+      fakeRclone,
+      '#!/usr/bin/env bash\nif [[ "${1:-}" == "copyto" ]]; then echo "Forbidden (403)" >&2; exit 1; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    assert.throws(() =>
+      execFileSync(bashExe, [toPosixPath(SYNC_SCRIPT)], {
+        env: {
+          ...process.env,
+          PATH: `${toPosixPath(fakeBinDir)}:${process.env.PATH || ''}`,
+          OFFSITE_TRANSPORT: 'rclone',
+          OFFSITE_RCLONE_REMOTE: 'drvault:saraya-dr-demo',
+          OFFSITE_BACKUP_PASSPHRASE: VALID_PASSPHRASE,
+          BACKUP_DIR: toPosixPath(backupDir),
+          LOCAL_MIRROR_DIR: toPosixPath(mirrorDir),
+        },
+        encoding: 'utf8',
+      }),
+    );
+
+    const receipt = JSON.parse(fs.readFileSync(path.join(backupDir, 'last-offsite-sync.json'), 'utf8'));
+    assert.equal(receipt.status, 'error');
+    assert.equal(receipt.localMirrorStatus, 'ok');
+    assert.equal(receipt.remoteStatus, 'error');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Saraya Managed DR Vault compose and tenant provisioning script enforce WORM and immutable IAM', () => {
   const composeText = fs.readFileSync(path.join(REPO_ROOT, 'docker-compose.dr-vault.yml'), 'utf8');
   assert.match(composeText, /127\.0\.0\.1:9000:9000/);
   assert.match(composeText, /127\.0\.0\.1:9001:9001/);
   assert.match(composeText, /DR_VAULT_ROOT_USER:\?/);
   assert.match(composeText, /DR_VAULT_ROOT_PASSWORD:\?/);
-  assert.match(composeText, /minio\/minio:RELEASE\./);
+  assert.match(composeText, /pgsty\/minio:RELEASE\./);
 
   const provisionText = fs.readFileSync(
     path.join(REPO_ROOT, 'scripts', 'provision-dr-vault-tenant.sh'),
@@ -491,7 +541,10 @@ test('Saraya Managed DR Vault compose and tenant provisioning script enforce WOR
   assert.match(provisionText, /mc retention set --default/);
   assert.match(provisionText, /mc quota set/);
   assert.match(provisionText, /"s3:PutObject"/);
+  assert.match(provisionText, /"s3:GetObject"/);
   assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:DeleteObject"/);
+  assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:DeleteObjectVersion"/);
   assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:DeleteBucket"/);
   assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:PutObjectRetention"/);
+  assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:BypassGovernanceRetention"/);
 });

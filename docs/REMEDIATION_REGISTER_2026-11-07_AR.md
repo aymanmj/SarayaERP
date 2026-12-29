@@ -1,6 +1,25 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-29 — إنجاز `WP-PKG-6` (اختبار التكامل الحي للباقات الأربع على Docker) واجتياز بروفة مرشح الإطلاق `v2.0.0-rc1` (`14/14` بوابة آلية).** *(عقب تثبيت الدفعة `2B` في الالتزام المحلي `98fdce6`.)*
+**2026-12-30 — الترقية الحية لمرشح الإطلاق `v2.0.0-rc1` (`b3a77e1`) وتأهيل وإثبات `Saraya Managed DR Vault` (`pgsty/minio` + `Object Lock WORM`) + إصلاح `Fail-Closed` في `offsite-backup-sync.sh`.**
+
+- **الترقية الحية لخادم الديمو (`demo.alsarayatech.ly` → `sha-b3a77e14d950adbf209e32d4dc3ddae1250a4c43`):**
+  - لقطة ونسخة ما قبل الترقية: `/root/saraya-demo-before.2ik2z0` (مع `backup.sh` و`verify-backup.sh` من `/opt/saraya-erp/scripts/`).
+  - قاعدة البيانات والترحيلات: **`113` ترحيلًا** — أحدث ترحيل مطبّق **`20261229210000_staff_session_workstation_tracking`**.
+  - التحقق الحي: `/api/health/ready` (`ready: true, database: true, redis: true`)، `/api/license/status` (`isValid: true, plan: "ENTERPRISE", maxWorkstations: 50, offlineMode: false, enforcementMode: "FULL"`)، `smart_fhir_http=200`، `public_metrics_http=403`، `dotfile_env_http=403`، وتزامن `/opt/saraya-erp` عند `b3a77e1`.
+- **تأهيل وإثبات `Saraya Managed DR Vault` (على نفس مضيف الديمو `vmi3800219` كمرحلة `Staging Rehearsal` لحين النقل إلى خادم ثانٍ مستقل للإنتاج):**
+  - تشغيل `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` مربوطًا بـ `127.0.0.1` (`9000/9001`) مع `pgsty/mc:RELEASE.2026-12-16T00-00-00Z` (بعد سحب صور `minio/minio` من Docker Hub).
+  - إنشاء حاوية `saraya-dr-demo` بقفل **`COMPLIANCE` (`7` أيام)** وحصة `20GiB` ومستخدم `hosp-saraya-demo-backup` بصلاحيات كتابة/قراءة فقط (`PutObject` + `GetObject` لـ `HeadObject`، وبلا أي صلاحية حذف أو تعديل قفل).
+  - الرفع المزدوج المشفّر (`SROBK1 AES-256-GCM`): `localMirrorStatus: "ok"` (`/opt/saraya-dr-mirror/demo`) و`remoteStatus: "ok"` (`saraya-dr-demo` — `1.4MiB` `v1 PUT`, `sha256=d8a5f332...`) مع جدولة يومية `02:30` في `/etc/cron.d/saraya-demo-offsite-sync`.
+  - إثبات مقاومة فيروس الفدية (`DeleteObject` بمفتاح المستشفى): **رُفض بـ `403 AccessDenied`**.
+  - بروفة الاستعادة وفك التشفير (`offsite-backup-restore.sh`): **`OFFSITE_RESTORE_VERIFIED`** خلال **`781ms`**.
+  - تأكيد Prometheus الحي: `saraya_offsite_backup_configured=1`، `saraya_offsite_backup_last_result_ok=1`، `saraya_offsite_backup_age_seconds=82`، `saraya_offsite_backup_rpo_compliant=1`، والأهداف الأربعة **`4 "health":"up"`**.
+- **إصلاحات المستودع الناتجة عن الاختبار الحي:**
+  - [offsite-backup-sync.sh](../scripts/offsite-backup-sync.sh): إصلاح ثغرة `set -e` الصامتة داخل `if ! upload_offsite` / `if write_local_mirror` بإضافة `|| return 1` بعد كل خطوة والتحقق من عدم فراغ `rclone lsf` و`aws s3 ls`.
+  - [provision-dr-vault-tenant.sh](../scripts/provision-dr-vault-tenant.sh): إضافة `s3:GetObject` لدعم `HeadObject` في `rclone copyto` مع الإبقاء على منع كافة صلاحيات الحذف/تجاوز القفل.
+  - [docker-compose.dr-vault.yml](../docker-compose.dr-vault.yml): اعتماد `${DR_VAULT_MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z}`.
+  - [offsite-backup-and-alerts.test.cjs](../tests/offsite-backup-and-alerts.test.cjs): إضافة اختبار انحدار `copyto` فاشل مع `lsf` فارغ — **`9/9 PASS` (`5.97s`)** و`production-preflight.cjs` (**`PASS`**).
+
+**2026-12-29 — إنجاز `WP-PKG-6` (الالتزام المحلي `b3a77e1` ووسم `v2.0.0-rc1` — اختبار التكامل الحي للباقات الأربع على Docker واجتياز بروفة مرشح الإطلاق `14/14` بوابة آلية).** *(عقب تثبيت الدفعة `2B` في الالتزام المحلي `98fdce6`.)*
 
 - **مواءمة عقد حالة الترخيص (`GET /license/status`):**
   - تضمين `maxWorkstations` (و`offlineMode` في فرع فترة السماح كذلك) في [license.service.ts](../server/src/licensing/license.service.ts) وتمرير `maxWorkstations` و`offlineMode` في استجابة `GET /license/status` داخل [license.controller.ts](../server/src/licensing/license.controller.ts).

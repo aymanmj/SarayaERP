@@ -98,10 +98,10 @@ upload_offsite() {
     rclone)
       : "${OFFSITE_RCLONE_REMOTE:?OFFSITE_RCLONE_REMOTE is required (e.g. r2:saraya-backups)}"
       local target="${OFFSITE_RCLONE_REMOTE%/}"
-      rclone copyto "$ENC_PATH" "$target/$ENC_NAME"
-      rclone copyto "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME"
-      rclone lsf "$target/$ENC_NAME" >/dev/null
-      rclone lsf "$target/$ENC_SHA_NAME" >/dev/null
+      rclone copyto "$ENC_PATH" "$target/$ENC_NAME" || return 1
+      rclone copyto "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME" || return 1
+      [[ -n "$(rclone lsf "$target/$ENC_NAME")" ]] || return 1
+      [[ -n "$(rclone lsf "$target/$ENC_SHA_NAME")" ]] || return 1
       ;;
     s3)
       : "${OFFSITE_S3_URI:?OFFSITE_S3_URI is required (e.g. s3://saraya-backups/demo)}"
@@ -110,9 +110,10 @@ upload_offsite() {
       if [[ -n "${OFFSITE_S3_ENDPOINT:-}" ]]; then
         endpoint_args=(--endpoint-url "$OFFSITE_S3_ENDPOINT")
       fi
-      aws "${endpoint_args[@]}" s3 cp "$ENC_PATH" "$target/$ENC_NAME"
-      aws "${endpoint_args[@]}" s3 cp "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME"
-      aws "${endpoint_args[@]}" s3 ls "$target/$ENC_NAME" >/dev/null
+      aws "${endpoint_args[@]}" s3 cp "$ENC_PATH" "$target/$ENC_NAME" || return 1
+      aws "${endpoint_args[@]}" s3 cp "$ENC_SHA_PATH" "$target/$ENC_SHA_NAME" || return 1
+      [[ -n "$(aws "${endpoint_args[@]}" s3 ls "$target/$ENC_NAME")" ]] || return 1
+      [[ -n "$(aws "${endpoint_args[@]}" s3 ls "$target/$ENC_SHA_NAME")" ]] || return 1
       ;;
     ssh)
       : "${OFFSITE_SSH_TARGET:?OFFSITE_SSH_TARGET is required (e.g. backup@offsite:/srv/saraya-backups)}"
@@ -128,25 +129,24 @@ upload_offsite() {
         ssh_opts+=(-i "$OFFSITE_SSH_KEY")
         scp_opts+=(-i "$OFFSITE_SSH_KEY")
       fi
-      ssh "${ssh_opts[@]}" "$remote_host" "mkdir -p '$remote_dir' && chmod 700 '$remote_dir'"
-      scp "${scp_opts[@]}" "$ENC_PATH" "$ENC_SHA_PATH" "$OFFSITE_SSH_TARGET/"
-      ssh "${ssh_opts[@]}" "$remote_host" "cd '$remote_dir' && sha256sum -c '$ENC_SHA_NAME'"
+      ssh "${ssh_opts[@]}" "$remote_host" "mkdir -p '$remote_dir' && chmod 700 '$remote_dir'" || return 1
+      scp "${scp_opts[@]}" "$ENC_PATH" "$ENC_SHA_PATH" "$OFFSITE_SSH_TARGET/" || return 1
+      ssh "${ssh_opts[@]}" "$remote_host" "cd '$remote_dir' && sha256sum -c '$ENC_SHA_NAME'" || return 1
       ;;
     local)
       : "${OFFSITE_LOCAL_DIR:?OFFSITE_LOCAL_DIR is required for OFFSITE_TRANSPORT=local}"
-      mkdir -p -- "$OFFSITE_LOCAL_DIR"
-      chmod 700 -- "$OFFSITE_LOCAL_DIR"
-      cp -- "$ENC_PATH" "$OFFSITE_LOCAL_DIR/$ENC_NAME"
-      cp -- "$ENC_SHA_PATH" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME"
-      chmod 600 -- "$OFFSITE_LOCAL_DIR/$ENC_NAME" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME"
+      mkdir -p -- "$OFFSITE_LOCAL_DIR" || return 1
+      chmod 700 -- "$OFFSITE_LOCAL_DIR" || return 1
+      cp -- "$ENC_PATH" "$OFFSITE_LOCAL_DIR/$ENC_NAME" || return 1
+      cp -- "$ENC_SHA_PATH" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME" || return 1
+      chmod 600 -- "$OFFSITE_LOCAL_DIR/$ENC_NAME" "$OFFSITE_LOCAL_DIR/$ENC_SHA_NAME" || return 1
       (
-        cd -- "$OFFSITE_LOCAL_DIR"
-        sha256sum -c "$ENC_SHA_NAME"
-      )
+        cd -- "$OFFSITE_LOCAL_DIR" && sha256sum -c "$ENC_SHA_NAME"
+      ) || return 1
       ;;
     *)
       echo "Unsupported OFFSITE_TRANSPORT: $OFFSITE_TRANSPORT" >&2
-      exit 1
+      return 1
       ;;
   esac
 }
@@ -155,15 +155,14 @@ write_local_mirror() {
   if [[ -z "$LOCAL_MIRROR_DIR" ]]; then
     return 0
   fi
-  mkdir -p -- "$LOCAL_MIRROR_DIR"
-  chmod 700 -- "$LOCAL_MIRROR_DIR"
-  cp -- "$ENC_PATH" "$LOCAL_MIRROR_DIR/$ENC_NAME"
-  cp -- "$ENC_SHA_PATH" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME"
-  chmod 600 -- "$LOCAL_MIRROR_DIR/$ENC_NAME" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME"
+  mkdir -p -- "$LOCAL_MIRROR_DIR" || return 1
+  chmod 700 -- "$LOCAL_MIRROR_DIR" || return 1
+  cp -- "$ENC_PATH" "$LOCAL_MIRROR_DIR/$ENC_NAME" || return 1
+  cp -- "$ENC_SHA_PATH" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME" || return 1
+  chmod 600 -- "$LOCAL_MIRROR_DIR/$ENC_NAME" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME" || return 1
   (
-    cd -- "$LOCAL_MIRROR_DIR"
-    sha256sum -c "$ENC_SHA_NAME"
-  )
+    cd -- "$LOCAL_MIRROR_DIR" && sha256sum -c "$ENC_SHA_NAME"
+  ) || return 1
 }
 
 RECEIPT_PATH="$BACKUP_DIR/last-offsite-sync.json"
