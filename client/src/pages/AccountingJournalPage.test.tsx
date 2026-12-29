@@ -107,10 +107,13 @@ describe("AccountingJournalPage", () => {
     ).not.toBeInTheDocument();
 
     // Selecting a user and applying filter sends userId parameter
+    const applyButton = await screen.findByRole("button", {
+      name: /تطبيق الفلتر/i,
+    });
+    await waitFor(() => expect(applyButton).toBeEnabled());
+
     fireEvent.change(userSelect, { target: { value: "12" } });
-    fireEvent.click(
-      await screen.findByRole("button", { name: /تطبيق الفلتر/i }),
-    );
+    fireEvent.click(applyButton);
 
     await waitFor(() => {
       expect(apiClient.get).toHaveBeenCalledWith("/accounting/journal", {
@@ -121,5 +124,10 @@ describe("AccountingJournalPage", () => {
         }),
       });
     });
+
+    const journalCalls = vi
+      .mocked(apiClient.get)
+      .mock.calls.filter(([url]) => url === "/accounting/journal");
+    expect(journalCalls).toHaveLength(2);
   });
 });

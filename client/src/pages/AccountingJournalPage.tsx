@@ -1,6 +1,6 @@
 // src/pages/AccountingJournalPage.tsx
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Download,
@@ -119,6 +119,8 @@ const controlClass =
 
 const AccountingJournalPage = () => {
   const { t, i18n } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const isRtl = i18n.language.startsWith("ar");
 
   const [entries, setEntries] = useState<JournalEntrySummary[]>([]);
@@ -218,7 +220,7 @@ const AccountingJournalPage = () => {
       } catch (err) {
         console.error(err);
         toast.error(
-          t(
+          tRef.current(
             "accounting.journal.anErrorOccurredWhileLoadingTheJournal",
             "حدث خطأ أثناء تحميل دفتر اليومية.",
           ),
@@ -227,7 +229,7 @@ const AccountingJournalPage = () => {
         setLoading(false);
       }
     },
-    [t],
+    [],
   );
 
   useEffect(() => {
