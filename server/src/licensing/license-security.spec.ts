@@ -265,4 +265,73 @@ describe('Signed license expiry integrity', () => {
       expect(service.isModuleEnabled(feature)).toBe(true);
     }
   });
+
+  it('keeps On-Premise offlineMode licenses FULL beyond 7-day lease expiry while enforcing expiryDate and REVOKED/SUSPENDED', () => {
+    const expiredLease = '2020-01-01T00:00:00.000Z';
+
+    // Online license (offlineMode omitted/false) with expired lease -> READ_ONLY
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'HOSPITAL',
+        offlineGraceDays: 7,
+        leaseExpiresAt: expiredLease,
+        modules: ['RECEPTION', 'BILLING'],
+      }),
+    );
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: true,
+      isReadOnly: true,
+      enforcementMode: 'READ_ONLY',
+    });
+
+    // On-Premise license (offlineMode: true) stays FULL despite expired lease
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'HOSPITAL',
+        offlineMode: true,
+        offlineGraceDays: 7,
+        leaseExpiresAt: expiredLease,
+        modules: ['RECEPTION', 'BILLING'],
+      }),
+    );
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: true,
+      isReadOnly: false,
+      enforcementMode: 'FULL',
+      offlineMode: true,
+    });
+
+    // Signed expiryDate is STILL enforced even with offlineMode: true
+    fs.writeFileSync(
+      licensePath,
+      sign('2000-01-01', {
+        plan: 'HOSPITAL',
+        offlineMode: true,
+        modules: ['RECEPTION', 'BILLING'],
+      }),
+    );
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: false,
+      isExpired: true,
+    });
+
+    // Signed REVOKED is STILL enforced even with offlineMode: true
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'HOSPITAL',
+        offlineMode: true,
+        subscriptionState: 'REVOKED',
+        enforcementMode: 'HARD_LOCK',
+        modules: ['RECEPTION', 'BILLING'],
+      }),
+    );
+    expect(service.getStatus(true)).toMatchObject({
+      isValid: false,
+      subscriptionState: 'REVOKED',
+      enforcementMode: 'HARD_LOCK',
+    });
+  });
 });

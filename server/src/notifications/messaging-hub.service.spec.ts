@@ -3,6 +3,7 @@ import { ModuleRef } from '@nestjs/core';
 import { Test, TestingModule } from '@nestjs/testing';
 import { MessageDeliveryStatus, MessagingChannel } from '@prisma/client';
 import axios from 'axios';
+import * as dns from 'node:dns/promises';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { ConnectivityService } from '../common/services/connectivity.service';
 import { OutboundQueueService } from '../integration/outbound-queue.service';
@@ -10,7 +11,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MessagingHubService } from './messaging-hub.service';
 
 jest.mock('axios');
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn(),
+}));
 const mockedAxios = axios as jest.Mocked<typeof axios>;
+const mockedDnsLookup = dns.lookup as jest.MockedFunction<typeof dns.lookup>;
 
 interface MockChannelRecord {
   id: number;
@@ -52,6 +57,10 @@ describe('MessagingHubService', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockedDnsLookup.mockResolvedValue([
+      { address: '93.184.216.34', family: 4 },
+    ] as never);
+    delete process.env.SMS_HTTP_ALLOWED_PRIVATE_HOSTS;
     channelStore = new Map();
     logStore = new Map();
     nextLogId = 1;
@@ -310,6 +319,75 @@ describe('MessagingHubService', () => {
         publicConfig: { endpointUrl: 'ftp://sms.example.com/send' },
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+
+    for (const blockedUrl of [
+      'http://127.0.0.1:8200/v1/sys/health',
+      'http://localhost:9090/api/v1/targets',
+      'http://vault:8200/v1/secret',
+      'http://172.18.0.5/sms',
+      'http://192.168.1.20/sms',
+    ]) {
+      await expect(
+        service.upsertChannelConfig(1, MessagingChannel.SMS_HTTP, {
+          publicConfig: { endpointUrl: blockedUrl },
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+    }
+
+    // Explicit ops allowlist permits an intentional LAN GSM gateway while still blocking loopback & metadata
+    process.env.SMS_HTTP_ALLOWED_PRIVATE_HOSTS = '192.168.1.20';
+    const allowedLan = await service.upsertChannelConfig(
+      1,
+      MessagingChannel.SMS_HTTP,
+      { publicConfig: { endpointUrl: 'http://192.168.1.20/sms' } },
+    );
+    expect(allowedLan.publicConfig).toEqual({
+      endpointUrl: 'http://192.168.1.20/sms',
+    });
+    await expect(
+      service.upsertChannelConfig(1, MessagingChannel.SMS_HTTP, {
+        publicConfig: { endpointUrl: 'http://127.0.0.1:8080/sms' },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.upsertChannelConfig(1, MessagingChannel.SMS_HTTP, {
+        publicConfig: { endpointUrl: 'http://169.254.169.254/latest' },
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('blocks DNS rebinding targeting loopback or Docker bridge at SMS_HTTP dispatch time', async () => {
+    await service.upsertChannelConfig(1, MessagingChannel.SMS_HTTP, {
+      isEnabled: true,
+      publicConfig: { endpointUrl: 'https://evil.example.com/sms' },
+    });
+
+    const postSpy = jest.spyOn(axios, 'post');
+    mockedDnsLookup.mockResolvedValueOnce([
+      { address: '127.0.0.1', family: 4 },
+    ] as never);
+    const loopbackRes = await service.dispatchMessage({
+      hospitalId: 1,
+      channel: MessagingChannel.SMS_HTTP,
+      recipient: '+218911234567',
+      body: 'blocked',
+    });
+    expect(loopbackRes.status).toBe(MessageDeliveryStatus.FAILED);
+    expect(loopbackRes.errorMessage).toContain('DNS Rebinding');
+    expect(postSpy).not.toHaveBeenCalled();
+
+    mockedDnsLookup.mockResolvedValueOnce([
+      { address: '172.17.0.2', family: 4 },
+    ] as never);
+    const bridgeRes = await service.dispatchMessage({
+      hospitalId: 1,
+      channel: MessagingChannel.SMS_HTTP,
+      recipient: '+218911234567',
+      body: 'blocked',
+    });
+    expect(bridgeRes.status).toBe(MessageDeliveryStatus.FAILED);
+    expect(bridgeRes.errorMessage).toContain('DNS Rebinding');
+    expect(postSpy).not.toHaveBeenCalled();
   });
 
   it('dispatches via TELEGRAM and SMS_HTTP and marks logs SENT with providerMessageId', async () => {
@@ -363,6 +441,7 @@ describe('MessagingHubService', () => {
           Authorization: 'Bearer sms-api-key',
         },
         timeout: 10000,
+        maxRedirects: 0,
       },
     );
   });

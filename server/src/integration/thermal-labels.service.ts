@@ -7,10 +7,7 @@ import * as net from 'net';
 import * as QRCode from 'qrcode';
 import { PrismaService } from '../prisma/prisma.service';
 import { resolveHospitalDisplayName } from '../common/utils/hospital-identity.util';
-import {
-  isTrustedPrivateIp,
-  normalizeClientIp,
-} from '../attendance/biometric-adms.util';
+import { normalizeClientIp } from '../attendance/biometric-adms.util';
 import {
   buildPatientWristbandZpl,
   buildPharmacyLabelZpl,
@@ -42,6 +39,42 @@ const HOSPITAL_SELECT = {
 } as const;
 
 const MAX_ZPL_BYTES = 65_536;
+const MIN_THERMAL_PRINTER_PORT = 9100;
+const MAX_THERMAL_PRINTER_PORT = 9109;
+
+function parseThermalPrinterAllowlist(): Set<string> {
+  const raw = process.env.THERMAL_PRINTER_ALLOWLIST || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((entry) => normalizeClientIp(entry))
+      .filter(Boolean),
+  );
+}
+
+function isAllowedThermalPrinterIp(cleanIp: string): boolean {
+  if (!net.isIPv4(cleanIp)) return false;
+  const [a, b] = cleanIp.split('.').map(Number);
+
+  // Never allow loopback, unspecified, metadata/link-local, or multicast even if allowlisted
+  if (a === 127 || a === 0 || (a === 169 && b === 254) || a >= 224) {
+    return false;
+  }
+
+  const allowlist = parseThermalPrinterAllowlist();
+  if (allowlist.has(cleanIp)) {
+    return true;
+  }
+
+  // Block Docker bridge (172.16.0.0/12) and CGNAT (100.64.0.0/10) unless explicitly allowlisted
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false;
+
+  // Standard hospital LAN printer subnets
+  if (a === 192 && b === 168) return true;
+  if (a === 10) return true;
+  return false;
+}
 
 @Injectable()
 export class ThermalLabelsService {
@@ -268,15 +301,21 @@ export class ThermalLabelsService {
     input: { printerIp: string; port?: number; zpl: string },
   ): Promise<SendRawZplResult> {
     const cleanIp = normalizeClientIp(input.printerIp);
-    if (!isTrustedPrivateIp(cleanIp)) {
+    if (!isAllowedThermalPrinterIp(cleanIp)) {
       throw new BadRequestException(
-        'عنوان IP للطابعة الحرارية يجب أن يكون ضمن الشبكة المحلية الخاصة أو Loopback فقط.',
+        'عنوان IP للطابعة الحرارية غير مسموح به (يُقبل LAN 10.x / 192.168.x فقط دون Loopback أو جسر Docker).',
       );
     }
 
     const port = input.port ?? 9100;
-    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-      throw new BadRequestException('رقم المنفذ غير صالح (الافتراضي 9100).');
+    if (
+      !Number.isInteger(port) ||
+      port < MIN_THERMAL_PRINTER_PORT ||
+      port > MAX_THERMAL_PRINTER_PORT
+    ) {
+      throw new BadRequestException(
+        'منفذ الطابعة الحرارية يجب أن يكون ضمن النطاق المسموح (9100–9109).',
+      );
     }
 
     const zpl = (input.zpl ?? '').trim();

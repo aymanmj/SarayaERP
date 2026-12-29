@@ -182,7 +182,7 @@ export function ProductsMasterDataPage() {
                       <td className="py-3 px-2 text-slate-300">{p.category?.name || '-'}</td>
                       <td className="py-3 px-2 text-center text-slate-400">{p.type}</td>
                       <td className="py-3 px-2 text-center text-emerald-400 bg-emerald-500/10 rounded">{p.baseUom?.name || '-'}</td>
-                      <td className="py-3 px-2 text-left font-mono text-slate-300">{formatMoney(p.costPrice, false, 3)}</td>
+                      <td className="py-3 px-2 text-left font-mono text-slate-300">{formatMoney(p.costPrice, false, 4)}</td>
                       <td className="py-3 px-2 text-center font-mono font-medium text-slate-200">{Number(p.stockOnHand).toFixed(2)}</td>
                     </tr>
                   ))}

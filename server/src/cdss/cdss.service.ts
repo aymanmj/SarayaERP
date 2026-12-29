@@ -71,6 +71,52 @@ export interface VitalValueCheck {
 
 // ======================== Service ========================
 
+const LAB_UNIT_SYNONYMS: Readonly<Record<string, string>> = {
+  '10^3/ul': '10^3/ul',
+  '10*3/ul': '10^3/ul',
+  'x10^3/ul': '10^3/ul',
+  '10e3/ul': '10^3/ul',
+  'k/ul': '10^3/ul',
+  'thou/ul': '10^3/ul',
+  '10^6/ul': '10^6/ul',
+  '10*6/ul': '10^6/ul',
+  'x10^6/ul': '10^6/ul',
+  '10e6/ul': '10^6/ul',
+  'm/ul': '10^6/ul',
+  'mill/ul': '10^6/ul',
+  '10^9/l': '10^9/l',
+  '10*9/l': '10^9/l',
+  'x10^9/l': '10^9/l',
+  '10e9/l': '10^9/l',
+  '10^12/l': '10^12/l',
+  '10*12/l': '10^12/l',
+  'x10^12/l': '10^12/l',
+  '10e12/l': '10^12/l',
+  sec: 's',
+  seconds: 's',
+  s: 's',
+};
+
+/**
+ * Normalizes laboratory measurement units from automated analyzers (ASTM / HL7)
+ * while strictly preserving clinical scale distinctions (e.g. U vs mU, mg/dL vs mmol/L).
+ */
+export function normalizeLabUnit(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/\u00b5|\u03bc/g, 'u') // micro signs (µ / μ) -> u
+    .replace(/\u00d7/g, 'x') // multiplication sign (×) -> x
+    .replace(/\u00b2/g, '^2')
+    .replace(/\u00b3/g, '^3')
+    .replace(/\u2076/g, '^6')
+    .replace(/\u2079/g, '^9')
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+  if (!cleaned) return '';
+  return LAB_UNIT_SYNONYMS[cleaned] ?? cleaned;
+}
+
 @Injectable()
 export class CDSSService {
   private readonly logger = new Logger(CDSSService.name);
@@ -374,8 +420,14 @@ export class CDSSService {
       input.patientAgeDays,
     );
     const unit = input.unit.trim();
+    const normalizedInputUnit = normalizeLabUnit(unit);
     const applicable = rules.filter((rule) => {
-      if (!unit || rule.unit.trim() !== unit) return false;
+      if (
+        !normalizedInputUnit ||
+        normalizeLabUnit(rule.unit) !== normalizedInputUnit
+      ) {
+        return false;
+      }
       if (rule.gender !== null && rule.gender !== input.gender) return false;
       if (rule.ageGroup === null) return true;
       return precedence.includes(rule.ageGroup.toUpperCase());

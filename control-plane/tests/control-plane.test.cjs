@@ -159,6 +159,36 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     assert.equal(revokedTenant.subscriptionState, 'REVOKED');
     assert.equal(revokedTenant.enforcementMode, 'HARD_LOCK');
 
+    // 7. On-Premise tenant (offlineMode: true) omits leaseExpiresAt even on fleet sync
+    const onPremMachineId = 'hw-hospital-onprem-001';
+    const onPremCreate = await fetch(`${ctx.baseUrl}/api/admin/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        code: 'TRIPOLI-ONPREM',
+        hospitalName: 'مستشفى طرابلس المحلي',
+        machineId: onPremMachineId,
+        edition: 'HOSPITAL',
+        offlineMode: true,
+        expiryDate: '2029-12-31',
+      }),
+    });
+    assert.equal(onPremCreate.status, 201);
+    const { tenant: onPremTenant } = await onPremCreate.json();
+    assert.equal(onPremTenant.offlineMode, true);
+    const onPremSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ machineId: onPremMachineId }),
+    });
+    assert.equal(onPremSync.status, 200);
+    const onPremLease = verifyRs256Jwt(
+      (await onPremSync.json()).signedLease,
+      ctx.app.publicKey,
+    );
+    assert.equal(onPremLease.offlineMode, true);
+    assert.equal(onPremLease.leaseExpiresAt, undefined);
+
     // 7. Reactivate restores ACTIVE/FULL and audit chain stays intact
     const reactivateRes = await fetch(
       `${ctx.baseUrl}/api/admin/tenants/${tenant.id}/reactivate`,
@@ -175,7 +205,7 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     });
     const auditBody = await auditRes.json();
     assert.equal(auditBody.chainIntegrity.valid, true);
-    assert.equal(auditBody.chainIntegrity.count, 4);
+    assert.equal(auditBody.chainIntegrity.count, 5);
   } finally {
     await ctx.cleanup();
   }

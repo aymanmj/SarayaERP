@@ -3,11 +3,13 @@ set -euo pipefail
 umask 077
 
 # Encrypt and upload the latest verified Saraya backup set to offsite storage.
-# Supported transports: rclone | s3 | ssh | local
+# Supported remote transports: rclone | s3 | ssh | local
+# Optional dual-target local mirror (e.g. hospital NAS / external disk): LOCAL_MIRROR_DIR
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 BACKUP_DIR="${BACKUP_DIR:-/opt/saraya-demo/backups}"
 OFFSITE_TRANSPORT="${OFFSITE_TRANSPORT:?Set OFFSITE_TRANSPORT to rclone, s3, ssh, or local}"
+LOCAL_MIRROR_DIR="${LOCAL_MIRROR_DIR:-}"
 : "${OFFSITE_BACKUP_PASSPHRASE:?OFFSITE_BACKUP_PASSPHRASE is required (>= 24 characters)}"
 CRYPTO_CLI="${OFFSITE_CRYPTO_CLI:-$SCRIPT_DIR/offsite-backup-crypto.cjs}"
 
@@ -149,15 +151,32 @@ upload_offsite() {
   esac
 }
 
+write_local_mirror() {
+  if [[ -z "$LOCAL_MIRROR_DIR" ]]; then
+    return 0
+  fi
+  mkdir -p -- "$LOCAL_MIRROR_DIR"
+  chmod 700 -- "$LOCAL_MIRROR_DIR"
+  cp -- "$ENC_PATH" "$LOCAL_MIRROR_DIR/$ENC_NAME"
+  cp -- "$ENC_SHA_PATH" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME"
+  chmod 600 -- "$LOCAL_MIRROR_DIR/$ENC_NAME" "$LOCAL_MIRROR_DIR/$ENC_SHA_NAME"
+  (
+    cd -- "$LOCAL_MIRROR_DIR"
+    sha256sum -c "$ENC_SHA_NAME"
+  )
+}
+
 RECEIPT_PATH="$BACKUP_DIR/last-offsite-sync.json"
 
 write_receipt() {
   local status="$1"
   local error_message="${2:-}"
+  local local_mirror_status="${3:-skipped}"
+  local remote_status="${4:-ok}"
   node -e '
 const fs = require("fs");
 const path = require("path");
-const [receiptPath, status, stamp, transport, artifact, sha256, includesUploads, errorMessage] = process.argv.slice(1);
+const [receiptPath, status, stamp, transport, artifact, sha256, includesUploads, errorMessage, localMirrorStatus, localMirrorDir, remoteStatus] = process.argv.slice(1);
 const nowIso = new Date().toISOString();
 let prev = {};
 try {
@@ -184,6 +203,9 @@ const receipt = {
   encryptedArtifact: isOk ? artifact : (prev.encryptedArtifact || null),
   encryptedSha256: isOk ? sha256 : (prev.encryptedSha256 || null),
   includesUploads: isOk ? includesUploads === "true" : Boolean(prev.includesUploads),
+  localMirrorStatus,
+  localMirrorDir: localMirrorDir || null,
+  remoteStatus,
   status,
   errorMessage: isOk ? null : (errorMessage || "Offsite sync failed"),
 };
@@ -192,15 +214,30 @@ const dir = path.dirname(receiptPath);
 const tmpPath = path.join(dir, `.${path.basename(receiptPath)}.${process.pid}.${Date.now()}.tmp`);
 fs.writeFileSync(tmpPath, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o600 });
 fs.renameSync(tmpPath, receiptPath);
-' "$RECEIPT_PATH" "$status" "$STAMP" "$OFFSITE_TRANSPORT" "$ENC_NAME" "$SHA256_HEX" "$INCLUDES_UPLOADS" "$error_message"
+' "$RECEIPT_PATH" "$status" "$STAMP" "$OFFSITE_TRANSPORT" "$ENC_NAME" "$SHA256_HEX" "$INCLUDES_UPLOADS" "$error_message" "$local_mirror_status" "$LOCAL_MIRROR_DIR" "$remote_status"
 }
 
+LOCAL_MIRROR_STATUS="skipped"
+if [[ -n "$LOCAL_MIRROR_DIR" ]]; then
+  if write_local_mirror; then
+    LOCAL_MIRROR_STATUS="ok"
+  else
+    LOCAL_MIRROR_STATUS="error"
+  fi
+fi
+
+REMOTE_STATUS="ok"
 if ! upload_offsite; then
-  write_receipt "error" "Offsite upload failed via transport '$OFFSITE_TRANSPORT'" || true
-  echo "OFFSITE_SYNC_FAILED stamp=$STAMP transport=$OFFSITE_TRANSPORT" >&2
+  REMOTE_STATUS="error"
+fi
+
+if [[ "$LOCAL_MIRROR_STATUS" == "error" || "$REMOTE_STATUS" == "error" ]]; then
+  ERR_MSG="Backup sync failed (localMirror=${LOCAL_MIRROR_STATUS}, remote=${REMOTE_STATUS}, transport=${OFFSITE_TRANSPORT})"
+  write_receipt "error" "$ERR_MSG" "$LOCAL_MIRROR_STATUS" "$REMOTE_STATUS" || true
+  echo "OFFSITE_SYNC_FAILED stamp=$STAMP transport=$OFFSITE_TRANSPORT localMirror=$LOCAL_MIRROR_STATUS remote=$REMOTE_STATUS" >&2
   exit 1
 fi
 
-write_receipt "ok" ""
+write_receipt "ok" "" "$LOCAL_MIRROR_STATUS" "$REMOTE_STATUS"
 
-echo "OFFSITE_SYNC_OK stamp=$STAMP transport=$OFFSITE_TRANSPORT artifact=$ENC_NAME sha256=$SHA256_HEX"
+echo "OFFSITE_SYNC_OK stamp=$STAMP transport=$OFFSITE_TRANSPORT localMirror=$LOCAL_MIRROR_STATUS artifact=$ENC_NAME sha256=$SHA256_HEX"

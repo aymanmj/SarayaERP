@@ -99,23 +99,71 @@ describe('ThermalLabelsService (ZPL + QR + Tenant Isolation + SSRF Guard)', () =
     );
   });
 
-  it('blocks public printer IPs (SSRF guard) and invalid ZPL frames', async () => {
+  it('blocks public IPs, loopback, Docker bridge, non-printer ports, and invalid ZPL frames', async () => {
+    const prevAllowlist = process.env.THERMAL_PRINTER_ALLOWLIST;
+    delete process.env.THERMAL_PRINTER_ALLOWLIST;
     const service = new ThermalLabelsService({} as PrismaService);
 
-    await expect(
-      service.sendRawZplToNetworkPrinter(1, {
-        printerIp: '8.8.8.8',
-        port: 9100,
-        zpl: '^XA^XZ',
-      }),
-    ).rejects.toThrow(BadRequestException);
+    try {
+      for (const blockedIp of [
+        '8.8.8.8',
+        '127.0.0.1',
+        '::1',
+        'localhost',
+        '172.17.0.2',
+        '169.254.169.254',
+      ]) {
+        await expect(
+          service.sendRawZplToNetworkPrinter(1, {
+            printerIp: blockedIp,
+            port: 9100,
+            zpl: '^XA^XZ',
+          }),
+        ).rejects.toThrow(BadRequestException);
+      }
 
-    await expect(
-      service.sendRawZplToNetworkPrinter(1, {
-        printerIp: '192.168.1.50',
-        port: 9100,
-        zpl: 'NOT_ZPL',
-      }),
-    ).rejects.toThrow(BadRequestException);
+      for (const blockedPort of [6379, 5432, 6661, 6662, 8200, 80, 9110]) {
+        await expect(
+          service.sendRawZplToNetworkPrinter(1, {
+            printerIp: '192.168.1.50',
+            port: blockedPort,
+            zpl: '^XA^XZ',
+          }),
+        ).rejects.toThrow(BadRequestException);
+      }
+
+      // Loopback remains blocked even if erroneously added to THERMAL_PRINTER_ALLOWLIST
+      process.env.THERMAL_PRINTER_ALLOWLIST = '127.0.0.1,172.20.1.10';
+      await expect(
+        service.sendRawZplToNetworkPrinter(1, {
+          printerIp: '127.0.0.1',
+          port: 9100,
+          zpl: '^XA^XZ',
+        }),
+      ).rejects.toThrow(BadRequestException);
+
+      // Allowlisted non-standard IP passes IP check and fails at ZPL validation instead of IP guard
+      await expect(
+        service.sendRawZplToNetworkPrinter(1, {
+          printerIp: '172.20.1.10',
+          port: 9100,
+          zpl: 'NOT_ZPL',
+        }),
+      ).rejects.toThrow(/صيغة أوامر ZPL غير صالحة/);
+
+      await expect(
+        service.sendRawZplToNetworkPrinter(1, {
+          printerIp: '192.168.1.50',
+          port: 9100,
+          zpl: 'NOT_ZPL',
+        }),
+      ).rejects.toThrow(BadRequestException);
+    } finally {
+      if (prevAllowlist === undefined) {
+        delete process.env.THERMAL_PRINTER_ALLOWLIST;
+      } else {
+        process.env.THERMAL_PRINTER_ALLOWLIST = prevAllowlist;
+      }
+    }
   });
 });

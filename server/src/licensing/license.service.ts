@@ -48,6 +48,7 @@ export interface LicensePayload {
   leaseExpiresAt?: string;
   revocationVersion?: number;
   offlineGraceDays?: number;
+  offlineMode?: boolean;
 }
 
 export interface LicenseStatus {
@@ -68,6 +69,7 @@ export interface LicenseStatus {
   isReadOnly?: boolean;
   reason?: string;
   revocationVersion?: number;
+  offlineMode?: boolean;
   lastSyncedAt?: string;
   leaseExpiresAt?: string;
   error?: string;
@@ -665,8 +667,11 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       const diffMs = expiry.getTime() - now.getTime();
       const daysRemaining = Math.ceil(diffMs / 86400000);
 
-      // 3. Online lease sync check (7-day offline grace window)
-      if (decoded.leaseExpiresAt) {
+      // 3. Online lease sync check (7-day offline grace window).
+      // On-Premise LAN / Perpetual licenses (offlineMode: true) skip the short lease window
+      // so internet outages never drop the hospital into READ_ONLY; signed expiryDate and
+      // signed SUSPENDED/REVOKED enforcement remain strictly active.
+      if (decoded.leaseExpiresAt && decoded.offlineMode !== true) {
         const leaseExpiry = new Date(decoded.leaseExpiresAt);
         if (Number.isFinite(leaseExpiry.getTime()) && now > leaseExpiry) {
           const graceDays = Math.max(
@@ -719,6 +724,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
           isExpired: false,
           daysRemaining: Math.max(0, daysRemaining),
           revocationVersion: decoded.revocationVersion,
+          offlineMode: decoded.offlineMode === true,
           leaseExpiresAt: decoded.leaseExpiresAt,
         });
       }

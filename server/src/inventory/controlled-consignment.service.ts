@@ -958,7 +958,8 @@ export class ControlledConsignmentService {
           data: { stockOnHand: { increment: new Prisma.Decimal(qtyStr) } },
         });
 
-        // Balanced accounting reversal (Dr Inventory / Cr COGS) when hospital accounting is configured
+        // Balanced accounting reversal (Dr Inventory / Cr COGS) when hospital accounting is configured.
+        // Note: WardStockReturn is strictly for unbilled ward floor stock (not patient-billed encounter charges).
         const hasFinancialYear =
           (await tx.financialYear.count({ where: { hospitalId } })) > 0;
         if (hasFinancialYear && totalCostDec.gt(0)) {
@@ -996,37 +997,43 @@ export class ControlledConsignmentService {
               select: { accountId: true },
             }),
           ]);
-          if (invMapping && cogsMapping) {
-            const totalStr = Money.toDbString(totalCostDec);
-            const journal = await tx.accountingEntry.create({
-              data: {
-                hospitalId,
-                postingKey: `ward-return:${hospitalId}:${existing.id}`,
-                sourceModule: AccountingSourceModule.INVENTORY,
-                sourceId: existing.id,
-                entryDate: now,
-                financialYearId: financialYear.id,
-                financialPeriodId: period.id,
-                createdById: reviewedById,
-                description: `مرتجع عنبر معتمد #${existing.id} — إعادة للمخزون`,
-                lines: {
-                  create: [
-                    {
-                      accountId: invMapping.accountId,
-                      debit: totalStr,
-                      credit: '0.000',
-                    },
-                    {
-                      accountId: cogsMapping.accountId,
-                      debit: '0.000',
-                      credit: totalStr,
-                    },
-                  ],
-                },
-              },
-            });
-            accountingEntryId = journal.id;
+          if (!invMapping || !cogsMapping) {
+            const missingKeys: string[] = [];
+            if (!invMapping) missingKeys.push(invKey);
+            if (!cogsMapping) missingKeys.push(cogsKey);
+            throw new BadRequestException(
+              `تعذر اعتماد مرتجع العنبر ماليًا: ربط الحسابات القياسية مفقود أو غير مفعّل (${missingKeys.join(', ')}).`,
+            );
           }
+          const totalStr = Money.toDbString(totalCostDec);
+          const journal = await tx.accountingEntry.create({
+            data: {
+              hospitalId,
+              postingKey: `ward-return:${hospitalId}:${existing.id}`,
+              sourceModule: AccountingSourceModule.INVENTORY,
+              sourceId: existing.id,
+              entryDate: now,
+              financialYearId: financialYear.id,
+              financialPeriodId: period.id,
+              createdById: reviewedById,
+              description: `مرتجع عنبر معتمد #${existing.id} — إعادة للمخزون`,
+              lines: {
+                create: [
+                  {
+                    accountId: invMapping.accountId,
+                    debit: totalStr,
+                    credit: '0.000',
+                  },
+                  {
+                    accountId: cogsMapping.accountId,
+                    debit: '0.000',
+                    credit: totalStr,
+                  },
+                ],
+              },
+            },
+          });
+          accountingEntryId = journal.id;
         }
 
         nextStatus = 'APPROVED_RESTOCKED';

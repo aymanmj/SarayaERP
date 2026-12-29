@@ -63,6 +63,7 @@ class ControlPlaneStore {
         modules_json TEXT NOT NULL DEFAULT '[]',
         expiry_date TEXT NOT NULL,
         offline_grace_days INTEGER NOT NULL DEFAULT 7,
+        offline_mode INTEGER NOT NULL DEFAULT 0,
         release_channel TEXT NOT NULL DEFAULT 'stable',
         subscription_state TEXT NOT NULL DEFAULT 'ACTIVE',
         enforcement_mode TEXT NOT NULL DEFAULT 'FULL',
@@ -91,6 +92,12 @@ class ControlPlaneStore {
         created_at TEXT NOT NULL
       );
     `);
+
+    // Safe forward migration for existing control-plane SQLite DBs
+    const tenantColumns = this.db.prepare('PRAGMA table_info(tenants)').all();
+    if (!tenantColumns.some((col) => col.name === 'offline_mode')) {
+      this.db.exec('ALTER TABLE tenants ADD COLUMN offline_mode INTEGER NOT NULL DEFAULT 0');
+    }
   }
 
   ensureDefaultAdmin(username, password, fullName = 'Saraya Vendor Admin') {
@@ -144,6 +151,7 @@ class ControlPlaneStore {
     const modules = JSON.parse(row.modules_json || '[]');
     const now = new Date();
     const graceDays = Math.max(1, Number(row.offline_grace_days || 7));
+    const offlineMode = Boolean(row.offline_mode);
     const leaseExpires = new Date(now.getTime() + graceDays * 86400000);
 
     const payload = {
@@ -160,7 +168,8 @@ class ControlPlaneStore {
       reason: row.status_reason || undefined,
       revocationVersion: Number(row.revocation_version),
       offlineGraceDays: graceDays,
-      ...(includeLeaseWindow
+      offlineMode,
+      ...(includeLeaseWindow && !offlineMode
         ? {
             leaseIssuedAt: now.toISOString(),
             leaseExpiresAt: leaseExpires.toISOString(),
@@ -192,6 +201,7 @@ class ControlPlaneStore {
       expiryDate: row.expiry_date,
       daysRemaining,
       offlineGraceDays: row.offline_grace_days,
+      offlineMode: Boolean(row.offline_mode),
       releaseChannel: row.release_channel,
       subscriptionState: row.subscription_state,
       enforcementMode: row.enforcement_mode,
@@ -272,6 +282,7 @@ class ControlPlaneStore {
       : defaultExpiryPlusDays(365);
     const maxUsers = Math.max(1, Number(input.maxUsers || plan.defaultMaxUsers));
     const offlineGraceDays = Math.max(1, Number(input.offlineGraceDays || 7));
+    const offlineMode = input.offlineMode ? 1 : 0;
     const releaseChannel = ['stable', 'lts', 'canary'].includes(input.releaseChannel)
       ? input.releaseChannel
       : 'stable';
@@ -285,9 +296,9 @@ class ControlPlaneStore {
           `INSERT INTO tenants (
             license_id, code, hospital_name, city, contact_name, contact_phone, contact_email,
             machine_id, edition, plan_label, max_users, modules_json, expiry_date,
-            offline_grace_days, release_channel, subscription_state, enforcement_mode,
+            offline_grace_days, offline_mode, release_channel, subscription_state, enforcement_mode,
             status_reason, revocation_version, last_issued_token, last_issued_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'FULL', '', 1, '', ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'FULL', '', 1, '', ?, ?, ?)`,
         )
         .run(
           licenseId,
@@ -304,6 +315,7 @@ class ControlPlaneStore {
           JSON.stringify(modules),
           expiryDate,
           offlineGraceDays,
+          offlineMode,
           releaseChannel,
           now,
           now,
@@ -350,6 +362,12 @@ class ControlPlaneStore {
       1,
       Number(input.offlineGraceDays ?? existing.offline_grace_days),
     );
+    const offlineMode =
+      input.offlineMode === undefined
+        ? Number(existing.offline_mode || 0)
+        : input.offlineMode
+          ? 1
+          : 0;
     const releaseChannel = ['stable', 'lts', 'canary'].includes(input.releaseChannel)
       ? input.releaseChannel
       : existing.release_channel;
@@ -367,7 +385,7 @@ class ControlPlaneStore {
           `UPDATE tenants SET
             hospital_name = ?, city = ?, contact_name = ?, contact_phone = ?, contact_email = ?,
             machine_id = ?, edition = ?, plan_label = ?, max_users = ?, modules_json = ?,
-            expiry_date = ?, offline_grace_days = ?, release_channel = ?,
+            expiry_date = ?, offline_grace_days = ?, offline_mode = ?, release_channel = ?,
             revocation_version = ?, last_issued_at = ?, updated_at = ?
            WHERE id = ?`,
         )
@@ -384,6 +402,7 @@ class ControlPlaneStore {
           JSON.stringify(modules),
           expiryDate,
           offlineGraceDays,
+          offlineMode,
           releaseChannel,
           nextRev,
           now,

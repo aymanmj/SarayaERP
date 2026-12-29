@@ -142,6 +142,98 @@ describe('CDSSService', () => {
       });
     });
 
+    it('normalizes ASTM/HL7 unit case and standard synonyms without conflating different clinical scales', async () => {
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        {
+          ...general,
+          id: 21,
+          labTestName: 'Glucose',
+          unit: 'mg/dL',
+          criticalHigh: 250,
+          panicHigh: 400,
+        },
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'GLU',
+          value: 280,
+          unit: 'mg/dl',
+        }),
+      ).toMatchObject({ context: { ruleId: 21 } });
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'GLU',
+          value: 280,
+          unit: 'mmol/L',
+        }),
+      ).toMatchObject({ context: { reason: 'NO_MATCHING_RULE' } });
+
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        {
+          ...general,
+          id: 22,
+          labTestName: 'Potassium',
+          unit: 'mmol/L',
+          criticalHigh: 5.5,
+          panicHigh: 6.5,
+        },
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'K',
+          value: 6.1,
+          unit: 'mmol/l',
+        }),
+      ).toMatchObject({ context: { ruleId: 22 } });
+
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        {
+          ...general,
+          id: 23,
+          labTestName: 'T4',
+          unit: 'µg/dL',
+          criticalHigh: 12,
+        },
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'T4',
+          value: 15,
+          unit: 'ug/dl',
+        }),
+      ).toMatchObject({ context: { ruleId: 23 } });
+
+      mockPrismaService.labCriticalValue.findMany.mockResolvedValue([
+        {
+          ...general,
+          id: 24,
+          labTestName: 'WBC',
+          unit: '10^3/µL',
+          criticalHigh: 15,
+        },
+      ]);
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'WBC',
+          value: 20,
+          unit: 'K/uL',
+        }),
+      ).toMatchObject({ context: { ruleId: 24 } });
+      expect(
+        await cdssService.checkLabCriticalValue({
+          patientId: 1,
+          testCode: 'WBC',
+          value: 20,
+          unit: '10*3/uL',
+        }),
+      ).toMatchObject({ context: { ruleId: 24 } });
+    });
+
     it('prioritizes NEONATE -> INFANT -> CHILD and ELDERLY -> ADULT for lab critical rules', async () => {
       const neonateRule = {
         ...general,

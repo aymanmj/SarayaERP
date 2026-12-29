@@ -12,6 +12,8 @@ import {
   Prisma,
 } from '@prisma/client';
 import axios from 'axios';
+import * as dns from 'node:dns/promises';
+import * as net from 'node:net';
 import * as nodemailer from 'nodemailer';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { ConnectivityService } from '../common/services/connectivity.service';
@@ -130,6 +132,73 @@ function asRecord(value: unknown): Record<string, unknown> {
   return {};
 }
 
+function parseAllowedPrivateSmsHosts(): Set<string> {
+  const raw = process.env.SMS_HTTP_ALLOWED_PRIVATE_HOSTS || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((item) =>
+        item
+          .trim()
+          .toLowerCase()
+          .replace(/^\[|\]$/g, ''),
+      )
+      .filter(Boolean),
+  );
+}
+
+function unwrapIpv4(rawIp: string): string | null {
+  const lower = rawIp.trim().toLowerCase();
+  if (net.isIPv4(lower)) return lower;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
+  if (mapped && net.isIPv4(mapped[1])) return mapped[1];
+  return null;
+}
+
+function isAlwaysBlockedIp(rawIp: string): boolean {
+  const lower = rawIp.trim().toLowerCase();
+  const ipv4 = unwrapIpv4(lower);
+  if (ipv4) {
+    const [a, b] = ipv4.split('.').map(Number);
+    if (a === 127) return true; // Loopback
+    if (a === 0) return true; // Unspecified
+    if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
+    if (a === 172 && b >= 16 && b <= 31) return true; // Docker bridge default range
+    if (a >= 224) return true; // Multicast / Reserved
+    return false;
+  }
+  if (net.isIPv6(lower)) {
+    if (lower === '::1' || lower === '::') return true;
+    if (
+      lower.startsWith('fe80:') ||
+      lower.startsWith('fe9') ||
+      lower.startsWith('fea') ||
+      lower.startsWith('feb')
+    ) {
+      return true; // Link-local
+    }
+    if (lower.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+  return false;
+}
+
+function isPrivateLanIp(rawIp: string): boolean {
+  const lower = rawIp.trim().toLowerCase();
+  const ipv4 = unwrapIpv4(lower);
+  if (ipv4) {
+    const [a, b] = ipv4.split('.').map(Number);
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    return false;
+  }
+  if (net.isIPv6(lower)) {
+    return lower.startsWith('fc') || lower.startsWith('fd');
+  }
+  return false;
+}
+
 function validateHttpEndpointUrl(rawUrl: string): URL {
   let parsed: URL;
   try {
@@ -142,11 +211,81 @@ function validateHttpEndpointUrl(rawUrl: string): URL {
       'يُسمح فقط ببروتوكول HTTP أو HTTPS لبوابة SMS',
     );
   }
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!hostname) {
+    throw new BadRequestException('رابط بوابة الرسائل (endpointUrl) غير صالح');
+  }
   if (BLOCKED_METADATA_HOSTS.has(hostname)) {
     throw new BadRequestException(
       'عنوان الخادم غير مسموح به لأسباب أمنية (Metadata Host)',
     );
+  }
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal')
+  ) {
+    throw new BadRequestException(
+      'عنوان الخادم الداخلي غير مسموح به لبوابة SMS لأسباب أمنية',
+    );
+  }
+
+  const allowedPrivate = parseAllowedPrivateSmsHosts();
+  if (net.isIP(hostname)) {
+    if (isAlwaysBlockedIp(hostname)) {
+      throw new BadRequestException(
+        'عنوان IP غير مسموح به لبوابة SMS لأسباب أمنية (SSRF Protection)',
+      );
+    }
+    if (isPrivateLanIp(hostname) && !allowedPrivate.has(hostname)) {
+      throw new BadRequestException(
+        'العناوين الخاصة (LAN) محظورة افتراضيًا لبوابة SMS؛ أضفها صراحةً في SMS_HTTP_ALLOWED_PRIVATE_HOSTS لبوابات GSM المحلية فقط.',
+      );
+    }
+  } else if (!hostname.includes('.') && !allowedPrivate.has(hostname)) {
+    throw new BadRequestException(
+      'أسماء الخوادم الداخلية أحادية المقطع غير مسموح بها لبوابة SMS لأسباب أمنية',
+    );
+  }
+
+  return parsed;
+}
+
+async function assertSafeResolvedSmsEndpoint(rawUrl: string): Promise<URL> {
+  const parsed = validateHttpEndpointUrl(rawUrl);
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(hostname)) {
+    return parsed;
+  }
+
+  const allowedPrivate = parseAllowedPrivateSmsHosts();
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await dns.lookup(hostname, { all: true });
+  } catch {
+    throw new BadRequestException('تعذر حل اسم نطاق بوابة SMS');
+  }
+  if (!records.length) {
+    throw new BadRequestException('تعذر حل اسم نطاق بوابة SMS');
+  }
+
+  for (const rec of records) {
+    const addr = rec.address.trim().toLowerCase();
+    if (isAlwaysBlockedIp(addr)) {
+      throw new BadRequestException(
+        'اسم نطاق بوابة SMS يشير إلى عنوان داخلي محظور (DNS Rebinding / SSRF Protection)',
+      );
+    }
+    if (
+      isPrivateLanIp(addr) &&
+      !allowedPrivate.has(hostname) &&
+      !allowedPrivate.has(addr)
+    ) {
+      throw new BadRequestException(
+        'اسم نطاق بوابة SMS يشير إلى شبكة خاصة غير مصرّح بها',
+      );
+    }
   }
   return parsed;
 }
@@ -450,7 +589,7 @@ export class MessagingHubService {
     if (!endpointUrl) {
       throw new Error('رابط بوابة SMS (endpointUrl) غير مضبوط');
     }
-    validateHttpEndpointUrl(endpointUrl);
+    await assertSafeResolvedSmsEndpoint(endpointUrl);
 
     const phoneField = asString(publicConfig.phoneField) || 'to';
     const messageField = asString(publicConfig.messageField) || 'message';
@@ -480,7 +619,7 @@ export class MessagingHubService {
     const response = await axios.post<Record<string, unknown>>(
       endpointUrl,
       payload,
-      { headers, timeout: 10000 },
+      { headers, timeout: 10000, maxRedirects: 0 },
     );
 
     const data = response.data;

@@ -401,3 +401,97 @@ test('setup-oncall-alerts.sh --validate-only stages files and renders alertmanag
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('offsite-backup-sync.sh supports dual-target local mirror and preserves mirror on remote outage', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-obk-dual-'));
+  const backupDir = path.join(tmpDir, 'backups');
+  const mirrorDir = path.join(tmpDir, 'nas-mirror');
+  const remoteDir = path.join(tmpDir, 'remote');
+  const badBinDir = path.join(tmpDir, 'badbin');
+  fs.mkdirSync(backupDir, { recursive: true });
+  fs.mkdirSync(badBinDir, { recursive: true });
+
+  const fakeRclone = path.join(badBinDir, 'rclone');
+  fs.writeFileSync(fakeRclone, '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+
+  const stamp = '2026-12-29_19-00-00';
+  const dbName = `saraya_backup_${stamp}.sql.gz`;
+  const dbPath = path.join(backupDir, dbName);
+
+  try {
+    fs.writeFileSync(dbPath, zlib.gzipSync(Buffer.from('-- dual target dump\n', 'utf8')));
+    const dbSha = await computeFileSha256(dbPath);
+    fs.writeFileSync(`${dbPath}.sha256`, `${dbSha}  ${dbName}\n`, 'utf8');
+
+    const bashExe = resolveBashExecutable();
+    // 1) Both local mirror and remote target succeed
+    const okOut = execFileSync(bashExe, [toPosixPath(SYNC_SCRIPT)], {
+      env: {
+        ...process.env,
+        OFFSITE_TRANSPORT: 'local',
+        OFFSITE_BACKUP_PASSPHRASE: VALID_PASSPHRASE,
+        BACKUP_DIR: toPosixPath(backupDir),
+        LOCAL_MIRROR_DIR: toPosixPath(mirrorDir),
+        OFFSITE_LOCAL_DIR: toPosixPath(remoteDir),
+      },
+      encoding: 'utf8',
+    });
+    assert.match(okOut, /OFFSITE_SYNC_OK/);
+    assert.match(okOut, /localMirror=ok/);
+
+    const encName = `saraya_offsite_${stamp}.tar.enc`;
+    assert.ok(fs.existsSync(path.join(mirrorDir, encName)));
+    assert.ok(fs.existsSync(path.join(remoteDir, encName)));
+
+    const receiptPath = path.join(backupDir, 'last-offsite-sync.json');
+    const okReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(okReceipt.status, 'ok');
+    assert.equal(okReceipt.localMirrorStatus, 'ok');
+    assert.equal(okReceipt.remoteStatus, 'ok');
+
+    // 2) Remote fails while local mirror succeeds -> mirror still updated, receipt reports partial failure
+    assert.throws(() =>
+      execFileSync(bashExe, [toPosixPath(SYNC_SCRIPT)], {
+        env: {
+          ...process.env,
+          PATH: `${toPosixPath(badBinDir)}:${process.env.PATH || ''}`,
+          OFFSITE_TRANSPORT: 'rclone',
+          OFFSITE_RCLONE_REMOTE: 'r2:saraya-dr',
+          OFFSITE_BACKUP_PASSPHRASE: VALID_PASSPHRASE,
+          BACKUP_DIR: toPosixPath(backupDir),
+          LOCAL_MIRROR_DIR: toPosixPath(mirrorDir),
+        },
+        encoding: 'utf8',
+      }),
+    );
+
+    const partialReceipt = JSON.parse(fs.readFileSync(receiptPath, 'utf8'));
+    assert.equal(partialReceipt.status, 'error');
+    assert.equal(partialReceipt.localMirrorStatus, 'ok');
+    assert.equal(partialReceipt.remoteStatus, 'error');
+    assert.equal(partialReceipt.lastSuccessTimestamp, okReceipt.lastSuccessTimestamp);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Saraya Managed DR Vault compose and tenant provisioning script enforce WORM and append-only IAM', () => {
+  const composeText = fs.readFileSync(path.join(REPO_ROOT, 'docker-compose.dr-vault.yml'), 'utf8');
+  assert.match(composeText, /127\.0\.0\.1:9000:9000/);
+  assert.match(composeText, /127\.0\.0\.1:9001:9001/);
+  assert.match(composeText, /DR_VAULT_ROOT_USER:\?/);
+  assert.match(composeText, /DR_VAULT_ROOT_PASSWORD:\?/);
+  assert.match(composeText, /minio\/minio:RELEASE\./);
+
+  const provisionText = fs.readFileSync(
+    path.join(REPO_ROOT, 'scripts', 'provision-dr-vault-tenant.sh'),
+    'utf8',
+  );
+  assert.match(provisionText, /mc mb --with-lock/);
+  assert.match(provisionText, /mc retention set --default/);
+  assert.match(provisionText, /mc quota set/);
+  assert.match(provisionText, /"s3:PutObject"/);
+  assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:DeleteObject"/);
+  assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:DeleteBucket"/);
+  assert.doesNotMatch(provisionText, /"Action":\s*\[[^\]]*"s3:PutObjectRetention"/);
+});
