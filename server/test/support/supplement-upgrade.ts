@@ -56,6 +56,7 @@ export async function withSupplementUpgrade(
         'BiometricDevice',
         'NotificationChannelConfig',
         'NotificationDeliveryLog',
+        'StaffSession',
       ],
     );
     const dump = stripMissingSequenceSetvals(

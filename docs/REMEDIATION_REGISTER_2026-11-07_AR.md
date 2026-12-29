@@ -1,6 +1,32 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-29 — إنجاز الدفعة `2B` (`WP-PKG-4..5`): الإخفاء الصامت التام للواجهات غير المرخصة (`Silent UI Isolation`)، ومحرك حد محطات العمل المتزامنة الواعي بالجهاز (`maxWorkstations` — الترحيل `#113`).** *(عقب تثبيت الدفعة `2A` في الالتزام المحلي `9762466`.)*
+**2026-12-29 — إنجاز `WP-PKG-6` (اختبار التكامل الحي للباقات الأربع على Docker) واجتياز بروفة مرشح الإطلاق `v2.0.0-rc1` (`14/14` بوابة آلية).** *(عقب تثبيت الدفعة `2B` في الالتزام المحلي `98fdce6`.)*
+
+- **مواءمة عقد حالة الترخيص (`GET /license/status`):**
+  - تضمين `maxWorkstations` (و`offlineMode` في فرع فترة السماح كذلك) في [license.service.ts](../server/src/licensing/license.service.ts) وتمرير `maxWorkstations` و`offlineMode` في استجابة `GET /license/status` داخل [license.controller.ts](../server/src/licensing/license.controller.ts).
+  - التحقق: `jest src/licensing/ --runInBand` (**`PASS` — `5/5` مجموعات، `76/76` اختبارًا**).
+- **اختبار التكامل الحي للباقات الأربع (`WP-PKG-6`):**
+  - إنشاء [modular-packaging-four-tiers.e2e-spec.ts](../server/test/e2e/modular-packaging-four-tiers.e2e-spec.ts) مع استعادة الدوال الحقيقية لـ `LicenseService.prototype.{getStatus,isModuleEnabled}` (متجاوزًا محاكاة `setup-e2e.ts`) وتسجيل `registerShadowLedgerModeProvider`، والتحقق من الباقات الأربع على PostgreSQL (`15432`) وRedis (`16379`) بعد تطبيق الترحيل `#113` (`20261229210000_staff_session_workstation_tracking`):
+    1. **`CLINIC`** (`maxUsers: 10`, `offlineMode: true`): عزل `13` مسارًا غير مرخص بـ `403 FEATURE_NOT_LICENSED`، نجاح مسارات العيادة والمختبر والصيدلية، و**الأستاذ المحاسبي الظلّي الحي** (`0` سنوات مالية مسبقة ← فاتورة `201` + قبض نقدي `201` ← إنشاء `FY-2026` بحالة `OPEN` و`12` فترة مفتوحة وقيد `AccountingEntry` متوازن `125.500` مدين/دائن).
+    2. **`CLINIC` — `maxWorkstations` الحي** (`limit=2, burstLimit=4`): إنشاء `3` حسابات موظفين إضافية بلا حظر، نجاح `4` محطات متزامنة بكوكي `SarayaWorkstation`، إعادة الدخول من نفس المحطة `ws-e2e-0002` تبطل الجلسة السابقة دون استهلاك خانة، حظر المحطة الخامسة `ws-e2e-0005` بـ `403`، إعفاء `ADMIN`، تقييد `GET /auth/workstations` بـ `403` للممرض و`200` للمدير (`activeCount: 4, limit: 2, burstLimit: 4`)، وفصل جلسة بـ `DELETE` (`204`) يفتح خانة جديدة للمحطة الخامسة (`200`).
+    3. **`MEDICAL_CENTER`** (`maxUsers: 25`): تعطيل الأستاذ الظلّي (`isShadowLedgerEnabled() === false`)، إتاحة مسارات الإيواء والأشعة والعمليات والمخازن والمحاسبة (`200`)، حجب وحدات `HOSPITAL`/`ENTERPRISE` (`403 FEATURE_NOT_LICENSED`)، و**إثبات الفشل المغلق للمحاسبة** (رفض إصدار الفاتورة بـ `400` عند `0` سنوات مالية دون إنشاء أي سنة تلقائيًا).
+    4. **`HOSPITAL`** (`maxUsers: 60`): إتاحة `ICU`, `BLOOD_BANK`, `QUALITY`, `ARCHIVE_DMS`, `DEVICE_INTEGRATION` (`200`) مع بقاء `PAYMENT_GATEWAY` و`OBGYN` محجوبَين (`403 FEATURE_NOT_LICENSED`).
+    5. **`ENTERPRISE`** (`maxUsers: 500`, `24` ميزة): إتاحة `PAYMENT_GATEWAY` (`200`) واجتياز `POST /obgyn/anc` لحارس الترخيص.
+- **بروفة مرشح الإطلاق `v2.0.0-rc1` (`14/14` بوابة متسلسلة على بيانات اصطناعية):**
+  - تشغيل `node scripts/run-uat-phase6-rehearsal.cjs --profile full --output-dir scratch/rc1-rehearsal-20261229`: **`PASS` — `14/14` بوابة (`67/67` حالة اختبار آلية + `ops-preflight`) في `4m35s`** على الالتزام `98fdce6` (السجل: `scratch/rc1-rehearsal-20261229/uat-precheck-report.md` و`.json`).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `WP-PKG-6` E2E (أُعيد تشغيله بعد تنظيف `unbound-method`/Prettier): **`PASS` — `1/1` مجموعة، `5/5` اختبارات (`15.07s`)**؛ السجل: `scratch/rc1-rehearsal-20261229/wp-pkg-6-four-tiers.log`.
+  - `server`: `tsc --noEmit` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`**).
+  - الفحوص الساكنة والعقود: `check-version-sync.cjs` (**`PASS` — `11/11` + `#113`**)، `verify-tenant-isolation.js` (**`PASS` — `120` متحكمًا**)، `check-i18n.js` (**`PASS` — `7,884` ويب + `40` جوال**)، `node --test` (`uat-phase6-rehearsal`, `offsite-backup-and-alerts`, `release-versioning` — **`PASS` — `18/18`**)، وفحص `git diff | Select-String "^\+.*eslint-disable"` (**`0` إضافات**).
+- **إصلاح إخفاقَي GitHub Actions CI على الالتزام `98fdce6` (محققان محليًا):**
+  - **العميل (`MainLayout.obgynMenu.test.tsx#L128`):** تفعيل `INVENTORY_PROCUREMENT` مؤقتًا في حالة mock الاختبار الثاني مع استعادتها في `finally` لمواءمة حراسة الدفعة `2B` لرابط «تقارير المخزون والصيدلية». التحقق: `eslint` (**`0` أخطاء**) و`vitest run` الكاملة (**`PASS` — `112/112` ملف اختبار، `430/430` اختبارًا، `92.96s`**).
+  - **الخادم (`E2E Shard 1/4` — `insurance-claims-rcm-integrity.e2e-spec.ts`):** إضافة `'StaffSession'` إلى قائمة الاستثناءات الصريحة في [operator-offset-acceptance.ts](../server/test/support/operator-offset-acceptance.ts) و[supplement-upgrade.ts](../server/test/support/supplement-upgrade.ts) لمنع `pg_dump` من نسخ عمودَي الترحيل **`#113`** (`workstationId`, `lastSeenAt`) إلى مخطط الإصدار `100` التاريخي. التحقق: **`PASS` — `1/1` مجموعة، `17/17` اختبارًا (`101.565s`)** شاملةً `rehearses a populated migration from release 100 and approves and reverses historical offsets`، و`tsc --noEmit` (**`0` أخطاء**) و`npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`**).
+- **التمييز الصريح للحالة والمتبقي:**
+  - **مكتمل برمجيًا وآليًا (`v2.0.0-rc1`):** جميع بوابات المرحلتين `1` و`2` (`RC1 Hardening`, `Dual-Target DR`, `WP-PKG-1..6`, و`14/14` بوابة آلية على بيانات اصطناعية).
+  - **مفتوح ميدانيًا/بشريًا (لم يُنفّذ بعد):** تأسيس موقع المستشفى الأول (`On-Premise LAN`, `.env.production`, `Vault TLS`, `HTTPS LAN`, وإثبات استعادة حيّة من `MinIO Managed DR Vault` بمعيار `RTO < 15m` / `RPO < 5m`)، **القبول الميداني البشري `UAT-01`** (`48` حالة + `9` توقيعات)، **التحول التشغيلي و`72h Hypercare`**، والمسار **B** المستقل (`NCHIC`: `COMMUNICATION_REQUESTED` ومرفقات الموافقة الوطنية + نافذة `runFraudScan` الزمنية + تحديث `cross-spawn` في `mobile`).
+  - جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي (ووسم `v2.0.0-rc1` اختياريًا، بدون `git push`).
+
+**2026-12-29 — إنجاز الدفعة `2B` (الالتزام المحلي `98fdce6` — `WP-PKG-4..5`): الإخفاء الصامت التام للواجهات غير المرخصة (`Silent UI Isolation`)، ومحرك حد محطات العمل المتزامنة الواعي بالجهاز (`maxWorkstations` — الترحيل `#113`).** *(عقب تثبيت الدفعة `2A` في الالتزام المحلي `9762466`.)*
 
 - **`WP-PKG-4` — الإخفاء الصامت التام للواجهات غير المرخصة (`Silent UI Isolation`):**
   - استبدال شاشة القفل في [FeatureRoute.tsx](../client/src/components/FeatureRoute.tsx) بإعادة توجيه صامتة `<Navigate to="/" replace />`، وتحديث [FeatureRoute.test.tsx](../client/src/components/FeatureRoute.test.tsx).
@@ -20,7 +46,7 @@
   - `server`: `jest src/auth/ src/users/users.service.spec.ts src/licensing/ --runInBand` (**`PASS` — `12/12` مجموعة، `138/138` اختبارًا**؛ ثم إعادة تشغيل `auth.service.spec.ts` و`workstation-limit.spec.ts` بعد التنسيق وتشديد التوكيدات: **`PASS` — `2/2` مجموعة، `27/27` اختبارًا**)، `tsc --noEmit` (**`PASS` — `0` أخطاء**)، `nest build` (**`PASS`**)، و`npm run lint:ci` (**`PASS` — `ESLint: 848 files, 0 existing errors, 214 warnings`** بعد إزالة أخطاء Prettier و`no-unsafe-assignment`).
   - `client`: `eslint` على الملفات الـ `13` المعدّلة/المضافة (**`PASS` — `0` أخطاء**؛ `0` تحذيرات في `EncounterDetailsPage.tsx` و`DashboardPage.tsx` بعد التعديل)، `vitest` (`FeatureRoute.test.tsx`, `ModularUiIsolation.test.tsx`, `PharmacyStockPage.test.tsx` — **`PASS` — `3/3` ملفات، `9/9` اختبارات**)، و`npm run build` (`tsc -b && vite build` — **`PASS`، `16.49s`**).
   - فحص `git diff | Select-String "^\+.*eslint-disable"`: **فارغ (`0` إضافات)**.
-- **الحالة والمتبقي:** الدفعة `2B` مكتملة ومحققة في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي. **المتبقي كخطوة تالية:** تنفيذ اختبار التكامل الحي على Docker للباقات الأربع (`CLINIC`, `MEDICAL_CENTER`, `HOSPITAL`, `ENTERPRISE`) وبروفة `v2.0.0-rc1` الشاملة.
+- **الحالة والمتبقي:** تم التثبيت محليًا في الالتزام **`98fdce6`**، واكتملت بعدها **بوابة `WP-PKG-6` وبروفة `v2.0.0-rc1` (`14/14`)** أعلاه.
 
 **2026-12-29 — إنجاز الدفعة `2A` (الالتزام المحلي `9762466` — `WP-PKG-1..3`): توسيع `SystemFeature` بـ `8` مفاتيح جديدة (`24` ميزة)، تعريف الباقات القياسية الأربع، حماية `27` متحكمًا بـ `@RequireFeature` (الإجمالي `52` متحكمًا محميًا)، وتفعيل «الأستاذ المحاسبي الظلّي» بالتدوير الكسول تحت قفل `pg_advisory_xact_lock`.** *(عقب تثبيت الدفعة 1 في الالتزام `b5f8621`.)*
 

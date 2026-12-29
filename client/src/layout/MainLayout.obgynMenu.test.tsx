@@ -98,12 +98,17 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
 
   it("highlights only the active child report route and not parent /reports", () => {
     const prevUser = authState.user;
+    const prevIsModuleEnabled = licenseState.isModuleEnabled;
+    const prevFeatures = licenseState.features;
     authState.user = {
       id: 1,
       fullName: "مدير النظام",
       roles: ["ADMIN"],
       permissions: ["acc:reports:view", "inventory:view"],
     };
+    licenseState.isModuleEnabled = (mod: string) =>
+      ["OBGYN", "INVENTORY_PROCUREMENT"].includes(mod.toUpperCase());
+    licenseState.features = ["OBGYN", "INVENTORY_PROCUREMENT"];
 
     try {
       render(
@@ -134,6 +139,8 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
       ).toBe(true);
     } finally {
       authState.user = prevUser;
+      licenseState.isModuleEnabled = prevIsModuleEnabled;
+      licenseState.features = prevFeatures;
     }
   });
 });

@@ -66,6 +66,7 @@ export function rehearseOffsetUpgrade() {
         'BiometricDevice',
         'NotificationChannelConfig',
         'NotificationDeliveryLog',
+        'StaffSession',
         ...Object.keys(projected),
       ],
     );

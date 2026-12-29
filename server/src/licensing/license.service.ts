@@ -225,6 +225,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
         plan: 'ENTERPRISE',
         expiryDate: '2030-12-31',
         maxUsers: 99999,
+        maxWorkstations: 99999,
         modules: Object.values(SystemFeature),
         isGracePeriod: false,
         isExpired: false,
@@ -757,6 +758,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
           plan: decoded.plan,
           expiryDate: effectiveExpiryStr,
           maxUsers: decoded.maxUsers,
+          maxWorkstations: decoded.maxUsers,
           modules: decoded.modules,
           subscriptionState: 'ACTIVE',
           enforcementMode: 'FULL',
@@ -793,6 +795,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
           plan: decoded.plan,
           expiryDate: effectiveExpiryStr,
           maxUsers: decoded.maxUsers,
+          maxWorkstations: decoded.maxUsers,
           modules: decoded.modules,
           subscriptionState: 'ACTIVE',
           enforcementMode: 'FULL',
@@ -802,6 +805,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
           daysRemaining: 0,
           graceDaysRemaining: graceDaysLeft,
           revocationVersion: decoded.revocationVersion,
+          offlineMode: decoded.offlineMode === true,
           leaseExpiresAt: decoded.leaseExpiresAt,
         });
       }
