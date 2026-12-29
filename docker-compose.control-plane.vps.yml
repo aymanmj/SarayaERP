@@ -1,0 +1,43 @@
+# ==============================================================================
+# Saraya Medical ERP — Sovereign Vendor Control Plane VPS Stack
+# Publishes https://licenses.alsarayatech.ly/ via reverse proxy / Cloudflare Tunnel.
+# Bind strictly to 127.0.0.1 and NEVER distribute /app/data/keys/private.key.
+# ==============================================================================
+
+services:
+  control-plane:
+    image: ghcr.io/aymanmj/saraya-control-plane:${CONTROL_PLANE_IMAGE_TAG:-latest}
+    build:
+      context: ./control-plane
+      dockerfile: Dockerfile
+    container_name: saraya_vendor_control_plane
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: production
+      PORT: "4100"
+      HOST: "0.0.0.0"
+      FORCE_SECURE_COOKIE: "${FORCE_SECURE_COOKIE:-true}"
+      VENDOR_ADMIN_USERNAME: "${VENDOR_ADMIN_USERNAME:?VENDOR_ADMIN_USERNAME is required}"
+      VENDOR_ADMIN_PASSWORD: "${VENDOR_ADMIN_PASSWORD:?VENDOR_ADMIN_PASSWORD is required}"
+      VENDOR_SESSION_SECRET: "${VENDOR_SESSION_SECRET:?VENDOR_SESSION_SECRET is required}"
+      CONTROL_PLANE_ALLOWED_ORIGINS: "${CONTROL_PLANE_ALLOWED_ORIGINS:-https://licenses.alsarayatech.ly}"
+      CONTROL_PLANE_DATA_DIR: "/app/data"
+      VENDOR_PRIVATE_KEY_PATH: "/app/data/keys/private.key"
+      VENDOR_PUBLIC_KEY_PATH: "/app/data/keys/public.key"
+    ports:
+      - "${CONTROL_PLANE_BIND_IP:-127.0.0.1}:${CONTROL_PLANE_PORT:-4100}:4100"
+    volumes:
+      - ${CONTROL_PLANE_DATA_DIR:-/opt/saraya-control-plane/data}:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"

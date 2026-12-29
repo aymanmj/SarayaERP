@@ -39,6 +39,12 @@ jobs:
       - name: Verify canonical version synchronization
         run: node scripts/check-version-sync.cjs
 
+      - name: Run release versioning, DR & site-setup tests
+        run: node --test tests/release-versioning.test.cjs tests/offsite-backup-and-alerts.test.cjs tests/onprem-site-setup.test.cjs
+
+      - name: Run Vendor Control Plane tests
+        run: npm --prefix control-plane test
+
       - name: Verify controller security declarations
         run: node scripts/verify-tenant-isolation.js
 
@@ -337,6 +343,10 @@ jobs:
             build_args: ""
           - context: ./clearinghouse-client
             image: saraya-clearinghouse-client
+            dockerfile: Dockerfile
+            build_args: ""
+          - context: ./control-plane
+            image: saraya-control-plane
             dockerfile: Dockerfile
             build_args: ""
 

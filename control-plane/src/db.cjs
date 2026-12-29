@@ -11,13 +11,64 @@ const {
   signRs256Jwt,
   verifyPassword,
 } = require('./crypto.cjs');
+const {
+  compareSemver,
+  evaluateUpgradePath,
+  isValidSemver,
+} = require('./versioning.cjs');
 
 const VALID_STATES = new Set(['ACTIVE', 'SUSPENDED', 'REVOKED']);
 const VALID_ENFORCEMENT = new Set(['FULL', 'READ_ONLY', 'HARD_LOCK']);
+const VALID_CHANNELS = new Set(['stable', 'lts', 'canary']);
+const VALID_UPGRADE_POLICIES = new Set([
+  'MANUAL',
+  'MAINTENANCE_WINDOW',
+  'AUTO_APPROVED',
+]);
+const VALID_UPGRADE_REPORT_STATUSES = new Set([
+  'PRE_PULLED',
+  'IN_PROGRESS',
+  'SUCCEEDED',
+  'ROLLED_BACK',
+  'FAILED',
+  'BLOCKED',
+]);
+const ONLINE_THRESHOLD_MS = 15 * 60 * 1000;
+const MAINTENANCE_WINDOW_RE = /^\d{2}:\d{2}-\d{2}:\d{2}$/;
+
+const CANONICAL_SEED_RELEASE = {
+  version: '2.0.0',
+  channel: 'stable',
+  backendImage: 'ghcr.io/aymanmj/saraya-backend',
+  frontendImage: 'ghcr.io/aymanmj/saraya-frontend',
+  imageTag: 'v2.0.0',
+  gitSha: '',
+  minUpgradeFrom: '2.0.0',
+  requiredIntermediateReleases: [],
+  schemaMigrationHead: '20261229210000_staff_session_workstation_tracking',
+  releaseNotes: 'الإصدار المرجعي الأول — نظام السرايا الطبي v2.0.0',
+};
 
 function defaultExpiryPlusDays(days = 365) {
   const dt = new Date(Date.now() + days * 86400000);
   return dt.toISOString().slice(0, 10);
+}
+
+function normalizeIntermediateList(input) {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) {
+    throw new Error('requiredIntermediateReleases يجب أن يكون مصفوفة إصدارات SemVer.');
+  }
+  const cleaned = [];
+  for (const item of input) {
+    const v = String(item || '').trim();
+    if (!v) continue;
+    if (!isValidSemver(v)) {
+      throw new Error(`إصدار وسيط غير صالح وفق SemVer: ${v}`);
+    }
+    if (!cleaned.includes(v)) cleaned.push(v);
+  }
+  return cleaned.sort(compareSemver);
 }
 
 class ControlPlaneStore {
@@ -59,7 +110,7 @@ class ControlPlaneStore {
         machine_id TEXT NOT NULL,
         edition TEXT NOT NULL,
         plan_label TEXT NOT NULL,
-        max_users INTEGER NOT NULL DEFAULT 50,
+        max_users INTEGER NOT NULL DEFAULT 60,
         modules_json TEXT NOT NULL DEFAULT '[]',
         expiry_date TEXT NOT NULL,
         offline_grace_days INTEGER NOT NULL DEFAULT 7,
@@ -76,6 +127,32 @@ class ControlPlaneStore {
         last_seen_git_sha TEXT DEFAULT '',
         last_seen_schema_head TEXT DEFAULT '',
         last_seen_at TEXT DEFAULT '',
+        target_version TEXT DEFAULT '',
+        upgrade_policy TEXT NOT NULL DEFAULT 'MANUAL',
+        maintenance_window TEXT NOT NULL DEFAULT '02:00-04:00',
+        upgrade_status TEXT NOT NULL DEFAULT 'IDLE',
+        upgrade_status_message TEXT DEFAULT '',
+        last_upgrade_report_at TEXT DEFAULT '',
+        upgrade_directive_version INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS releases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version TEXT NOT NULL UNIQUE,
+        channel TEXT NOT NULL DEFAULT 'stable',
+        backend_image TEXT NOT NULL DEFAULT 'ghcr.io/aymanmj/saraya-backend',
+        frontend_image TEXT NOT NULL DEFAULT 'ghcr.io/aymanmj/saraya-frontend',
+        image_tag TEXT NOT NULL,
+        git_sha TEXT DEFAULT '',
+        min_upgrade_from TEXT DEFAULT '',
+        required_intermediate_json TEXT NOT NULL DEFAULT '[]',
+        schema_migration_head TEXT DEFAULT '',
+        release_notes TEXT DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        published_at TEXT NOT NULL,
+        created_by TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -93,11 +170,62 @@ class ControlPlaneStore {
       );
     `);
 
-    // Safe forward migration for existing control-plane SQLite DBs
-    const tenantColumns = this.db.prepare('PRAGMA table_info(tenants)').all();
-    if (!tenantColumns.some((col) => col.name === 'offline_mode')) {
-      this.db.exec('ALTER TABLE tenants ADD COLUMN offline_mode INTEGER NOT NULL DEFAULT 0');
+    // Safe forward migrations for existing control-plane SQLite DBs
+    const existingCols = new Set(
+      this.db
+        .prepare('PRAGMA table_info(tenants)')
+        .all()
+        .map((col) => col.name),
+    );
+    const tenantMigrations = [
+      ['offline_mode', 'INTEGER NOT NULL DEFAULT 0'],
+      ['target_version', "TEXT DEFAULT ''"],
+      ['upgrade_policy', "TEXT NOT NULL DEFAULT 'MANUAL'"],
+      ['maintenance_window', "TEXT NOT NULL DEFAULT '02:00-04:00'"],
+      ['upgrade_status', "TEXT NOT NULL DEFAULT 'IDLE'"],
+      ['upgrade_status_message', "TEXT DEFAULT ''"],
+      ['last_upgrade_report_at', "TEXT DEFAULT ''"],
+      ['upgrade_directive_version', 'INTEGER NOT NULL DEFAULT 0'],
+    ];
+    for (const [colName, colDef] of tenantMigrations) {
+      if (!existingCols.has(colName)) {
+        this.db.exec(`ALTER TABLE tenants ADD COLUMN ${colName} ${colDef}`);
+      }
     }
+
+    // Seed canonical 2.0.0 release ONLY when the releases table is empty
+    const relCount = this.db.prepare('SELECT COUNT(*) AS cnt FROM releases').get();
+    if (!relCount || Number(relCount.cnt) === 0) {
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO releases (
+            version, channel, backend_image, frontend_image, image_tag, git_sha,
+            min_upgrade_from, required_intermediate_json, schema_migration_head,
+            release_notes, is_active, published_at, created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'system-seed', ?, ?)`,
+        )
+        .run(
+          CANONICAL_SEED_RELEASE.version,
+          CANONICAL_SEED_RELEASE.channel,
+          CANONICAL_SEED_RELEASE.backendImage,
+          CANONICAL_SEED_RELEASE.frontendImage,
+          CANONICAL_SEED_RELEASE.imageTag,
+          CANONICAL_SEED_RELEASE.gitSha,
+          CANONICAL_SEED_RELEASE.minUpgradeFrom,
+          JSON.stringify(CANONICAL_SEED_RELEASE.requiredIntermediateReleases),
+          CANONICAL_SEED_RELEASE.schemaMigrationHead,
+          CANONICAL_SEED_RELEASE.releaseNotes,
+          now,
+          now,
+          now,
+        );
+    }
+  }
+
+  hasAnyAdmin() {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM vendor_admins').get();
+    return Number(row?.cnt || 0) > 0;
   }
 
   ensureDefaultAdmin(username, password, fullName = 'Saraya Vendor Admin') {
@@ -180,10 +308,36 @@ class ControlPlaneStore {
     return signRs256Jwt(payload, this.privateKeyPem);
   }
 
+  _mapRelease(row) {
+    if (!row) return null;
+    return {
+      id: row.id,
+      version: row.version,
+      channel: row.channel,
+      backendImage: row.backend_image,
+      frontendImage: row.frontend_image,
+      imageTag: row.image_tag,
+      gitSha: row.git_sha || '',
+      minUpgradeFrom: row.min_upgrade_from || '',
+      requiredIntermediateReleases: JSON.parse(row.required_intermediate_json || '[]'),
+      schemaMigrationHead: row.schema_migration_head || '',
+      releaseNotes: row.release_notes || '',
+      isActive: Boolean(row.is_active),
+      publishedAt: row.published_at,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
   _mapTenant(row) {
     if (!row) return null;
     const expiryMs = new Date(`${row.expiry_date}T23:59:59Z`).getTime();
     const daysRemaining = Math.ceil((expiryMs - Date.now()) / 86400000);
+    const lastSeenMs = row.last_seen_at ? Date.parse(row.last_seen_at) : NaN;
+    const isOnline =
+      Number.isFinite(lastSeenMs) && Date.now() - lastSeenMs <= ONLINE_THRESHOLD_MS;
+
     return {
       id: row.id,
       licenseId: row.license_id,
@@ -197,6 +351,7 @@ class ControlPlaneStore {
       edition: row.edition,
       planLabel: row.plan_label,
       maxUsers: row.max_users,
+      maxWorkstations: row.max_users,
       modules: JSON.parse(row.modules_json || '[]'),
       expiryDate: row.expiry_date,
       daysRemaining,
@@ -214,9 +369,22 @@ class ControlPlaneStore {
       lastSeenGitSha: row.last_seen_git_sha,
       lastSeenSchemaHead: row.last_seen_schema_head,
       lastSeenAt: row.last_seen_at,
+      isOnline,
+      targetVersion: row.target_version || '',
+      upgradePolicy: row.upgrade_policy || 'MANUAL',
+      maintenanceWindow: row.maintenance_window || '02:00-04:00',
+      upgradeStatus: row.upgrade_status || 'IDLE',
+      upgradeStatusMessage: row.upgrade_status_message || '',
+      lastUpgradeReportAt: row.last_upgrade_report_at || '',
+      upgradeDirectiveVersion: Number(row.upgrade_directive_version || 0),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
+  }
+
+  getTenantById(id) {
+    const row = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+    return this._mapTenant(row);
   }
 
   listTenants({ search = '', state = 'ALL', edition = 'ALL' } = {}) {
@@ -248,13 +416,25 @@ class ControlPlaneStore {
     let suspendedReadOnly = 0;
     let revokedHardLock = 0;
     let expiringSoon = 0;
+    let onlineCount = 0;
+    let offlineModeCount = 0;
+    let pendingUpgradesCount = 0;
 
     for (const t of all) {
       if (t.subscriptionState === 'ACTIVE') active += 1;
       if (t.subscriptionState === 'SUSPENDED') suspendedReadOnly += 1;
       if (t.subscriptionState === 'REVOKED') revokedHardLock += 1;
       if (t.subscriptionState === 'ACTIVE' && t.daysRemaining <= 30) expiringSoon += 1;
+      if (t.isOnline) onlineCount += 1;
+      if (t.offlineMode) offlineModeCount += 1;
+      if (['PENDING', 'PRE_PULLED', 'IN_PROGRESS'].includes(t.upgradeStatus)) {
+        pendingUpgradesCount += 1;
+      }
     }
+
+    const relRow = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM releases WHERE is_active = 1')
+      .get();
 
     return {
       totalTenants: all.length,
@@ -262,6 +442,10 @@ class ControlPlaneStore {
       suspendedReadOnly,
       revokedHardLock,
       expiringSoon,
+      onlineCount,
+      offlineModeCount,
+      pendingUpgradesCount,
+      releasesCount: Number(relRow?.cnt || 0),
     };
   }
 
@@ -280,10 +464,13 @@ class ControlPlaneStore {
     const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.expiryDate || ''))
       ? input.expiryDate
       : defaultExpiryPlusDays(365);
-    const maxUsers = Math.max(1, Number(input.maxUsers || plan.defaultMaxUsers));
+    const maxUsers = Math.max(
+      1,
+      Number(input.maxWorkstations ?? input.maxUsers ?? plan.defaultMaxUsers),
+    );
     const offlineGraceDays = Math.max(1, Number(input.offlineGraceDays || 7));
     const offlineMode = input.offlineMode ? 1 : 0;
-    const releaseChannel = ['stable', 'lts', 'canary'].includes(input.releaseChannel)
+    const releaseChannel = VALID_CHANNELS.has(input.releaseChannel)
       ? input.releaseChannel
       : 'stable';
     const licenseId = `LIC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
@@ -332,7 +519,8 @@ class ControlPlaneStore {
 
       this._appendAudit(actor, 'TENANT_CREATED', createdRow.id, code, {
         edition: plan.code,
-        maxUsers,
+        maxWorkstations: maxUsers,
+        offlineMode: Boolean(offlineMode),
         expiryDate,
         modulesCount: modules.length,
       });
@@ -357,7 +545,10 @@ class ControlPlaneStore {
     const modules = Array.isArray(input.modules)
       ? [...new Set(input.modules.map((m) => String(m).toUpperCase()))]
       : JSON.parse(existing.modules_json || '[]');
-    const maxUsers = Math.max(1, Number(input.maxUsers || existing.max_users));
+    const maxUsers = Math.max(
+      1,
+      Number(input.maxWorkstations ?? input.maxUsers ?? existing.max_users),
+    );
     const offlineGraceDays = Math.max(
       1,
       Number(input.offlineGraceDays ?? existing.offline_grace_days),
@@ -368,7 +559,7 @@ class ControlPlaneStore {
         : input.offlineMode
           ? 1
           : 0;
-    const releaseChannel = ['stable', 'lts', 'canary'].includes(input.releaseChannel)
+    const releaseChannel = VALID_CHANNELS.has(input.releaseChannel)
       ? input.releaseChannel
       : existing.release_channel;
     const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(String(input.expiryDate || ''))
@@ -418,7 +609,8 @@ class ControlPlaneStore {
 
       this._appendAudit(actor, 'TENANT_PACKAGE_UPDATED', id, existing.code, {
         edition: plan.code,
-        maxUsers,
+        maxWorkstations: maxUsers,
+        offlineMode: Boolean(offlineMode),
         expiryDate,
         revocationVersion: nextRev,
       });
@@ -543,6 +735,391 @@ class ControlPlaneStore {
     }
   }
 
+  // ==================== Release Registry (SemVer 2.0) ====================
+
+  listReleases({ channel = 'ALL', activeOnly = false } = {}) {
+    const rows = this.db.prepare('SELECT * FROM releases').all();
+    return rows
+      .map((r) => this._mapRelease(r))
+      .filter((rel) => {
+        if (activeOnly && !rel.isActive) return false;
+        if (channel && channel !== 'ALL' && rel.channel !== channel) return false;
+        return true;
+      })
+      .sort((a, b) => compareSemver(b.version, a.version));
+  }
+
+  _findReleaseByVersion(version, activeOnly = false) {
+    const sql = activeOnly
+      ? 'SELECT * FROM releases WHERE version = ? AND is_active = 1'
+      : 'SELECT * FROM releases WHERE version = ?';
+    const row = this.db.prepare(sql).get(String(version || '').trim());
+    return this._mapRelease(row);
+  }
+
+  createRelease(input, actor = 'vendor-admin') {
+    const version = String(input.version || '').trim();
+    if (!isValidSemver(version)) {
+      throw new Error(`رقم الإصدار غير صالح وفق SemVer 2.0: "${version}"`);
+    }
+    const channel = String(input.channel || 'stable').trim().toLowerCase();
+    if (!VALID_CHANNELS.has(channel)) {
+      throw new Error('قناة الإصدار يجب أن تكون stable أو lts أو canary.');
+    }
+    const imageTag = String(input.imageTag || '').trim();
+    if (!imageTag) {
+      throw new Error('وسم الصورة (imageTag) مطلوب لتثبيت الإصدار.');
+    }
+    const minUpgradeFrom = String(input.minUpgradeFrom || '').trim();
+    if (minUpgradeFrom && !isValidSemver(minUpgradeFrom)) {
+      throw new Error(`الحد الأدنى للترقية (minUpgradeFrom) غير صالح وفق SemVer: "${minUpgradeFrom}"`);
+    }
+    const requiredIntermediateReleases = normalizeIntermediateList(
+      input.requiredIntermediateReleases,
+    );
+    const backendImage =
+      String(input.backendImage || 'ghcr.io/aymanmj/saraya-backend').trim() ||
+      'ghcr.io/aymanmj/saraya-backend';
+    const frontendImage =
+      String(input.frontendImage || 'ghcr.io/aymanmj/saraya-frontend').trim() ||
+      'ghcr.io/aymanmj/saraya-frontend';
+    const isActive = input.isActive === undefined ? 1 : input.isActive ? 1 : 0;
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN');
+    try {
+      const result = this.db
+        .prepare(
+          `INSERT INTO releases (
+            version, channel, backend_image, frontend_image, image_tag, git_sha,
+            min_upgrade_from, required_intermediate_json, schema_migration_head,
+            release_notes, is_active, published_at, created_by, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          version,
+          channel,
+          backendImage,
+          frontendImage,
+          imageTag,
+          String(input.gitSha || '').trim(),
+          minUpgradeFrom,
+          JSON.stringify(requiredIntermediateReleases),
+          String(input.schemaMigrationHead || '').trim(),
+          String(input.releaseNotes || '').trim(),
+          isActive,
+          input.publishedAt || now,
+          actor,
+          now,
+          now,
+        );
+
+      this._appendAudit(actor, 'RELEASE_PUBLISHED', null, `v${version}`, {
+        version,
+        channel,
+        imageTag,
+        minUpgradeFrom: minUpgradeFrom || null,
+        requiredIntermediateReleases,
+      });
+
+      this.db.exec('COMMIT');
+      return this._mapRelease(
+        this.db.prepare('SELECT * FROM releases WHERE id = ?').get(result.lastInsertRowid),
+      );
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  updateRelease(id, input, actor = 'vendor-admin') {
+    const existing = this.db.prepare('SELECT * FROM releases WHERE id = ?').get(id);
+    if (!existing) throw new Error('الإصدار غير موجود.');
+
+    const channel =
+      input.channel !== undefined
+        ? String(input.channel).trim().toLowerCase()
+        : existing.channel;
+    if (!VALID_CHANNELS.has(channel)) {
+      throw new Error('قناة الإصدار يجب أن تكون stable أو lts أو canary.');
+    }
+    const imageTag =
+      input.imageTag !== undefined
+        ? String(input.imageTag || '').trim()
+        : existing.image_tag;
+    if (!imageTag) {
+      throw new Error('وسم الصورة (imageTag) مطلوب لتثبيت الإصدار.');
+    }
+    const minUpgradeFrom =
+      input.minUpgradeFrom !== undefined
+        ? String(input.minUpgradeFrom || '').trim()
+        : existing.min_upgrade_from || '';
+    if (minUpgradeFrom && !isValidSemver(minUpgradeFrom)) {
+      throw new Error(`الحد الأدنى للترقية (minUpgradeFrom) غير صالح وفق SemVer: "${minUpgradeFrom}"`);
+    }
+    const requiredIntermediateReleases =
+      input.requiredIntermediateReleases !== undefined
+        ? normalizeIntermediateList(input.requiredIntermediateReleases)
+        : JSON.parse(existing.required_intermediate_json || '[]');
+    const isActive =
+      input.isActive === undefined ? Number(existing.is_active) : input.isActive ? 1 : 0;
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE releases SET
+            channel = ?, backend_image = ?, frontend_image = ?, image_tag = ?, git_sha = ?,
+            min_upgrade_from = ?, required_intermediate_json = ?, schema_migration_head = ?,
+            release_notes = ?, is_active = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          channel,
+          String(input.backendImage ?? existing.backend_image).trim(),
+          String(input.frontendImage ?? existing.frontend_image).trim(),
+          imageTag,
+          String(input.gitSha ?? existing.git_sha).trim(),
+          minUpgradeFrom,
+          JSON.stringify(requiredIntermediateReleases),
+          String(input.schemaMigrationHead ?? existing.schema_migration_head).trim(),
+          String(input.releaseNotes ?? existing.release_notes).trim(),
+          isActive,
+          now,
+          id,
+        );
+
+      this._appendAudit(actor, 'RELEASE_UPDATED', null, `v${existing.version}`, {
+        version: existing.version,
+        channel,
+        imageTag,
+        isActive: Boolean(isActive),
+        minUpgradeFrom: minUpgradeFrom || null,
+        requiredIntermediateReleases,
+      });
+
+      this.db.exec('COMMIT');
+      return this._mapRelease(
+        this.db.prepare('SELECT * FROM releases WHERE id = ?').get(id),
+      );
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // ==================== Remote Upgrade Directives ====================
+
+  assignTenantUpgrade(
+    id,
+    { targetVersion, upgradePolicy, maintenanceWindow } = {},
+    actor = 'vendor-admin',
+  ) {
+    const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+    if (!existing) throw new Error('المنشأة غير موجودة.');
+
+    const cleanPolicy = upgradePolicy
+      ? String(upgradePolicy).trim().toUpperCase()
+      : existing.upgrade_policy || 'MANUAL';
+    if (!VALID_UPGRADE_POLICIES.has(cleanPolicy)) {
+      throw new Error('سياسة الترقية غير صالحة (MANUAL / MAINTENANCE_WINDOW / AUTO_APPROVED).');
+    }
+
+    const cleanWindow = maintenanceWindow
+      ? String(maintenanceWindow).trim()
+      : existing.maintenance_window || '02:00-04:00';
+    if (!MAINTENANCE_WINDOW_RE.test(cleanWindow)) {
+      throw new Error('صيغة نافذة الصيانة غير صالحة (مثال: 02:00-04:00).');
+    }
+
+    const cleanTarget = String(targetVersion ?? '').trim();
+    const nextDirectiveVer = Number(existing.upgrade_directive_version || 0) + 1;
+    const now = new Date().toISOString();
+
+    if (!cleanTarget) {
+      this.db.exec('BEGIN');
+      try {
+        this.db
+          .prepare(
+            `UPDATE tenants SET
+              target_version = '', upgrade_policy = ?, maintenance_window = ?,
+              upgrade_status = 'IDLE', upgrade_status_message = 'تم إلغاء توجيه الترقية',
+              upgrade_directive_version = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(cleanPolicy, cleanWindow, nextDirectiveVer, now, id);
+
+        this._appendAudit(actor, 'TENANT_UPGRADE_CANCELLED', id, existing.code, {
+          previousTarget: existing.target_version || null,
+          directiveVersion: nextDirectiveVer,
+        });
+
+        this.db.exec('COMMIT');
+        return this._mapTenant(
+          this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id),
+        );
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
+
+    const release = this._findReleaseByVersion(cleanTarget, true);
+    if (!release) {
+      throw new Error(`الإصدار المستهدف غير موجود أو غير مفعّل: ${cleanTarget}`);
+    }
+
+    let nextStatus = 'PENDING';
+    let nextMessage = '';
+    if (existing.last_seen_version && isValidSemver(existing.last_seen_version)) {
+      const evalRes = evaluateUpgradePath(existing.last_seen_version, release);
+      if (!evalRes.allowed) {
+        throw new Error(`مسار الترقية محظور: ${evalRes.reason}`);
+      }
+      if (compareSemver(release.version, existing.last_seen_version) === 0) {
+        nextStatus = 'SUCCEEDED';
+        nextMessage = 'المنشأة تعمل بالفعل على الإصدار المستهدف';
+      }
+    }
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE tenants SET
+            target_version = ?, upgrade_policy = ?, maintenance_window = ?,
+            upgrade_status = ?, upgrade_status_message = ?,
+            upgrade_directive_version = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          release.version,
+          cleanPolicy,
+          cleanWindow,
+          nextStatus,
+          nextMessage,
+          nextDirectiveVer,
+          now,
+          id,
+        );
+
+      this._appendAudit(actor, 'TENANT_UPGRADE_ASSIGNED', id, existing.code, {
+        targetVersion: release.version,
+        imageTag: release.imageTag,
+        upgradePolicy: cleanPolicy,
+        maintenanceWindow: cleanWindow,
+        directiveVersion: nextDirectiveVer,
+      });
+
+      this.db.exec('COMMIT');
+      return this._mapTenant(
+        this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id),
+      );
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  _buildSignedUpgradeDirective(tenantRow) {
+    if (
+      !tenantRow.target_version ||
+      tenantRow.subscription_state !== 'ACTIVE'
+    ) {
+      return { upgradeDirective: null, upgradeMeta: null };
+    }
+
+    const release = this._findReleaseByVersion(tenantRow.target_version, true);
+    if (!release) {
+      return { upgradeDirective: null, upgradeMeta: null };
+    }
+
+    if (tenantRow.last_seen_version && isValidSemver(tenantRow.last_seen_version)) {
+      if (compareSemver(release.version, tenantRow.last_seen_version) === 0) {
+        return {
+          upgradeDirective: null,
+          upgradeMeta: {
+            targetVersion: release.version,
+            status: 'SUCCEEDED',
+            upgradePolicy: tenantRow.upgrade_policy || 'MANUAL',
+            maintenanceWindow: tenantRow.maintenance_window || '02:00-04:00',
+          },
+        };
+      }
+
+      const evalRes = evaluateUpgradePath(tenantRow.last_seen_version, release);
+      if (!evalRes.allowed) {
+        return {
+          upgradeDirective: null,
+          upgradeMeta: {
+            targetVersion: release.version,
+            status: 'BLOCKED',
+            blockedReason: evalRes.reason,
+            requiredStops: evalRes.requiredStops || [],
+          },
+        };
+      }
+    }
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const directiveVersion = Number(tenantRow.upgrade_directive_version || 0);
+    const upgradePolicy = tenantRow.upgrade_policy || 'MANUAL';
+    const maintenanceWindow = tenantRow.maintenance_window || '02:00-04:00';
+
+    const payload = {
+      directiveType: 'SARAYA_UPGRADE_DIRECTIVE_V1',
+      licenseId: tenantRow.license_id,
+      hwId: tenantRow.machine_id,
+      tenantCode: tenantRow.code,
+      directiveVersion,
+      targetVersion: release.version,
+      channel: release.channel,
+      backendImage: `${release.backendImage}:${release.imageTag}`,
+      frontendImage: `${release.frontendImage}:${release.imageTag}`,
+      imageTag: release.imageTag,
+      gitSha: release.gitSha || undefined,
+      minUpgradeFrom: release.minUpgradeFrom || undefined,
+      requiredIntermediateReleases: release.requiredIntermediateReleases,
+      schemaMigrationHead: release.schemaMigrationHead || undefined,
+      upgradePolicy,
+      maintenanceWindow,
+      issuedAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+
+    const upgradeDirective = signRs256Jwt(payload, this.privateKeyPem);
+    return {
+      upgradeDirective,
+      upgradeMeta: {
+        targetVersion: release.version,
+        imageTag: release.imageTag,
+        channel: release.channel,
+        upgradePolicy,
+        maintenanceWindow,
+        directiveVersion,
+        status: tenantRow.upgrade_status || 'PENDING',
+      },
+    };
+  }
+
+  _findTenantForFleet(machineId, licenseId) {
+    const cleanMachineId = String(machineId || '').trim();
+    if (!cleanMachineId) return null;
+    if (licenseId) {
+      const exact = this.db
+        .prepare('SELECT * FROM tenants WHERE license_id = ? AND machine_id = ?')
+        .get(String(licenseId).trim(), cleanMachineId);
+      if (exact) return exact;
+    }
+    return (
+      this.db
+        .prepare('SELECT * FROM tenants WHERE machine_id = ? ORDER BY id DESC LIMIT 1')
+        .get(cleanMachineId) || null
+    );
+  }
+
   syncHospitalFleet({
     machineId,
     licenseId,
@@ -556,41 +1133,68 @@ class ControlPlaneStore {
       throw new Error('machineId is required');
     }
 
-    let row = null;
-    if (licenseId) {
-      row = this.db
-        .prepare('SELECT * FROM tenants WHERE license_id = ? AND machine_id = ?')
-        .get(String(licenseId).trim(), cleanMachineId);
-    }
-    if (!row) {
-      row = this.db
-        .prepare('SELECT * FROM tenants WHERE machine_id = ? ORDER BY id DESC LIMIT 1')
-        .get(cleanMachineId);
-    }
+    const row = this._findTenantForFleet(cleanMachineId, licenseId);
     if (!row) {
       return null;
     }
 
     const now = new Date().toISOString();
-    this.db
-      .prepare(
-        `UPDATE tenants SET
-          last_seen_version = ?, last_seen_channel = ?, last_seen_git_sha = ?,
-          last_seen_schema_head = ?, last_seen_at = ?, updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        String(currentVersion || ''),
-        String(releaseChannel || ''),
-        String(gitSha || ''),
-        String(schemaMigrationHead || ''),
-        now,
-        now,
-        row.id,
-      );
+    const cleanVersion = String(currentVersion || '').trim();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE tenants SET
+            last_seen_version = ?, last_seen_channel = ?, last_seen_git_sha = ?,
+            last_seen_schema_head = ?, last_seen_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          cleanVersion,
+          String(releaseChannel || ''),
+          String(gitSha || ''),
+          String(schemaMigrationHead || ''),
+          now,
+          now,
+          row.id,
+        );
+
+      if (
+        cleanVersion &&
+        row.target_version &&
+        isValidSemver(cleanVersion) &&
+        isValidSemver(row.target_version) &&
+        compareSemver(cleanVersion, row.target_version) === 0 &&
+        ['PENDING', 'PRE_PULLED', 'IN_PROGRESS'].includes(row.upgrade_status)
+      ) {
+        this.db
+          .prepare(
+            `UPDATE tenants SET
+              upgrade_status = 'SUCCEEDED',
+              upgrade_status_message = 'اكتملت الترقية وتطابقت نسخة التشغيل',
+              last_upgrade_report_at = ?,
+              updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(now, now, row.id);
+
+        this._appendAudit('fleet-agent', 'FLEET_UPGRADE_CONFIRMED', row.id, row.code, {
+          targetVersion: row.target_version,
+          currentVersion: cleanVersion,
+          gitSha: String(gitSha || ''),
+        });
+      }
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
 
     const freshRow = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(row.id);
     const signedLease = this._buildSignedToken(freshRow, true);
+    const { upgradeDirective, upgradeMeta } = this._buildSignedUpgradeDirective(freshRow);
 
     return {
       signedLease,
@@ -598,7 +1202,82 @@ class ControlPlaneStore {
       enforcementMode: freshRow.enforcement_mode,
       revocationVersion: freshRow.revocation_version,
       expiryDate: freshRow.expiry_date,
+      upgradeDirective,
+      upgradeMeta,
     };
+  }
+
+  recordFleetUpgradeReport({
+    machineId,
+    licenseId,
+    targetVersion,
+    status,
+    message,
+    currentVersion,
+    gitSha,
+    schemaMigrationHead,
+    directiveVersion,
+  }) {
+    const cleanMachineId = String(machineId || '').trim();
+    if (!cleanMachineId) {
+      throw new Error('machineId is required');
+    }
+    const cleanStatus = String(status || '').trim().toUpperCase();
+    if (!VALID_UPGRADE_REPORT_STATUSES.has(cleanStatus)) {
+      throw new Error(`Invalid upgrade report status: ${cleanStatus}`);
+    }
+
+    const row = this._findTenantForFleet(cleanMachineId, licenseId);
+    if (!row) return null;
+
+    const now = new Date().toISOString();
+    const cleanMessage = String(message || '').trim().slice(0, 500);
+    const nextVersion = currentVersion ? String(currentVersion).trim() : row.last_seen_version;
+    const nextGitSha = gitSha ? String(gitSha).trim() : row.last_seen_git_sha;
+    const nextSchemaHead = schemaMigrationHead
+      ? String(schemaMigrationHead).trim()
+      : row.last_seen_schema_head;
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          `UPDATE tenants SET
+            upgrade_status = ?, upgrade_status_message = ?, last_upgrade_report_at = ?,
+            last_seen_version = ?, last_seen_git_sha = ?, last_seen_schema_head = ?,
+            last_seen_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          cleanStatus,
+          cleanMessage,
+          now,
+          nextVersion,
+          nextGitSha,
+          nextSchemaHead,
+          now,
+          now,
+          row.id,
+        );
+
+      this._appendAudit('fleet-agent', 'FLEET_UPGRADE_REPORT', row.id, row.code, {
+        status: cleanStatus,
+        targetVersion: String(targetVersion || row.target_version || ''),
+        currentVersion: nextVersion || '',
+        directiveVersion: directiveVersion ?? row.upgrade_directive_version,
+        message: cleanMessage,
+      });
+
+      this.db.exec('COMMIT');
+      return {
+        ok: true,
+        upgradeStatus: cleanStatus,
+        tenantCode: row.code,
+      };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   listAuditLogs(limit = 100) {

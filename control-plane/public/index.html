@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>لوحة تحكم المورّد | السرايا للأنظمة الطبية</title>
+  <title>لوحة التحكم السيادية | السرايا للأنظمة الطبية</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -12,9 +12,9 @@
   <!-- Login View -->
   <section id="login-view" class="login-shell">
     <div class="login-card">
-      <div class="brand-badge">SARAYA CONTROL PLANE v2.0.0</div>
+      <div class="brand-badge">SARAYA CONTROL PLANE v2.1</div>
       <h1>لوحة إدارة اشتراكات السرايا</h1>
-      <p class="muted">إدارة المنشآت الطبية، الباقات، التراخيص الموقّعة (RS256)، والتفعيل والإيقاف عن بُعد</p>
+      <p class="muted">إدارة المنشآت الطبية، الباقات القياسية الأربع، التراخيص الموقّعة (RS256)، التجميد والإيقاف عن بُعد، وسجل الإصدارات والترقيات المحكومة.</p>
       <form id="login-form" class="form-stack">
         <label>
           <span>اسم المستخدم</span>
@@ -36,14 +36,17 @@
       <div class="topbar-title">
         <span class="brand-pill">السرايا للتقنية</span>
         <div>
-          <h2>لوحة تحكم المورّد — الاشتراكات والتراخيص</h2>
+          <h2>لوحة التحكم السيادية — الاشتراكات والأسطول والإصدارات</h2>
           <small id="admin-name-label" class="muted"></small>
         </div>
       </div>
       <div class="topbar-actions">
         <button type="button" id="btn-show-fleet" class="btn btn-ghost active-tab">المؤسسات والأسطول</button>
+        <button type="button" id="btn-show-releases" class="btn btn-ghost">سجل الإصدارات (SemVer)</button>
+        <button type="button" id="btn-show-keys" class="btn btn-ghost">المفتاح العام والربط</button>
         <button type="button" id="btn-show-audit" class="btn btn-ghost">سجل التدقيق المقيّد</button>
-        <button type="button" id="btn-open-create" class="btn btn-emerald">+ إضافة مؤسسة / ترخيص</button>
+        <button type="button" id="btn-theme-toggle" class="btn btn-ghost">☀️ نهاري</button>
+        <button type="button" id="btn-open-create" class="btn btn-emerald">+ مؤسسة / ترخيص</button>
         <button type="button" id="btn-logout" class="btn btn-danger-outline">خروج</button>
       </div>
     </header>
@@ -60,7 +63,11 @@
           <strong id="kpi-active" class="kpi-value">0</strong>
         </div>
         <div class="kpi-card kpi-sky">
-          <span class="kpi-label">تنتهي خلال 30 يوماً</span>
+          <span class="kpi-label">متصلة الآن (&le;15د)</span>
+          <strong id="kpi-online" class="kpi-value">0</strong>
+        </div>
+        <div class="kpi-card kpi-sky">
+          <span class="kpi-label">تنتهي خلال 30 يومًا</span>
           <strong id="kpi-expiring" class="kpi-value">0</strong>
         </div>
         <div class="kpi-card kpi-amber">
@@ -71,6 +78,10 @@
           <span class="kpi-label">ملغاة (إغلاق تام)</span>
           <strong id="kpi-revoked" class="kpi-value">0</strong>
         </div>
+        <div class="kpi-card kpi-indigo">
+          <span class="kpi-label">ترقيات قيد التنفيذ</span>
+          <strong id="kpi-upgrades" class="kpi-value">0</strong>
+        </div>
       </section>
 
       <!-- Fleet View -->
@@ -80,15 +91,16 @@
           <select id="filter-state" class="input-select">
             <option value="ALL">كل الحالات</option>
             <option value="ACTIVE">نشط</option>
-            <option value="EXPIRING_SOON">ينتهي خلال 30 يوماً</option>
+            <option value="EXPIRING_SOON">ينتهي خلال 30 يومًا</option>
             <option value="SUSPENDED">معلّق (قراءة فقط)</option>
             <option value="REVOKED">ملغى (إغلاق تام)</option>
           </select>
           <select id="filter-edition" class="input-select">
             <option value="ALL">كل الباقات</option>
             <option value="CLINIC">CLINIC (العيادات)</option>
+            <option value="MEDICAL_CENTER">MEDICAL_CENTER (المصحات)</option>
             <option value="HOSPITAL">HOSPITAL (المستشفيات)</option>
-            <option value="ENTERPRISE">ENTERPRISE (المؤسسات الكبرى)</option>
+            <option value="ENTERPRISE">ENTERPRISE (المجموعات الكبرى)</option>
           </select>
           <button type="button" id="btn-refresh" class="btn btn-ghost">↻ تحديث</button>
         </div>
@@ -98,10 +110,10 @@
             <thead>
               <tr>
                 <th>المؤسسة والكود</th>
-                <th>الباقة والوحدات</th>
+                <th>الباقة والمحطات والوضع</th>
                 <th>تاريخ الانتهاء</th>
-                <th>الحالة والفرض</th>
-                <th>الإصدار وآخر نبض</th>
+                <th>الحالة والإنفاذ</th>
+                <th>الإصدار والترقية والنبض</th>
                 <th>إجراءات التحكم</th>
               </tr>
             </thead>
@@ -110,9 +122,66 @@
         </div>
       </section>
 
+      <!-- Releases Section -->
+      <section id="releases-section" class="hidden">
+        <div class="toolbar toolbar-between">
+          <div>
+            <strong>سجل الإصدارات المعتمدة (SemVer 2.0)</strong>
+            <div class="muted">يمنع النظام تلقائيًا التراجع لإصدار أقدم (Downgrade) أو تجاوز الإصدارات الوسيطة الإلزامية قبل توقيع توجيه الترقية RS256.</div>
+          </div>
+          <div class="panel-actions">
+            <button type="button" id="btn-refresh-releases" class="btn btn-ghost">↻ تحديث</button>
+            <button type="button" id="btn-open-create-release" class="btn btn-indigo">+ نشر إصدار جديد</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>الإصدار والقناة</th>
+                <th>وسم الصورة والترحيل</th>
+                <th>قواعد مسار الترقية</th>
+                <th>الحالة والملاحظات</th>
+                <th>إجراء</th>
+              </tr>
+            </thead>
+            <tbody id="releases-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Public Key & Integration Section -->
+      <section id="keys-section" class="hidden">
+        <div class="panel-grid-2">
+          <div class="panel-card">
+            <h3>المفتاح العام الرسمي (RS256 Public Key)</h3>
+            <p class="muted">يُوضع هذا المفتاح فقط داخل خادم المستشفى للتحقق من صحة التراخيص وتوجيهات الترقية الموقّعة. يبقى المفتاح الخاص <code>private.key</code> معزولًا داخل خادم المورّد ولا يخرج أبدًا للعملاء.</p>
+            <div>
+              <span class="muted">بصمة المفتاح (SHA-256 Fingerprint):</span>
+              <div id="pubkey-fingerprint" class="mono">—</div>
+            </div>
+            <pre id="pubkey-content" class="code-block">جاري التحميل...</pre>
+            <div class="panel-actions">
+              <button type="button" id="btn-copy-pubkey" class="btn btn-primary">نسخ المفتاح العام</button>
+              <button type="button" id="btn-download-pubkey" class="btn btn-emerald">⬇ تنزيل public.key</button>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <h3>إعدادات ربط المستشفى بلوحة التحكم</h3>
+            <p class="muted">لعملاء الاشتراك الشهري/السنوي أو الأقساط، أبقِ <code>offlineMode = false</code> ليُطبّق التجميد أو الإيقاف خلال ≤ 5 دقائق وتتحول النسخة تلقائيًا إلى القراءة فقط عند فصل الإنترنت بعد مهلة السماح.</p>
+            <pre id="env-snippet" class="code-block"></pre>
+            <div class="panel-actions">
+              <button type="button" id="btn-copy-env" class="btn btn-ghost">نسخ مقتطف .env</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- Audit Log View -->
       <section id="audit-section" class="hidden">
-        <div class="toolbar">
+        <div class="toolbar toolbar-between">
           <div id="audit-chain-badge" class="chain-badge">جاري فحص سلسلة التدقيق...</div>
           <button type="button" id="btn-refresh-audit" class="btn btn-ghost">↻ تحديث السجل</button>
         </div>
@@ -122,7 +191,7 @@
               <tr>
                 <th>الوقت</th>
                 <th>الإجراء</th>
-                <th>المؤسسة</th>
+                <th>المؤسسة / الإصدار</th>
                 <th>المنفّذ</th>
                 <th>التفاصيل</th>
                 <th>بصمة السلسلة</th>
@@ -164,9 +233,10 @@
           <label>
             <span>الباقة القياسية</span>
             <select id="t-edition">
-              <option value="CLINIC">CLINIC — العيادات والمجمعات</option>
-              <option value="HOSPITAL" selected>HOSPITAL — المستشفيات العامة</option>
-              <option value="ENTERPRISE">ENTERPRISE — المؤسسات الكبرى</option>
+              <option value="CLINIC">CLINIC — العيادات والمجمعات (10 محطات)</option>
+              <option value="MEDICAL_CENTER">MEDICAL_CENTER — مصحّات الأعمال ERP (25 محطة)</option>
+              <option value="HOSPITAL" selected>HOSPITAL — المستشفيات المتكاملة (60 محطة)</option>
+              <option value="ENTERPRISE">ENTERPRISE — المجموعات والمدن الطبية (500 محطة)</option>
             </select>
           </label>
           <label>
@@ -174,8 +244,8 @@
             <input type="date" id="t-expiry" required />
           </label>
           <label>
-            <span>الحد الأقصى للمستخدمين</span>
-            <input type="number" id="t-max-users" min="1" value="120" required />
+            <span>حد محطات العمل المتزامنة (Workstations)</span>
+            <input type="number" id="t-max-users" min="1" value="60" required />
           </label>
           <label>
             <span>مهلة الانقطاع بدون إنترنت (أيام)</span>
@@ -195,6 +265,16 @@
           </label>
         </div>
 
+        <div class="callout-box">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="t-offline-mode" />
+            <span>ترخيص معزول دائم / محلي بالكامل (offlineMode = true)</span>
+          </label>
+          <small class="muted">
+            <strong>تحذير تجاري مهم:</strong> أبقِ هذا الخيار <strong>غير مفعّل</strong> لعملاء الاشتراك الشهري/السنوي أو الأقساط؛ هكذا يستمر المستشفى في العمل محليًا حتى مع انقطاع الإنترنت لأيام، ويُطبّق التجميد أو الإيقاف خلال ≤ 5 دقائق من لوحة التحكم. فعّله فقط عند بيع رخصة دائمة مدفوعة مقدمًا بالكامل (CAPEX) أو لموقع معزول كليًا عن الإنترنت.
+          </small>
+        </div>
+
         <div class="modules-box">
           <div class="modules-title">الوحدات والمزايا المفعّلة (الباقة + الإضافات الانتقائية Add-ons):</div>
           <div id="t-modules-grid" class="modules-grid"></div>
@@ -208,7 +288,103 @@
     </div>
   </div>
 
-  <!-- Action Confirmation Modal (Renew / Suspend / Revoke) -->
+  <!-- Release Create / Edit Modal -->
+  <div id="release-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="release-modal-title">نشر إصدار جديد</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="release-modal">✕</button>
+      </div>
+      <form id="release-form" class="form-stack">
+        <input type="hidden" id="r-id" />
+        <div class="form-grid-2">
+          <label>
+            <span>رقم الإصدار (SemVer 2.0)</span>
+            <input type="text" id="r-version" required placeholder="2.1.0" />
+          </label>
+          <label>
+            <span>القناة</span>
+            <select id="r-channel">
+              <option value="stable">stable (مستقر)</option>
+              <option value="lts">lts (دعم طويل)</option>
+              <option value="canary">canary (تجريبي)</option>
+            </select>
+          </label>
+          <label>
+            <span>وسم الصورة (imageTag مثبّت)</span>
+            <input type="text" id="r-image-tag" required placeholder="v2.1.0 أو sha-..." />
+          </label>
+          <label>
+            <span>الحد الأدنى للترقية المباشرة</span>
+            <input type="text" id="r-min-from" placeholder="2.0.0" />
+          </label>
+        </div>
+        <label>
+          <span>إصدارات وسيطة إلزامية (مفصولة بفاصلة)</span>
+          <input type="text" id="r-intermediates" placeholder="مثال: 2.0.5, 2.0.9" />
+        </label>
+        <label>
+          <span>أحدث ترحيل قاعدة بيانات (Schema Head)</span>
+          <input type="text" id="r-schema-head" placeholder="20261229210000_..." />
+        </label>
+        <label>
+          <span>بصمة الالتزام (Git SHA اختياري)</span>
+          <input type="text" id="r-git-sha" placeholder="b3a77e1..." />
+        </label>
+        <label>
+          <span>ملاحظات الإصدار</span>
+          <textarea id="r-notes" rows="3" placeholder="ملخص التعديلات الأمنية والوظيفية..."></textarea>
+        </label>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="r-active" checked />
+          <span>الإصدار مفعّل ومتاح للتعيين</span>
+        </label>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close" data-close="release-modal">إلغاء</button>
+          <button type="submit" class="btn btn-indigo">حفظ الإصدار</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Upgrade Assignment Modal -->
+  <div id="upgrade-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>توجيه ترقية محكوم عن بُعد (RS256)</h3>
+        <button type="button" class="btn btn-ghost btn-sm modal-close" data-close="upgrade-modal">✕</button>
+      </div>
+      <form id="upgrade-form" class="form-stack">
+        <input type="hidden" id="u-tenant-id" />
+        <div id="u-summary" class="summary-pill"></div>
+        <label>
+          <span>الإصدار المستهدف</span>
+          <select id="u-target-version"></select>
+        </label>
+        <label>
+          <span>سياسة التنفيذ الآمن</span>
+          <select id="u-policy">
+            <option value="MAINTENANCE_WINDOW">نافذة الصيانة (MAINTENANCE_WINDOW — موصى به طبيًا)</option>
+            <option value="MANUAL">انتظار موافقة مدير الموقع (MANUAL)</option>
+            <option value="AUTO_APPROVED">معتمد فورًا بعد النسخة الاحتياطية (AUTO_APPROVED)</option>
+          </select>
+        </label>
+        <label>
+          <span>نافذة الصيانة بتوقيت طرابلس (HH:MM-HH:MM)</span>
+          <input type="text" id="u-window" value="02:00-04:00" placeholder="02:00-04:00" required />
+        </label>
+        <small class="muted">
+          لا يقوم النظام أبدًا بإعادة تشغيل الحاويات عشوائيًا؛ يستلم وكيل العميل توجيهًا موقّعًا بـ RS256، يتحقق من مسار SemVer، يسحب الصور مسبقًا، يأخذ نسخة احتياطية كاملة، ويتراجع تلقائيًا عند فشل فحص الجاهزية.
+        </small>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost modal-close" data-close="upgrade-modal">إلغاء</button>
+          <button type="submit" class="btn btn-indigo">توقيع وتعيين الترقية</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Action Confirmation Modal (Renew / Suspend / Revoke / Reactivate) -->
   <div id="action-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
@@ -236,7 +412,7 @@
           <label>
             <span>نمط التقييد</span>
             <select id="a-enforcement-mode">
-              <option value="READ_ONLY">وضع القراءة فقط (READ_ONLY — يمنع الكتابة والتصدير والطباعة)</option>
+              <option value="READ_ONLY">وضع القراءة فقط (READ_ONLY — يمنع الإدخال والتعديل والتصدير)</option>
               <option value="HARD_LOCK">إغلاق تام لشاشة التفعيل (HARD_LOCK)</option>
             </select>
           </label>
