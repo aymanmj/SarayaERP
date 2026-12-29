@@ -169,28 +169,69 @@ export const FinanceRoutes = (
     />
 
     {/* Procurement */}
-    <Route path="/suppliers" element={<SuppliersPage />} />
+    <Route
+      path="/suppliers"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <SuppliersPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/suppliers/:id/statement"
-      element={<SupplierStatementPage />}
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <SupplierStatementPage />
+        </FeatureRoute>
+      }
     />
-    <Route path="/suppliers/aging" element={<SuppliersAgingPage />} />
-    <Route path="/purchases/invoices" element={<PurchaseInvoicesPage />} />
+    <Route
+      path="/suppliers/aging"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <SuppliersAgingPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/purchases/invoices"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <PurchaseInvoicesPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/purchases/invoices/:id"
-      element={<PurchaseInvoiceDetailsPage />}
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <PurchaseInvoiceDetailsPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/purchases/returns"
-      element={<PurchaseReturnsPage />}
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <PurchaseReturnsPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/purchases/returns/new"
-      element={<NewPurchaseReturnPage />} // ✅ [NEW]
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <NewPurchaseReturnPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/inventory/transfers"
-      element={<InventoryTransfersPage />}
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryTransfersPage />
+        </FeatureRoute>
+      }
     />
 
     {/* Assets */}
@@ -326,7 +367,11 @@ export const FinanceRoutes = (
     />
     <Route
       path="/accounting/patients-aging"
-      element={<PatientsAgingPage />}
+      element={
+        <FeatureRoute feature="ACCOUNTS">
+          <PatientsAgingPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/accounting/year-closing"
@@ -341,7 +386,11 @@ export const FinanceRoutes = (
     <Route path="/reports" element={<ReportsDashboardPage />} />
     <Route
       path="/reports/inventory-pharmacy"
-      element={<InventoryReportsHubPage />}
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryReportsHubPage />
+        </FeatureRoute>
+      }
     />
   </>
 );

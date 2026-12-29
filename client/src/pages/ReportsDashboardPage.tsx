@@ -29,6 +29,7 @@ import {
   Cell,
 } from "recharts";
 import { apiClient } from "../api/apiClient";
+import { useLicenseFeatures } from "../hooks/useLicenseFeatures";
 import { SarayaKpiCard, SarayaPageHeader } from "../components/ui/SarayaPrimitives";
 import {
   SarayaReportPrintFooter,
@@ -65,6 +66,7 @@ function csvCell(v: unknown): string {
 
 export default function ReportsDashboardPage() {
   const { t, i18n } = useTranslation();
+  const { hasFeature } = useLicenseFeatures();
   const isRtl = i18n.language !== "en";
   const navigate = useNavigate();
 
@@ -240,14 +242,16 @@ export default function ReportsDashboardPage() {
 
       {/* KPIs Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 print:grid-cols-4 gap-4 print:gap-2 saraya-print-avoid-break">
-        <SarayaKpiCard
-          label={t("reportsDashboard.kpi.bedOccupancy", "إشغال الأسرة")}
-          value={`${kpis?.occupancyRate ?? 0}%`}
-          subtext={`${kpis?.occupiedBeds ?? 0} / ${kpis?.totalBeds ?? 0} سرير`}
-          accent="sky"
-          icon={<BedDouble className="w-5 h-5" />}
-          loading={loading}
-        />
+        {hasFeature("INPATIENT_ADT") && (
+          <SarayaKpiCard
+            label={t("reportsDashboard.kpi.bedOccupancy", "إشغال الأسرة")}
+            value={`${kpis?.occupancyRate ?? 0}%`}
+            subtext={`${kpis?.occupiedBeds ?? 0} / ${kpis?.totalBeds ?? 0} سرير`}
+            accent="sky"
+            icon={<BedDouble className="w-5 h-5" />}
+            loading={loading}
+          />
+        )}
         <SarayaKpiCard
           label={t("reportsDashboard.kpi.totalPatients", "إجمالي المرضى")}
           value={kpis?.totalPatients ?? 0}
@@ -284,26 +288,32 @@ export default function ReportsDashboardPage() {
             desc: "التقييم، بطاقة الصنف، الراكد، خسائر الصلاحية، الاستهلاك، الجرد",
             path: "/reports/inventory-pharmacy",
             icon: <Boxes className="w-5 h-5 text-emerald-400" />,
+            visible: hasFeature("INVENTORY_PROCUREMENT"),
           },
           {
             title: "تقرير حركات مخزون الصيدلية",
             desc: "سجل الوارد والصادر والتسويات بمخزن الصيدلية",
             path: "/pharmacy/stock-report",
             icon: <Activity className="w-5 h-5 text-sky-400" />,
+            visible: hasFeature("PHARMACY"),
           },
           {
             title: "تقرير أداء الأطباء",
             desc: "الحالات والعمليات والإيرادات ونسب العمولات",
             path: "/reports/doctor-performance",
             icon: <Stethoscope className="w-5 h-5 text-indigo-400" />,
+            visible: true,
           },
           {
             title: "إيرادات الأقسام والتخصصات",
             desc: "تحليل الإيرادات حسب نوع الخدمة والتخصص الطبي",
             path: "/reports/revenue-department",
             icon: <Building2 className="w-5 h-5 text-amber-400" />,
+            visible: true,
           },
-        ].map((card) => (
+        ]
+          .filter((card) => card.visible)
+          .map((card) => (
           <button
             key={card.path}
             type="button"

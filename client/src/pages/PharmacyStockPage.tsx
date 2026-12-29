@@ -26,6 +26,7 @@ import {
 } from "../components/ui/SarayaPrimitives";
 import { formatMoney } from "../utils/money";
 import { useAuth } from "@/hooks/useAuth";
+import { useLicenseFeatures } from "@/hooks/useLicenseFeatures";
 
 export type PharmacyBatchItem = {
   stockId: number;
@@ -74,6 +75,7 @@ export default function PharmacyStockPage() {
   const isRtl = i18n.language === "ar";
   const navigate = useNavigate();
   const { user, hasPermission } = useAuth();
+  const { hasFeature } = useLicenseFeatures();
   const canAdjust =
     hasPermission("pharmacy:stock:adjust") ||
     user?.permissions?.includes("ADMIN_FULL_ACCESS") === true;
@@ -526,9 +528,10 @@ export default function PharmacyStockPage() {
                             التشغيلات ({batches.length})
                           </button>
 
-                          {(d.stockStatus === "OUT_OF_STOCK" ||
-                            d.stockStatus === "LOW_STOCK" ||
-                            otherStock > 0) && (
+                          {hasFeature("INVENTORY_PROCUREMENT") &&
+                            (d.stockStatus === "OUT_OF_STOCK" ||
+                              d.stockStatus === "LOW_STOCK" ||
+                              otherStock > 0) && (
                             <button
                               type="button"
                               onClick={() =>

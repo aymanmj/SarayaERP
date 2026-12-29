@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import PharmacyStockPage from "./PharmacyStockPage";
 import { apiClient } from "@/api/apiClient";
+import { useLicenseStore } from "@/stores/licenseStore";
 
 const navigateMock = vi.fn();
 
@@ -43,6 +44,11 @@ describe("PharmacyStockPage", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    useLicenseStore.setState({
+      licenseState: "active",
+      edition: "HOSPITAL",
+      features: ["PHARMACY", "INVENTORY_PROCUREMENT"],
+    });
     client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });

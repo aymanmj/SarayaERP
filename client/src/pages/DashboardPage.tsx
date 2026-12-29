@@ -1,11 +1,11 @@
 // src/pages/DashboardPage.tsx
 
 import { useAuthStore } from "../stores/authStore";
+import { useLicenseFeatures } from "../hooks/useLicenseFeatures";
 import { apiClient } from "../api/apiClient";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
-  Users,
   Calendar,
   Banknote,
   AlertTriangle,
@@ -92,6 +92,7 @@ const QuickActionCard = ({
 
 export function DashboardPage() {
   const { t, i18n } = useTranslation();
+  const { hasFeature } = useLicenseFeatures();
   const isRtl = i18n.language === "ar";
   const user = useAuthStore((s) => s.user);
   const [apiLatency, setApiLatency] = useState<number | null>(null);
@@ -202,15 +203,17 @@ export function DashboardPage() {
 
       {/* Essential Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <SarayaKpiCard
-          label={t("dashboard.inpatientsCard", "المرضى المنومين")}
-          value={stats?.activeInpatients ?? 0}
-          subtext={t("dashboard.inpatientsSub", { rate: stats?.occupancyRate ?? 0 })}
-          accent="sky"
-          icon={<Building2 className="w-5 h-5" strokeWidth={1.75} />}
-          ltrValue
-          loading={loading}
-        />
+        {hasFeature("INPATIENT_ADT") && (
+          <SarayaKpiCard
+            label={t("dashboard.inpatientsCard", "المرضى المنومين")}
+            value={stats?.activeInpatients ?? 0}
+            subtext={t("dashboard.inpatientsSub", { rate: stats?.occupancyRate ?? 0 })}
+            accent="sky"
+            icon={<Building2 className="w-5 h-5" strokeWidth={1.75} />}
+            ltrValue
+            loading={loading}
+          />
+        )}
 
         <SarayaKpiCard
           label={t("dashboard.appointmentsCard", "مواعيد اليوم")}
@@ -238,15 +241,17 @@ export function DashboardPage() {
           />
         )}
 
-        <SarayaKpiCard
-          label={t("dashboard.stockCard", "نواقص المخزون")}
-          value={stats?.lowStockCount ?? 0}
-          subtext={t("dashboard.stockSub", "أصناف تحتاج طلب")}
-          accent="rose"
-          icon={<AlertTriangle className="w-5 h-5" strokeWidth={1.75} />}
-          ltrValue
-          loading={loading}
-        />
+        {(hasFeature("INVENTORY_PROCUREMENT") || hasFeature("PHARMACY")) && (
+          <SarayaKpiCard
+            label={t("dashboard.stockCard", "نواقص المخزون")}
+            value={stats?.lowStockCount ?? 0}
+            subtext={t("dashboard.stockSub", "أصناف تحتاج طلب")}
+            accent="rose"
+            icon={<AlertTriangle className="w-5 h-5" strokeWidth={1.75} />}
+            ltrValue
+            loading={loading}
+          />
+        )}
       </div>
 
       {/* Quick Actions & Advanced Dashboards */}
@@ -258,13 +263,15 @@ export function DashboardPage() {
             {t("dashboard.quickAccess", "وصول سريع")}
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <QuickActionCard
-              title={t("dashboard.admissionsTitle", "مكتب الدخول")}
-              description={t("dashboard.admissionsDesc", "إدخال المرضى الجدد وإدارة الإيواء")}
-              icon={ClipboardList}
-              href="/admissions"
-              colorClass="text-blue-400"
-            />
+            {hasFeature("INPATIENT_ADT") && (
+              <QuickActionCard
+                title={t("dashboard.admissionsTitle", "مكتب الدخول")}
+                description={t("dashboard.admissionsDesc", "إدخال المرضى الجدد وإدارة الإيواء")}
+                icon={ClipboardList}
+                href="/admissions"
+                colorClass="text-blue-400"
+              />
+            )}
             <QuickActionCard
               title={t("dashboard.appointmentsTitle", "حجز المواعيد")}
               description={t("dashboard.appointmentsDesc", "جدولة المواعيد للعيادات")}
@@ -279,55 +286,70 @@ export function DashboardPage() {
               href="/cashier"
               colorClass="text-emerald-400"
             />
-            <QuickActionCard
-              title={t("dashboard.pharmacyTitle", "الصيدلية")}
-              description={t("dashboard.pharmacyDesc", "إدارة الأدوية والمخزون الطبي")}
-              icon={FlaskConical}
-              href="/pharmacy"
-              colorClass="text-purple-400"
-            />
+            {hasFeature("PHARMACY") && (
+              <QuickActionCard
+                title={t("dashboard.pharmacyTitle", "الصيدلية")}
+                description={t("dashboard.pharmacyDesc", "إدارة الأدوية والمخزون الطبي")}
+                icon={FlaskConical}
+                href="/pharmacy"
+                colorClass="text-purple-400"
+              />
+            )}
           </div>
         </div>
 
         {/* Advanced Dashboards & Administration */}
+        {(hasFeature("ADVANCED_ANALYTICS") ||
+          hasFeature("INPATIENT_ADT") ||
+          hasFeature("HR") ||
+          hasFeature("ARCHIVE_DMS")) && (
         <div className={isRtl ? "text-right" : "text-left"}>
           <h3 className={`text-sm font-bold text-slate-200 mb-3 flex items-center gap-2 ${isRtl ? 'flex-row' : 'flex-row-reverse'}`}>
             <BarChart3 className="w-4 h-4 text-sky-400" strokeWidth={1.75} />
             {t("dashboard.advDashboards", "لوحات تحكم متقدمة")}
           </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <QuickActionCard
-              title={t("dashboard.executiveTitle", "لوحة تنفيذية")}
-              description={t("dashboard.executiveDesc", "إحصائيات وتقارير مفصلة للمستشفى")}
-              icon={TrendingUp}
-              href="/analytics/executive"
-              colorClass="text-indigo-400"
-              badge={t("dashboard.newBadge", "جديدة")}
-            />
-            <QuickActionCard
-              title={t("dashboard.bedsTitle", "إدارة الأسرة")}
-              description={t("dashboard.bedsDesc", "مراقبة حالة الأسرة والعنابر")}
-              icon={Building2}
-              href="/bed-management"
-              colorClass="text-cyan-400"
-              badge={t("dashboard.liveBadge", "مباشر")}
-            />
-            <QuickActionCard
-              title="شؤون الموظفين والكوادر"
-              description="سجل الموظفين والهيكل الوظيفي والورديات والبصمة"
-              icon={UserCheck}
-              href="/hr/employees"
-              colorClass="text-teal-400"
-            />
-            <QuickActionCard
-              title="الأرشيف الإلكتروني (DMS)"
-              description="توثيق المستندات المشفرة وإدارة الصادر والوارد"
-              icon={FolderArchive}
-              href="/archive"
-              colorClass="text-amber-400"
-            />
+            {hasFeature("ADVANCED_ANALYTICS") && (
+              <QuickActionCard
+                title={t("dashboard.executiveTitle", "لوحة تنفيذية")}
+                description={t("dashboard.executiveDesc", "إحصائيات وتقارير مفصلة للمستشفى")}
+                icon={TrendingUp}
+                href="/analytics/executive"
+                colorClass="text-indigo-400"
+                badge={t("dashboard.newBadge", "جديدة")}
+              />
+            )}
+            {hasFeature("INPATIENT_ADT") && (
+              <QuickActionCard
+                title={t("dashboard.bedsTitle", "إدارة الأسرة")}
+                description={t("dashboard.bedsDesc", "مراقبة حالة الأسرة والعنابر")}
+                icon={Building2}
+                href="/bed-management"
+                colorClass="text-cyan-400"
+                badge={t("dashboard.liveBadge", "مباشر")}
+              />
+            )}
+            {hasFeature("HR") && (
+              <QuickActionCard
+                title="شؤون الموظفين والكوادر"
+                description="سجل الموظفين والهيكل الوظيفي والورديات والبصمة"
+                icon={UserCheck}
+                href="/hr/employees"
+                colorClass="text-teal-400"
+              />
+            )}
+            {hasFeature("ARCHIVE_DMS") && (
+              <QuickActionCard
+                title="الأرشيف الإلكتروني (DMS)"
+                description="توثيق المستندات المشفرة وإدارة الصادر والوارد"
+                icon={FolderArchive}
+                href="/archive"
+                colorClass="text-amber-400"
+              />
+            )}
           </div>
         </div>
+        )}
       </div>
 
       {/* System Status */}

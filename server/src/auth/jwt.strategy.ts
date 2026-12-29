@@ -170,10 +170,22 @@ export class JwtStrategy
         user.authVersion ?? 0,
         payload.branchVersion,
       ),
-      select: { id: true },
+      select: { id: true, lastSeenAt: true },
     });
     if (!session)
       throw new UnauthorizedException('ألغيت جلسة الجهاز أو تغير فرعها');
+    // WP-PKG-5: throttled non-blocking idle heartbeat (every 5 minutes)
+    if (
+      session.lastSeenAt instanceof Date &&
+      Date.now() - session.lastSeenAt.getTime() > 5 * 60 * 1000
+    ) {
+      void this.prisma.staffSession
+        .updateMany({
+          where: { id: session.id, revokedAt: null },
+          data: { lastSeenAt: new Date() },
+        })
+        .catch(() => undefined);
+    }
     const roles = user.userRoles.map(({ role }) => role.name);
     const permissions = [
       ...new Set(

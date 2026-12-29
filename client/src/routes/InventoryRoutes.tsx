@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { Route } from "react-router-dom";
+import { FeatureRoute } from "../components/FeatureRoute";
 
 const ConsumptionOperationsPage = lazy(() =>
   import("../pages/inventory/ConsumptionOperationsPage").then((m) => ({
@@ -105,35 +106,168 @@ const UOMManagementPage = lazy(() =>
 export const InventoryRoutes = (
   <>
     {/* Supply Chain Dashboard */}
-    <Route path="/inventory/dashboard" element={<InventoryDashboardPage />} />
-    <Route path="/inventory/alerts" element={<InventoryAlertsPage />} />
-    <Route path="/inventory/ward-returns" element={<WardStockReturnsPage />} />
-    <Route path="/inventory/consumption-operations" element={<ConsumptionOperationsPage />} />
+    <Route
+      path="/inventory/dashboard"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryDashboardPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/alerts"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryAlertsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/ward-returns"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <WardStockReturnsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/consumption-operations"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <ConsumptionOperationsPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* Warehouse Management */}
-    <Route path="/inventory/warehouses" element={<WarehouseManagementPage />} />
+    <Route
+      path="/inventory/warehouses"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <WarehouseManagementPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* Inventory Counts */}
-    <Route path="/inventory/counts" element={<InventoryCountListPage />} />
-    <Route path="/inventory/counts/:id" element={<InventoryCountDetailsPage />} />
-    
+    <Route
+      path="/inventory/counts"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryCountListPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/counts/:id"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <InventoryCountDetailsPage />
+        </FeatureRoute>
+      }
+    />
+
     {/* Material Requests */}
-    <Route path="/inventory/material-requests" element={<MaterialRequestsPage />} />
-    <Route path="/inventory/material-requests/new" element={<CreateMaterialRequestPage />} />
-    <Route path="/inventory/material-requests/:id" element={<MaterialRequestDetailsPage />} />
-    
+    <Route
+      path="/inventory/material-requests"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <MaterialRequestsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/material-requests/new"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <CreateMaterialRequestPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/material-requests/:id"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <MaterialRequestDetailsPage />
+        </FeatureRoute>
+      }
+    />
+
     {/* Procurement */}
-    <Route path="/inventory/procurement/pr/new" element={<CreatePurchaseRequestPage />} />
-    <Route path="/inventory/procurement/grn/new" element={<CreateGoodsReceiptPage />} />
-    <Route path="/purchases/orders" element={<PurchaseOrdersPage />} />
-    <Route path="/purchases/orders/new" element={<CreatePurchaseOrderPage />} />
-    <Route path="/purchases/orders/:id" element={<PurchaseOrderDetailPage />} />
+    <Route
+      path="/inventory/procurement/pr/new"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <CreatePurchaseRequestPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/procurement/grn/new"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <CreateGoodsReceiptPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/purchases/orders"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <PurchaseOrdersPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/purchases/orders/new"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <CreatePurchaseOrderPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/purchases/orders/:id"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <PurchaseOrderDetailPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* Master Data */}
-    <Route path="/inventory/settings/product-uoms" element={<ProductUOMManagementPage />} />
-    <Route path="/inventory/master-data/categories" element={<ItemCategoriesManagementPage />} />
-    <Route path="/inventory/master-data/products" element={<ProductsMasterDataPage />} />
-    <Route path="/inventory/master-data/uoms" element={<UOMManagementPage />} />
+    <Route
+      path="/inventory/settings/product-uoms"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <ProductUOMManagementPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/master-data/categories"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <ItemCategoriesManagementPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/master-data/products"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <ProductsMasterDataPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/inventory/master-data/uoms"
+      element={
+        <FeatureRoute feature="INVENTORY_PROCUREMENT">
+          <UOMManagementPage />
+        </FeatureRoute>
+      }
+    />
   </>
 );
 

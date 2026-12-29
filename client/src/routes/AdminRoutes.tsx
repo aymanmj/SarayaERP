@@ -79,7 +79,11 @@ export const AdminRoutes = (
     />
     <Route
       path="/settings/bed-management"
-      element={<BedManagementSettingsPage />}
+      element={
+        <FeatureRoute feature="INPATIENT_ADT">
+          <BedManagementSettingsPage />
+        </FeatureRoute>
+      }
     />
     <Route
       path="/settings/price-lists"
@@ -106,7 +110,14 @@ export const AdminRoutes = (
     <Route path="/services" element={<ServicesMasterPage />} />
 
     <Route path="/audit/logs" element={<AuditLogsPage />} />
-    <Route path="/integration" element={<IntegrationPage />} />
+    <Route
+      path="/integration"
+      element={
+        <FeatureRoute feature="DEVICE_INTEGRATION">
+          <IntegrationPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/analytics/executive"
       element={
@@ -125,14 +136,35 @@ export const AdminRoutes = (
     />
     <Route path="/reports/doctor-performance" element={<DoctorPerformancePage />} />
     <Route path="/reports/revenue-department" element={<RevenueDepartmentPage />} />
-    <Route path="/referrals" element={<ReferralsPage />} />
+    <Route
+      path="/referrals"
+      element={
+        <FeatureRoute feature="ARCHIVE_DMS">
+          <ReferralsPage />
+        </FeatureRoute>
+      }
+    />
     <Route path="/settings/note-templates" element={<NoteTemplatesPage />} />
 
     {/* ✅ Quality & Patient Safety */}
-    <Route path="/quality" element={<QualityAndSafetyPage />} />
+    <Route
+      path="/quality"
+      element={
+        <FeatureRoute feature="QUALITY">
+          <QualityAndSafetyPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* ✅ Electronic Archive & Official Correspondence */}
-    <Route path="/archive" element={<ArchivePage />} />
+    <Route
+      path="/archive"
+      element={
+        <FeatureRoute feature="ARCHIVE_DMS">
+          <ArchivePage />
+        </FeatureRoute>
+      }
+    />
 
     {/* HR */}
     <Route

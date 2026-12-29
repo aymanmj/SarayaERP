@@ -19,6 +19,7 @@ import {
   NatAwareLoginThrottle,
   SensitiveThrottle,
 } from '../common/security/sensitive-throttle';
+import { randomUUID } from 'node:crypto';
 import type { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
@@ -59,6 +60,29 @@ export class AuthController {
     return this.authService.revokeOtherDevice(user, sessionId.toLowerCase());
   }
 
+  @Get('workstations')
+  @UseGuards(JwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @Sensitive('VIEW_ACTIVE_WORKSTATIONS')
+  workstations(@CurrentUser() user: JwtPayload) {
+    return this.authService.listActiveWorkstations(user);
+  }
+
+  @Delete('workstations/:sessionId')
+  @UseGuards(JwtAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Sensitive('REVOKE_WORKSTATION_SESSION')
+  revokeWorkstation(
+    @CurrentUser() user: JwtPayload,
+    @Param('sessionId', new ParseUUIDPipe({ version: '4' })) sessionId: string,
+  ) {
+    return this.authService.revokeWorkstationSession(
+      user,
+      sessionId.toLowerCase(),
+    );
+  }
+
   @Post('login')
   @Header('Cache-Control', 'no-store')
   @NatAwareLoginThrottle(5, 30) // 5/min per (IP+account); 30/min shared hospital NAT ceiling (AUTH_LOGIN_NAT_LIMIT_PER_MIN)
@@ -68,8 +92,14 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const workstationId = this.resolveOrIssueWorkstationId(request, response);
     const { accessToken, refreshToken, user, accessibleBranches } =
-      await this.authService.login(dto.username, dto.password, dto.mfaCode);
+      await this.authService.login(
+        dto.username,
+        dto.password,
+        dto.mfaCode,
+        workstationId,
+      );
 
     this.setCookies(response, accessToken, refreshToken);
     return {
@@ -205,6 +235,27 @@ export class AuthController {
     await this.authService.logout(user, true);
     this.clearCookies(response);
     return { success: true };
+  }
+
+  private resolveOrIssueWorkstationId(req: Request, res: Response): string {
+    const cookieVal: unknown = req.cookies?.SarayaWorkstation;
+    const headerVal = req.headers['x-workstation-id'];
+    const rawCandidate =
+      typeof cookieVal === 'string' && cookieVal.trim()
+        ? cookieVal.trim()
+        : typeof headerVal === 'string' && headerVal.trim()
+          ? headerVal.trim()
+          : '';
+    const valid = /^[a-zA-Z0-9_-]{8,64}$/.test(rawCandidate)
+      ? rawCandidate
+      : randomUUID();
+    if (cookieVal !== valid) {
+      res.cookie('SarayaWorkstation', valid, {
+        ...buildAuthCookieOptions(),
+        maxAge: 365 * 24 * 60 * 60 * 1000, // 1 year persistent workstation identity
+      });
+    }
+    return valid;
   }
 
   private readRefreshCookie(request: Request) {

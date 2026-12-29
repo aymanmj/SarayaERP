@@ -86,14 +86,70 @@ export const ClinicalRoutes = (
     <Route path="/encounters" element={<EncountersListPage />} />
     <Route path="/encounters/:id" element={<EncounterDetailsPage />} />
     <Route path="/appointments" element={<AppointmentsPage />} />
-    <Route path="/admissions" element={<AdmissionsPage />} />
-    <Route path="/admissions/advanced" element={<AdvancedAdmissionManagementPage />} />
-    <Route path="/admissions/:id" element={<AdmissionDetailsPage />} />
-    <Route path="/active-inpatients" element={<ActiveInpatientsPage />} />
-    <Route path="/doctor-rounds" element={<DoctorRoundsPage />} /> {/* ✅ */}
-    <Route path="/discharge-planning" element={<DischargePlanningPage />} /> {/* 🆕 */}
-    <Route path="/discharge-summary/:admissionId" element={<DischargeSummaryBuilderPage />} /> {/* 🆕 */}
-    <Route path="/bed-management" element={<BedManagementDashboardPage />} /> {/* 🆕 */}
+    <Route
+      path="/admissions"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="الإيواء والدخول">
+          <AdmissionsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/admissions/advanced"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="الإيواء المتقدم">
+          <AdvancedAdmissionManagementPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/admissions/:id"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="تفاصيل الإيواء">
+          <AdmissionDetailsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/active-inpatients"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="حالات الإيواء">
+          <ActiveInpatientsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/doctor-rounds"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="جولات الأطباء">
+          <DoctorRoundsPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/discharge-planning"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="تخطيط الخروج">
+          <DischargePlanningPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/discharge-summary/:admissionId"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="ملخص الخروج">
+          <DischargeSummaryBuilderPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/bed-management"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="إدارة الأسرة">
+          <BedManagementDashboardPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/obgyn/deliveries/new"
       element={
@@ -127,9 +183,30 @@ export const ClinicalRoutes = (
       }
     />
     <Route path="/triage" element={<TriageDashboardPage />} />
-    <Route path="/clinical/icu" element={<IcuDashboardPage />} /> {/* 🆕 ICU */}
-    <Route path="/clinical/icu/flowsheet/:encounterId" element={<IcuFlowsheetPage />} /> {/* 🆕 ICU */}
-    <Route path="/clinical/icu/patient/:encounterId" element={<IcuPatientDetailPage />} /> {/* 🆕 ICU */}
+    <Route
+      path="/clinical/icu"
+      element={
+        <FeatureRoute feature="ICU" moduleLabel="العناية المركزة">
+          <IcuDashboardPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/clinical/icu/flowsheet/:encounterId"
+      element={
+        <FeatureRoute feature="ICU" moduleLabel="العناية المركزة">
+          <IcuFlowsheetPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/clinical/icu/patient/:encounterId"
+      element={
+        <FeatureRoute feature="ICU" moduleLabel="العناية المركزة">
+          <IcuPatientDetailPage />
+        </FeatureRoute>
+      }
+    />
     {/* Triage Assessment Route */}
     <Route
       path="/clinical/triage/assess/:id"
@@ -137,12 +214,30 @@ export const ClinicalRoutes = (
     />
 
     {/* Nursing & Housekeeping */}
-    <Route path="/nursing" element={<NursingStationPage />} />
+    <Route
+      path="/nursing"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="محطة التمريض">
+          <NursingStationPage />
+        </FeatureRoute>
+      }
+    />
     <Route
       path="/nursing/patient/:id"
-      element={<NursingPatientDetailsPage />}
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="محطة التمريض">
+          <NursingPatientDetailsPage />
+        </FeatureRoute>
+      }
     />
-    <Route path="/housekeeping" element={<HousekeepingPage />} />
+    <Route
+      path="/housekeeping"
+      element={
+        <FeatureRoute feature="INPATIENT_ADT" moduleLabel="تجهيز الأسرة">
+          <HousekeepingPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* Lab */}
     <Route
@@ -191,8 +286,22 @@ export const ClinicalRoutes = (
     />
 
     {/* Surgery */}
-    <Route path="/surgery" element={<SurgerySchedulePage />} />
-    <Route path="/surgery/:id" element={<SurgeryCaseDetailsPage />} />
+    <Route
+      path="/surgery"
+      element={
+        <FeatureRoute feature="SURGERY" moduleLabel="العمليات الجراحية">
+          <SurgerySchedulePage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/surgery/:id"
+      element={
+        <FeatureRoute feature="SURGERY" moduleLabel="العمليات الجراحية">
+          <SurgeryCaseDetailsPage />
+        </FeatureRoute>
+      }
+    />
 
     {/* EMR - Phase 3 (Order Sets & Clinical Pathways) */}
     <Route path="/clinical/order-sets" element={<OrderSetsPage />} />

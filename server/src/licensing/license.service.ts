@@ -63,6 +63,7 @@ export interface LicenseStatus {
   hospitalName?: string;
   expiryDate?: string;
   maxUsers?: number;
+  maxWorkstations?: number;
   modules?: string[];
   isGracePeriod?: boolean;
   isExpired?: boolean;
@@ -329,6 +330,21 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
     const status = this.getStatus();
     if (!status.isValid || !status.maxUsers) return false;
     return activeUsers < status.maxUsers;
+  }
+
+  /**
+   * Returns the concurrent active workstation ceiling for the active license,
+   * or null when unlimited / running in LICENSE_BYPASS dev mode.
+   * Individual staff accounts remain unlimited so every clinician/cashier
+   * keeps a personal SHA-256 audit identity without password sharing.
+   */
+  getMaxWorkstations(): number | null {
+    if (process.env.LICENSE_BYPASS === 'true') return null;
+    const status = this.getStatus();
+    if (!status.isValid) return null;
+    const limit = status.maxWorkstations ?? status.maxUsers;
+    if (!limit || !Number.isFinite(limit) || limit <= 0) return null;
+    return Math.floor(limit);
   }
 
   private _verifySignedPayload(key: string): LicensePayload {

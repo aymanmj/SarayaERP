@@ -938,19 +938,22 @@ model RefreshToken {
 }
 
 model StaffSession {
-  id             String   @id @default(uuid()) @db.Uuid
+  id             String         @id @default(uuid()) @db.Uuid
   userId         Int
-  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   activeBranchId Int
   authVersion    Int
-  branchVersion  Int      @default(0)
-  createdAt      DateTime @default(now())
-  lastRenewedAt  DateTime @default(now())
+  branchVersion  Int            @default(0)
+  workstationId  String?        @db.VarChar(64)
+  lastSeenAt     DateTime       @default(now())
+  createdAt      DateTime       @default(now())
+  lastRenewedAt  DateTime       @default(now())
   expiresAt      DateTime
   revokedAt      DateTime?
   refreshTokens  RefreshToken[]
 
   @@index([userId, revokedAt, expiresAt], map: "staff_session_active_user_idx")
+  @@index([activeBranchId, revokedAt, lastSeenAt], map: "staff_session_branch_active_seen_idx")
 }
 
 model Role {

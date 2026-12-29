@@ -184,20 +184,11 @@ export class UsersService {
     });
     if (exists) throw new BadRequestException('اسم المستخدم موجود مسبقاً.');
 
-    // 2. 🛡️ التحقق من حد الاشتراك (Licensing Check)
-    // نعد المستخدمين النشطين فقط
-    const activeUsersCount = await this.prisma.user.count({
-      where: { hospitalId, isActive: true, isDeleted: false },
-    });
-
-    const canAdd = this.licenseService.checkUserLimit(activeUsersCount);
-
-    if (!canAdd) {
-      const max = this.licenseService.details?.maxUsers;
-      throw new ForbiddenException(
-        `عذراً، لقد وصلت للحد الأقصى من المستخدمين المسموح به في باقتك (${max} مستخدم). يرجى ترقية الاشتراك لإضافة المزيد.`,
-      );
-    }
+    // 2. 🛡️ WP-PKG-5: Staff accounts are unlimited so every doctor, nurse, and
+    // cashier retains an individual SHA-256 audit identity. Subscription limits
+    // are enforced per concurrent active workstation (workstationId + idle window)
+    // inside AuthService.login().
+    void this.licenseService;
 
     // 3. إنشاء المستخدم (الكود القديم)
     const hashedPassword = await bcrypt.hash(data.password, 10);

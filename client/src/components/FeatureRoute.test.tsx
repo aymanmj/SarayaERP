@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { FeatureRoute } from "./FeatureRoute";
 import { normalizeFeatureName, useLicenseStore } from "../stores/licenseStore";
 import { apiClient } from "../api/apiClient";
@@ -46,7 +46,7 @@ describe("FeatureRoute & licenseStore live module sync", () => {
     expect(screen.queryByTestId("feature-not-licensed")).not.toBeInTheDocument();
   });
 
-  it("blocks direct URL access when feature is absent from active license", () => {
+  it("silently redirects direct URL access to '/' without revealing unlicensed module names", () => {
     useLicenseStore.setState({
       licenseState: "active",
       edition: "CLINIC",
@@ -54,15 +54,27 @@ describe("FeatureRoute & licenseStore live module sync", () => {
     });
 
     render(
-      <MemoryRouter>
-        <FeatureRoute feature="OBGYN" moduleLabel="النساء والولادة">
-          <div data-testid="protected-obgyn-page">OBGYN Page</div>
-        </FeatureRoute>
+      <MemoryRouter initialEntries={["/obgyn/anc"]}>
+        <Routes>
+          <Route
+            path="/"
+            element={<div data-testid="dashboard-home">Dashboard Home</div>}
+          />
+          <Route
+            path="/obgyn/anc"
+            element={
+              <FeatureRoute feature="OBGYN" moduleLabel="النساء والولادة">
+                <div data-testid="protected-obgyn-page">OBGYN Page</div>
+              </FeatureRoute>
+            }
+          />
+        </Routes>
       </MemoryRouter>,
     );
 
-    expect(screen.getByTestId("feature-not-licensed")).toBeInTheDocument();
-    expect(screen.getByText(/النساء والولادة/)).toBeInTheDocument();
+    expect(screen.getByTestId("dashboard-home")).toBeInTheDocument();
+    expect(screen.queryByTestId("feature-not-licensed")).not.toBeInTheDocument();
+    expect(screen.queryByText(/النساء والولادة/)).not.toBeInTheDocument();
     expect(screen.queryByTestId("protected-obgyn-page")).not.toBeInTheDocument();
   });
 

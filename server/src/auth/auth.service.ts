@@ -14,6 +14,7 @@ import { ConfigService } from '@nestjs/config';
 import { VaultService } from '../common/vault/vault.service';
 import { EncryptionService } from '../common/encryption/encryption.service';
 import { LoginLockoutStore } from '../common/security/redis-throttler.storage';
+import { LicenseService } from '../licensing/license.service';
 import type { Prisma } from '@prisma/client';
 import type { JwtPayload } from './jwt-payload.type';
 import {
@@ -39,6 +40,13 @@ type FailedLoginAttempt = {
 const LOGIN_LOCKOUT_MAX_ATTEMPTS = 5;
 const LOGIN_LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const WORKSTATION_BURST_BUFFER = 2;
+const WORKSTATION_EXEMPT_ROLES = new Set(['ADMIN', 'SUPER_ADMIN']);
+
+function getWorkstationIdleMinutes(): number {
+  const parsed = Number(process.env.WORKSTATION_IDLE_MINUTES || 45);
+  return Number.isFinite(parsed) && parsed >= 5 ? Math.floor(parsed) : 45;
+}
 
 @Injectable()
 export class AuthService {
@@ -52,6 +60,7 @@ export class AuthService {
     private readonly events: EventEmitter2,
     @Optional() private readonly encryptionService?: EncryptionService,
     @Optional() private readonly lockoutStore?: LoginLockoutStore,
+    @Optional() private readonly licenseService?: LicenseService,
   ) {}
 
   private isLockoutDisabled(): boolean {
@@ -330,9 +339,171 @@ export class AuthService {
     return `${record.id}.${prepared.token}`;
   }
 
-  async login(username: string, password: string, mfaCode?: string) {
+  private isWorkstationExempt(roles: string[]): boolean {
+    return roles.some((r) => WORKSTATION_EXEMPT_ROLES.has(r.toUpperCase()));
+  }
+
+  private async enforceConcurrentWorkstationLimit(
+    tx: Prisma.TransactionClient,
+    branchId: number,
+    userRoles: string[],
+    incomingWorkstationId: string | undefined,
+    now: Date,
+  ): Promise<void> {
+    if (!this.licenseService || this.isWorkstationExempt(userRoles)) {
+      return;
+    }
+    const maxWorkstations = this.licenseService.getMaxWorkstations();
+    if (maxWorkstations === null) {
+      return;
+    }
+
+    const idleMinutes = getWorkstationIdleMinutes();
+    const cutoff = new Date(now.getTime() - idleMinutes * 60 * 1000);
+    const activeSessions = await tx.staffSession.findMany({
+      where: {
+        activeBranchId: branchId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        lastSeenAt: { gte: cutoff },
+      },
+      select: {
+        id: true,
+        userId: true,
+        workstationId: true,
+        user: {
+          select: {
+            userRoles: {
+              select: { role: { select: { name: true } } },
+            },
+          },
+        },
+      },
+    });
+
+    const distinctWorkstations = new Set<string>();
+    for (const row of activeSessions) {
+      const roles = row.user.userRoles.map((ur) => ur.role.name);
+      if (this.isWorkstationExempt(roles)) continue;
+      if (
+        incomingWorkstationId &&
+        row.workstationId === incomingWorkstationId
+      ) {
+        continue; // Re-login on same workstation never consumes a second slot
+      }
+      distinctWorkstations.add(row.workstationId || row.id);
+    }
+
+    const burstLimit = maxWorkstations + WORKSTATION_BURST_BUFFER;
+    if (distinctWorkstations.size >= burstLimit) {
+      // Clean up expired/idle sessions automatically for hygiene
+      await tx.staffSession.updateMany({
+        where: {
+          activeBranchId: branchId,
+          revokedAt: null,
+          lastSeenAt: { lt: cutoff },
+        },
+        data: { revokedAt: now },
+      });
+      throw new ForbiddenException(
+        `تم الوصول للحد الأقصى لمحطات العمل النشطة المتزامنة (${maxWorkstations} محطة + ${WORKSTATION_BURST_BUFFER} هامش مرونة). يرجى تسجيل الخروج من محطة غير مستخدمة أو مراجعة مدير النظام لفصل المحطات الخاملة.`,
+      );
+    }
+  }
+
+  async listActiveWorkstations(actor: JwtPayload) {
+    if (!this.isWorkstationExempt(actor.roles)) {
+      throw new ForbiddenException(
+        'عرض محطات العمل النشطة مخصّص لمدير النظام فقط.',
+      );
+    }
+    const now = new Date();
+    const idleMinutes = getWorkstationIdleMinutes();
+    const cutoff = new Date(now.getTime() - idleMinutes * 60 * 1000);
+    const sessions = await this.prisma.staffSession.findMany({
+      where: {
+        activeBranchId: actor.hospitalId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        lastSeenAt: { gte: cutoff },
+      },
+      orderBy: { lastSeenAt: 'desc' },
+      select: {
+        id: true,
+        userId: true,
+        workstationId: true,
+        lastSeenAt: true,
+        createdAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            username: true,
+            fullName: true,
+            userRoles: { select: { role: { select: { name: true } } } },
+          },
+        },
+      },
+    });
+    const limit = this.licenseService?.getMaxWorkstations() ?? null;
+    const distinctKeys = new Set<string>();
+    const items = sessions.map((s) => {
+      const roles = s.user.userRoles.map((ur) => ur.role.name);
+      const isExempt = this.isWorkstationExempt(roles);
+      if (!isExempt) {
+        distinctKeys.add(s.workstationId || s.id);
+      }
+      return {
+        sessionId: s.id,
+        userId: s.userId,
+        username: s.user.username,
+        fullName: s.user.fullName,
+        roles,
+        isExempt,
+        workstationId: s.workstationId,
+        lastSeenAt: s.lastSeenAt,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+      };
+    });
+    return {
+      items,
+      activeCount: distinctKeys.size,
+      limit,
+      burstLimit: limit !== null ? limit + WORKSTATION_BURST_BUFFER : null,
+      idleWindowMinutes: idleMinutes,
+    };
+  }
+
+  async revokeWorkstationSession(actor: JwtPayload, sessionId: string) {
+    if (!this.isWorkstationExempt(actor.roles)) {
+      throw new ForbiddenException('فصل محطات العمل مخصّص لمدير النظام فقط.');
+    }
+    const target = await this.prisma.staffSession.findFirst({
+      where: { id: sessionId, activeBranchId: actor.hospitalId },
+      select: { id: true, userId: true },
+    });
+    if (!target) {
+      throw new UnauthorizedException('جلسة المحطة غير موجودة في هذه المنشأة.');
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await revokeStaffDevice(tx, target.userId, target.id);
+    });
+  }
+
+  async login(
+    username: string,
+    password: string,
+    mfaCode?: string,
+    workstationId?: string,
+  ) {
     const user = await this.validateUser(username, password, mfaCode);
     const prepared = await this.prepareRefreshToken();
+    const now = new Date();
+    const cleanWorkstationId =
+      typeof workstationId === 'string' &&
+      /^[a-zA-Z0-9_-]{8,64}$/.test(workstationId.trim())
+        ? workstationId.trim()
+        : undefined;
     const tokens = await this.prisma.$transaction(async (tx) => {
       const current = await lockStaffUser(tx, user.id);
       if (
@@ -351,11 +522,34 @@ export class AuthService {
         current.hospitalId,
       );
       if (!branch) throw new UnauthorizedException('المنشأة غير مفعلة');
+      await this.enforceConcurrentWorkstationLimit(
+        tx,
+        branch.id,
+        user.roles,
+        cleanWorkstationId,
+        now,
+      );
+      if (
+        cleanWorkstationId &&
+        typeof tx.staffSession.updateMany === 'function'
+      ) {
+        await tx.staffSession.updateMany({
+          where: {
+            userId: current.id,
+            activeBranchId: branch.id,
+            workstationId: cleanWorkstationId,
+            revokedAt: null,
+          },
+          data: { revokedAt: now },
+        });
+      }
       const session = await tx.staffSession.create({
         data: {
           userId: current.id,
           authVersion: current.authVersion,
           activeBranchId: branch.id,
+          workstationId: cleanWorkstationId ?? null,
+          lastSeenAt: now,
           expiresAt: this.nextExpiry(),
         },
       });

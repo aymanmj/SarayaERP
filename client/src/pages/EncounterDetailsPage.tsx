@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useLicenseFeatures } from "../hooks/useLicenseFeatures";
 import { SarayaLtrBadge } from "../components/ui/SarayaPrimitives";
 
 // Components
@@ -153,14 +154,15 @@ const getTabs = (t: any): {
   icon: React.ReactNode;
   alert?: boolean;
   gender?: "MALE" | "FEMALE";
+  requiredFeature?: string;
 }[] => [
   { key: "VISITS", label: t("encounter.tabs.visits", "التشخيص والزيارة"), icon: <Stethoscope className="w-4 h-4" /> },
   { key: "ALLERGIES", label: t("encounter.tabs.allergies", "الحساسية والمخاطر"), icon: <AlertTriangle className="w-4 h-4" />, alert: true },
-  { key: "OBGYN", label: t("encounter.tabs.obgyn", "النساء والولادة"), icon: <Baby className="w-4 h-4" />, gender: "FEMALE" },
-  { key: "ANDROLOGY", label: t("encounter.tabs.andrology", "أمراض الذكورة"), icon: <Dna className="w-4 h-4" />, gender: "MALE" },
-  { key: "LABS", label: t("encounter.tabs.labs", "المختبر"), icon: <FlaskConical className="w-4 h-4" /> },
-  { key: "RADIOLOGY", label: t("encounter.tabs.radiology", "الأشعة"), icon: <ScanLine className="w-4 h-4" /> },
-  { key: "PRESCRIPTIONS", label: t("encounter.tabs.prescriptions", "الأدوية"), icon: <Pill className="w-4 h-4" /> },
+  { key: "OBGYN", label: t("encounter.tabs.obgyn", "النساء والولادة"), icon: <Baby className="w-4 h-4" />, gender: "FEMALE", requiredFeature: "OBGYN" },
+  { key: "ANDROLOGY", label: t("encounter.tabs.andrology", "أمراض الذكورة"), icon: <Dna className="w-4 h-4" />, gender: "MALE", requiredFeature: "OBGYN" },
+  { key: "LABS", label: t("encounter.tabs.labs", "المختبر"), icon: <FlaskConical className="w-4 h-4" />, requiredFeature: "LAB" },
+  { key: "RADIOLOGY", label: t("encounter.tabs.radiology", "الأشعة"), icon: <ScanLine className="w-4 h-4" />, requiredFeature: "RADIOLOGY" },
+  { key: "PRESCRIPTIONS", label: t("encounter.tabs.prescriptions", "الأدوية"), icon: <Pill className="w-4 h-4" />, requiredFeature: "PHARMACY" },
   { key: "BILLING", label: t("encounter.tabs.billing", "الفوترة"), icon: <Receipt className="w-4 h-4" /> },
 ];
 
@@ -458,11 +460,23 @@ export default function EncounterDetailsPage() {
   const navigate = useNavigate();
   const encId = Number(id);
   const { user } = useAuthStore();
+  const { hasFeature } = useLicenseFeatures();
   const queryClient = useQueryClient();
 
   // UI State
   const [formKey, setFormKey] = useState(() => Date.now());
   const [activeTab, setActiveTab] = useState<TabKey>("VISITS");
+
+  const tabFeatureMap: Partial<Record<TabKey, string>> = {
+    OBGYN: "OBGYN",
+    ANDROLOGY: "OBGYN",
+    LABS: "LAB",
+    RADIOLOGY: "RADIOLOGY",
+    PRESCRIPTIONS: "PHARMACY",
+  };
+  const requiredTabFeature = tabFeatureMap[activeTab];
+  const effectiveTab: TabKey =
+    requiredTabFeature && !hasFeature(requiredTabFeature) ? "VISITS" : activeTab;
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [noteTemplates, setNoteTemplates] = useState<
     { id: number; name: string; content: string }[]
@@ -838,7 +852,9 @@ export default function EncounterDetailsPage() {
               {t("encounter.header.medicalRecord", "السجل الطبي")}
             </Link>
 
-            {encounter.type === "IPD" && encounter.admission?.id && (
+            {encounter.type === "IPD" &&
+              encounter.admission?.id &&
+              hasFeature("INPATIENT_ADT") && (
               <Link
                 to={`/discharge-summary/${encounter.admission.id}`}
                 className="bg-amber-500/15 text-amber-400 border border-amber-500/30 px-2.5 py-1 rounded-lg text-xs font-bold hover:bg-amber-500/25 transition-colors inline-flex items-center gap-1.5"
@@ -925,9 +941,13 @@ export default function EncounterDetailsPage() {
           {/* Custom Tab Navigation */}
           <div className="flex flex-wrap gap-1.5 bg-slate-900/70 border border-slate-800 p-1.5 rounded-2xl w-full overflow-x-auto">
             {getTabs(t)
-              .filter((tab) => !tab.gender || tab.gender === encounter.patient?.gender)
+              .filter(
+                (tab) =>
+                  (!tab.gender || tab.gender === encounter.patient?.gender) &&
+                  (!tab.requiredFeature || hasFeature(tab.requiredFeature)),
+              )
               .map((tab) => {
-                const isActive = activeTab === tab.key;
+                const isActive = effectiveTab === tab.key;
                 return (
                   <button
                     key={tab.key}
@@ -954,7 +974,7 @@ export default function EncounterDetailsPage() {
 
           {/* Tab Content */}
           <div className="flex-1 saraya-card bg-slate-900/50 border border-slate-800 rounded-2xl p-5 overflow-y-auto custom-scrollbar">
-            {activeTab === "VISITS" && (
+            {effectiveTab === "VISITS" && (
               <div className="grid grid-cols-1 gap-6">
                 {/* Add New Clinical Note Section */}
                 <StructuredSOAPNote
@@ -1020,7 +1040,7 @@ export default function EncounterDetailsPage() {
             )}
 
             {/* Allergies & Risks Tab */}
-            {activeTab === "ALLERGIES" && (
+            {effectiveTab === "ALLERGIES" && (
               <Suspense
                 fallback={
                   <LazyPanelFallback
@@ -1033,7 +1053,7 @@ export default function EncounterDetailsPage() {
             )}
 
             {/* OBGYN Tab */}
-            {activeTab === "OBGYN" && (
+            {effectiveTab === "OBGYN" && (
               <div className="max-w-3xl space-y-6">
                 <Suspense
                   fallback={
@@ -1074,7 +1094,7 @@ export default function EncounterDetailsPage() {
             )}
 
             {/* Andrology Tab */}
-            {activeTab === "ANDROLOGY" && (
+            {effectiveTab === "ANDROLOGY" && (
               <div className="max-w-3xl space-y-6">
                 <div className="saraya-card bg-slate-900/80 border border-slate-800 rounded-2xl p-6">
                   <h3 className="text-lg font-bold text-cyan-400 mb-3 flex items-center gap-2">
@@ -1109,7 +1129,7 @@ export default function EncounterDetailsPage() {
               </div>
             )}
 
-            {activeTab === "LABS" && (
+            {effectiveTab === "LABS" && (
               <Suspense
                 fallback={
                   <LazyPanelFallback label={t("encounter.loading.labs", "تحميل تبويب المختبر...")} />
@@ -1122,7 +1142,7 @@ export default function EncounterDetailsPage() {
                 />
               </Suspense>
             )}
-            {activeTab === "RADIOLOGY" && (
+            {effectiveTab === "RADIOLOGY" && (
               <Suspense
                 fallback={
                   <LazyPanelFallback
@@ -1137,7 +1157,7 @@ export default function EncounterDetailsPage() {
                 />
               </Suspense>
             )}
-            {activeTab === "PRESCRIPTIONS" && (
+            {effectiveTab === "PRESCRIPTIONS" && (
               <Suspense
                 fallback={
                   <LazyPanelFallback
@@ -1154,7 +1174,7 @@ export default function EncounterDetailsPage() {
                 />
               </Suspense>
             )}
-            {activeTab === "BILLING" && (
+            {effectiveTab === "BILLING" && (
               <Suspense
                 fallback={
                   <LazyPanelFallback
@@ -1194,6 +1214,7 @@ export default function EncounterDetailsPage() {
                   {t("encounter.decision.discharge", "خروج (Discharge)")}
                 </button>
 
+                {hasFeature("INPATIENT_ADT") && (
                 <button
                   type="button"
                   onClick={() => setShowAdmitModal(true)}
@@ -1203,7 +1224,9 @@ export default function EncounterDetailsPage() {
                   <BedDouble className="w-4 h-4" />
                   {t("encounter.decision.admission", "دخول (Admission)")}
                 </button>
+                )}
 
+                {hasFeature("SURGERY") && (
                 <button
                   type="button"
                   onClick={() => navigate(`/surgery?encounterId=${encId}`)}
@@ -1212,8 +1235,9 @@ export default function EncounterDetailsPage() {
                   <Scissors className="w-4 h-4" />
                   {t("encounter.decision.emergencySurgery", "حجز عملية طارئة")}
                 </button>
+                )}
 
-                {encounter.patient?.gender === "FEMALE" && (
+                {encounter.patient?.gender === "FEMALE" && hasFeature("OBGYN") && (
                   <button
                     type="button"
                     onClick={() => navigate(`/obgyn/deliveries/new?encounterId=${encId}`)}
@@ -1227,7 +1251,7 @@ export default function EncounterDetailsPage() {
             </div>
           )}
 
-          {!isClosed && encounter.type === "IPD" && (
+          {!isClosed && encounter.type === "IPD" && hasFeature("INPATIENT_ADT") && (
             <div className="saraya-card bg-slate-900 border border-slate-800 p-4 rounded-2xl shadow-sm">
               <h2 className="text-sm font-bold text-slate-100 mb-3 flex items-center gap-2">
                 <Ambulance className="w-4 h-4 text-indigo-400" />
