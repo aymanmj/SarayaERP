@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 // server/src/surgery/surgical-package.controller.ts
 import {
   Body,
@@ -24,6 +26,7 @@ import {
 } from './dto/surgical-package.dto';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.SURGERY)
 @Controller('surgery/packages')
 export class SurgicalPackageController {
   constructor(private readonly service: SurgicalPackageService) {}

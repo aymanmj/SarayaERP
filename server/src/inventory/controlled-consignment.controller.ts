@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -26,6 +28,7 @@ import {
 } from './dto/controlled-consignment.dto';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('inventory/governance')
 export class ControlledConsignmentController {
   constructor(

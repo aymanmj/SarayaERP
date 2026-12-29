@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 // src/referral/referral.controller.ts
 
 import {
@@ -24,6 +26,7 @@ interface AuthenticatedRequest {
 type CreateReferralBody = Parameters<ReferralService['create']>[2];
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ARCHIVE_DMS)
 @Controller('referrals')
 export class ReferralController {
   constructor(private readonly referralService: ReferralService) {}

@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import type { Request } from 'express';
 import {
@@ -37,6 +39,7 @@ import { AuditInTransaction } from '../audit/audit.decorator';
 @ApiTags('nursing')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('nursing')
 export class NursingController {
   constructor(private readonly nursingService: NursingService) {}

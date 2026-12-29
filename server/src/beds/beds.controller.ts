@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -47,6 +49,7 @@ class MarkBedCleanDto {
 }
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('beds')
 export class BedsController {
   constructor(private readonly bedsService: BedsService) {}

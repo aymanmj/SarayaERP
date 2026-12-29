@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -167,6 +169,7 @@ export class ConsumptionOperationsService {
     });
   }
 }
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('inventory/consumption-operations')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class ConsumptionOperationsController {

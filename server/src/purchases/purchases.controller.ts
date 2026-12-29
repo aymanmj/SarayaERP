@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { CreateGoodsReceiptDto } from './dto/goods-receipt.dto';
 // src/purchases/purchases.controller.ts
 
@@ -204,6 +206,7 @@ type AuthenticatedRequest = {
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Permissions('purchases:manage')
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('purchases')
 export class PurchasesController {
   constructor(

@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { SurgeryConsumableDto, SurgeryWarehousePolicyDto } from './surgery.dto';
@@ -23,6 +25,7 @@ import { AuditInTransaction } from '../audit/audit.decorator';
 import { SurgeryStatus, SurgeryRole, TerminologySystem } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.SURGERY)
 @Controller('surgery')
 export class SurgeryController {
   constructor(private readonly surgeryService: SurgeryService) {}

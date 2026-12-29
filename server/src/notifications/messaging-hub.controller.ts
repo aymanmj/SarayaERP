@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   BadRequestException,
   Body,
@@ -27,6 +29,7 @@ interface TestMessageBody {
   message?: string;
 }
 
+@RequireFeature(SystemFeature.DEVICE_INTEGRATION)
 @Controller('notifications/messaging')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class MessagingHubController {

@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 // server/src/archive/archive.controller.ts
 import type { Request, Response } from 'express';
 import {
@@ -48,6 +50,7 @@ import {
 const MAX_ARCHIVE_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.ARCHIVE_DMS)
 @Controller('archive')
 export class ArchiveController {
   constructor(private readonly archiveService: ArchiveService) {}

@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   Get,
@@ -33,6 +35,7 @@ import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 @ApiTags('Admissions')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Permissions('admission:view')
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('admissions')
 export class AdmissionController {
   constructor(private readonly admissionService: AdmissionService) {}

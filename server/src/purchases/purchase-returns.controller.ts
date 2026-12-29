@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   BadRequestException,
   Body,
@@ -23,6 +25,7 @@ const RETURN_STATUS_VALUES = new Set<string>(
   Object.values(PurchaseReturnStatus),
 );
 
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('purchases/returns')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class PurchaseReturnsController {

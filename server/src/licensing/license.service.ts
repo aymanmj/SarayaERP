@@ -16,6 +16,10 @@ import * as crypto from 'crypto';
 import { SystemEdition } from './enums/system-editions.enum';
 import { SystemFeature } from './enums/system-features.enum';
 import {
+  clearShadowLedgerModeProvider,
+  registerShadowLedgerModeProvider,
+} from '../accounting/shadow-ledger';
+import {
   APP_VERSION,
   BUILD_GIT_SHA,
   RELEASE_CHANNEL,
@@ -134,12 +138,14 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
     this._loadPublicKey();
     this._initMachineId();
     this._validateLicenseInternal();
+    registerShadowLedgerModeProvider(() => this.isShadowLedgerEnabled());
     this._startPeriodicControlPlaneSync();
     this.logger.log('🔑 License Service Ready');
     return Promise.resolve();
   }
 
   onModuleDestroy() {
+    clearShadowLedgerModeProvider();
     if (this._syncTimer) {
       clearInterval(this._syncTimer);
       this._syncTimer = null;
@@ -260,6 +266,12 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       planStr.includes('enterprise')
     ) {
       edition = SystemEdition.ENTERPRISE;
+    } else if (
+      planStr.includes('medical_center') ||
+      planStr.includes('medical center') ||
+      planStr.includes('مصح')
+    ) {
+      edition = SystemEdition.MEDICAL_CENTER;
     } else if (planStr.includes('hospital') || planStr.includes('مستشفى')) {
       edition = SystemEdition.HOSPITAL;
     } else if (planStr.includes('clinic') || planStr.includes('عياد')) {
@@ -298,6 +310,19 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
     if (!normalized) return false;
     const { features } = this.getActiveEditionAndFeatures();
     return features.includes(normalized);
+  }
+
+  /**
+   * Returns true ONLY when a valid signed license is active (non-bypass)
+   * and the ACCOUNTS general ledger UI module is NOT included in the plan.
+   * Allows core billing/cashier posting to lazily maintain calendar years
+   * and periods in the background without breaking CLINIC deployments.
+   */
+  isShadowLedgerEnabled(): boolean {
+    if (process.env.LICENSE_BYPASS === 'true') return false;
+    const status = this.getStatus();
+    if (!status.isValid) return false;
+    return !this.isModuleEnabled(SystemFeature.ACCOUNTS);
   }
 
   checkUserLimit(activeUsers: number): boolean {

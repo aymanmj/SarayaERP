@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -86,6 +88,7 @@ class UpdateSupplierDto {
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Permissions('suppliers:manage')
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('suppliers')
 export class SuppliersController {
   constructor(private suppliers: SuppliersService) {}

@@ -6,6 +6,16 @@ export enum SystemFeature {
   RECEPTION = 'RECEPTION',
   BILLING = 'BILLING',
 
+  // Modular Hospital / Specialty / Operational Suites
+  INPATIENT_ADT = 'INPATIENT_ADT', // Admission, beds, nursing, transfers, discharge summary, inpatient rounds
+  ICU = 'ICU', // Intensive care unit & ventilators
+  SURGERY = 'SURGERY', // OR, surgical packages, WHO safety checklist
+  BLOOD_BANK = 'BLOOD_BANK', // Blood bank & transfusion safety (decoupled from LAB)
+  INVENTORY_PROCUREMENT = 'INVENTORY_PROCUREMENT', // Warehouses, inventory count, purchases, suppliers, controlled/consignment
+  ARCHIVE_DMS = 'ARCHIVE_DMS', // Electronic archive & referrals
+  QUALITY = 'QUALITY', // Quality incidents & CAPA
+  DEVICE_INTEGRATION = 'DEVICE_INTEGRATION', // Analyzers (ASTM/HL7), thermal ZPL labels, messaging hub
+
   // Advanced modules (Requires Enterprise or specific add-on)
   CDSS_ENGINE = 'CDSS_ENGINE',
   FHIR_INTEGRATION = 'FHIR_INTEGRATION',

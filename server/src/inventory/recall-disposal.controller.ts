@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -136,6 +138,7 @@ class DisposalInvestigationDecisionDto {
   note!: string;
 }
 
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('inventory/stock/:stockId/recall-disposals')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class RecallDisposalController {

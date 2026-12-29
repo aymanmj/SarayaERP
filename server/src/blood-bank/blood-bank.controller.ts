@@ -1,3 +1,4 @@
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import type { Request } from 'express';
 import {
   Body,
@@ -38,7 +39,7 @@ function auditMeta(req: Request) {
 }
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
-@RequireFeature('LAB')
+@RequireFeature(SystemFeature.BLOOD_BANK)
 @Controller('blood-bank')
 export class BloodBankController {
   constructor(private readonly bloodBank: BloodBankService) {}

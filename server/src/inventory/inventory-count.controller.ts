@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   ForbiddenException,
@@ -24,6 +26,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { AuditInTransaction } from '../audit/audit.decorator';
 
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('inventory/counts')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class InventoryCountController {

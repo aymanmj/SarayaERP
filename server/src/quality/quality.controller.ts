@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 // src/quality/quality.controller.ts
 
 import {
@@ -29,6 +31,7 @@ import {
 import { IncidentStatus, IncidentSeverity } from '@prisma/client';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.QUALITY)
 @Controller('quality')
 export class QualityController {
   constructor(private readonly qualityService: QualityService) {}

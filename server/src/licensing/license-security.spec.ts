@@ -334,4 +334,50 @@ describe('Signed license expiry integrity', () => {
       enforcementMode: 'HARD_LOCK',
     });
   });
+
+  it('recognizes MEDICAL_CENTER edition and enables shadow ledger only when ACCOUNTS is unlicensed', () => {
+    // CLINIC without ACCOUNTS -> shadow ledger ON
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'CLINIC',
+        modules: ['RECEPTION', 'BILLING', 'LAB', 'PHARMACY'],
+      }),
+    );
+    expect(service.getStatus(true).isValid).toBe(true);
+    expect(service.isShadowLedgerEnabled()).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.BLOOD_BANK)).toBe(false);
+
+    // MEDICAL_CENTER with ACCOUNTS -> recognized edition & shadow ledger OFF
+    fs.writeFileSync(
+      licensePath,
+      sign('2040-01-01', {
+        plan: 'MEDICAL_CENTER',
+        modules: [
+          'RECEPTION',
+          'BILLING',
+          'LAB',
+          'RADIOLOGY',
+          'PHARMACY',
+          'INPATIENT_ADT',
+          'SURGERY',
+          'ACCOUNTS',
+          'INVENTORY_PROCUREMENT',
+          'HR',
+        ],
+      }),
+    );
+    expect(service.getStatus(true).isValid).toBe(true);
+    expect(service.getActiveEditionAndFeatures().edition).toBe(
+      'MEDICAL_CENTER',
+    );
+    expect(service.isShadowLedgerEnabled()).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.INPATIENT_ADT)).toBe(true);
+    expect(service.isModuleEnabled(SystemFeature.ICU)).toBe(false);
+    expect(service.isModuleEnabled(SystemFeature.BLOOD_BANK)).toBe(false);
+
+    // LICENSE_BYPASS=true keeps shadow ledger OFF for strict dev/test accounting
+    process.env.LICENSE_BYPASS = 'true';
+    expect(service.isShadowLedgerEnabled()).toBe(false);
+  });
 });

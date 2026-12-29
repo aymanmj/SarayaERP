@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -26,6 +28,7 @@ import {
 } from './dto/surgical-safety.dto';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.SURGERY)
 @Controller('surgery/safety')
 export class SurgicalSafetyController {
   constructor(private readonly safetyService: SurgicalSafetyService) {}

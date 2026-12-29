@@ -1,6 +1,30 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-29 — إنجاز الدفعة 1: التحصين الإنتاجي الختامي (`RC1 Hardening`)، استمرارية ترخيص `On-Premise LAN`، والنسخ الاحتياطي المزدوج (`Saraya Managed DR Vault — MinIO Object Lock`).** *(عقب تحديث الخطة المرجعية بالتحسينات الهندسية الستة وتقديم المرحلة 1 لإتاحة إطلاق المستشفى الأول فورًا.)*
+**2026-12-29 — إنجاز الدفعة `2A` (`WP-PKG-1..3`): توسيع `SystemFeature` بـ `8` مفاتيح جديدة (`24` ميزة)، تعريف الباقات القياسية الأربع، حماية `27` متحكمًا بـ `@RequireFeature` (الإجمالي `52` متحكمًا محميًا)، وتفعيل «الأستاذ المحاسبي الظلّي» بالتدوير الكسول تحت قفل `pg_advisory_xact_lock`.** *(عقب تثبيت الدفعة 1 في الالتزام `b5f8621`.)*
+
+- **توسيع مفاتيح الترخيص والباقات الأربع (`WP-PKG-1..2`):**
+  - إضافة **`8` مفاتيح ترخيص جديدة** في [system-features.enum.ts](../server/src/licensing/enums/system-features.enum.ts) و[catalog.cjs](../control-plane/src/catalog.cjs) (الإجمالي **`24` ميزة**): `INPATIENT_ADT`, `ICU`, `SURGERY`, `BLOOD_BANK`, `INVENTORY_PROCUREMENT`, `ARCHIVE_DMS`, `QUALITY`, `DEVICE_INTEGRATION`.
+  - إضافة `MEDICAL_CENTER` إلى [system-editions.enum.ts](../server/src/licensing/enums/system-editions.enum.ts) و[license.service.ts](../server/src/licensing/license.service.ts)، وتحديث الباقات القياسية الأربع في `catalog.cjs`: `CLINIC` (`10` محطات)، `MEDICAL_CENTER` (`25` محطة)، `HOSPITAL` (`60` محطة)، `ENTERPRISE` (`500` / جميع الـ `24` ميزة).
+- **حراس `@RequireFeature` (`27` متحكمًا جديدة/مفصولة):**
+  - **`INPATIENT_ADT` (`6`):** `AdmissionController`, `BedsController`, `NursingController`, `TransfersController`, `DischargeSummaryController`, `InpatientRoundsController`.
+  - **`ICU` (`1`):** `IcuController`.
+  - **`SURGERY` (`3`):** `SurgeryController`, `SurgicalPackageController`, `SurgicalSafetyController`.
+  - **`BLOOD_BANK` (`1` — مفصول عن `LAB`):** `BloodBankController`.
+  - **`INVENTORY_PROCUREMENT` (`10`):** `InventoryController`, `WarehouseController`, `InventoryCountController`, `ConsumptionOperationsController`, `ControlledConsignmentController`, `RecallDisposalController`, `PurchasesController`, `ProcurementController`, `PurchaseReturnsController`, `SuppliersController`.
+  - **`ARCHIVE_DMS` (`2`):** `ArchiveController`, `ReferralController`.
+  - **`QUALITY` (`1`):** `QualityController`.
+  - **`DEVICE_INTEGRATION` (`3`):** `IntegrationController`, `ThermalLabelsController`, `MessagingHubController`.
+  - تحديث مصفوفة التحقق [feature-gating-matrix.spec.ts](../server/src/licensing/feature-gating-matrix.spec.ts) لتغطية **`52` متحكمًا محميًا** مع تأكيد بقاء `PatientsController`, `EncountersController`, `BillingController`, و`CashierController` غير مقيدة.
+- **الأستاذ المحاسبي الظلّي التلقائي (`WP-PKG-3`):**
+  - إنشاء [shadow-ledger.ts](../server/src/accounting/shadow-ledger.ts) وربطه بـ [license.service.ts](../server/src/licensing/license.service.ts) (`isShadowLedgerEnabled()` = `true` **فقط** عند وجود ترخيص فعّال غير متجاوز وغياب `ACCOUNTS`) و[financial-posting.ts](../server/src/accounting/financial-posting.ts) و[accounting.service.ts](../server/src/accounting/accounting.service.ts) (`@Optional() licenseService`).
+  - يعمل التدوير الكسول للسنة الميلادية والفترات الـ `12` تحت قفل **`pg_advisory_xact_lock(27029, hospitalId)`** دون إعادة فتح أي سنة أو فترة `CLOSED` موجودة مسبقًا، ومع إبقاء `Fail-Closed` الصارم عند ترخيص `ACCOUNTS`.
+  - إضافة [shadow-ledger.spec.ts](../server/src/accounting/shadow-ledger.spec.ts) وتوسيع [license-security.spec.ts](../server/src/licensing/license-security.spec.ts).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `server`: `tsc --noEmit` (**`0` أخطاء**)، `jest` (`7/7` مجموعات: `feature-gating-matrix`, `shadow-ledger`, `license-security`, `license`, `license.guard`, `verify_license_api`, `accounting.service` — **`PASS`، `85/85` اختبارًا**)، `nest build` (**`PASS`**)، `npm run lint:ci` (**`PASS` — `ESLint: 847 files, 0 existing errors, 214 warnings`** بعد تنسيق `shadow-ledger.spec.ts`)، وفحص `eslint-disable` (**`0` إضافات**).
+  - `control-plane`: `node --test tests/control-plane.test.cjs` (**`PASS` — `1/1`** متضمنًا `24` ميزة والباقات الأربع عبر `/api/admin/overview`).
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد الـ `commit` قبل الانتقال إلى **الدفعة `2B` (`WP-PKG-4..5`: الإخفاء الصامت في `MainLayout`/`FeatureRoute`/`EncounterDetailsPage`/`DashboardPage`/`ReportsDashboardPage` + محرك `maxWorkstations` عبر `workstationId + lastSeenAt`)**.
+
+**2026-12-29 — إنجاز الدفعة 1 (الالتزام المحلي `b5f8621`): التحصين الإنتاجي الختامي (`RC1 Hardening`)، استمرارية ترخيص `On-Premise LAN`، والنسخ الاحتياطي المزدوج (`Saraya Managed DR Vault — MinIO Object Lock`).** *(عقب تحديث الخطة المرجعية بالتحسينات الهندسية الستة وتقديم المرحلة 1 لإتاحة إطلاق المستشفى الأول فورًا.)*
 
 - **تحديث الخطة المرجعية [MODULAR_PACKAGING_AND_GO_LIVE_MASTER_PLAN_2026-12-29_AR.md](MODULAR_PACKAGING_AND_GO_LIVE_MASTER_PLAN_2026-12-29_AR.md):** إعادة ترتيب الأولويات (`RC1 Hardening & Dual DR` أولًا ثم `WP-PKG-1..6`) وتضمين الضوابط الستة المعتمدة (`workstationId + idle window`، `offlineMode` لتراخيص `On-Premise`، `DNS lookup` ضد `DNS Rebinding`، `lazy auto-rollover` للأستاذ الظلّي، إخفاء بطاقات `DashboardPage`، وخيار `RADIOLOGY` لباقة `CLINIC`).
 - **تحصين `SSRF` + `DNS Rebinding` في `SMS_HTTP`:** تحديث [messaging-hub.service.ts](../server/src/notifications/messaging-hub.service.ts) لحظر `Loopback`، `Metadata`، `CGNAT`، جسر Docker (`172.16.0.0/12`)، والأسماء الداخلية أحادية المقطع مع **فحص `dns.promises.lookup(..., { all: true })`** وتعطيل التحويلات (`maxRedirects: 0`) وإتاحة `SMS_HTTP_ALLOWED_PRIVATE_HOSTS` لبوابات `GSM Gateway` المحلية فقط.

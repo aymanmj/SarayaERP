@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   Get,
@@ -17,6 +19,7 @@ import { Permissions } from '../auth/permissions.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('warehouses')
 export class WarehouseController {
   constructor(private readonly warehouseService: WarehouseService) {}

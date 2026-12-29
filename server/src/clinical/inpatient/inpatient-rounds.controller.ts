@@ -1,3 +1,5 @@
+import { RequireFeature } from '../../licensing/license.decorator';
+import { SystemFeature } from '../../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -17,6 +19,7 @@ import { Permissions } from '../../auth/permissions.decorator';
 import type { JwtPayload } from '../../auth/jwt-payload.type';
 import { CarePlanType, NoteType } from '@prisma/client';
 
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('clinical/inpatient')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class InpatientRoundsController {

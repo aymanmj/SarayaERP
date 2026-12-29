@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 // src/inventory/inventory.controller.ts
 
@@ -303,6 +305,7 @@ function canViewRecallPatients(user: JwtPayload) {
 }
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('inventory')
 export class InventoryController {
   constructor(private readonly inventoryService: InventoryService) {}

@@ -9,6 +9,11 @@ import {
   insuranceReceivableLinePrefix,
   postPayment,
 } from './financial-posting';
+import {
+  ensureShadowCalendarYearAndPeriods,
+  isShadowLedgerActive,
+} from './shadow-ledger';
+import { LicenseService } from '../licensing/license.service';
 import { Money, type FinancialDecimal } from '../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../audit/siem.logger';
@@ -20,6 +25,7 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import {
   Prisma,
@@ -462,7 +468,16 @@ function addDaysUtc(d: Date, days: number): Date {
 export class AccountingService {
   private readonly logger = new Logger(AccountingService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private readonly licenseService?: LicenseService,
+  ) {}
+
+  private isShadowLedgerEnabled(): boolean {
+    return this.licenseService
+      ? this.licenseService.isShadowLedgerEnabled()
+      : isShadowLedgerActive();
+  }
 
   async getSystemAccountOrThrow(
     hospitalId: number,
@@ -3899,7 +3914,7 @@ export class AccountingService {
     const db = this.db(tx);
     const target = startOfDayUtc(entryDate);
 
-    const year = await db.financialYear.findFirst({
+    let year = await db.financialYear.findFirst({
       where: {
         hospitalId,
         deletedAt: null,
@@ -3909,6 +3924,26 @@ export class AccountingService {
         endDate: { gte: target },
       },
     });
+
+    if (!year && this.isShadowLedgerEnabled()) {
+      if (tx) {
+        await ensureShadowCalendarYearAndPeriods(tx, hospitalId, target);
+      } else {
+        await this.prisma.$transaction((trx) =>
+          ensureShadowCalendarYearAndPeriods(trx, hospitalId, target),
+        );
+      }
+      year = await db.financialYear.findFirst({
+        where: {
+          hospitalId,
+          deletedAt: null,
+          status: FinancialYearStatus.OPEN,
+          isCurrent: true,
+          startDate: { lte: target },
+          endDate: { gte: target },
+        },
+      });
+    }
 
     if (!year)
       throw new BadRequestException(
@@ -4985,7 +5020,7 @@ export class AccountingService {
     const targetDate = startOfDayUtc(date);
 
     // 2. البحث عن الفترة التي تغطي هذا التاريخ
-    const period = await this.prisma.financialPeriod.findFirst({
+    let period = await this.prisma.financialPeriod.findFirst({
       where: {
         financialYear: {
           hospitalId,
@@ -4997,6 +5032,25 @@ export class AccountingService {
       },
       include: { financialYear: true },
     });
+
+    // 2b. الأستاذ المحاسبي الظلّي التلقائي عند عدم ترخيص وحدة المحاسبة ACCOUNTS
+    if (!period && this.isShadowLedgerEnabled()) {
+      await this.ensureDefaultAccounts(hospitalId);
+      await this.prisma.$transaction((tx) =>
+        ensureShadowCalendarYearAndPeriods(tx, hospitalId, targetDate),
+      );
+      period = await this.prisma.financialPeriod.findFirst({
+        where: {
+          financialYear: {
+            hospitalId,
+            status: { not: 'ARCHIVED' },
+          },
+          monthStartDate: { lte: targetDate },
+          monthEndDate: { gte: targetDate },
+        },
+        include: { financialYear: true },
+      });
+    }
 
     // 3. التحقق من الوجود
     if (!period) {

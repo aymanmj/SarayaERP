@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   Post,
@@ -25,6 +27,7 @@ interface AuthenticatedRequest {
   user?: JwtPayload;
 }
 
+@RequireFeature(SystemFeature.ICU)
 @Controller('icu')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class IcuController {

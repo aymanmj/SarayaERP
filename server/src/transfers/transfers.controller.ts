@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   Post,
@@ -20,6 +22,7 @@ import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('transfers')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class TransfersController {

@@ -1,6 +1,10 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PaymentMethod, Prisma, SystemAccountKey } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
+import {
+  ensureShadowCalendarYearAndPeriods,
+  isShadowLedgerActive,
+} from './shadow-ledger';
 
 export const invoicePostingKey = (hospitalId: number, invoiceId: number) =>
   `invoice:${hospitalId}:${invoiceId}`;
@@ -45,7 +49,7 @@ export async function financialPeriod(
   const date = new Date(
     Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()),
   );
-  const years = await tx.financialYear.findMany({
+  let years = await tx.financialYear.findMany({
     where: {
       hospitalId,
       status: 'OPEN',
@@ -53,6 +57,17 @@ export async function financialPeriod(
       endDate: { gte: date },
     },
   });
+  if (years.length === 0 && isShadowLedgerActive()) {
+    await ensureShadowCalendarYearAndPeriods(tx, hospitalId, date);
+    years = await tx.financialYear.findMany({
+      where: {
+        hospitalId,
+        status: 'OPEN',
+        startDate: { lte: date },
+        endDate: { gte: date },
+      },
+    });
+  }
   if (years.length !== 1)
     throw new BadRequestException(
       'يجب وجود سنة مالية مفتوحة واحدة لتاريخ العملية',

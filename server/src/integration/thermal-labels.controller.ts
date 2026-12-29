@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Body,
   Controller,
@@ -29,6 +31,7 @@ class SendRawZplDto {
   zpl!: string;
 }
 
+@RequireFeature(SystemFeature.DEVICE_INTEGRATION)
 @Controller('integration/labels')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class ThermalLabelsController {

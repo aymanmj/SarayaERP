@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import {
   Controller,
   Get,
@@ -15,6 +17,7 @@ import type { JwtPayload } from '../auth/jwt-payload.type';
 import { DischargeSummaryService } from './discharge-summary.service';
 import { CreateDischargeSummaryDto } from './dto/discharge-summary.dto';
 
+@RequireFeature(SystemFeature.INPATIENT_ADT)
 @Controller('discharge-summary')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class DischargeSummaryController {

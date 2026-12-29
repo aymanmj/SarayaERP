@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 // src/integration/integration.controller.ts
 
 import {
@@ -57,6 +59,7 @@ interface SimulateMessageBody {
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Permissions('integration:manage')
+@RequireFeature(SystemFeature.DEVICE_INTEGRATION)
 @Controller('integration')
 export class IntegrationController {
   constructor(

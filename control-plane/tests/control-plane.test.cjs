@@ -206,6 +206,18 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     const auditBody = await auditRes.json();
     assert.equal(auditBody.chainIntegrity.valid, true);
     assert.equal(auditBody.chainIntegrity.count, 5);
+
+    // 8. Verify expanded 24-feature catalog & 4 canonical Libyan editions
+    const overviewRes = await fetch(`${ctx.baseUrl}/api/admin/overview`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(overviewRes.status, 200);
+    const { catalog } = await overviewRes.json();
+    assert.equal(catalog.features.length, 24);
+    assert.equal(catalog.editions.CLINIC.defaultMaxUsers, 10);
+    assert.equal(catalog.editions.MEDICAL_CENTER.defaultMaxUsers, 25);
+    assert.equal(catalog.editions.HOSPITAL.defaultMaxUsers, 60);
+    assert.equal(catalog.editions.ENTERPRISE.defaultModules.length, 24);
   } finally {
     await ctx.cleanup();
   }

@@ -1,3 +1,5 @@
+import { RequireFeature } from '../licensing/license.decorator';
+import { SystemFeature } from '../licensing/enums/system-features.enum';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { CreateGoodsReceiptDto } from './dto/goods-receipt.dto';
@@ -128,6 +130,7 @@ class CreatePODirectDto {
 }
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
+@RequireFeature(SystemFeature.INVENTORY_PROCUREMENT)
 @Controller('procurement')
 export class ProcurementController {
   constructor(
