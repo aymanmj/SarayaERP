@@ -1,6 +1,19 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-30 — الخطوة 4 / الموجة 4A: تطوير لوحة التحكم السيادية `control-plane v2.1` (`https://licenses.alsarayatech.ly/`)، سجل الإصدارات `SemVer`، وتوجيهات الترقية الموقّعة `RS256`.** *(عقب تثبيت الخطوة 3 — المسار `B` في الالتزام المحلي `3e34f8e`.)*
+**2026-12-30 — الخطوة 4 / الموجة 4B: وكيل الترقية الآمن الصادر على سيرفر المستشفى (`saraya-upgrade-agent.sh`) + قوالب `systemd` + اختبارات تكامل حيّة.** *(عقب تثبيت الموجة `4A` في الالتزام المحلي `bc24127`.)*
+
+- **النواة التشفيرية وقواعد `SemVer`:** [upgrade-agent-core.cjs](../scripts/upgrade-agent-core.cjs) (متوافق مع `Node 18+`، صفر اعتماديات خارجية، ويعيد استخدام `release-version-utils.cjs`): التحقق الصارم من توقيع `RS256`، `directiveType`، انتهاء الصلاحية `expiresAt`، ربط `hwId`، تثبيت `imageTag` (يرفض `latest`)، مطابقة بادئة المستودع الموثوق `ghcr.io/aymanmj/saraya-`، منع `Downgrade` وتخطي الإصدارات الوسيطة الإلزامية، منع حلقات التكرار بعد التراجع، حساب نافذة الصيانة بتوقيت `Africa/Tripoli` (متضمنةً النوافذ العابرة لمنتصف الليل)، والتحديث الذري لـ `IMAGE_TAG` في `.env`.
+- **وكيل الترقية الصادر الآمن:** [saraya-upgrade-agent.sh](../scripts/saraya-upgrade-agent.sh) (`HTTPS` إلزامي خارج `loopback`، قفل تزامن `agent.lock`، استطلاع صادر فقط `/api/v1/fleet/sync` دون فتح أي منفذ وارد، دعم `--dry-run` و`--approve-version`، سحب مسبق `PRE_PULLED` دون توقف، احترام نافذة الصيانة/موافقة مدير الموقع، نسخ احتياطي وتحقق إلزاميان قبل أي تعديل (`OPS06`)، فحص جاهزية `/api/health/ready`، **تراجع تلقائي `Auto-Rollback`** عند أي فشل مع تسجيل `lastRolledBackDirectiveVersion` لمنع التكرار اللانهائي، وتقارير حالة لحظية إلى `/api/v1/fleet/upgrade-report`).
+- **قوالب `systemd` والإعداد:** [saraya-upgrade-agent.service](../production/systemd/saraya-upgrade-agent.service)، [saraya-upgrade-agent.timer](../production/systemd/saraya-upgrade-agent.timer) (كل `15` دقيقة بتأخير عشوائي `120s`)، و[upgrade-agent.env.example](../production/systemd/upgrade-agent.env.example).
+- **الاختبارات و`CI`:** إنشاء [upgrade-agent.test.cjs](../tests/upgrade-agent.test.cjs) ودمجه في [deploy.yml](../.github/workflows/deploy.yml).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `bash -n scripts/saraya-upgrade-agent.sh`: **`PASS` (`BASH_SYNTAX_OK`)**.
+  - `node --test tests/upgrade-agent.test.cjs`: **`PASS` — `3/3` (`17.48s`)** شاملةً بروفة تكامل حيّة أمام `createControlPlaneApp` (تأجيل خارج النافذة مع `PRE_PULLED`، إلغاء آمن عند فشل النسخة الاحتياطية `FAILED`، تراجع تلقائي عند `503` مع `ROLLED_BACK` وتخطي حلقة التكرار، رفض مفتاح عام غير مطابق `BLOCKED` بلا `docker pull`، ونجاح الترقية عند إصدار توجيه جديد وجاهزية `200` مع سلامة سلسلة تدقيق `SHA-256`).
+  - `node --test control-plane/tests/control-plane.test.cjs tests/release-versioning.test.cjs tests/offsite-backup-and-alerts.test.cjs tests/onprem-site-setup.test.cjs`: **`PASS` — `18/18` (`6.10s`)**.
+  - `node scripts/check-version-sync.cjs`: **`PASS` — `11/11` مصدر إصدار والترحيل `#113` عند `v2.0.0`**.
+- **الحالة:** الموجة `4B` جاهزة في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي؛ وبعد نجاح بناء `bc24127` على GitHub Actions ننتقل مباشرة لنشر `https://licenses.alsarayatech.ly/` وترقية الديمو و`NCHIC`.
+
+**2026-12-30 — الخطوة 4 / الموجة 4A: تطوير لوحة التحكم السيادية `control-plane v2.1` (`https://licenses.alsarayatech.ly/`)، سجل الإصدارات `SemVer`، وتوجيهات الترقية الموقّعة `RS256`.** *(عقب تثبيت الخطوة 3 — المسار `B` في الالتزام المحلي `3e34f8e`؛ ثُبّتت في الالتزام المحلي **`bc24127`**.)*
 
 - **إغلاق الفجوات الست المرصودة في `control-plane`:**
   - إضافة [versioning.cjs](../control-plane/src/versioning.cjs) (نسخة مستقلة بدون اعتماديات خارجية تطابق `scripts/release-version-utils.cjs`: `isValidSemver`، `parseSemver`، `compareSemver`، `evaluateUpgradePath`).

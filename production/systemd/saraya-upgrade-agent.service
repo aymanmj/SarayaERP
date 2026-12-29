@@ -1,0 +1,17 @@
+[Unit]
+Description=Saraya Medical ERP — Safe Outbound Upgrade Agent
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=/opt/saraya-erp/upgrade-agent.env
+ExecStart=/opt/saraya-erp/scripts/saraya-upgrade-agent.sh
+TimeoutStartSec=900
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
