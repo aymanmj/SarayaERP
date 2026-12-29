@@ -12,6 +12,7 @@ import {
   OrderStatus,
   OrderType,
   PaymentStatus,
+  Prisma,
 } from '@prisma/client';
 import { AccountingService } from '../accounting/accounting.service';
 import { ServicesService } from '../services/services.service';
@@ -132,7 +133,21 @@ export class LabOrdersService {
 
     // تنفيذ كل شيء داخل Transaction
     const createdLabOrders = await this.prisma.$transaction(async (tx) => {
-      const result: any[] = [];
+      const result: Array<
+        Prisma.LabOrderGetPayload<{
+          include: {
+            test: true;
+            order: {
+              select: {
+                id: true;
+                status: true;
+                createdAt: true;
+                notes: true;
+              };
+            };
+          };
+        }>
+      > = [];
       const chargeIds: number[] = [];
       let totalAmountDec = Money.roundDecimal(0, 3);
 

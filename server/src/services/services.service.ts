@@ -335,6 +335,8 @@ export class ServicesService {
       cptCode: string | null;
     }>
   > {
+    // Reserved for insurance policy-scoped bundle overrides.
+    void policyId;
     const bundleItems = await this.prisma.serviceBundleItem.findMany({
       where: { parentServiceId: serviceItemId },
       include: {

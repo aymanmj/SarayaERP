@@ -16,7 +16,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 
 describe('PortalMessagingService', () => {
   let service: PortalMessagingService;
-  let prisma: any;
 
   const mockPrisma = {
     user: { findFirst: jest.fn() },
@@ -42,7 +41,6 @@ describe('PortalMessagingService', () => {
     }).compile();
 
     service = module.get<PortalMessagingService>(PortalMessagingService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 
@@ -80,13 +78,13 @@ describe('PortalMessagingService', () => {
       expect(result.threadId).toBe('thread-uuid-1');
       expect(mockPrisma.user.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({
+          where: {
             id: 5,
             hospitalId: 1,
             isDoctor: true,
             isActive: true,
             isDeleted: false,
-          }),
+          },
         }),
       );
     });
@@ -183,12 +181,12 @@ describe('PortalMessagingService', () => {
       // Verify auto-mark-read was called for doctor-to-patient messages
       expect(mockPrisma.patientMessage.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({
+          where: {
             threadId: 'thread-1',
             patientId: 1,
             direction: 'DOCTOR_TO_PATIENT',
             isRead: false,
-          }),
+          },
         }),
       );
     });

@@ -744,9 +744,10 @@ export class ClinicalPathwaysService {
           this.logger.log(
             `Auto-executed order set for Day 0 step: ${step.title}`,
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : 'Unknown error';
           this.logger.warn(
-            `Failed to auto-execute Day 0 order set: ${err.message}`,
+            `Failed to auto-execute Day 0 order set: ${message}`,
           );
         }
       }
@@ -857,9 +858,10 @@ export class ClinicalPathwaysService {
             step.orderSetId,
             enrollment.encounterId,
           );
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : 'Unknown error';
           this.logger.warn(
-            `Failed to auto-execute order set for Day ${nextDay}: ${err.message}`,
+            `Failed to auto-execute order set for Day ${nextDay}: ${message}`,
           );
         }
       }

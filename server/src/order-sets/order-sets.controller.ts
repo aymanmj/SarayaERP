@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type { ClinicalContentStatus } from '@prisma/client';
 import { OrderSetsService } from './order-sets.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
@@ -35,7 +36,7 @@ export class OrderSetsController {
     @Query('specialty') specialty?: string,
     @Query('search') search?: string,
     @Query('scope') scope?: 'published' | 'all',
-    @Query('status') status?: any,
+    @Query('status') status?: ClinicalContentStatus,
     @Query('contentKey') contentKey?: string,
   ) {
     return this.service.findAll(user.hospitalId, {

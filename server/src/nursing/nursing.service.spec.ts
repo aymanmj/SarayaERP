@@ -309,16 +309,27 @@ describe('NursingService - MAR Schedule', () => {
       );
 
       expect(updated).toEqual({ id: 55, status: CareTaskStatus.COMPLETED });
-      expect(mockPrisma.careTask.update).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 55 },
-          data: expect.objectContaining({
-            status: CareTaskStatus.COMPLETED,
-            notes: 'done',
-            completedById: 7,
-          }),
-        }),
-      );
+      const updateCalls = mockPrisma.careTask.update.mock.calls as Array<
+        [
+          {
+            where: { id: number };
+            data: {
+              status: CareTaskStatus;
+              notes?: string;
+              completedById?: number;
+              completedAt?: Date;
+            };
+          },
+        ]
+      >;
+      expect(updateCalls).toHaveLength(1);
+      expect(updateCalls[0][0].where).toEqual({ id: 55 });
+      expect(updateCalls[0][0].data).toMatchObject({
+        status: CareTaskStatus.COMPLETED,
+        notes: 'done',
+        completedById: 7,
+      });
+      expect(updateCalls[0][0].data.completedAt).toBeInstanceOf(Date);
     });
   });
 });

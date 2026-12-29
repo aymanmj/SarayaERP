@@ -33,6 +33,7 @@ import { SensitiveThrottle } from '../../common/security/sensitive-throttle';
 import { PatientPortalService } from '../patient-portal.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
+import type { PatientJwtPayload } from '../auth/current-patient.decorator';
 import {
   RequestOtpDto,
   VerifyOtpDto,
@@ -98,7 +99,7 @@ export class PortalAuthController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'تسجيل الخروج' })
   async logout(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Body() body: { refreshToken?: string },
   ) {
     return this.portalService.logout(patient.sub, body?.refreshToken);
@@ -108,7 +109,7 @@ export class PortalAuthController {
   @UseGuards(PatientAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'بيانات المريض الحالي' })
-  async getMe(@CurrentPatient() patient: any) {
+  async getMe(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getProfile(patient.sub, patient.hospitalId);
   }
 

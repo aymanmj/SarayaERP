@@ -6,11 +6,9 @@ import {
   IsEnum,
   IsNumber,
   IsBoolean,
-  ValidateNested,
   Min,
   Max,
 } from 'class-validator';
-import { Type } from 'class-transformer';
 
 export enum PregnancyRisk {
   LOW = 'LOW',

@@ -11,7 +11,6 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  ForbiddenException,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -118,13 +117,15 @@ export class PortalMessagingService {
       OFFSET ${skip}
     `;
 
-    const totalCountResult = await this.prisma.$queryRaw<any[]>`
+    const totalCountResult = await this.prisma.$queryRaw<
+      Array<{ count: number }>
+    >`
       SELECT COUNT(DISTINCT "threadId")::int AS count
       FROM "PatientMessage"
       WHERE "patientId" = ${patientId}
     `;
 
-    const totalCount = totalCountResult[0]?.count || 0;
+    const totalCount = totalCountResult[0]?.count ?? 0;
 
     return {
       items: threads,

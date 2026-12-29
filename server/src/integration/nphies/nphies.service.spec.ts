@@ -11,16 +11,17 @@ import * as os from 'os';
 
 describe('NphiesService', () => {
   let service: NphiesService;
-  let cryptoService: NphiesCryptoService;
+  let signPayloadMock: jest.Mock;
 
   beforeEach(async () => {
+    signPayloadMock = jest.fn().mockReturnValue('mock.jws.signature');
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         NphiesService,
         {
           provide: NphiesCryptoService,
           useValue: {
-            signPayload: jest.fn().mockReturnValue('mock.jws.signature'),
+            signPayload: signPayloadMock,
           },
         },
         {
@@ -43,7 +44,6 @@ describe('NphiesService', () => {
     }).compile();
 
     service = module.get<NphiesService>(NphiesService);
-    cryptoService = module.get<NphiesCryptoService>(NphiesCryptoService);
   });
 
   describe('buildMessageHeader', () => {
@@ -100,7 +100,7 @@ describe('NphiesService', () => {
 
     it('should call cryptoService.signPayload', () => {
       service.buildMessageHeader('claim-request', 'Claim/test');
-      expect(cryptoService.signPayload).toHaveBeenCalledTimes(1);
+      expect(signPayloadMock).toHaveBeenCalledTimes(1);
     });
   });
 

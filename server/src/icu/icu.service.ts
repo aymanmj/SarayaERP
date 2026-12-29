@@ -589,7 +589,18 @@ export class IcuService {
 
     // Check weaning readiness (simplified SBT criteria)
     const latest = entries[0]?.ventilatorLog;
-    let weaningReadiness: any = null;
+    let weaningReadiness: {
+      criteria: {
+        fio2Below40: boolean;
+        peepBelow8: boolean;
+        pipBelow20: boolean;
+        adequateOxygenation: boolean;
+      };
+      score: number;
+      total: number;
+      eligible: boolean;
+      recommendation: string;
+    } | null = null;
 
     if (latest) {
       const criteria = {

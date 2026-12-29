@@ -59,10 +59,9 @@ export class ConnectivityService implements OnModuleInit, OnModuleDestroy {
     // فحص فوري
     await this.checkConnectivity();
     // فحص دوري
-    this.checkInterval = setInterval(
-      () => this.checkConnectivity(),
-      this.CHECK_INTERVAL_MS,
-    );
+    this.checkInterval = setInterval(() => {
+      void this.checkConnectivity();
+    }, this.CHECK_INTERVAL_MS);
     this.logger.log('🌐 Connectivity Monitor active (checking every 30s)');
   }
 
@@ -107,7 +106,7 @@ export class ConnectivityService implements OnModuleInit, OnModuleDestroy {
               family: 4, // إجبار IPv4 لتجاوز مشاكل تجمد IPv6
               rejectUnauthorized: false, // لا نهتم بصلاحية الشهادة، نريد فقط إثبات الاتصال
             },
-            (res) => {
+            () => {
               // أي استجابة تعني أننا وصلنا للانترنت
               resolve(true);
             },
@@ -131,9 +130,10 @@ export class ConnectivityService implements OnModuleInit, OnModuleDestroy {
         if (reachable) {
           break; // واحد يكفي
         }
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Unknown error';
         this.logger.warn(
-          `Unexpected error during check for ${target}: ${err.message}`,
+          `Unexpected error during check for ${target}: ${message}`,
         );
       }
     }

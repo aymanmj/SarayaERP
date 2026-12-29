@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
-import * as path from 'path';
 
 /**
  * NPHIES Cryptography Service
@@ -55,15 +54,16 @@ export class NphiesCryptoService {
           );
         }
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
       this.isDummyMode = true;
       if (isProduction) {
         this.logger.error(
-          `🚨 CRITICAL: Failed to load NPHIES Private Key in PRODUCTION: ${error.message}`,
+          `🚨 CRITICAL: Failed to load NPHIES Private Key in PRODUCTION: ${message}`,
         );
       } else {
         this.logger.warn(
-          `⚠️ Failed to load NPHIES Private Key: ${error.message}. Running in DUMMY mode.`,
+          `⚠️ Failed to load NPHIES Private Key: ${message}. Running in DUMMY mode.`,
         );
       }
     }
@@ -107,8 +107,9 @@ export class NphiesCryptoService {
       const encodedSignature = this.base64urlEncode(signature);
 
       return `${encodedHeader}.${encodedPayload}.${encodedSignature}`;
-    } catch (error: any) {
-      this.logger.error(`❌ Failed to sign NPHIES payload: ${error.message}`);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.error(`❌ Failed to sign NPHIES payload: ${message}`);
       // Fallback to dummy so the pipeline doesn't break during dev
       return 'failed.jws.signature';
     }

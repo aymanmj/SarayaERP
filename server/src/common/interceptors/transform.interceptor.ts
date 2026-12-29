@@ -18,12 +18,12 @@ export interface Response<T> {
 
 @Injectable()
 export class TransformInterceptor<T>
-  implements NestInterceptor<T, Response<T> | StreamableFile>
+  implements NestInterceptor<T, Response<T> | StreamableFile | T>
 {
   intercept(
     context: ExecutionContext,
-    next: CallHandler,
-  ): Observable<Response<T> | StreamableFile> {
+    next: CallHandler<T>,
+  ): Observable<Response<T> | StreamableFile | T> {
     const http = context.switchToHttp();
     const request = http.getRequest<Request>();
     const requestUrl = request.originalUrl || request.url || '';
@@ -41,13 +41,13 @@ export class TransformInterceptor<T>
     }
 
     return next.handle().pipe(
-      map((data) => {
+      map((data: T) => {
         if (data instanceof StreamableFile) return data;
 
         return {
           success: true,
           statusCode: http.getResponse<ExpressResponse>().statusCode,
-          data: data || null, // لضمان عدم إرجاع undefined
+          data: (data ?? null) as T, // لضمان عدم إرجاع undefined
         };
       }),
     );

@@ -13,9 +13,7 @@ import {
   IsNotEmpty,
   Min,
   Max,
-  ValidateNested,
 } from 'class-validator';
-import { Type } from 'class-transformer';
 
 // ======================== Problem List DTOs ========================
 

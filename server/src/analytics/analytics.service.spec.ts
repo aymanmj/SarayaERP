@@ -4,7 +4,6 @@ import { PrismaService } from '../prisma/prisma.service';
 
 describe('AnalyticsService', () => {
   let service: AnalyticsService;
-  let prisma: PrismaService;
 
   const mockPrisma = {
     encounter: {
@@ -43,7 +42,6 @@ describe('AnalyticsService', () => {
     }).compile();
 
     service = module.get<AnalyticsService>(AnalyticsService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 

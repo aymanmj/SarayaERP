@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { GlobalPatient, PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -14,7 +14,7 @@ async function main() {
   for (const patient of existingPatients) {
     try {
       // 1. Check if a GlobalPatient already exists with this national ID hash
-      let globalPatient;
+      let globalPatient: GlobalPatient | null = null;
       if (patient.nationalIdHash) {
         globalPatient = await prisma.globalPatient.findUnique({
           where: { nationalIdHash: patient.nationalIdHash },

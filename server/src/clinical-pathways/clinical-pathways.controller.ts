@@ -9,6 +9,7 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
+import type { ClinicalContentStatus } from '@prisma/client';
 import { ClinicalPathwaysService } from './clinical-pathways.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
@@ -33,7 +34,7 @@ export class ClinicalPathwaysController {
     @CurrentUser() user: JwtPayload,
     @Query('search') search?: string,
     @Query('scope') scope?: 'published' | 'all',
-    @Query('status') status?: any,
+    @Query('status') status?: ClinicalContentStatus,
     @Query('contentKey') contentKey?: string,
   ) {
     return this.service.findAll(user.hospitalId, {

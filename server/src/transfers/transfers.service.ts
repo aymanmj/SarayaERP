@@ -291,6 +291,8 @@ export class TransfersService {
   }
 
   async confirmArrival(hospitalId: number, transferId: number, userId: number) {
+    // Preserved to keep controller contract intact until arrival audit field is added.
+    void userId;
     return this.prisma.$transaction(async (tx) => {
       const { transfer } = await this.lockTransfer(tx, hospitalId, transferId);
       if (

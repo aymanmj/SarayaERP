@@ -6,6 +6,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('dashboard')
@@ -14,7 +15,10 @@ export class DashboardController {
 
   @Permissions('dashboard:view')
   @Get('stats')
-  async getStats(@CurrentUser() user: any, @Query('period') period?: string) {
+  async getStats(
+    @CurrentUser() user: JwtPayload,
+    @Query('period') period?: string,
+  ) {
     return this.dashboardService.getStats(
       user.hospitalId,
       user.sub,
@@ -25,7 +29,7 @@ export class DashboardController {
 
   @Permissions('dashboard:view')
   @Get('recent-activities')
-  async getRecentActivities(@CurrentUser() user: any) {
+  async getRecentActivities(@CurrentUser() user: JwtPayload) {
     return this.dashboardService.getRecentActivities(user.hospitalId);
   }
 }

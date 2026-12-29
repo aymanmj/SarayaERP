@@ -5,7 +5,6 @@ import {
   IsDateString,
   IsBoolean,
   IsArray,
-  IsObject,
   IsInt,
   Min,
   MaxLength,

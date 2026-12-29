@@ -63,8 +63,8 @@ export class CorrelationMiddleware implements NestMiddleware {
     store.set('startTime', Date.now().toString());
 
     // Extract userId from JWT if present (for audit correlation)
-    const user = (req as any).user;
-    if (user?.sub) {
+    const user = (req as Request & { user?: { sub?: number | string } }).user;
+    if (user?.sub !== undefined && user.sub !== null) {
       store.set('userId', String(user.sub));
     }
 

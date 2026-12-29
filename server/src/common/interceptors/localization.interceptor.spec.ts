@@ -1,5 +1,6 @@
 // src/common/interceptors/localization.interceptor.spec.ts
 import { ExecutionContext, CallHandler } from '@nestjs/common';
+import type { Reflector } from '@nestjs/core';
 import { of } from 'rxjs';
 import { LocalizationInterceptor } from './localization.interceptor';
 
@@ -117,8 +118,8 @@ describe('LocalizationInterceptor', () => {
         public e: number,
         public d: number[],
       ) {}
-      static isDecimal(val: any) {
-        return true;
+      static isDecimal(val: unknown) {
+        return val instanceof Decimal;
       }
     }
     const mockDecimal = new Decimal(1, 2, [2, 5, 0]);
@@ -143,7 +144,7 @@ describe('LocalizationInterceptor', () => {
   it('should bypass localization if class or handler has bypass metadata', async () => {
     const mockReflector = {
       getAllAndOverride: () => true,
-    } as any;
+    } as unknown as Reflector;
     const interceptorWithBypass = new LocalizationInterceptor(mockReflector);
 
     const mockData = {

@@ -95,10 +95,12 @@ describe('PatientAuthGuard — Security Hardening', () => {
       aud: 'patient-portal',
     });
 
-    const result = await guard.canActivate(ctx as any);
+    const result = await guard.canActivate(
+      ctx as unknown as Parameters<PatientAuthGuard['canActivate']>[0],
+    );
     expect(result).toBe(true);
     expect(request).toHaveProperty('patient');
-    expect((request as any).patient.sub).toBe(1);
+    expect((request as { patient?: { sub?: number } }).patient?.sub).toBe(1);
     expect(vaultService.getKeyOrSecret).toHaveBeenCalledWith('test-kid');
   });
 

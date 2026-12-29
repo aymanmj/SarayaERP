@@ -1,4 +1,4 @@
-import { PrismaClient } from '@prisma/client';
+import { PrismaClient, TerminologySystem } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as readline from 'readline';
@@ -80,27 +80,27 @@ async function importTerminology() {
     }
 
     // Map System String to Enum
-    let systemEnum: any;
+    let systemEnum: TerminologySystem;
     switch (systemStr.toUpperCase()) {
       case 'ICD10':
       case 'ICD-10':
-        systemEnum = 'ICD10';
+        systemEnum = TerminologySystem.ICD10;
         break;
       case 'SNOMED_CT':
       case 'SNOMED':
-        systemEnum = 'SNOMED_CT';
+        systemEnum = TerminologySystem.SNOMED_CT;
         break;
       case 'LOINC':
-        systemEnum = 'LOINC';
+        systemEnum = TerminologySystem.LOINC;
         break;
       case 'ATC':
-        systemEnum = 'ATC';
+        systemEnum = TerminologySystem.ATC;
         break;
       case 'RXNORM':
-        systemEnum = 'RXNORM';
+        systemEnum = TerminologySystem.RXNORM;
         break;
       default:
-        systemEnum = 'LOCAL';
+        systemEnum = TerminologySystem.LOCAL;
         break;
     }
 

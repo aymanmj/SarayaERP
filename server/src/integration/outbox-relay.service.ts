@@ -64,9 +64,11 @@ export class OutboxRelayService {
               error: null,
             },
           });
-        } catch (error: any) {
+        } catch (error: unknown) {
+          const message =
+            error instanceof Error ? error.message : 'Unknown error';
           this.logger.error(
-            `❌ Outbox Relay failed for event #${event.id}: ${error.message}`,
+            `❌ Outbox Relay failed for event #${event.id}: ${message}`,
           );
 
           // Mark as FAILED or increment attempts
@@ -74,14 +76,15 @@ export class OutboxRelayService {
             where: { id: event.id },
             data: {
               attempts: { increment: 1 },
-              error: error.message,
+              error: message,
               status: event.attempts >= 4 ? 'FAILED' : 'PENDING', // Fail after 5 attempts
             },
           });
         }
       }
-    } catch (err: any) {
-      this.logger.error(`Critical error in OutboxRelay: ${err.message}`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Unknown error';
+      this.logger.error(`Critical error in OutboxRelay: ${message}`);
     } finally {
       this.isProcessing = false;
     }

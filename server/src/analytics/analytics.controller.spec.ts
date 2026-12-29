@@ -5,7 +5,6 @@ import { AnalyticsService } from './analytics.service';
 
 describe('AnalyticsController', () => {
   let controller: AnalyticsController;
-  let service: AnalyticsService;
 
   const mockService = {
     getExecutiveStats: jest.fn(),
@@ -23,7 +22,6 @@ describe('AnalyticsController', () => {
       .compile();
 
     controller = module.get<AnalyticsController>(AnalyticsController);
-    service = module.get<AnalyticsService>(AnalyticsService);
     jest.clearAllMocks();
   });
 

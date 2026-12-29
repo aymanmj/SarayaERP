@@ -45,7 +45,13 @@ export class SchedulingController {
   @Post('resources')
   @Permissions('scheduling:manage')
   async createResource(
-    @Body() data: Record<string, unknown>,
+    @Body()
+    data: {
+      name: string;
+      type: string;
+      departmentId?: number | null;
+      isActive?: boolean;
+    },
     @CurrentUser() user: JwtPayload,
   ) {
     return this.resourcesService.createResource({

@@ -19,7 +19,12 @@ import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { Sensitive } from '../audit/audit.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
-import { CreateAdmissionDto } from './dto/create-admission.dto';
+import {
+  AdmissionPriority,
+  AdmissionStatus,
+  AdmissionType,
+  CreateAdmissionDto,
+} from './dto/create-admission.dto';
 import { UpdateAdmissionDto } from './dto/update-admission.dto';
 import { CreateDischargePlanningDto } from './dto/create-discharge-planning.dto';
 import { CreateBedTransferDto } from './dto/create-bed-transfer.dto';
@@ -57,7 +62,7 @@ export class AdmissionController {
     return this.admissionService.listAdmissions(user.hospitalId, {
       page,
       limit,
-      status: status as any,
+      status: status ? (status as AdmissionStatus) : undefined,
       wardId,
       departmentId,
       doctorId,
@@ -344,8 +349,8 @@ export class AdmissionController {
     const admissionData: CreateAdmissionDto = {
       ...dto,
       primaryPhysicianId: dto.admittingDoctorId,
-      admissionType: 'ELECTIVE' as any,
-      priority: 'MEDIUM' as any,
+      admissionType: AdmissionType.ELECTIVE,
+      priority: AdmissionPriority.MEDIUM,
       isEmergency: true,
       isolationRequired: false,
     };

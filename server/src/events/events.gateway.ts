@@ -322,8 +322,9 @@ export class EventsGateway
       this.logger.log(
         `✅ Socket Connected: ${client.id} (User: ${payload.sub}, Hospital: ${payload.hospitalId})`,
       );
-    } catch (e: any) {
-      this.logger.error(`Socket auth failed: ${e.message}`);
+    } catch (e: unknown) {
+      const message = e instanceof Error ? e.message : 'Unknown error';
+      this.logger.error(`Socket auth failed: ${message}`);
       client.disconnect();
     }
   }

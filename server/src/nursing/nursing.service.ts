@@ -446,7 +446,10 @@ export class NursingService {
           select: { id: true },
         });
 
-    const allOverdue: any[] = [];
+    const allOverdue: Array<{
+      encounterId: number;
+      overdueItems: Awaited<ReturnType<NursingService['generateMARSchedule']>>;
+    }> = [];
 
     for (const enc of activeEncounters) {
       const schedule = await this.generateMARSchedule(

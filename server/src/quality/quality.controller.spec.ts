@@ -1,3 +1,5 @@
+import { IncidentSeverity, IncidentType } from '@prisma/client';
+import type { JwtPayload } from '../auth/jwt-payload.type';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Test, TestingModule } from '@nestjs/testing';
 import { QualityController } from './quality.controller';
@@ -5,7 +7,6 @@ import { QualityService } from './quality.service';
 
 describe('QualityController', () => {
   let controller: QualityController;
-  let service: QualityService;
 
   const mockService = {
     reportIncident: jest.fn(),
@@ -30,7 +31,6 @@ describe('QualityController', () => {
       .compile();
 
     controller = module.get<QualityController>(QualityController);
-    service = module.get<QualityService>(QualityService);
     jest.clearAllMocks();
   });
 
@@ -40,7 +40,9 @@ describe('QualityController', () => {
 
   it('should call getDashboard', async () => {
     mockService.getDashboardStats.mockResolvedValue({ total: 10 });
-    const res = await controller.getDashboard({ hospitalId: 1 } as any);
+    const res = await controller.getDashboard({
+      hospitalId: 1,
+    } as JwtPayload);
     expect(res).toEqual({ total: 10 });
     expect(mockService.getDashboardStats).toHaveBeenCalledWith(1);
   });
@@ -49,11 +51,14 @@ describe('QualityController', () => {
     mockService.reportIncident.mockResolvedValue({ id: 1 });
     const dto = {
       incidentDate: '2026-05-17',
-      incidentType: 'OTHER' as any,
-      severity: 'MINOR' as any,
+      incidentType: IncidentType.OTHER,
+      severity: IncidentSeverity.MINOR,
       description: 'Test',
     };
-    await controller.reportIncident({ hospitalId: 1, sub: 2 } as any, dto);
+    await controller.reportIncident(
+      { hospitalId: 1, sub: 2 } as JwtPayload,
+      dto,
+    );
     expect(mockService.reportIncident).toHaveBeenCalledWith(1, 2, dto);
   });
 });

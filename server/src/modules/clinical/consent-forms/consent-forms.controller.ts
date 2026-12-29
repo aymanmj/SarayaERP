@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../../../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
+import type { JwtPayload } from '../../../auth/jwt-payload.type';
 
 @Controller('consent-forms')
 @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -22,7 +23,7 @@ export class ConsentFormsController {
   @Permissions('consent-forms:manage')
   @Post()
   create(
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
     @Body()
     createDto: {
       patientId: number;
@@ -43,7 +44,7 @@ export class ConsentFormsController {
   @Get('patient/:patientId')
   findByPatient(
     @Param('patientId') patientId: string,
-    @CurrentUser() user: any,
+    @CurrentUser() user: JwtPayload,
   ) {
     return this.consentFormsService.findByPatient(+patientId, user.hospitalId);
   }

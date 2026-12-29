@@ -17,7 +17,7 @@ export class IntegrationListener {
   ) {}
 
   @OnEvent('lab.order_created')
-  async handleLabOrderCreated(event: LabOrderCreatedEvent) {
+  handleLabOrderCreated(event: LabOrderCreatedEvent) {
     this.logger.log(
       `📢 Event Listener Caught: lab.order_created (Order #${event.orderId})`,
     );
@@ -51,7 +51,7 @@ export class IntegrationListener {
   }
 
   @OnEvent('radiology.order_created')
-  async handleRadiologyOrder(event: RadiologyOrderCreatedEvent) {
+  handleRadiologyOrder(event: RadiologyOrderCreatedEvent) {
     this.logger.log(
       `📢 Event Listener Caught: radiology.order_created (Order #${event.orderId})`,
     );

@@ -13,6 +13,7 @@ import {
   CDSSAlertStatus,
   DrugInteractionSeverity,
   Gender,
+  Prisma,
   TerminologySystem,
 } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -1194,7 +1195,7 @@ export class CDSSService {
         severity: alert.severity,
         message: alert.message,
         messageAr: alert.messageAr,
-        context: alert.context as any,
+        context: alert.context as Prisma.InputJsonValue | undefined,
         status: CDSSAlertStatus.ACTIVE,
       },
     });
@@ -1349,7 +1350,7 @@ export class CDSSService {
 
     // 4. آخر العلامات الحيوية
     let latestVitals: {
-      temperature: any;
+      temperature: Prisma.Decimal | null;
       bpSystolic: number | null;
       bpDiastolic: number | null;
       pulse: number | null;

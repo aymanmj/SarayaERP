@@ -26,10 +26,10 @@ import * as bcrypt from 'bcrypt';
 
 describe('PatientPortalService', () => {
   let service: PatientPortalService;
-  let prisma: any;
-  let otpService: any;
-  let appointmentsService: any;
-  let vaultService: any;
+  let vaultService: {
+    getActiveKeyId: jest.Mock;
+    getKeyOrSecret: jest.Mock;
+  };
 
   const mockPrisma = {
     patient: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -100,9 +100,6 @@ describe('PatientPortalService', () => {
     }).compile();
 
     service = module.get<PatientPortalService>(PatientPortalService);
-    prisma = module.get<PrismaService>(PrismaService);
-    otpService = module.get<PatientOtpService>(PatientOtpService);
-    appointmentsService = module.get<AppointmentsService>(AppointmentsService);
     jest.clearAllMocks();
   });
 

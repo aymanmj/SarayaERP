@@ -57,14 +57,18 @@ describe('Authentication (e2e)', () => {
         .send({ username: 'doctor1', password: 'pass123' })
         .expect(200);
 
-      expect(response.body).toHaveProperty('accessToken');
-      expect(response.body).not.toHaveProperty('refreshToken');
+      const body = response.body as {
+        accessToken?: string;
+        user?: { username?: string };
+      };
+      expect(body).toHaveProperty('accessToken');
+      expect(body).not.toHaveProperty('refreshToken');
       expect(response.headers['set-cookie']).toEqual(
         expect.arrayContaining([
           expect.stringMatching(/^Refresh=.*; HttpOnly/),
         ]),
       );
-      expect(response.body.user).toHaveProperty('username', 'doctor1');
+      expect(body.user).toHaveProperty('username', 'doctor1');
     });
   });
 

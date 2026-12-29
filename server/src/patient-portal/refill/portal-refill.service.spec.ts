@@ -19,7 +19,6 @@ import { PrismaService } from '../../prisma/prisma.service';
 
 describe('PortalRefillService', () => {
   let service: PortalRefillService;
-  let prisma: any;
 
   const mockPrisma = {
     prescription: { findUnique: jest.fn() },
@@ -43,7 +42,6 @@ describe('PortalRefillService', () => {
     }).compile();
 
     service = module.get<PortalRefillService>(PortalRefillService);
-    prisma = module.get<PrismaService>(PrismaService);
     jest.clearAllMocks();
   });
 
@@ -92,11 +90,12 @@ describe('PortalRefillService', () => {
       expect(result.status).toBe('PENDING');
       expect(mockPrisma.medicationRefillRequest.create).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({
+          data: {
             patientId: 1,
             prescriptionId: 1,
             hospitalId: 1,
-          }),
+            notes: 'أحتاج تجديد',
+          },
         }),
       );
     });

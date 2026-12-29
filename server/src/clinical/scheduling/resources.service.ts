@@ -1,11 +1,12 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
 export class ResourcesService {
   constructor(private prisma: PrismaService) {}
 
-  async createResource(data: any) {
+  async createResource(data: Prisma.ResourceUncheckedCreateInput) {
     return this.prisma.resource.create({ data });
   }
 
@@ -27,7 +28,7 @@ export class ResourcesService {
     return resource;
   }
 
-  async updateResource(id: number, data: any) {
+  async updateResource(id: number, data: Prisma.ResourceUncheckedUpdateInput) {
     return this.prisma.resource.update({
       where: { id },
       data,

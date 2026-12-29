@@ -69,7 +69,9 @@ export class CdsHooksController {
 
     if (context && context.patientId && context.draftOrders) {
       // Very basic pseudo-mapping
-      const genericNames = context.draftOrders.map((d: any) => d.genericName);
+      const genericNames = context.draftOrders
+        .map((d) => d.genericName)
+        .filter((name): name is string => typeof name === 'string');
 
       const interactions =
         await this.cdssService.checkDrugInteractions(genericNames);

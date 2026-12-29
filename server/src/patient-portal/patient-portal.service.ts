@@ -19,6 +19,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import type { Prisma } from '@prisma/client';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { PatientOtpService } from './auth/patient-otp.service';
@@ -297,7 +298,7 @@ export class PatientPortalService {
   async getLabResults(patientId: number, page = 1, limit = 20) {
     const skip = (page - 1) * limit;
 
-    const where: any = {
+    const where: Prisma.LabOrderWhereInput = {
       order: { encounter: { patientId } },
       resultStatus: 'COMPLETED',
     };
@@ -932,7 +933,7 @@ export class PatientPortalService {
   }
 
   async getDoctors(hospitalId: number, departmentId?: number) {
-    const where: any = {
+    const where: Prisma.UserWhereInput = {
       hospitalId,
       userRoles: { some: { role: { name: 'DOCTOR' } } },
     };

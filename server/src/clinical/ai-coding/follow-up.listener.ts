@@ -79,10 +79,12 @@ export class FollowUpListener {
       for (const item of followUps) {
         await this.createFollowUpNotification(payload, item);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      const stack = error instanceof Error ? error.stack : undefined;
       this.logger.error(
-        `❌ Failed to process follow-up for note #${payload.noteId}: ${error.message}`,
-        error.stack,
+        `❌ Failed to process follow-up for note #${payload.noteId}: ${message}`,
+        stack,
       );
     }
   }

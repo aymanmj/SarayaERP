@@ -16,6 +16,7 @@ import {
 import { PatientPortalService } from '../patient-portal.service';
 import { PatientAuthGuard } from '../auth/patient-auth.guard';
 import { CurrentPatient } from '../auth/current-patient.decorator';
+import type { PatientJwtPayload } from '../auth/current-patient.decorator';
 
 @ApiTags('Patient Portal — Directory')
 @ApiBearerAuth()
@@ -26,7 +27,7 @@ export class PortalDirectoryController {
 
   @Get('departments')
   @ApiOperation({ summary: 'قائمة الأقسام المتاحة للحجز' })
-  async getDepartments(@CurrentPatient() patient: any) {
+  async getDepartments(@CurrentPatient() patient: PatientJwtPayload) {
     return this.portalService.getDepartments(patient.hospitalId);
   }
 
@@ -34,7 +35,7 @@ export class PortalDirectoryController {
   @ApiOperation({ summary: 'قائمة الأطباء المتاحين للحجز' })
   @ApiQuery({ name: 'departmentId', required: false, type: Number })
   async getDoctors(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Query('departmentId') departmentId?: string,
   ) {
     return this.portalService.getDoctors(
@@ -52,7 +53,7 @@ export class PortalDirectoryController {
     description: 'YYYY-MM-DD',
   })
   async getAvailableSlots(
-    @CurrentPatient() patient: any,
+    @CurrentPatient() patient: PatientJwtPayload,
     @Param('doctorId', ParseIntPipe) doctorId: number,
     @Query('date') date: string,
   ) {

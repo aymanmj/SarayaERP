@@ -18,6 +18,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { IsInt, Min } from 'class-validator';
 import { Type } from 'class-transformer';
+import type { BedStatus } from '@prisma/client';
 
 class AssignBedDto {
   @Type(() => Number)
@@ -106,13 +107,26 @@ export class BedsController {
   // ✅ الإعدادات (Admin Only)
   @Post('wards')
   @Permissions('beds:manage')
-  createWard(@CurrentUser() user: JwtPayload, @Body() body: any) {
+  createWard(
+    @CurrentUser() user: JwtPayload,
+    @Body()
+    body: {
+      name: string;
+      type: string;
+      gender: string;
+      serviceItemId?: number;
+      departmentId?: number;
+    },
+  ) {
     return this.bedsService.createWard(user.hospitalId, body);
   }
 
   @Post('rooms')
   @Permissions('beds:manage')
-  createRoom(@CurrentUser() user: JwtPayload, @Body() body: any) {
+  createRoom(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { wardId: number; roomNumber: string },
+  ) {
     return this.bedsService.createRoom(
       user.hospitalId,
       body.wardId,
@@ -122,7 +136,10 @@ export class BedsController {
 
   @Post('beds')
   @Permissions('beds:manage')
-  createBed(@CurrentUser() user: JwtPayload, @Body() body: any) {
+  createBed(
+    @CurrentUser() user: JwtPayload,
+    @Body() body: { roomId: number; bedNumber: string },
+  ) {
     return this.bedsService.createBed(
       user.hospitalId,
       body.roomId,
@@ -137,7 +154,14 @@ export class BedsController {
   updateWard(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body()
+    body: {
+      name?: string;
+      type?: string;
+      gender?: string;
+      serviceItemId?: number | null;
+      departmentId?: number | null;
+    },
   ) {
     return this.bedsService.updateWard(user.hospitalId, id, body);
   }
@@ -156,7 +180,7 @@ export class BedsController {
   updateRoom(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: { roomNumber?: string },
   ) {
     return this.bedsService.updateRoom(user.hospitalId, id, body);
   }
@@ -175,7 +199,7 @@ export class BedsController {
   updateBed(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
-    @Body() body: any,
+    @Body() body: { bedNumber?: string; status?: BedStatus },
   ) {
     return this.bedsService.updateBed(user.hospitalId, id, body);
   }

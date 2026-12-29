@@ -217,9 +217,10 @@ async function main() {
 
       totalMerged += duplicates.length;
       totalDeleted += dupIds.length;
-    } catch (error: any) {
+    } catch (error: unknown) {
       errors++;
-      console.error(`    ❌ Error: ${error.message}\n`);
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      console.error(`    ❌ Error: ${message}\n`);
     }
   }
 
@@ -299,9 +300,10 @@ async function main() {
         );
       }
       hashesFixed++;
-    } catch (error: any) {
+    } catch (error: unknown) {
       errors++;
-      console.error(`    ❌ GP #${gpId}: ${error.message}`);
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      console.error(`    ❌ GP #${gpId}: ${message}`);
     }
   }
 
