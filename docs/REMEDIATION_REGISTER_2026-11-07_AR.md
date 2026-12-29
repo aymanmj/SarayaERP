@@ -1,6 +1,17 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-30 — الترقية الحية لمرشح الإطلاق `v2.0.0-rc1` (`b3a77e1`) وتأهيل وإثبات `Saraya Managed DR Vault` (`pgsty/minio` + `Object Lock WORM`) + إصلاح `Fail-Closed` في `offsite-backup-sync.sh`.**
+**2026-12-30 — الخطوة 2: تجهيز حزمة التأسيس الموقعي الآلية للمستشفى الأول (`On-Premise LAN Site Setup Kit`).** *(عقب تثبيت الخطوة 1 وإصلاحات `DR Vault` في الالتزام المحلي `eb29bf5`.)*
+
+- **سكربت التهيئة الآلي [init-onprem-hospital-site.sh](../scripts/init-onprem-hospital-site.sh):** يولّد خارج Git:
+  - `Root CA` داخلية (`certs/ca.crt`/`ca.key`) + شهادتَي `X.509 v3 SAN` لـ `Nginx HTTPS LAN` (`nginx.crt`/`nginx.key` ونسختَي `fullchain.pem`/`privkey.pem` المطابقتين لـ `nginx.conf`) و`Vault TLS` (`vault.crt`/`vault.key`).
+  - ملف [vault-tls.hcl] وطبقة [docker-compose.vault-tls.override.yml] لتفعيل `tls_disable = 0` وحقن `VAULT_CACERT=/etc/saraya/certs/ca.crt` و`SARAYA_BOOTSTRAP_PASSWORD_FILE` في `backend`.
+  - `.env.production` بصلاحية `600` و`7` أسرار عشوائية مستقلة مع تثبيت `IMAGE_TAG` (يرفض `latest` و`localhost`) و`COOKIE_SECURE=true` و`AV_SCANNER_MODE=clamd` و`OFFSITE_BACKUP_EXPECTED=true`، وحارس منع الكتابة فوق بيئة قائمة دون `--force`.
+  - `secrets/bootstrap-admin-password` + `dr-tenant.env.template` + `run-offsite-sync.sh` + `saraya-offsite-sync.cron` جاهزة للربط المزدوج (`NAS` محلي + `Saraya Managed DR Vault`).
+- **الدليل الميداني الموحّد:** [ON_PREMISE_HOSPITAL_SITE_SETUP_RUNBOOK_2026-12-30_AR.md](ON_PREMISE_HOSPITAL_SITE_SETUP_RUNBOOK_2026-12-30_AR.md) (دون تكرار `UAT-01` أو `Cutover`).
+- **التحقق المنفّذ:** [onprem-site-setup.test.cjs](../tests/onprem-site-setup.test.cjs) + `offsite-backup-and-alerts.test.cjs` + `release-versioning.test.cjs` (**`PASS` — `15/15` اختبارًا، `6.16s`**، شاملةً `openssl verify` لسلسلة الشهادات والـ `SAN` و`runProductionPreflight` بصفر أخطاء وصفر تحذيرات `VAULT_ADDR`/`VAULT_CACERT`/`COOKIE_SECURE`) و`production-preflight.cjs` (**`PASS`**).
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي قبل الانتقال إلى **الخطوة 3 (المسار `B`: `NCHIC` `COMMUNICATION_REQUESTED`/مرفقات الموافقة الوطنية + نافذة `runFraudScan` الزمنية + تحديث `cross-spawn` في `mobile`)**.
+
+**2026-12-30 — الترقية الحية لمرشح الإطلاق `v2.0.0-rc1` (`b3a77e1`) وتأهيل وإثبات `Saraya Managed DR Vault` (`pgsty/minio` + `Object Lock WORM`) + إصلاح `Fail-Closed` في `offsite-backup-sync.sh` (الالتزام المحلي `eb29bf5`).**
 
 - **الترقية الحية لخادم الديمو (`demo.alsarayatech.ly` → `sha-b3a77e14d950adbf209e32d4dc3ddae1250a4c43`):**
   - لقطة ونسخة ما قبل الترقية: `/root/saraya-demo-before.2ik2z0` (مع `backup.sh` و`verify-backup.sh` من `/opt/saraya-erp/scripts/`).
