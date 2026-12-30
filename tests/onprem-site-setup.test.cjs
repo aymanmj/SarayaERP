@@ -76,6 +76,7 @@ test('init-onprem-hospital-site.sh generates valid SAN TLS certs, Vault TLS over
       'dr-tenant.env.template',
       'run-offsite-sync.sh',
       'saraya-offsite-sync.cron',
+      'upgrade-agent.env.template',
     ];
     for (const rel of expectedFiles) {
       assert.equal(fs.existsSync(path.join(siteDir, rel)), true, `Missing ${rel}`);
@@ -141,6 +142,16 @@ test('init-onprem-hospital-site.sh generates valid SAN TLS certs, Vault TLS over
     );
     assert.match(overlay, /\/etc\/saraya\/certs\/ca\.crt/);
     assert.match(overlay, /\/etc\/nginx\/certs\/fullchain\.pem/);
+
+    const upgradeEnvTpl = fs.readFileSync(
+      path.join(siteDir, 'upgrade-agent.env.template'),
+      'utf8',
+    );
+    assert.match(upgradeEnvTpl, /ENV_FILE=.*\.env\.production/);
+    assert.match(upgradeEnvTpl, /data\/license\/machine\.id/);
+    assert.match(upgradeEnvTpl, /data\/license\/public\.key/);
+    assert.match(upgradeEnvTpl, /docker-compose\.vault-tls\.override\.yml/);
+    assert.match(upgradeEnvTpl, /SARAYA_FLEET_AUTH_TOKEN=/);
 
     // Verify fail-closed idempotency guard (refuses overwrite without --force)
     const originalEnv = fs.readFileSync(envPath, 'utf8');

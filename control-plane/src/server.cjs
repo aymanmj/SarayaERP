@@ -217,7 +217,11 @@ function createControlPlaneApp(options = {}) {
   const loginIpAttempts = new Map();
   const loginUserIpAttempts = new Map();
   const loginUserAttempts = new Map();
+  const fleetSyncAttempts = new Map();
   const upgradeReportAttempts = new Map();
+  const requireFleetSyncAuth =
+    (options.requireFleetSyncAuth ??
+      process.env.CONTROL_PLANE_REQUIRE_FLEET_SYNC_AUTH) !== 'false';
 
   function verifySameOrigin(req, res) {
     const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
@@ -294,23 +298,39 @@ function createControlPlaneApp(options = {}) {
 
       // Public Hospital Fleet Sync Endpoint (Outbound-Only Pull)
       if (method === 'POST' && pathname === '/api/v1/fleet/sync') {
+        const ip = getClientIp(req);
+        if (!consumeRateBucket(fleetSyncAttempts, ip, 120)) {
+          sendJson(res, 429, {
+            message: 'تم تجاوز معدل مزامنة الأسطول. يرجى المحاولة لاحقًا.',
+          });
+          return;
+        }
         const body = await readJsonBody(req);
         if (!body.machineId) {
           sendJson(res, 400, { message: 'machineId is required' });
           return;
         }
-        const lease = store.syncHospitalFleet(body);
-        if (!lease) {
+        const providedToken = String(req.headers['x-saraya-fleet-token'] || '').trim();
+        const auth = store.verifyFleetAuth(body.machineId, body.licenseId, providedToken);
+        if (!auth.found) {
           sendJson(res, 404, {
             message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
           });
           return;
         }
+        if ((requireFleetSyncAuth || providedToken) && !auth.authorized) {
+          sendJson(res, 401, {
+            error: 'INVALID_FLEET_TOKEN',
+            message: 'رمز مصادقة الأسطول (X-Saraya-Fleet-Token) مفقود أو غير صحيح.',
+          });
+          return;
+        }
+        const lease = store.syncHospitalFleet(body);
         sendJson(res, 200, lease);
         return;
       }
 
-      // Public Hospital Upgrade-Agent Status Report Callback
+      // Public Hospital Upgrade-Agent Status Report Callback (ALWAYS requires fleet token)
       if (method === 'POST' && pathname === '/api/v1/fleet/upgrade-report') {
         const ip = getClientIp(req);
         if (!consumeRateBucket(upgradeReportAttempts, ip, 60)) {
@@ -324,13 +344,22 @@ function createControlPlaneApp(options = {}) {
           sendJson(res, 400, { message: 'machineId and status are required' });
           return;
         }
-        const report = store.recordFleetUpgradeReport(body);
-        if (!report) {
+        const providedToken = String(req.headers['x-saraya-fleet-token'] || '').trim();
+        const auth = store.verifyFleetAuth(body.machineId, body.licenseId, providedToken);
+        if (!auth.found) {
           sendJson(res, 404, {
             message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
           });
           return;
         }
+        if (!auth.authorized) {
+          sendJson(res, 401, {
+            error: 'INVALID_FLEET_TOKEN',
+            message: 'رمز مصادقة الأسطول (X-Saraya-Fleet-Token) مفقود أو غير صحيح.',
+          });
+          return;
+        }
+        const report = store.recordFleetUpgradeReport(body);
         sendJson(res, 200, report);
         return;
       }
@@ -500,6 +529,17 @@ function createControlPlaneApp(options = {}) {
         const body = await readJsonBody(req);
         const updated = store.updateTenantPackage(id, body, session.username);
         sendJson(res, 200, { tenant: updated });
+        return;
+      }
+
+      const tenantRotateTokenMatch =
+        /^\/api\/admin\/tenants\/(\d+)\/rotate-fleet-token$/.exec(pathname);
+      if (method === 'POST' && tenantRotateTokenMatch) {
+        const session = requireAdmin(req, res);
+        if (!session) return;
+        const id = Number(tenantRotateTokenMatch[1]);
+        const tenant = store.rotateFleetAuthToken(id, session.username);
+        sendJson(res, 200, { tenant });
         return;
       }
 

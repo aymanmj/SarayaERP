@@ -70,16 +70,32 @@ CORE_NODE_PATH="$(node_path "${CORE_SCRIPT}")"
 SARAYA_LICENSE_SERVER_URL="${SARAYA_LICENSE_SERVER_URL:-}"
 SARAYA_LICENSE_SERVER_URL="${SARAYA_LICENSE_SERVER_URL%/}"
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/saraya-erp}"
-ENV_FILE="${ENV_FILE:-${DEPLOY_DIR}/.env}"
+if [[ -z "${ENV_FILE:-}" ]]; then
+  if [[ -f "${DEPLOY_DIR}/.env.production" ]]; then
+    ENV_FILE="${DEPLOY_DIR}/.env.production"
+  else
+    ENV_FILE="${DEPLOY_DIR}/.env"
+  fi
+fi
 COMPOSE_FILE="${COMPOSE_FILE:-${DEPLOY_DIR}/docker-compose.production.yml}"
+COMPOSE_EXTRA_FILES="${COMPOSE_EXTRA_FILES:-}"
 STATE_DIR="${STATE_DIR:-/var/lib/saraya-upgrade-agent}"
-MACHINE_ID_FILE="${MACHINE_ID_FILE:-${DEPLOY_DIR}/license/machine.id}"
-PUBLIC_KEY_FILE="${PUBLIC_KEY_FILE:-${DEPLOY_DIR}/license/public.key}"
+MACHINE_ID_FILE="${MACHINE_ID_FILE:-${DEPLOY_DIR}/data/license/machine.id}"
+PUBLIC_KEY_FILE="${PUBLIC_KEY_FILE:-${DEPLOY_DIR}/data/license/public.key}"
 LICENSE_ID="${LICENSE_ID:-}"
+FLEET_AUTH_TOKEN_FILE="${FLEET_AUTH_TOKEN_FILE:-}"
+SARAYA_FLEET_AUTH_TOKEN="${SARAYA_FLEET_AUTH_TOKEN:-}"
+if [[ -z "${SARAYA_FLEET_AUTH_TOKEN}" && -n "${FLEET_AUTH_TOKEN_FILE}" && -f "${FLEET_AUTH_TOKEN_FILE}" ]]; then
+  SARAYA_FLEET_AUTH_TOKEN="$(tr -d '\r\n' < "${FLEET_AUTH_TOKEN_FILE}")"
+fi
 CURRENT_VERSION_FILE="${CURRENT_VERSION_FILE:-${STATE_DIR}/current-version}"
 RELEASE_CHANNEL="${RELEASE_CHANNEL:-stable}"
 ALLOWED_IMAGE_PREFIX="${ALLOWED_IMAGE_PREFIX:-ghcr.io/aymanmj/saraya-}"
-HEALTH_READY_URL="${HEALTH_READY_URL:-http://127.0.0.1:3000/api/health/ready}"
+BACKEND_CONTAINER="${BACKEND_CONTAINER:-saraya_backend}"
+NGINX_CONTAINER="${NGINX_CONTAINER:-saraya_nginx}"
+HEALTH_READY_URL="${HEALTH_READY_URL:-}"
+HEALTH_CACERT="${HEALTH_CACERT:-}"
+HEALTH_CHECK_CMD="${HEALTH_CHECK_CMD:-}"
 HEALTH_TIMEOUT_SEC="${HEALTH_TIMEOUT_SEC:-120}"
 HEALTH_INTERVAL_SEC="${HEALTH_INTERVAL_SEC:-3}"
 AGENT_TZ="${AGENT_TZ:-Africa/Tripoli}"
@@ -88,7 +104,40 @@ GIT_SHA="${SARAYA_GIT_SHA:-}"
 SCHEMA_HEAD="${SARAYA_SCHEMA_HEAD:-}"
 
 PRE_UPGRADE_BACKUP_CMD="${PRE_UPGRADE_BACKUP_CMD:-${DOCKER_BIN} exec saraya_backup bash /opt/saraya-erp/scripts/backup.sh && ${DOCKER_BIN} exec saraya_backup bash /opt/saraya-erp/scripts/verify-backup.sh}"
-COMPOSE_UP_CMD="${COMPOSE_UP_CMD:-${DOCKER_BIN} compose -f \"${COMPOSE_FILE}\" --env-file \"${ENV_FILE}\" up -d backend frontend}"
+COMPOSE_UP_CMD_OVERRIDE="${COMPOSE_UP_CMD:-}"
+NGINX_RELOAD_CMD="${NGINX_RELOAD_CMD:-}"
+
+COMPOSE_EXTRA_ARGS=()
+if [[ -n "${COMPOSE_EXTRA_FILES}" ]]; then
+  IFS=':' read -r -a _extra_list <<< "${COMPOSE_EXTRA_FILES}"
+  for _extra_file in "${_extra_list[@]}"; do
+    if [[ -n "${_extra_file}" && -f "${_extra_file}" ]]; then
+      COMPOSE_EXTRA_ARGS+=(-f "${_extra_file}")
+    fi
+  done
+else
+  for _auto_overlay in \
+    "${DEPLOY_DIR}/docker-compose.vault-tls.override.yml" \
+    "${DEPLOY_DIR}/docker-compose.pitr.yml"; do
+    if [[ -f "${_auto_overlay}" ]]; then
+      COMPOSE_EXTRA_ARGS+=(-f "${_auto_overlay}")
+    fi
+  done
+fi
+
+run_compose_up() {
+  if [[ -n "${COMPOSE_UP_CMD_OVERRIDE}" ]]; then
+    eval "${COMPOSE_UP_CMD_OVERRIDE}" || return 1
+  else
+    "${DOCKER_BIN}" compose -f "${COMPOSE_FILE}" ${COMPOSE_EXTRA_ARGS[@]+"${COMPOSE_EXTRA_ARGS[@]}"} --env-file "${ENV_FILE}" up -d backend frontend || return 1
+  fi
+  if [[ -n "${NGINX_RELOAD_CMD}" ]]; then
+    eval "${NGINX_RELOAD_CMD}" || true
+  elif [[ -z "${COMPOSE_UP_CMD_OVERRIDE}" ]]; then
+    "${DOCKER_BIN}" exec "${NGINX_CONTAINER}" nginx -s reload >/dev/null 2>&1 || true
+  fi
+  return 0
+}
 
 if [[ -z "${SARAYA_LICENSE_SERVER_URL}" ]]; then
   echo "ERROR: SARAYA_LICENSE_SERVER_URL is required." >&2
@@ -202,9 +251,14 @@ report_status() {
     gitSha "${GIT_SHA}" \
     schemaMigrationHead "${SCHEMA_HEAD}")"
 
+  local fleet_headers=(-H "Content-Type: application/json")
+  if [[ -n "${SARAYA_FLEET_AUTH_TOKEN}" ]]; then
+    fleet_headers+=(-H "X-Saraya-Fleet-Token: ${SARAYA_FLEET_AUTH_TOKEN}")
+  fi
+
   curl -fsS --max-time 15 \
     -X POST \
-    -H "Content-Type: application/json" \
+    "${fleet_headers[@]}" \
     -d "${payload}" \
     "${SARAYA_LICENSE_SERVER_URL}/api/v1/fleet/upgrade-report" >/dev/null || true
 }
@@ -213,10 +267,25 @@ wait_for_ready() {
   local deadline=$(( $(date +%s) + HEALTH_TIMEOUT_SEC ))
   while (( $(date +%s) <= deadline )); do
     local body_file="${WORK_DIR}/ready.json"
-    local code
-    code="$(curl -sS --max-time 5 -o "${body_file}" -w '%{http_code}' "${HEALTH_READY_URL}" 2>/dev/null || printf '000')"
-    if [[ "${code}" == "200" ]] && grep -qE '"ready"[[:space:]]*:[[:space:]]*true' "${body_file}"; then
-      return 0
+    if [[ -n "${HEALTH_CHECK_CMD}" ]]; then
+      if eval "${HEALTH_CHECK_CMD}" > "${body_file}" 2>/dev/null && grep -qE '"ready"[[:space:]]*:[[:space:]]*true' "${body_file}"; then
+        return 0
+      fi
+    elif [[ -n "${HEALTH_READY_URL}" ]]; then
+      local curl_args=(-sS --max-time 5 -o "${body_file}" -w '%{http_code}')
+      if [[ -n "${HEALTH_CACERT}" ]]; then
+        curl_args+=(--cacert "${HEALTH_CACERT}")
+      fi
+      local code
+      code="$(curl "${curl_args[@]}" "${HEALTH_READY_URL}" 2>/dev/null || printf '000')"
+      if [[ "${code}" == "200" ]] && grep -qE '"ready"[[:space:]]*:[[:space:]]*true' "${body_file}"; then
+        return 0
+      fi
+    else
+      if "${DOCKER_BIN}" exec "${BACKEND_CONTAINER}" curl -fsS --max-time 5 http://127.0.0.1:3000/api/health/ready > "${body_file}" 2>/dev/null \
+        && grep -qE '"ready"[[:space:]]*:[[:space:]]*true' "${body_file}"; then
+        return 0
+      fi
     fi
     sleep "${HEALTH_INTERVAL_SEC}"
   done
@@ -232,10 +301,15 @@ SYNC_PAYLOAD="$(build_json \
   gitSha "${GIT_SHA}" \
   schemaMigrationHead "${SCHEMA_HEAD}")"
 
+SYNC_HEADERS=(-H "Content-Type: application/json")
+if [[ -n "${SARAYA_FLEET_AUTH_TOKEN}" ]]; then
+  SYNC_HEADERS+=(-H "X-Saraya-Fleet-Token: ${SARAYA_FLEET_AUTH_TOKEN}")
+fi
+
 SYNC_RESP_FILE="${WORK_DIR}/sync.json"
 if ! curl -fsS --max-time 20 \
   -X POST \
-  -H "Content-Type: application/json" \
+  "${SYNC_HEADERS[@]}" \
   -d "${SYNC_PAYLOAD}" \
   "${SARAYA_LICENSE_SERVER_URL}/api/v1/fleet/sync" \
   -o "${SYNC_RESP_FILE}"; then
@@ -372,19 +446,19 @@ PREVIOUS_TAG="$("${NODE_BIN}" "${CORE_NODE_PATH}" read-json-field --file "$(node
 
 UPGRADE_OK=true
 FAIL_REASON=""
-if ! eval "${COMPOSE_UP_CMD}"; then
+if ! run_compose_up; then
   UPGRADE_OK=false
   FAIL_REASON="docker compose up failed for IMAGE_TAG=${IMAGE_TAG}."
 elif ! wait_for_ready; then
   UPGRADE_OK=false
-  FAIL_REASON="Readiness check ${HEALTH_READY_URL} timed out after ${HEALTH_TIMEOUT_SEC}s."
+  FAIL_REASON="Readiness check timed out after ${HEALTH_TIMEOUT_SEC}s."
 fi
 
 # 8. Automatic Rollback on Any Failure
 if [[ "${UPGRADE_OK}" != "true" ]]; then
   cp "${ENV_BAK}" "${ENV_FILE}"
   ROLLBACK_STATUS="restored .env"
-  if eval "${COMPOSE_UP_CMD}" && wait_for_ready; then
+  if run_compose_up && wait_for_ready; then
     ROLLBACK_STATUS="rollback healthy (${PREVIOUS_TAG:-previous})"
   else
     ROLLBACK_STATUS="rollback triggered; manual readiness verification required"

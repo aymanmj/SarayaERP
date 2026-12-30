@@ -89,6 +89,8 @@ services:
       PORT: 3000
       TZ: Africa/Tripoli
       LICENSE_PATH: /app/data/license/saraya.lic
+      SARAYA_LICENSE_SERVER_URL: ${SARAYA_LICENSE_SERVER_URL:-}
+      SARAYA_FLEET_AUTH_TOKEN: ${SARAYA_FLEET_AUTH_TOKEN:-}
       # 🔒 Security: تحديد المصادر المسموحة (CORS)
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       # 🔒 Security: مفتاح تشفير بيانات المرضى (AES-256)

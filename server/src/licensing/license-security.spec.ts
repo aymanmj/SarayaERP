@@ -380,4 +380,43 @@ describe('Signed license expiry integrity', () => {
     process.env.LICENSE_BYPASS = 'true';
     expect(service.isShadowLedgerEnabled()).toBe(false);
   });
+
+  it('forwards X-Saraya-Fleet-Token when syncing with the Vendor Control Plane', async () => {
+    const prevUrl = process.env.SARAYA_LICENSE_SERVER_URL;
+    const prevToken = process.env.SARAYA_FLEET_AUTH_TOKEN;
+    const signed = sign('2040-01-01', {
+      plan: 'HOSPITAL',
+      modules: ['RECEPTION', 'BILLING'],
+      revocationVersion: 2,
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ signedLease: signed }),
+    } as Response);
+
+    try {
+      process.env.SARAYA_LICENSE_SERVER_URL =
+        'https://licenses.alsarayatech.ly';
+      process.env.SARAYA_FLEET_AUTH_TOKEN = 'test-fleet-secret-token-64hex';
+      const result = await service.syncWithControlPlane();
+      expect(result.success).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://licenses.alsarayatech.ly/api/v1/fleet/sync',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'X-Saraya-Fleet-Token': 'test-fleet-secret-token-64hex',
+          }) as Record<string, string>,
+        }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.SARAYA_LICENSE_SERVER_URL;
+      else process.env.SARAYA_LICENSE_SERVER_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.SARAYA_FLEET_AUTH_TOKEN;
+      else process.env.SARAYA_FLEET_AUTH_TOKEN = prevToken;
+    }
+  });
 });

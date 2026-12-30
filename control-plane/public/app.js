@@ -215,6 +215,8 @@ function renderTenantsTable(tenants) {
 
     wrap.appendChild(makeBtn('⬇ .lic', 'btn-ghost', 'download-lic', t.id));
     wrap.appendChild(makeBtn('نسخ المفتاح', 'btn-ghost', 'copy-key', t.id));
+    wrap.appendChild(makeBtn('🔑 رمز الأسطول', 'btn-ghost', 'copy-fleet-token', t.id));
+    wrap.appendChild(makeBtn('تدوير الرمز', 'btn-ghost', 'rotate-fleet-token', t.id));
     wrap.appendChild(makeBtn('تعديل الباقة', 'btn-ghost', 'edit', t.id));
     wrap.appendChild(makeBtn('⬆ ترقية', 'btn-indigo', 'upgrade', t.id));
     wrap.appendChild(makeBtn('تجديد', 'btn-emerald', 'renew', t.id));
@@ -310,8 +312,9 @@ function renderPublicKeyPanel() {
   const origin = window.location.origin;
   $('env-snippet').textContent = [
     `SARAYA_LICENSE_SERVER_URL=${origin}`,
+    'SARAYA_FLEET_AUTH_TOKEN=<انسخ الرمز من زر 🔑 رمز الأسطول>',
     'SARAYA_LICENSE_SYNC_INTERVAL_MS=300000',
-    'LICENSE_PATH=/app/license/saraya.lic',
+    'LICENSE_PATH=/app/data/license/saraya.lic',
   ].join('\n');
 }
 
@@ -655,6 +658,21 @@ document.addEventListener('DOMContentLoaded', () => {
       if (action === 'copy-key') {
         await navigator.clipboard.writeText(tenant.lastIssuedToken || '');
         showToast(`تم نسخ مفتاح RS256 لـ ${tenant.hospitalName}`);
+      } else if (action === 'copy-fleet-token') {
+        await navigator.clipboard.writeText(
+          `SARAYA_FLEET_AUTH_TOKEN=${tenant.fleetAuthToken || ''}`,
+        );
+        showToast(`تم نسخ رمز مصادقة الأسطول لـ ${tenant.hospitalName}`);
+      } else if (action === 'rotate-fleet-token') {
+        const rotated = await api(
+          `/api/admin/tenants/${tenant.id}/rotate-fleet-token`,
+          { method: 'POST', body: JSON.stringify({}) },
+        );
+        await navigator.clipboard.writeText(
+          `SARAYA_FLEET_AUTH_TOKEN=${rotated.tenant.fleetAuthToken || ''}`,
+        );
+        showToast('تم تدوير رمز الأسطول ونسخ الرمز الجديد');
+        await loadDashboard();
       } else if (action === 'download-lic') {
         await triggerAuthenticatedDownload(
           `/api/admin/tenants/${tenant.id}/license-file`,

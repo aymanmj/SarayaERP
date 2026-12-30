@@ -434,6 +434,30 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EOF
 chmod 644 "$SITE_DIR/saraya-offsite-sync.cron"
 
+# 7b. Safe outbound upgrade agent configuration template
+cat >"$SITE_DIR/upgrade-agent.env.template" <<EOF
+# Copy to /opt/saraya-erp/upgrade-agent.env (chmod 600) and fill SARAYA_FLEET_AUTH_TOKEN
+# from Control Plane (https://licenses.alsarayatech.ly -> 🔑 رمز الأسطول).
+SARAYA_LICENSE_SERVER_URL=https://licenses.alsarayatech.ly
+SARAYA_FLEET_AUTH_TOKEN=REPLACE_WITH_TENANT_FLEET_AUTH_TOKEN
+DEPLOY_DIR=${SITE_DIR}
+ENV_FILE=${SITE_DIR}/.env.production
+COMPOSE_FILE=${SITE_DIR}/docker-compose.production.yml
+COMPOSE_EXTRA_FILES=${SITE_DIR}/docker-compose.vault-tls.override.yml
+MACHINE_ID_FILE=${SITE_DIR}/data/license/machine.id
+PUBLIC_KEY_FILE=${SITE_DIR}/data/license/public.key
+STATE_DIR=/var/lib/saraya-upgrade-agent
+CURRENT_VERSION_FILE=/var/lib/saraya-upgrade-agent/current-version
+BACKEND_CONTAINER=saraya_backend
+NGINX_CONTAINER=saraya_nginx
+HEALTH_TIMEOUT_SEC=120
+HEALTH_INTERVAL_SEC=3
+AGENT_TZ=Africa/Tripoli
+ALLOWED_IMAGE_PREFIX=ghcr.io/aymanmj/saraya-
+RELEASE_CHANNEL=stable
+EOF
+chmod 600 "$SITE_DIR/upgrade-agent.env.template"
+
 # 8. Automatically validate generated .env.production with production-preflight.cjs
 if [[ "$SKIP_PREFLIGHT" != "true" ]] && command -v node >/dev/null 2>&1; then
   PREFLIGHT_SCRIPT="$REPO_ROOT/scripts/production-preflight.cjs"

@@ -94,6 +94,28 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     assert.deepEqual(tenant.modules, ['RECEPTION', 'BILLING', 'LAB', 'OBGYN']);
     assert.equal(tenant.subscriptionState, 'ACTIVE');
     assert.equal(tenant.enforcementMode, 'FULL');
+    assert.match(tenant.fleetAuthToken, /^[0-9a-f]{64}$/);
+    const fleetHeaders = {
+      'Content-Type': 'application/json',
+      'X-Saraya-Fleet-Token': tenant.fleetAuthToken,
+    };
+
+    // Unauthenticated or wrong-token fleet sync MUST fail closed (401)
+    const noTokenSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ machineId, currentVersion: '2.0.0' }),
+    });
+    assert.equal(noTokenSync.status, 401);
+    const badTokenSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Saraya-Fleet-Token': 'wrong-token',
+      },
+      body: JSON.stringify({ machineId, currentVersion: '2.0.0' }),
+    });
+    assert.equal(badTokenSync.status, 401);
 
     // Verify 1-click .lic and public.key download endpoints
     const licDownload = await fetch(
@@ -123,7 +145,7 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     // 4. Hospital Fleet Sync updates live telemetry and issues signed ACTIVE lease
     const sync1 = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: fleetHeaders,
       body: JSON.stringify({
         machineId,
         licenseId: tenant.licenseId,
@@ -156,7 +178,7 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
 
     const sync2 = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: fleetHeaders,
       body: JSON.stringify({ machineId }),
     });
     const sync2Body = await sync2.json();
@@ -215,7 +237,10 @@ test('Vendor Control Plane handles Auth, Hybrid Packages, Fleet Sync, Suspend RE
     assert.equal(onPremTenant.maxWorkstations, 25);
     const onPremSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Saraya-Fleet-Token': onPremTenant.fleetAuthToken,
+      },
       body: JSON.stringify({ machineId: onPremMachineId }),
     });
     assert.equal(onPremSync.status, 200);
@@ -346,10 +371,14 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
       }),
     });
     const { tenant } = await createTenantRes.json();
+    const fleetHeaders = {
+      'Content-Type': 'application/json',
+      'X-Saraya-Fleet-Token': tenant.fleetAuthToken,
+    };
 
     await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: fleetHeaders,
       body: JSON.stringify({ machineId, currentVersion: '2.0.0', releaseChannel: 'stable' }),
     });
 
@@ -384,7 +413,7 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
     // 7. Fleet sync delivers signed RS256 upgrade directive
     const syncUpgrade = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: fleetHeaders,
       body: JSON.stringify({ machineId, currentVersion: '2.0.0', releaseChannel: 'stable' }),
     });
     const syncUpgradeBody = await syncUpgrade.json();
@@ -406,7 +435,7 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
     const suspendedSync = await (
       await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: fleetHeaders,
         body: JSON.stringify({ machineId, currentVersion: '2.0.0' }),
       })
     ).json();
@@ -419,11 +448,19 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
       body: JSON.stringify({}),
     });
 
+    // Forged upgrade report without valid fleet token MUST fail closed (401)
+    const forgedReport = await fetch(`${ctx.baseUrl}/api/v1/fleet/upgrade-report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ machineId, targetVersion: '2.1.0', status: 'SUCCEEDED' }),
+    });
+    assert.equal(forgedReport.status, 401);
+
     // 9. Agent reports PRE_PULLED -> IN_PROGRESS -> ROLLED_BACK
     for (const status of ['PRE_PULLED', 'IN_PROGRESS', 'ROLLED_BACK']) {
       const repRes = await fetch(`${ctx.baseUrl}/api/v1/fleet/upgrade-report`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: fleetHeaders,
         body: JSON.stringify({
           machineId,
           targetVersion: '2.1.0',
@@ -454,7 +491,7 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
     const finalSync = await (
       await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: fleetHeaders,
         body: JSON.stringify({ machineId, currentVersion: '2.1.0' }),
       })
     ).json();
@@ -474,6 +511,42 @@ test('Release Registry, SemVer Upgrade Path Guards, Signed RS256 Upgrade Directi
       await fetch(`${ctx.baseUrl}/api/admin/audit-logs`, { headers: { Cookie: cookie } })
     ).json();
     assert.equal(auditBody.chainIntegrity.valid, true);
+
+    // 14. Rotating fleetAuthToken invalidates old token and preserves valid audit chain without leaking secret
+    const rotRes = await fetch(`${ctx.baseUrl}/api/admin/tenants/${tenant.id}/rotate-fleet-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({}),
+    });
+    assert.equal(rotRes.status, 200);
+    const rotated = (await rotRes.json()).tenant;
+    assert.notEqual(rotated.fleetAuthToken, tenant.fleetAuthToken);
+
+    const oldTokAfterRot = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: fleetHeaders,
+      body: JSON.stringify({ machineId, currentVersion: '2.1.0' }),
+    });
+    assert.equal(oldTokAfterRot.status, 401);
+
+    const newTokAfterRot = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Saraya-Fleet-Token': rotated.fleetAuthToken,
+      },
+      body: JSON.stringify({ machineId, currentVersion: '2.1.0' }),
+    });
+    assert.equal(newTokAfterRot.status, 200);
+
+    const auditAfterRot = await (
+      await fetch(`${ctx.baseUrl}/api/admin/audit-logs`, { headers: { Cookie: cookie } })
+    ).json();
+    assert.equal(auditAfterRot.chainIntegrity.valid, true);
+    assert.equal(
+      JSON.stringify(auditAfterRot.logs).includes(rotated.fleetAuthToken),
+      false,
+    );
   } finally {
     await ctx.cleanup();
   }
@@ -555,6 +628,38 @@ test('Control Plane enforces production fail-closed startup, CSRF Origin guard, 
       'CF-Connecting-IP': '203.0.113.10',
     });
     assert.equal(legit.res.status, 200);
+
+    // /api/v1/fleet/sync rate-limits noisy IPs (120 req / 15m) without blocking other IPs
+    for (let i = 0; i < 120; i += 1) {
+      const r = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '198.51.100.88',
+        },
+        body: JSON.stringify({ machineId: 'unknown-hw' }),
+      });
+      assert.equal(r.status, 404);
+    }
+    const throttledSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '198.51.100.88',
+      },
+      body: JSON.stringify({ machineId: 'unknown-hw' }),
+    });
+    assert.equal(throttledSync.status, 429);
+
+    const unaffectedSync = await fetch(`${ctx.baseUrl}/api/v1/fleet/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '203.0.113.20',
+      },
+      body: JSON.stringify({ machineId: 'unknown-hw' }),
+    });
+    assert.equal(unaffectedSync.status, 404);
   } finally {
     await ctx.cleanup();
   }

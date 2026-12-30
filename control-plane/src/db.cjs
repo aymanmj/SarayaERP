@@ -120,6 +120,7 @@ class ControlPlaneStore {
         enforcement_mode TEXT NOT NULL DEFAULT 'FULL',
         status_reason TEXT DEFAULT '',
         revocation_version INTEGER NOT NULL DEFAULT 1,
+        fleet_auth_token TEXT NOT NULL DEFAULT '',
         last_issued_token TEXT NOT NULL DEFAULT '',
         last_issued_at TEXT NOT NULL,
         last_seen_version TEXT DEFAULT '',
@@ -179,6 +180,7 @@ class ControlPlaneStore {
     );
     const tenantMigrations = [
       ['offline_mode', 'INTEGER NOT NULL DEFAULT 0'],
+      ['fleet_auth_token', "TEXT NOT NULL DEFAULT ''"],
       ['target_version', "TEXT DEFAULT ''"],
       ['upgrade_policy', "TEXT NOT NULL DEFAULT 'MANUAL'"],
       ['maintenance_window', "TEXT NOT NULL DEFAULT '02:00-04:00'"],
@@ -190,6 +192,19 @@ class ControlPlaneStore {
     for (const [colName, colDef] of tenantMigrations) {
       if (!existingCols.has(colName)) {
         this.db.exec(`ALTER TABLE tenants ADD COLUMN ${colName} ${colDef}`);
+      }
+    }
+
+    // Backfill per-tenant fleetAuthToken for any existing row created before Wave 4C
+    const missingTokenRows = this.db
+      .prepare("SELECT id FROM tenants WHERE fleet_auth_token IS NULL OR fleet_auth_token = ''")
+      .all();
+    if (missingTokenRows.length > 0) {
+      const updateStmt = this.db.prepare(
+        'UPDATE tenants SET fleet_auth_token = ? WHERE id = ?',
+      );
+      for (const r of missingTokenRows) {
+        updateStmt.run(crypto.randomBytes(32).toString('hex'), r.id);
       }
     }
 
@@ -362,6 +377,7 @@ class ControlPlaneStore {
       enforcementMode: row.enforcement_mode,
       statusReason: row.status_reason,
       revocationVersion: row.revocation_version,
+      fleetAuthToken: row.fleet_auth_token || '',
       lastIssuedToken: row.last_issued_token,
       lastIssuedAt: row.last_issued_at,
       lastSeenVersion: row.last_seen_version,
@@ -474,6 +490,7 @@ class ControlPlaneStore {
       ? input.releaseChannel
       : 'stable';
     const licenseId = `LIC-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const fleetAuthToken = crypto.randomBytes(32).toString('hex');
     const now = new Date().toISOString();
 
     this.db.exec('BEGIN');
@@ -484,8 +501,8 @@ class ControlPlaneStore {
             license_id, code, hospital_name, city, contact_name, contact_phone, contact_email,
             machine_id, edition, plan_label, max_users, modules_json, expiry_date,
             offline_grace_days, offline_mode, release_channel, subscription_state, enforcement_mode,
-            status_reason, revocation_version, last_issued_token, last_issued_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'FULL', '', 1, '', ?, ?, ?)`,
+            status_reason, revocation_version, fleet_auth_token, last_issued_token, last_issued_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 'FULL', '', 1, ?, '', ?, ?, ?)`,
         )
         .run(
           licenseId,
@@ -504,6 +521,7 @@ class ControlPlaneStore {
           offlineGraceDays,
           offlineMode,
           releaseChannel,
+          fleetAuthToken,
           now,
           now,
           now,
@@ -1102,6 +1120,51 @@ class ControlPlaneStore {
         status: tenantRow.upgrade_status || 'PENDING',
       },
     };
+  }
+
+  rotateFleetAuthToken(id, actor = 'vendor-admin') {
+    const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+    if (!existing) throw new Error('المنشأة غير موجودة.');
+
+    const nextToken = crypto.randomBytes(32).toString('hex');
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare(
+          'UPDATE tenants SET fleet_auth_token = ?, updated_at = ? WHERE id = ?',
+        )
+        .run(nextToken, now, id);
+
+      // NEVER log the token secret itself in audit details
+      this._appendAudit(actor, 'TENANT_FLEET_TOKEN_ROTATED', id, existing.code, {
+        rotatedAt: now,
+      });
+
+      this.db.exec('COMMIT');
+      return this._mapTenant(
+        this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id),
+      );
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  verifyFleetAuth(machineId, licenseId, providedToken) {
+    const row = this._findTenantForFleet(machineId, licenseId);
+    if (!row) {
+      return { found: false, authorized: false, tenantRow: null };
+    }
+    const stored = String(row.fleet_auth_token || '').trim();
+    const provided = String(providedToken || '').trim();
+    if (!stored || !provided) {
+      return { found: true, authorized: false, tenantRow: row };
+    }
+    const d = (s) => crypto.createHash('sha256').update(s).digest();
+    const authorized = crypto.timingSafeEqual(d(stored), d(provided));
+    return { found: true, authorized, tenantRow: row };
   }
 
   _findTenantForFleet(machineId, licenseId) {

@@ -329,16 +329,19 @@ test('saraya-upgrade-agent.sh end-to-end against live Control Plane: defer, back
       }),
     });
 
-    // Prepare mock hospital files + stub docker binary
+    // Prepare mock hospital files matching production layout (data/license, .env.production, vault-tls override)
     const hospDir = path.join(tmpDir, 'hospital');
+    const licenseDir = path.join(hospDir, 'data', 'license');
     const stateDir = path.join(tmpDir, 'state');
     const binDir = path.join(tmpDir, 'bin');
-    fs.mkdirSync(hospDir, { recursive: true });
+    fs.mkdirSync(licenseDir, { recursive: true });
     fs.mkdirSync(stateDir, { recursive: true });
     fs.mkdirSync(binDir, { recursive: true });
 
-    const envFile = path.join(hospDir, '.env');
-    const pubKeyFile = path.join(hospDir, 'public.key');
+    const envFile = path.join(hospDir, '.env.production');
+    const vaultOverlayFile = path.join(hospDir, 'docker-compose.vault-tls.override.yml');
+    const machineIdFile = path.join(licenseDir, 'machine.id');
+    const pubKeyFile = path.join(licenseDir, 'public.key');
     const wrongPubFile = path.join(hospDir, 'wrong-public.key');
     const versionFile = path.join(stateDir, 'current-version');
     const dockerLog = path.join(tmpDir, 'docker.log');
@@ -346,12 +349,22 @@ test('saraya-upgrade-agent.sh end-to-end against live Control Plane: defer, back
     const fakeDocker = path.join(binDir, 'fake-docker.sh');
 
     fs.writeFileSync(envFile, 'POSTGRES_DB=saraya\nIMAGE_TAG=v2.0.0\n', 'utf8');
+    fs.writeFileSync(vaultOverlayFile, 'services: {}\n', 'utf8');
+    fs.writeFileSync(machineIdFile, `${machineId}\n`, 'utf8');
     fs.writeFileSync(pubKeyFile, cpApp.publicKey, 'utf8');
     fs.writeFileSync(wrongPubFile, makeKeyPair().publicKey, 'utf8');
     fs.writeFileSync(versionFile, '2.0.0\n', 'utf8');
     fs.writeFileSync(
       fakeDocker,
-      `#!/usr/bin/env bash\necho "$*" >> "${toPosixPath(dockerLog)}"\nexit 0\n`,
+      [
+        '#!/usr/bin/env bash',
+        `echo "$*" >> "${toPosixPath(dockerLog)}"`,
+        'if [[ "${1:-}" == "exec" && "${3:-}" == "curl" ]]; then',
+        '  printf \'{"success":true,"data":{"ready":true}}\\n\'',
+        'fi',
+        'exit 0',
+        '',
+      ].join('\n'),
       { mode: 0o755 },
     );
 
@@ -360,11 +373,9 @@ test('saraya-upgrade-agent.sh end-to-end against live Control Plane: defer, back
         const env = {
           ...process.env,
           SARAYA_LICENSE_SERVER_URL: cpUrl,
-          SARAYA_MACHINE_ID: machineId,
+          SARAYA_FLEET_AUTH_TOKEN: tenant.fleetAuthToken,
           LICENSE_ID: tenant.licenseId,
-          PUBLIC_KEY_FILE: toPosixPath(pubKeyFile),
           DEPLOY_DIR: toPosixPath(hospDir),
-          ENV_FILE: toPosixPath(envFile),
           STATE_DIR: toPosixPath(stateDir),
           CURRENT_VERSION_FILE: toPosixPath(versionFile),
           HEALTH_READY_URL: healthUrl,
@@ -441,7 +452,18 @@ test('saraya-upgrade-agent.sh end-to-end against live Control Plane: defer, back
     assert.equal(pullLinesAfter, pullLinesBefore);
     assert.equal((await getTenant()).upgradeStatus, 'BLOCKED');
 
-    // Scenario 5: Vendor re-issues directive (bumps directiveVersion) + healthy readiness -> SUCCEEDED
+    // Scenario 5: Wrong fleetAuthToken fails closed (HTTP 401) before pulling
+    const badFleetTok = await runAgent({
+      AGENT_NOW_ISO: '2026-12-30T00:30:00Z',
+      SARAYA_FLEET_AUTH_TOKEN: 'invalid-fleet-token',
+    });
+    assert.notEqual(badFleetTok.status, 0);
+    assert.equal(
+      fs.readFileSync(dockerLog, 'utf8').trim().split(/\r?\n/).length,
+      pullLinesAfter,
+    );
+
+    // Scenario 6: Vendor re-issues directive + default docker exec readiness + auto vault-tls overlay -> SUCCEEDED
     await fetch(`${cpUrl}/api/admin/tenants/${tenant.id}/upgrade`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -452,11 +474,19 @@ test('saraya-upgrade-agent.sh end-to-end against live Control Plane: defer, back
       }),
     });
     readyMode = 'healthy';
-    const s4 = await runAgent({ AGENT_NOW_ISO: '2026-12-30T00:30:00Z' });
+    const s4 = await runAgent({
+      AGENT_NOW_ISO: '2026-12-30T00:30:00Z',
+      HEALTH_READY_URL: '',
+      COMPOSE_UP_CMD: '',
+    });
     assert.equal(s4.status, 0, s4.stderr);
     assert.match(s4.stdout, /UPGRADE_AGENT_SUCCEEDED version=2\.1\.0 tag=v2\.1\.0/);
     assert.match(fs.readFileSync(envFile, 'utf8'), /IMAGE_TAG=v2\.1\.0/);
     assert.equal(fs.readFileSync(versionFile, 'utf8').trim(), '2.1.0');
+    const dockerLogFinal = fs.readFileSync(dockerLog, 'utf8');
+    assert.match(dockerLogFinal, /docker-compose\.vault-tls\.override\.yml/);
+    assert.match(dockerLogFinal, /exec saraya_backend curl -fsS --max-time 5 http:\/\/127\.0\.0\.1:3000\/api\/health\/ready/);
+    assert.match(dockerLogFinal, /exec saraya_nginx nginx -s reload/);
 
     const finalTenant = await getTenant();
     assert.equal(finalTenant.upgradeStatus, 'SUCCEEDED');

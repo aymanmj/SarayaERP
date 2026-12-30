@@ -490,9 +490,16 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
 
     try {
       const endpoint = `${baseUrl.replace(/\/+$/, '')}/api/v1/fleet/sync`;
+      const fleetToken = (process.env.SARAYA_FLEET_AUTH_TOKEN || '').trim();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (fleetToken) {
+        headers['X-Saraya-Fleet-Token'] = fleetToken;
+      }
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         signal: controller.signal,
         body: JSON.stringify({
           machineId: this._machineId,
