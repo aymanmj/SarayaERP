@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
-import { ShieldCheck, FileText, CheckCircle2, XCircle, Printer, RefreshCw, AlertCircle, Building2, Upload, Loader2 } from "lucide-react";
+import { ShieldCheck, FileText, CheckCircle2, XCircle, Printer, RefreshCw, AlertCircle, Building2, Upload, Loader2, MessageSquareMore } from "lucide-react";
 import { FeatureGuard } from "@/components/FeatureGuard";
 import { Money } from "../utils/money";
 import { ClaimReceiptRefundDialog } from "./ClaimReceiptRefundDialog";
@@ -11,6 +11,7 @@ import { InsuranceSettlementRefundDialog } from "./InsuranceSettlementRefundDial
 import { InsuranceWriteOffDialog } from "./InsuranceWriteOffDialog";
 import { EraReconciliationDialog } from "./EraReconciliationDialog";
 import { PayerBatchClearingDialog } from "./PayerBatchClearingDialog";
+import { NchicClarificationsDrawer } from "./NchicClarificationsDrawer";
 import { useIdempotentPost } from "../hooks/useIdempotentPost";
 
 const MONEY_RE = /^(0|[1-9]\d{0,14})(\.\d{1,3})?$/;
@@ -154,6 +155,7 @@ export default function InsuranceClaimsPage() {
 
   // Rejection Modal State
   const [showRejectModal, setShowRejectModal] = useState(false);
+  const [showClarificationsDrawer, setShowClarificationsDrawer] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
   const [withdrawalInvoice, setWithdrawalInvoice] = useState<number | null>(null);
   const [refundInvoice, setRefundInvoice] = useState<number | null>(null);
@@ -806,6 +808,16 @@ export default function InsuranceClaimsPage() {
           <p className="text-sm text-slate-400 mt-1">
             {t("insuranceClaims.subtitle", "متابعة الفواتير المستحقة، إدارة المطالبات المرفوضة، وتجهيز ملفات NPHIES.")}
           </p>
+        </div>
+        <div className="relative z-10">
+          <button
+            type="button"
+            onClick={() => setShowClarificationsDrawer(true)}
+            className="px-4 py-2.5 bg-amber-700 hover:bg-amber-600 text-white rounded-xl text-sm font-bold flex items-center gap-2 transition"
+          >
+            <MessageSquareMore className="w-4 h-4" />
+            {t("preAuth.nchic.clarificationsBtn", "استيضاحات NCHIC")}
+          </button>
         </div>
       </div>
 
@@ -1633,6 +1645,11 @@ export default function InsuranceClaimsPage() {
           </div>
         </div>
       )}
+
+      <NchicClarificationsDrawer
+        open={showClarificationsDrawer}
+        onClose={() => setShowClarificationsDrawer(false)}
+      />
     </div>
   );
 }

@@ -1,14 +1,14 @@
 # ABAC & Tenant Isolation Coverage Report
 
-**Generated:** 2026-12-07
+**Generated:** 2026-12-31
 
 | Metric | Count | Percentage |
 |--------|-------|------------|
-| Total Controllers | 118 | — |
-| ABAC Guarded | 118 | 100% |
-| Tenant Isolated | 118 | 100% |
+| Total Controllers | 120 | — |
+| ABAC Guarded | 120 | 100% |
+| Tenant Isolated | 119 | 99% |
 | Exempt (Auth/Health/FHIR) | 14 | — |
-| **Effective ABAC Coverage** | **104/104** | **100%** |
+| **Effective ABAC Coverage** | **106/106** | **100%** |
 
 ## Compliant Controllers
 
@@ -64,12 +64,13 @@
 | LabOrdersController | ✅ | ✅ |
 | LabQcController | ✅ | ✅ |
 | LabSpecimenController | ✅ | ✅ |
+| MessagingHubController | ✅ | ✅ |
 | MpiController | ✅ | ✅ |
 | NoteTemplatesController | ✅ | ✅ |
 | NotificationsController | ✅ | ✅ |
 | NphiesController | ✅ | ✅ |
 | NursingController | ✅ | ✅ |
-| ObstetricHistoryController | ✅ | ✅ |
+| ObstetricHistoryController | ⚠️ | ✅ |
 | OrdersController | ✅ | ✅ |
 | OrderSetsController | ✅ | ✅ |
 | PatientGovernanceController | ✅ | ✅ |
@@ -110,6 +111,7 @@
 | SystemSettingsController | ✅ | ✅ |
 | TelehealthController | ✅ | ✅ |
 | TenantController | ✅ | ✅ |
+| ThermalLabelsController | ✅ | ✅ |
 | TransfersController | ✅ | ✅ |
 | TreasuryFxController | ✅ | ✅ |
 | TriageController | ✅ | ✅ |

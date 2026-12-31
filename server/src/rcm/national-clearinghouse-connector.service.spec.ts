@@ -1973,4 +1973,216 @@ describe('NationalClearinghouseConnectorService', () => {
       communicationNumber: 'COM-2026-9999',
     });
   });
+
+  it('lists NCHIC communications with tenant-scoped localMatch and falls back cleanly when unconfigured', async () => {
+    delete process.env.CLEARINGHOUSE_BASE_URL;
+    delete process.env.CLEARINGHOUSE_CLIENT_ID;
+    delete process.env.CLEARINGHOUSE_CLIENT_SECRET;
+
+    const unconfiguredSvc = new NationalClearinghouseConnectorService(
+      {} as PrismaService,
+      {} as BatchSubmissionService,
+    );
+    await expect(
+      unconfiguredSvc.listClearinghouseCommunications(1, 'OPEN'),
+    ).resolves.toEqual({ configured: false, items: [] });
+
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+
+    const paFindMany = jest
+      .fn()
+      .mockResolvedValue([{ id: 50, authCode: 'PA-2026-0050' }]);
+    const claimFindMany = jest
+      .fn()
+      .mockResolvedValue([{ id: 77, claimNumber: 'CLM-2026-0077' }]);
+
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ access_token: 'tok-comm' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve([
+            {
+              id: 12,
+              communicationNumber: 'COM-2026-0012',
+              status: 'OPEN',
+              targetType: 'PRE_AUTH',
+              category: 'CLINICAL_CLARIFICATION',
+              questionText: 'Attach lab sheet',
+              createdAt: '2026-12-30T10:00:00.000Z',
+              preAuthCase: { id: 5, caseNumber: 'PA-2026-0050' },
+            },
+            {
+              id: 13,
+              communicationNumber: 'COM-2026-0013',
+              status: 'OPEN',
+              targetType: 'CLAIM',
+              category: 'BILLING_CLARIFICATION',
+              questionText: 'Clarify item qty',
+              createdAt: '2026-12-30T11:00:00.000Z',
+              claimEnvelope: { id: 8, claimNumber: 'CLM-2026-0077' },
+            },
+          ]),
+      } as Response);
+
+    const prismaMock = {
+      preAuthorization: { findMany: paFindMany },
+      claim: { findMany: claimFindMany },
+    } as unknown as PrismaService;
+
+    const svc = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const res = await svc.listClearinghouseCommunications(1, 'OPEN');
+    expect(res.configured).toBe(true);
+    expect(res.items[0].localMatch).toEqual({
+      entity: 'PreAuthorization',
+      entityId: 50,
+      reference: 'PA-2026-0050',
+    });
+    expect(res.items[1].localMatch).toEqual({
+      entity: 'Claim',
+      entityId: 77,
+      reference: 'CLM-2026-0077',
+    });
+    expect(paFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { hospitalId: 1, authCode: { in: ['PA-2026-0050'] } },
+      }),
+    );
+    expect(claimFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { hospitalId: 1, claimNumber: { in: ['CLM-2026-0077'] } },
+      }),
+    );
+    expect(fetchSpy.mock.calls[1][0] as string).toContain(
+      '/provider/communications?status=OPEN',
+    );
+  });
+
+  it('responds to NCHIC communication with server-computed SHA-256 attachment & chained AuditLog, rejecting oversized or invalid MIME files', async () => {
+    process.env.CLEARINGHOUSE_BASE_URL = 'https://clh.example.ly/api/v1';
+    process.env.CLEARINGHOUSE_CLIENT_ID = 'saraya-hosp-01-client';
+    process.env.CLEARINGHOUSE_CLIENT_SECRET = 'sec-123';
+    process.env.CLEARINGHOUSE_HMAC_SECRET = 'hmac-123';
+
+    const auditCreate = jest.fn().mockResolvedValue({ id: 1 });
+    const txMock = {
+      $executeRaw: jest.fn(),
+      auditLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: auditCreate,
+      },
+    };
+    const prismaMock = {
+      $transaction: jest
+        .fn()
+        .mockImplementation((fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock),
+        ),
+    } as unknown as PrismaService;
+
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ access_token: 'tok-resp' }),
+      } as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () =>
+          Promise.resolve({
+            id: 12,
+            communicationNumber: 'COM-2026-0012',
+            status: 'RESPONDED',
+          }),
+      } as Response);
+
+    const svc = new NationalClearinghouseConnectorService(
+      prismaMock,
+      {} as BatchSubmissionService,
+    );
+
+    const pdfBytes = Buffer.from('%PDF-1.4 synthetic lab report');
+    const res = await svc.respondToClearinghouseCommunication(1, 9, 12, {
+      responseText: 'Attached signed lab report for review.',
+      attachments: [
+        {
+          filename: 'lab-report.pdf',
+          contentType: 'application/pdf',
+          contentBase64: pdfBytes.toString('base64'),
+        },
+      ],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.communication.status).toBe('RESPONDED');
+
+    const sentRaw = (fetchSpy.mock.calls[1][1] as { body: string }).body;
+    const sent = JSON.parse(sentRaw) as {
+      responseText: string;
+      attachments: Array<{
+        filename: string;
+        contentType: string;
+        sizeBytes: number;
+        sha256: string;
+      }>;
+    };
+    expect(sent.attachments[0].sizeBytes).toBe(pdfBytes.length);
+    expect(sent.attachments[0].sha256).toMatch(/^[0-9a-f]{64}$/);
+    const auditArg = auditCreate.mock.calls[0] as [
+      {
+        data: {
+          hospitalId: number;
+          userId: number;
+          action: string;
+        };
+      },
+    ];
+    expect(auditArg[0].data.hospitalId).toBe(1);
+    expect(auditArg[0].data.userId).toBe(9);
+    expect(auditArg[0].data.action).toBe('RESPOND_CLEARINGHOUSE_COMMUNICATION');
+
+    // Invalid MIME & >2MB rejected fail-closed before any fetch call
+    const callsBefore = fetchSpy.mock.calls.length;
+    await expect(
+      svc.respondToClearinghouseCommunication(1, 9, 12, {
+        responseText: 'Invalid attachment test',
+        attachments: [
+          {
+            filename: 'script.exe',
+            contentType: 'application/x-msdownload' as 'application/pdf',
+            contentBase64: Buffer.from('MZ').toString('base64'),
+          },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+
+    const oversized = Buffer.alloc(2_097_153, 0x41).toString('base64');
+    await expect(
+      svc.respondToClearinghouseCommunication(1, 9, 12, {
+        responseText: 'Oversized attachment test',
+        attachments: [
+          {
+            filename: 'huge.pdf',
+            contentType: 'application/pdf',
+            contentBase64: oversized,
+          },
+        ],
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(fetchSpy.mock.calls.length).toBe(callsBefore);
+  });
 });

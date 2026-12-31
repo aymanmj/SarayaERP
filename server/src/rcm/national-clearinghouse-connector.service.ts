@@ -32,7 +32,7 @@ import {
 import { Interval } from '@nestjs/schedule';
 import { Agent } from 'undici';
 import { existsSync, readFileSync } from 'node:fs';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 class AppealRegistrationRejected extends BadRequestException {}
 
@@ -84,6 +84,49 @@ export type ClearinghouseAppealDispatchInput = {
   justification: string;
   supportingDocRefs?: string[];
 };
+
+export type ClearinghouseCommunicationStatus = 'OPEN' | 'RESPONDED' | 'CLOSED';
+
+export type ClearinghouseCommunicationAttachmentInput = {
+  filename: string;
+  contentType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  contentBase64: string;
+};
+
+export type ClearinghouseCommunicationItem = {
+  id: number;
+  communicationNumber: string;
+  status: ClearinghouseCommunicationStatus;
+  targetType: string;
+  category: string;
+  questionText: string;
+  responseText?: string | null;
+  dueAt?: string | null;
+  respondedAt?: string | null;
+  createdAt: string;
+  payer?: { id: number; code: string; nameAr: string } | null;
+  preAuthCase?: { id: number; caseNumber: string } | null;
+  claimEnvelope?: {
+    id: number;
+    claimNumber: string;
+    externalClaimId?: string | null;
+  } | null;
+  appeal?: { id: number; appealNumber: string } | null;
+  attachmentsJson?: unknown;
+  localMatch?: {
+    entity: 'PreAuthorization' | 'Claim';
+    entityId: number;
+    reference: string;
+  } | null;
+};
+
+const ALLOWED_COMM_ATTACHMENT_MIME = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+]);
+const MAX_COMM_ATTACHMENT_BYTES = 2_097_152;
+const MAX_COMM_ATTACHMENTS = 5;
 
 export type ClearinghouseCallbackHeaders = {
   deliveryId: string;
@@ -953,6 +996,237 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
 
     const data = (await res.json()) as T;
     return { data, payloadSha, signature, timestampIso };
+  }
+
+  private async getSignedProviderJson<T>(
+    cfg: ReturnType<NationalClearinghouseConnectorService['getConfig']>,
+    accessToken: string,
+    path: string,
+    allowRefresh = true,
+  ): Promise<T> {
+    let res: Response;
+    try {
+      res = await this.request(`${cfg.baseUrl}${path}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
+      throw new BadRequestException(
+        `تعذر التواصل مع المنصة الوطنية (${cfg.baseUrl}${path}): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        if (this.oauth?.token === accessToken) this.oauth = undefined;
+        if (allowRefresh) {
+          await res.body?.cancel();
+          const freshToken = await this.acquireOAuthToken(cfg);
+          return this.getSignedProviderJson<T>(cfg, freshToken, path, false);
+        }
+        throw new UnauthorizedException('رفضت المنصة الهوية بعد تجديد الرمز');
+      }
+      const detail = await this.extractRemoteErrorMessage(res);
+      throw new BadRequestException(
+        `رفضت غرفة المقاصة الطلب (HTTP ${res.status}): ${detail}`,
+      );
+    }
+
+    return (await res.json()) as T;
+  }
+
+  async listClearinghouseCommunications(
+    hospitalId: number,
+    status?: ClearinghouseCommunicationStatus,
+  ): Promise<{ configured: boolean; items: ClearinghouseCommunicationItem[] }> {
+    const cfg = this.getConfig();
+    if (!cfg.baseUrl || !cfg.clientId || !cfg.clientSecret) {
+      return { configured: false, items: [] };
+    }
+
+    const accessToken = await this.acquireOAuthToken(cfg);
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    const remoteItems = await this.getSignedProviderJson<
+      ClearinghouseCommunicationItem[]
+    >(cfg, accessToken, `/provider/communications${query}`);
+    const list = Array.isArray(remoteItems) ? remoteItems : [];
+
+    const caseNumbers = Array.from(
+      new Set(
+        list
+          .map((item) => item.preAuthCase?.caseNumber?.trim() || '')
+          .filter(Boolean),
+      ),
+    );
+    const claimNumbers = Array.from(
+      new Set(
+        list
+          .map((item) => item.claimEnvelope?.claimNumber?.trim() || '')
+          .filter(Boolean),
+      ),
+    );
+
+    const preAuthMap = new Map<string, number>();
+    if (
+      caseNumbers.length > 0 &&
+      typeof this.prisma.preAuthorization?.findMany === 'function'
+    ) {
+      const rows = await this.prisma.preAuthorization.findMany({
+        where: { hospitalId, authCode: { in: caseNumbers } },
+        select: { id: true, authCode: true },
+      });
+      for (const r of rows) {
+        if (r.authCode) preAuthMap.set(r.authCode, r.id);
+      }
+    }
+
+    const claimMap = new Map<string, number>();
+    if (
+      claimNumbers.length > 0 &&
+      typeof this.prisma.claim?.findMany === 'function'
+    ) {
+      const rows = await this.prisma.claim.findMany({
+        where: { hospitalId, claimNumber: { in: claimNumbers } },
+        select: { id: true, claimNumber: true },
+      });
+      for (const r of rows) {
+        if (r.claimNumber) claimMap.set(r.claimNumber, r.id);
+      }
+    }
+
+    const enriched: ClearinghouseCommunicationItem[] = list.map((item) => {
+      const paRef = item.preAuthCase?.caseNumber?.trim() || '';
+      const clmRef = item.claimEnvelope?.claimNumber?.trim() || '';
+      let localMatch: ClearinghouseCommunicationItem['localMatch'] = null;
+      if (paRef && preAuthMap.has(paRef)) {
+        localMatch = {
+          entity: 'PreAuthorization',
+          entityId: preAuthMap.get(paRef)!,
+          reference: paRef,
+        };
+      } else if (clmRef && claimMap.has(clmRef)) {
+        localMatch = {
+          entity: 'Claim',
+          entityId: claimMap.get(clmRef)!,
+          reference: clmRef,
+        };
+      }
+      return { ...item, localMatch };
+    });
+
+    return { configured: true, items: enriched };
+  }
+
+  async respondToClearinghouseCommunication(
+    hospitalId: number,
+    userId: number,
+    communicationId: number,
+    input: {
+      responseText: string;
+      attachments?: ClearinghouseCommunicationAttachmentInput[];
+    },
+  ): Promise<{ ok: true; communication: ClearinghouseCommunicationItem }> {
+    if (!Number.isInteger(communicationId) || communicationId < 1) {
+      throw new BadRequestException('معرّف طلب الاستيضاح غير صالح');
+    }
+    const trimmed = String(input.responseText || '').trim();
+    if (trimmed.length < 3 || trimmed.length > 4000) {
+      throw new BadRequestException(
+        'نص الرد يجب أن يكون بين 3 و4000 حرف على الأقل',
+      );
+    }
+
+    const rawAttachments = input.attachments ?? [];
+    if (
+      !Array.isArray(rawAttachments) ||
+      rawAttachments.length > MAX_COMM_ATTACHMENTS
+    ) {
+      throw new BadRequestException(
+        `الحد الأقصى للمرفقات هو ${MAX_COMM_ATTACHMENTS} ملفات`,
+      );
+    }
+
+    const validatedAttachments = rawAttachments.map((att) => {
+      const filename = String(att.filename || '').trim();
+      const contentType = String(att.contentType || '').trim();
+      const contentBase64 = String(att.contentBase64 || '').trim();
+      if (!filename || filename.length > 200) {
+        throw new BadRequestException('اسم الملف المرفق غير صالح');
+      }
+      if (!ALLOWED_COMM_ATTACHMENT_MIME.has(contentType)) {
+        throw new BadRequestException(
+          `نوع الملف غير مدعوم (${filename}) — المسموح فقط PDF أو PNG أو JPEG`,
+        );
+      }
+      if (!contentBase64) {
+        throw new BadRequestException(`محتوى المرفق فارغ (${filename})`);
+      }
+      const decoded = Buffer.from(contentBase64, 'base64');
+      if (
+        decoded.length === 0 ||
+        decoded.length > MAX_COMM_ATTACHMENT_BYTES ||
+        decoded.toString('base64') !== contentBase64
+      ) {
+        throw new BadRequestException(
+          `حجم أو ترميز المرفق غير صالح أو يتجاوز 2MB (${filename})`,
+        );
+      }
+      const sha256 = createHash('sha256')
+        .update(decoded)
+        .digest('hex')
+        .toLowerCase();
+      return {
+        filename,
+        contentType,
+        sha256,
+        sizeBytes: decoded.length,
+        contentBase64,
+      };
+    });
+
+    const cfg = this.getConfig();
+    const accessToken = await this.acquireOAuthToken(cfg);
+    const requestId = `SARAYA-COM-RESP-${hospitalId}-${communicationId}-${randomUUID()}`;
+    const payload: Record<string, unknown> = {
+      responseText: trimmed,
+      ...(validatedAttachments.length > 0
+        ? { attachments: validatedAttachments }
+        : {}),
+    };
+
+    const { data: remoteResult } =
+      await this.postSignedProviderJson<ClearinghouseCommunicationItem>(
+        cfg,
+        accessToken,
+        `/provider/communications/${communicationId}/respond`,
+        requestId,
+        payload,
+      );
+
+    await this.prisma.$transaction(async (tx) => {
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        entity: 'ClearinghouseCommunication',
+        entityId: communicationId,
+        action: 'RESPOND_CLEARINGHOUSE_COMMUNICATION',
+        details: {
+          communicationId,
+          communicationNumber: remoteResult?.communicationNumber ?? null,
+          attachmentCount: validatedAttachments.length,
+          attachmentSha256s: validatedAttachments.map((a) => a.sha256),
+          responsePreview: trimmed.slice(0, 160),
+        },
+      });
+    });
+
+    return { ok: true, communication: remoteResult };
   }
 
   async checkNationalEligibility(

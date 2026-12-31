@@ -47,6 +47,13 @@ vi.mock('lucide-react', () => ({
   Trash2: () => <span data-testid="icon-trash" />,
   X: () => <span data-testid="icon-close" />,
   AlertCircle: () => <span data-testid="icon-alert" />,
+  MessageSquareMore: () => <span data-testid="icon-comm" />,
+  CheckCircle2: () => <span data-testid="icon-check" />,
+  Clock: () => <span data-testid="icon-clock" />,
+  FileText: () => <span data-testid="icon-filetext" />,
+  Paperclip: () => <span data-testid="icon-paperclip" />,
+  RefreshCw: () => <span data-testid="icon-refresh" />,
+  Send: () => <span data-testid="icon-send" />,
 }));
 
 const { apiClient } = await import('../api/apiClient');

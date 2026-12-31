@@ -1,6 +1,22 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-30 — الخطوة 4 / الموجة 4C + توثيق الترقية الحية الثلاثية على الـ VPS (`86a4cf6`).**
+**2026-12-31 — إغلاق واجهة صندوق وارد والرد على استيضاحات `NCHIC` (`COMMUNICATION_REQUESTED`) + التحقق الحي من `Wave 4C` (`4311658`) على الـ VPS.**
+
+- **التشغيل والتحصين الحي لـ `Wave 4C` (`4311658`) على الـ VPS (`vmi3800219`):**
+  - **لوحة التحكم (`https://licenses.alsarayatech.ly/`):** ترقّت إلى `sha-4311658...` (`v2.1`)، وحُذف الحساب القديم المكرر `admin` (`ADMINS_NOW: [{"id":2,"username":"saraya-owner"}]`)، وتأكّد دخول المالك بنجاح.
+  - **تفعيل مصادقة الأسطول `X-Saraya-Fleet-Token` حيًّا:** تمرير الرمز (`len=64`) إلى `.env.demo` و`saraya_demo_backend` (`BACKEND_FLEET_TOKEN_LEN=64`)، ورفض `/api/v1/fleet/sync` و`/api/v1/fleet/upgrade-report` بلا رمز بـ **`401`**، وقبول المزامنة المصادَق عليها بـ **`200`**.
+  - **تثبيت شبكة النفق وتنظيف القرص:** `172.31.253.10` (`tunnel`)، `172.31.253.11` (`nginx`)، `172.31.253.12` (`control-plane`)، وتنظيف آمن استعاد **`64.6GB`** (انخفض القرص من **`76%` إلى `13%`**).
+- **إغلاق `COMMUNICATION_REQUESTED` برمجيًا بالكامل (`server` + `client` — المسار `B`):**
+  - **الخادم:** إضافة `getSignedProviderJson` و`listClearinghouseCommunications(hospitalId, status?)` (مع عودة آمنة `{ configured: false, items: [] }` عند عدم تفعيل `NCHIC`، وإثراء `localMatch` مقصورًا على `hospitalId` للموافقات والمطالبات) و`respondToClearinghouseCommunication(hospitalId, userId, communicationId, input)` (التحقق من طول الرد `3..4000` ومن حد `5` مرفقات `PDF/PNG/JPEG ≤ 2MB` مع حساب `sha256` و`sizeBytes` في الخادم، والتدقيق المتسلسل `RESPOND_CLEARINGHOUSE_COMMUNICATION`) في [national-clearinghouse-connector.service.ts](../server/src/rcm/national-clearinghouse-connector.service.ts)، ومسارَي `GET /claims/clearinghouse/communications` (`claims:read`) و`POST /claims/clearinghouse/communications/:id/respond` (`claims:update`) في [claim.controller.ts](../server/src/rcm/claim.controller.ts).
+  - **الواجهة:** إنشاء [NchicClarificationsDrawer.tsx](../client/src/pages/NchicClarificationsDrawer.tsx) (مرشّحات `OPEN`/`RESPONDED`/`CLOSED`/`ALL`، تنبيه المهلة المتأخرة، شارة الارتباط المحلي، ونموذج رد فوري مع حتى `5` مرفقات `PDF/PNG/JPEG ≤ 2MB`)، وربطه بزر **`استيضاحات NCHIC`** في [PreAuthPage.tsx](../client/src/pages/PreAuthPage.tsx) و[InsuranceClaimsPage.tsx](../client/src/pages/InsuranceClaimsPage.tsx).
+  - **الحالة:** انتقل `COMMUNICATION_REQUESTED` من **مغلق جزئيًا** إلى **مغلق برمجيًا بالكامل (`Inbound ACK + Audit + In-App Clarifications Inbox & Reply UI`)**؛ ويبقى ضمن المسار `B` فقط: بروفة القبول الرباعية الفعلية، مفاتيح بوابات الدفع الحية عند التعاقد، وتوزيع تطبيق الجوال.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `server`: `tsc --noEmit` (**`0` أخطاء**)، `jest src/rcm/national-clearinghouse-connector.service.spec.ts --runInBand` (**`PASS` — `19/19`**)، `nest build` (**`PASS`**)، `npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`** بعد إصلاح تنسيق `prettier` و`no-base-to-string`).
+  - `client`: `eslint` على الملفات الخمسة المعدَّلة/المضافة (**`0` أخطاء**)، `vitest run` (`NchicClarificationsDrawer` `3/3` + `PreAuthPage` `17/17` + `InsuranceClaimsPage` `23/23` — **`PASS` — `43/43`**)، و`npm run build` (`vite build` — **`PASS`، `17.91s`**).
+  - فحوص الحوكمة والعقود: `verify-tenant-isolation.js` (**`PASS` — `120` متحكمًا**)، `generate-audit-report.cjs --check` (**`PASS` — `ABAC 120/120`، `106/106` غير معفاة**)، `check-i18n.js` (**`PASS` — `7,884` + `40`**)، `check-version-sync.cjs` (**`PASS` — `11/11` + `#113`**)، و`0` إضافات `eslint-disable`.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي؛ مع بقاء المهام الميدانية فقط للـ `Go-Live` (خادم `DR Vault` مستقل ثانٍ، تأسيس موقع المستشفى الأول، `UAT-01` البشري، والتحول التشغيلي `72h Hypercare`).
+
+**2026-12-30 — الخطوة 4 / الموجة 4C + توثيق الترقية الحية الثلاثية على الـ VPS (`86a4cf6`).** *(ثُبّتت في الالتزام المحلي **`4311658`**.)*
 
 - **التشغيل الحي المتزامن للمنظومات الثلاث على الـ VPS (`vmi3800219` عند `sha-86a4cf6556c6777fa7dd60251e3038f9accb15d8`):**
   - **نظام السرايا الطبي (`https://demo.alsarayatech.ly/`):** **`113` ترحيلًا** (`20261229210000_staff_session_workstation_tracking`)، `ready: true` (`database: true, redis: true`)، `smart_fhir_http=200`، `public_metrics_http=403`، `dotfile_env_http=403`، ولقطة ما قبل الترقية `/root/saraya-demo-before.EA75VD`. *(تم تثبيت IP ثابت `172.31.253.12` لحاوية `saraya_vendor_control_plane` لتحرير `172.31.253.11` لـ `saraya_demo_nginx` بعد إعادة تشغيل النواة `6.8.0-155-generic`.)*

@@ -1,6 +1,7 @@
 import { ClaimPaymentDto } from './claim-payment.dto';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import {
+  BadRequestException,
   Controller,
   Get,
   Headers,
@@ -26,6 +27,7 @@ import { maskedAccountNumber } from './clearing-bank';
 import { PayerFhirGatewayService } from './payer-fhir-gateway.service';
 import {
   type ClearinghouseAdjudicationCallbackPayload,
+  type ClearinghouseCommunicationStatus,
   NationalClearinghouseConnectorService,
 } from './national-clearinghouse-connector.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -198,6 +200,23 @@ class ClosedCorrectionDto {
 class CreateClaimBatchDto {
   @IsInt() @Min(1) providerId!: number;
   @IsOptional() @IsInt() @Min(1) @Max(200) maxClaims?: number;
+}
+
+class ClearinghouseCommunicationAttachmentDto {
+  @IsString() @MinLength(1) @MaxLength(200) filename!: string;
+  @IsIn(['application/pdf', 'image/png', 'image/jpeg'])
+  contentType!: 'application/pdf' | 'image/png' | 'image/jpeg';
+  @IsString() @MinLength(4) @MaxLength(3_000_000) contentBase64!: string;
+}
+
+class RespondClearinghouseCommunicationDto {
+  @IsString() @MinLength(3) @MaxLength(4000) responseText!: string;
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(5)
+  @ValidateNested({ each: true })
+  @Type(() => ClearinghouseCommunicationAttachmentDto)
+  attachments?: ClearinghouseCommunicationAttachmentDto[];
 }
 
 class SubmitClaimBatchDto {
@@ -1302,6 +1321,51 @@ export class ClaimController {
     @Body() data: DispatchClaimAppealToClearinghouseDto,
   ) {
     return this.nationalClearinghouseConnector.dispatchClaimAppealToClearinghouse(
+      user.hospitalId,
+      user.sub,
+      id,
+      data,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'List clinical/billing clarification requests (COMMUNICATION_REQUESTED) from the National Clearinghouse',
+  })
+  @Get('clearinghouse/communications')
+  @Permissions('claims:read')
+  listClearinghouseCommunications(
+    @CurrentUser() user: JwtPayload,
+    @Query('status') status?: string,
+  ) {
+    const raw = (status || '').trim().toUpperCase();
+    let normalizedStatus: ClearinghouseCommunicationStatus | undefined;
+    if (raw && raw !== 'ALL') {
+      if (raw !== 'OPEN' && raw !== 'RESPONDED' && raw !== 'CLOSED') {
+        throw new BadRequestException(
+          'قيمة status غير صالحة (المسموح: OPEN أو RESPONDED أو CLOSED)',
+        );
+      }
+      normalizedStatus = raw;
+    }
+    return this.nationalClearinghouseConnector.listClearinghouseCommunications(
+      user.hospitalId,
+      normalizedStatus,
+    );
+  }
+
+  @ApiOperation({
+    summary:
+      'Submit a hospital response (with optional PDF/PNG/JPEG attachments) to a National Clearinghouse clarification request',
+  })
+  @Post('clearinghouse/communications/:id/respond')
+  @Permissions('claims:update')
+  respondToClearinghouseCommunication(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() data: RespondClearinghouseCommunicationDto,
+  ) {
+    return this.nationalClearinghouseConnector.respondToClearinghouseCommunication(
       user.hospitalId,
       user.sub,
       id,

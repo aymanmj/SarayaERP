@@ -6,9 +6,10 @@ import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
 import { formatDate } from "@/lib/utils";
 import { FeatureGuard } from "@/components/FeatureGuard";
-import { ShieldCheck, Upload, FileCheck, Loader2 } from "lucide-react";
+import { ShieldCheck, Upload, FileCheck, Loader2, MessageSquareMore } from "lucide-react";
 import { PreAuthAttachmentsDialog } from "./PreAuthAttachmentsDialog";
 import { NchicPreAuthDispatchModal } from "./NchicPreAuthDispatchModal";
+import { NchicClarificationsDrawer } from "./NchicClarificationsDrawer";
 import { Money } from "../utils/money";
 
 type PreAuthorization = {
@@ -133,6 +134,7 @@ export default function PreAuthPage() {
   } | null>(null);
 
   const [nchicDispatchAuth, setNchicDispatchAuth] = useState<PreAuthorization | null>(null);
+  const [showClarificationsDrawer, setShowClarificationsDrawer] = useState(false);
 
   const openNchicDispatchModal = (auth: PreAuthorization) => {
     setNchicDispatchAuth(auth);
@@ -415,6 +417,14 @@ export default function PreAuthPage() {
           <p className="text-sm text-slate-400">{t("preAuth.subtitle", "متابعة طلبات الموافقة الواردة والصادرة لشركات التأمين.")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setShowClarificationsDrawer(true)}
+            className="px-4 py-2 bg-amber-700 hover:bg-amber-600 rounded-xl text-sm font-bold flex items-center gap-1.5 transition"
+          >
+            <MessageSquareMore className="w-4 h-4" />
+            {t("preAuth.nchic.clarificationsBtn", "استيضاحات NCHIC")}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -986,6 +996,11 @@ export default function PreAuthPage() {
           onClose={() => setAttachmentsAuth(null)}
         />
       )}
+
+      <NchicClarificationsDrawer
+        open={showClarificationsDrawer}
+        onClose={() => setShowClarificationsDrawer(false)}
+      />
     </div>
   );
 }
