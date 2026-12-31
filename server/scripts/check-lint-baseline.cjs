@@ -1,8 +1,46 @@
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const baselinePath = path.join(root, 'eslint-baseline.json');
+const DEFAULT_BATCH_SIZE = 250;
+const SKIPPED_DIRS = new Set(['node_modules', 'dist', '.git']);
+
+function collectTargetFiles(base = root, roots = ['src', 'apps', 'libs', 'test']) {
+  const files = [];
+
+  function walk(dir) {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (SKIPPED_DIRS.has(entry.name)) continue;
+        walk(path.join(dir, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+        const rel = path.relative(base, path.join(dir, entry.name)).split(path.sep).join('/');
+        files.push(rel);
+      }
+    }
+  }
+
+  for (const r of roots) {
+    walk(path.join(base, r));
+  }
+  return files.sort();
+}
+
+function chunkArray(items, size) {
+  if (!Number.isInteger(size) || size <= 0) {
+    throw new Error('Batch size must be a positive integer');
+  }
+  const chunks = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
 
 function errorCounts(results, base = root) {
   const files = {};
@@ -35,11 +73,67 @@ function regressions(current, baseline) {
   return failures;
 }
 
-async function main() {
+async function runWorker(inputPath, outputPath) {
+  const batchFiles = JSON.parse(fs.readFileSync(inputPath, 'utf8'));
   const { ESLint } = require('eslint');
   const eslint = new ESLint({ cwd: root, fix: false });
-  const results = await eslint.lintFiles(['{src,apps,libs,test}/**/*.ts']);
-  if (!results.length) throw new Error('ESLint did not inspect any files');
+  const results = await eslint.lintFiles(batchFiles);
+  const compact = results.map((r) => ({
+    filePath: r.filePath,
+    errorCount: r.errorCount,
+    warningCount: r.warningCount,
+    messages: r.messages
+      .filter((m) => m.severity === 2)
+      .map((m) => ({ severity: m.severity, ruleId: m.ruleId })),
+  }));
+  fs.writeFileSync(outputPath, JSON.stringify(compact));
+}
+
+async function main() {
+  if (process.argv[2] === '--worker') {
+    const inputPath = process.argv[3];
+    const outputPath = process.argv[4];
+    if (!inputPath || !outputPath) {
+      throw new Error('Worker requires <inputJsonPath> <outputJsonPath>');
+    }
+    await runWorker(inputPath, outputPath);
+    return;
+  }
+
+  const targetFiles = collectTargetFiles(root);
+  if (!targetFiles.length) throw new Error('ESLint did not inspect any files');
+
+  const rawBatchSize = Number(process.env.SARAYA_LINT_BATCH_SIZE || DEFAULT_BATCH_SIZE);
+  const batchSize =
+    Number.isInteger(rawBatchSize) && rawBatchSize > 0 ? rawBatchSize : DEFAULT_BATCH_SIZE;
+  const batches = chunkArray(targetFiles, batchSize);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-lint-'));
+  const results = [];
+  try {
+    for (let i = 0; i < batches.length; i += 1) {
+      const inFile = path.join(tmpDir, `batch-${i}.in.json`);
+      const outFile = path.join(tmpDir, `batch-${i}.out.json`);
+      fs.writeFileSync(inFile, JSON.stringify(batches[i]));
+      // Spawn an isolated process per batch so TypeScript projectService memory
+      // is fully reclaimed before the next batch (avoids V8 4 GB heap OOM in CI).
+      execFileSync(process.execPath, [__filename, '--worker', inFile, outFile], {
+        cwd: root,
+        stdio: 'inherit',
+      });
+      const batchResults = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+      results.push(...batchResults);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  if (results.length !== targetFiles.length) {
+    throw new Error(
+      `ESLint batch mismatch: expected ${targetFiles.length} files, inspected ${results.length}`,
+    );
+  }
+
   const baseline = JSON.parse(fs.readFileSync(baselinePath, 'utf8'));
   if (baseline.version !== 1 || !baseline.files) {
     throw new Error('Unsupported ESLint baseline');
@@ -61,7 +155,7 @@ async function main() {
   console.log('No new ESLint errors per file and rule. Existing debt remains to be fixed.');
 }
 
-module.exports = { errorCounts, regressions };
+module.exports = { errorCounts, regressions, collectTargetFiles, chunkArray };
 if (require.main === module) {
   main().catch((error) => {
     console.error(error.message);

@@ -1,5 +1,14 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-31 — إصلاح جذري لعطل نفاد الذاكرة (`exit code 134 / V8 4GB Heap OOM`) في بوابة `lint:ci` على GitHub Actions (الالتزام `4006464`).**
+
+- **السبب الجذري:** تجاوز استهلاك ذاكرة TypeScript `projectService` حد `4 GB` الافتراضي في Node عند فحص جميع ملفات الخادم الـ `859` داخل عملية واحدة (لا يوجد أي خطأ برمجي أو اختباري في `4006464`؛ وتقصيري المحلي كان تمرير `NODE_OPTIONS=--max-old-space-size=6144` بدل إصلاح السكربت نفسه لبيئة CI).
+- **الإصلاح الجذري:** تحديث [check-lint-baseline.cjs](../server/scripts/check-lint-baseline.cjs) ليجمع جميع ملفات `.ts` في `{src,apps,libs,test}` عبر `collectTargetFiles` ويقسّمها إلى دفعات من `250` ملفًا (`chunkArray`) تُفحص كل منها داخل عملية فرعية معزولة (`--worker`) لتفريغ ذاكرة TypeScript بالكامل قبل الدفعة التالية، مع التحقق الصارم من مطابقة إجمالي الملفات المفحوصة (`results.length === targetFiles.length`) ودون المساس بـ `eslint-baseline.json` أو تجاوز أي ملف؛ وتوسيع [check-lint-baseline.test.cjs](../server/scripts/check-lint-baseline.test.cjs) باختبارَي التقسيم والجمع.
+- **التحقق المنفّذ بعد آخر تعديل (بذاكرة Node الافتراضية ودون أي `NODE_OPTIONS`):**
+  - `node --test scripts/check-lint-baseline.test.cjs`: **`PASS` — `6/6` (`67.06ms`)**.
+  - `npm.cmd run lint:ci`: **`PASS` — `ESLint: 859 files, 0 existing errors, 214 warnings`** (`1m39s`, `exit 0`).
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2026-12-31 — إطلاق الموجة الثانية من الموارد البشرية والمرتبات (`HR-Wave 2`: أوضاع عمولات الأطباء الثلاثة، تسويات الأطباء الزائرين/المتعاونين، وبوابة الخدمة الذاتية `My HR`).** *(عقب ترقية الـ VPS حيًّا إلى **`sha-720b60a942444d7a6e1866e621af7abfbd0b4e78`** عند الترحيل `#116`.)*
 
 - **1. Schema والترحيل `#117` والصلاحيات (`117` ترحيلًا إجمالًا):**
