@@ -40,6 +40,7 @@ import {
   calculateMonthlyProration,
   LIBYA_2025_STATUTORY_DEFAULTS,
 } from '../hr/libyan-payroll-statutory.util';
+import { evaluateMedicalRegulatoryHold } from './payroll-regulatory.util';
 
 export interface StatutoryPolicyUpsertInput {
   name?: string;
@@ -57,6 +58,8 @@ export interface StatutoryPolicyUpsertInput {
   firstBracketRate?: number | string;
   excessBracketRate?: number | string;
   enforceFourEyesApproval?: boolean;
+  enforceRegulatoryHolds?: boolean;
+  enforceUnresolvedAbsenceGate?: boolean;
   commissionBasisMode?: CommissionBasisMode;
 }
 
@@ -71,6 +74,7 @@ type UnifiedStaffMember = {
   employeeId: number | null;
   userId: number | null;
   fullName: string;
+  staffCategory: string | null;
   isDoctor: boolean;
   commissionRate: Prisma.Decimal | string | number | null;
   payBasis: string;
@@ -215,6 +219,14 @@ export class PayrollService {
         firstBracketRate: firstRate,
         excessBracketRate: excessRate,
         enforceFourEyesApproval: input.enforceFourEyesApproval ?? true,
+        enforceRegulatoryHolds:
+          input.enforceRegulatoryHolds ??
+          existing?.enforceRegulatoryHolds ??
+          false,
+        enforceUnresolvedAbsenceGate:
+          input.enforceUnresolvedAbsenceGate ??
+          existing?.enforceUnresolvedAbsenceGate ??
+          false,
         commissionBasisMode:
           input.commissionBasisMode ??
           existing?.commissionBasisMode ??
@@ -410,6 +422,7 @@ export class PayrollService {
             employeeId: e.id,
             userId: e.user && !e.user.isDeleted ? e.user.id : null,
             fullName: e.fullName,
+            staffCategory: e.staffCategory ?? null,
             isDoctor: Boolean(e.user?.isDoctor),
             commissionRate: e.user?.commissionRate ?? null,
             payBasis: e.payBasis || 'MONTHLY',
@@ -439,6 +452,7 @@ export class PayrollService {
             employeeId: null,
             userId: u.id,
             fullName: u.fullName,
+            staffCategory: null,
             isDoctor: Boolean(u.isDoctor),
             commissionRate: u.commissionRate ?? null,
             payBasis: u.payBasis || 'MONTHLY',
@@ -463,6 +477,89 @@ export class PayrollService {
           })),
         ];
 
+        // HR-Wave 3: Unresolved Absence Gate (when enabled on active statutory policy)
+        if (activePolicy?.enforceUnresolvedAbsenceGate) {
+          const unresolvedAbsences = await tx.attendanceRecord.findMany({
+            where: {
+              hospitalId,
+              date: { gte: startDate, lte: endDate },
+              status: 'ABSENT',
+              OR: [
+                { absenceAuthorization: null },
+                { absenceAuthorization: 'PENDING' },
+              ],
+            },
+            include: {
+              employee: { select: { employeeNo: true, fullName: true } },
+              user: { select: { username: true, fullName: true } },
+            },
+            take: 100,
+          });
+          if (unresolvedAbsences.length > 0) {
+            const sample = [
+              ...new Set(
+                unresolvedAbsences.map(
+                  (a) =>
+                    a.employee?.employeeNo ??
+                    a.employee?.fullName ??
+                    a.user?.username ??
+                    a.user?.fullName ??
+                    `#${a.id}`,
+                ),
+              ),
+            ].slice(0, 5);
+            throw new BadRequestException(
+              `لا يمكن توليد كشف المرتبات: يوجد ${unresolvedAbsences.length} سجل غياب غير مصنّف يحتاج قرار الموارد البشرية (${sample.join('، ')}).`,
+            );
+          }
+        }
+
+        const policySnapshotJson: Prisma.InputJsonValue | undefined =
+          activePolicy
+            ? ({
+                policyId: activePolicy.id,
+                name: activePolicy.name,
+                effectiveFrom: activePolicy.effectiveFrom
+                  .toISOString()
+                  .slice(0, 10),
+                employeeSocialSecurityRate: Money.toRateDbString(
+                  activePolicy.employeeSocialSecurityRate,
+                ),
+                employerSocialSecurityRate: Money.toRateDbString(
+                  activePolicy.employerSocialSecurityRate,
+                ),
+                solidarityEnabled: activePolicy.solidarityEnabled,
+                solidarityRate: Money.toRateDbString(
+                  activePolicy.solidarityRate,
+                ),
+                taxEnabled: activePolicy.taxEnabled,
+                singleMonthlyExemption: Money.toDbString(
+                  activePolicy.singleMonthlyExemption,
+                ),
+                marriedMonthlyExemption: Money.toDbString(
+                  activePolicy.marriedMonthlyExemption,
+                ),
+                childMonthlyExemption: Money.toDbString(
+                  activePolicy.childMonthlyExemption,
+                ),
+                firstBracketLimit: Money.toDbString(
+                  activePolicy.firstBracketLimit,
+                ),
+                firstBracketRate: Money.toRateDbString(
+                  activePolicy.firstBracketRate,
+                ),
+                excessBracketRate: Money.toRateDbString(
+                  activePolicy.excessBracketRate,
+                ),
+                commissionBasisMode: activePolicy.commissionBasisMode,
+                enforceFourEyesApproval: activePolicy.enforceFourEyesApproval,
+                enforceRegulatoryHolds: activePolicy.enforceRegulatoryHolds,
+                enforceUnresolvedAbsenceGate:
+                  activePolicy.enforceUnresolvedAbsenceGate,
+                jihadTax: '0.000',
+              } as Prisma.InputJsonValue)
+            : undefined;
+
         const run = await tx.payrollRun.create({
           data: {
             hospitalId,
@@ -471,6 +568,7 @@ export class PayrollService {
             runType,
             status: PayrollStatus.DRAFT,
             createdById: userId,
+            policySnapshotJson: policySnapshotJson ?? Prisma.JsonNull,
           },
         });
 
@@ -1142,11 +1240,37 @@ export class PayrollService {
             ),
           );
 
+          // HR-Wave 3: Medical credential regulatory hold (when enabled on active policy)
+          let isHold = false;
+          let holdReason: string | null = null;
+          if (activePolicy?.enforceRegulatoryHolds) {
+            const creds = ownerFilters.length
+              ? await tx.staffCredential.findMany({
+                  where: { hospitalId, OR: ownerFilters },
+                  select: {
+                    credentialType: true,
+                    title: true,
+                    expiryDate: true,
+                    status: true,
+                  },
+                })
+              : [];
+            const holdEval = evaluateMedicalRegulatoryHold(
+              { staffCategory: emp.staffCategory, isDoctor: emp.isDoctor },
+              creds,
+              endDate,
+            );
+            isHold = holdEval.isHold;
+            holdReason = holdEval.holdReason;
+          }
+
           await tx.payrollSlip.create({
             data: {
               payrollRunId: run.id,
               userId: emp.userId,
               employeeId: emp.employeeId,
+              isHold,
+              holdReason,
               basicSalary: Money.toDbString(basicDec),
               housingAllowance: Money.toDbString(housingDec),
               transportAllowance: Money.toDbString(transportDec),
@@ -1882,30 +2006,38 @@ export class PayrollService {
         throw new NotFoundException('كشف الرواتب غير موجود.');
       }
 
-      const run = await tx.payrollRun.findUniqueOrThrow({ where: { id } });
+      const run = await tx.payrollRun.findUniqueOrThrow({
+        where: { id },
+        include: { slips: true },
+      });
       if (run.status !== PayrollStatus.APPROVED) {
         throw new BadRequestException(
           'الصرف الفعلي متاح فقط لكشف مرتبات معتمد (APPROVED).',
         );
       }
 
-      const totalNetDec = Money.roundDecimal(run.totalNet, 3);
+      const payableSlips = run.slips.filter((s) => !s.isHold && !s.isPaid);
+      const heldSlipsCount = run.slips.filter((s) => s.isHold).length;
+      const payableNetDec = payableSlips.length
+        ? Money.sumPosted(...payableSlips.map((s) => s.netSalary))
+        : Money.decimal(0);
+
       let bankDec = Money.decimal(0);
       let cashDec = Money.decimal(0);
 
       if (input.paymentMethod === 'BANK') {
-        bankDec = totalNetDec;
+        bankDec = payableNetDec;
       } else if (input.paymentMethod === 'CASH') {
-        cashDec = totalNetDec;
+        cashDec = payableNetDec;
       } else if (input.paymentMethod === 'SPLIT') {
         bankDec = Money.roundDecimal(input.bankAmount ?? 0, 3);
         cashDec = Money.roundDecimal(input.cashAmount ?? 0, 3);
         if (bankDec.lt(0) || cashDec.lt(0)) {
           throw new BadRequestException('مبالغ الصرف لا يمكن أن تكون سالبة.');
         }
-        if (!Money.eq(Money.sumPosted(bankDec, cashDec), totalNetDec)) {
+        if (!Money.eq(Money.sumPosted(bankDec, cashDec), payableNetDec)) {
           throw new BadRequestException(
-            `مجموع الصرف المصرفي والنقدي يجب أن يساوي صافي الكشف (${Money.toDbString(totalNetDec)} د.ل).`,
+            `مجموع الصرف المصرفي والنقدي يجب أن يساوي صافي المستحق غير المجمّد (${Money.toDbString(payableNetDec)} د.ل).`,
           );
         }
       } else {
@@ -1913,72 +2045,84 @@ export class PayrollService {
       }
 
       const payDate = new Date();
-      const { financialYear: fy, period } = await financialPeriod(
-        tx,
-        hospitalId,
-        payDate,
-      );
-      const payableAcc = await this.accounting.getSystemAccountOrThrow(
-        hospitalId,
-        SystemAccountKey.SALARIES_PAYABLE,
-        tx,
-      );
+      let disbursementEntryId: number | null = null;
 
-      const lines: Array<{
-        accountId: number;
-        debit: string;
-        credit: string;
-        description: string;
-      }> = [
-        {
-          accountId: payableAcc.id,
-          debit: Money.toDbString(totalNetDec),
-          credit: '0.000',
-          description: `إقفال رواتب مستحقة لشهر ${run.month}/${run.year}`,
-        },
-      ];
-
-      if (bankDec.gt(0)) {
-        const bankAcc = await this.accounting.getSystemAccountOrThrow(
+      if (payableNetDec.gt(0)) {
+        const { financialYear: fy, period } = await financialPeriod(
+          tx,
           hospitalId,
-          SystemAccountKey.BANK_MAIN,
+          payDate,
+        );
+        const payableAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.SALARIES_PAYABLE,
           tx,
         );
-        lines.push({
-          accountId: bankAcc.id,
-          debit: '0.000',
-          credit: Money.toDbString(bankDec),
-          description: `تحويل مصرفي لرواتب شهر ${run.month}/${run.year}`,
+
+        const lines: Array<{
+          accountId: number;
+          debit: string;
+          credit: string;
+          description: string;
+        }> = [
+          {
+            accountId: payableAcc.id,
+            debit: Money.toDbString(payableNetDec),
+            credit: '0.000',
+            description: `إقفال رواتب مستحقة لشهر ${run.month}/${run.year}`,
+          },
+        ];
+
+        if (bankDec.gt(0)) {
+          const bankAcc = await this.accounting.getSystemAccountOrThrow(
+            hospitalId,
+            SystemAccountKey.BANK_MAIN,
+            tx,
+          );
+          lines.push({
+            accountId: bankAcc.id,
+            debit: '0.000',
+            credit: Money.toDbString(bankDec),
+            description: `تحويل مصرفي لرواتب شهر ${run.month}/${run.year}`,
+          });
+        }
+        if (cashDec.gt(0)) {
+          const cashAcc = await this.accounting.getSystemAccountOrThrow(
+            hospitalId,
+            SystemAccountKey.CASH_MAIN,
+            tx,
+          );
+          lines.push({
+            accountId: cashAcc.id,
+            debit: '0.000',
+            credit: Money.toDbString(cashDec),
+            description: `صرف نقدي لرواتب شهر ${run.month}/${run.year}`,
+          });
+        }
+
+        const entry = await tx.accountingEntry.create({
+          data: {
+            hospitalId,
+            entryDate: payDate,
+            financialYearId: fy.id,
+            financialPeriodId: period.id,
+            sourceModule: AccountingSourceModule.PAYROLL,
+            sourceId: run.id,
+            postingKey: `payroll-disbursement:${hospitalId}:${run.id}`,
+            description: `صرف رواتب شهر ${run.month}/${run.year} (${input.paymentMethod})`,
+            createdById: userId,
+            lines: { create: lines },
+          },
         });
-      }
-      if (cashDec.gt(0)) {
-        const cashAcc = await this.accounting.getSystemAccountOrThrow(
-          hospitalId,
-          SystemAccountKey.CASH_MAIN,
-          tx,
-        );
-        lines.push({
-          accountId: cashAcc.id,
-          debit: '0.000',
-          credit: Money.toDbString(cashDec),
-          description: `صرف نقدي لرواتب شهر ${run.month}/${run.year}`,
-        });
+        disbursementEntryId = entry.id;
       }
 
-      const entry = await tx.accountingEntry.create({
-        data: {
-          hospitalId,
-          entryDate: payDate,
-          financialYearId: fy.id,
-          financialPeriodId: period.id,
-          sourceModule: AccountingSourceModule.PAYROLL,
-          sourceId: run.id,
-          postingKey: `payroll-disbursement:${hospitalId}:${run.id}`,
-          description: `صرف رواتب شهر ${run.month}/${run.year} (${input.paymentMethod})`,
-          createdById: userId,
-          lines: { create: lines },
-        },
-      });
+      if (payableSlips.length > 0) {
+        await tx.payrollSlip.updateMany({
+          where: { id: { in: payableSlips.map((s) => s.id) } },
+          data: { isPaid: true, paidAt: payDate },
+        });
+      }
 
       const updated = await tx.payrollRun.update({
         where: { id: run.id },
@@ -1990,7 +2134,7 @@ export class PayrollService {
           bankDisbursedAmount: Money.toDbString(bankDec),
           cashDisbursedAmount: Money.toDbString(cashDec),
           paymentReference: input.paymentReference?.trim() || null,
-          disbursementEntryId: entry.id,
+          disbursementEntryId,
         },
       });
 
@@ -2006,8 +2150,255 @@ export class PayrollService {
           paymentMethod: input.paymentMethod,
           bankAmount: Money.toDbString(bankDec),
           cashAmount: Money.toDbString(cashDec),
+          heldSlipsCount,
           paymentReference: updated.paymentReference,
-          disbursementEntryId: entry.id,
+          disbursementEntryId,
+        },
+      });
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
+  // 3.b RELEASE REGULATORY HOLD ON INDIVIDUAL SLIP (HR-Wave 3)
+  // =========================================================================
+
+  async releaseSlipHold(
+    hospitalId: number,
+    runId: number,
+    slipId: number,
+    userId: number,
+    paymentMethod: 'BANK' | 'CASH' = 'BANK',
+  ) {
+    if (paymentMethod !== 'BANK' && paymentMethod !== 'CASH') {
+      throw new BadRequestException('طريقة الصرف المدعومة: BANK أو CASH.');
+    }
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${runId} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+      const runStatus = lockedRuns[0].status;
+      if (
+        runStatus !== PayrollStatus.APPROVED &&
+        runStatus !== PayrollStatus.PAID
+      ) {
+        throw new BadRequestException(
+          'فك التجميد متاح فقط لكشف مرتبات معتمد أو مصروف (APPROVED / PAID).',
+        );
+      }
+
+      const lockedSlips = await tx.$queryRaw<
+        Array<{ id: number; payrollRunId: number; isHold: boolean }>
+      >`SELECT "id", "payrollRunId", "isHold" FROM "PayrollSlip" WHERE "id" = ${slipId} AND "payrollRunId" = ${runId} FOR UPDATE`;
+      if (!lockedSlips.length) {
+        throw new NotFoundException('قسيمة الراتب غير موجودة في هذا الكشف.');
+      }
+
+      const slip = await tx.payrollSlip.findUniqueOrThrow({
+        where: { id: slipId },
+        include: {
+          employee: { select: { staffCategory: true, fullName: true } },
+          user: { select: { isDoctor: true, fullName: true } },
+        },
+      });
+      if (!slip.isHold) {
+        throw new BadRequestException('هذه القسيمة غير مجمّدة حاليًا.');
+      }
+
+      const ownerFilters: Array<{ employeeId: number } | { userId: number }> = [
+        ...(slip.employeeId ? [{ employeeId: slip.employeeId }] : []),
+        ...(slip.userId ? [{ userId: slip.userId }] : []),
+      ];
+      const creds = ownerFilters.length
+        ? await tx.staffCredential.findMany({
+            where: { hospitalId, OR: ownerFilters },
+            select: {
+              credentialType: true,
+              title: true,
+              expiryDate: true,
+              status: true,
+            },
+          })
+        : [];
+      const evalRes = evaluateMedicalRegulatoryHold(
+        {
+          staffCategory: slip.employee?.staffCategory ?? null,
+          isDoctor: Boolean(slip.user?.isDoctor),
+        },
+        creds,
+        new Date(),
+      );
+      if (evalRes.isHold) {
+        throw new BadRequestException(
+          `لا يمكن فك التجميد قبل تجديد الترخيص أو الشهادة الصحية: ${evalRes.holdReason}`,
+        );
+      }
+
+      const now = new Date();
+      let holdReleaseEntryId: number | null = null;
+      let isPaid = slip.isPaid;
+      let paidAt = slip.paidAt;
+
+      if (
+        runStatus === PayrollStatus.PAID &&
+        !slip.isPaid &&
+        Money.isPositive(slip.netSalary)
+      ) {
+        const { financialYear: fy, period } = await financialPeriod(
+          tx,
+          hospitalId,
+          now,
+        );
+        const payableAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.SALARIES_PAYABLE,
+          tx,
+        );
+        const sourceAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          paymentMethod === 'BANK'
+            ? SystemAccountKey.BANK_MAIN
+            : SystemAccountKey.CASH_MAIN,
+          tx,
+        );
+        const netStr = Money.toDbString(slip.netSalary);
+        const staffName =
+          slip.employee?.fullName ?? slip.user?.fullName ?? `#${slip.id}`;
+        const entry = await tx.accountingEntry.create({
+          data: {
+            hospitalId,
+            entryDate: now,
+            financialYearId: fy.id,
+            financialPeriodId: period.id,
+            sourceModule: AccountingSourceModule.PAYROLL,
+            sourceId: runId,
+            postingKey: `payroll-hold-release:${hospitalId}:${slip.id}`,
+            description: `صرف راتب مجمّد بعد تجديد الترخيص: ${staffName}`,
+            createdById: userId,
+            lines: {
+              create: [
+                {
+                  accountId: payableAcc.id,
+                  debit: netStr,
+                  credit: '0.000',
+                  description: `تسوية مستحق مجمّد (${staffName})`,
+                },
+                {
+                  accountId: sourceAcc.id,
+                  debit: '0.000',
+                  credit: netStr,
+                  description: `صرف ${paymentMethod} لمستحق مجمّد (${staffName})`,
+                },
+              ],
+            },
+          },
+        });
+        holdReleaseEntryId = entry.id;
+        isPaid = true;
+        paidAt = now;
+      }
+
+      const updated = await tx.payrollSlip.update({
+        where: { id: slipId },
+        data: {
+          isHold: false,
+          holdReason:
+            'تم فك التجميد بعد التحقق من سريان الترخيص والشهادة الصحية.',
+          holdReleasedById: userId,
+          holdReleasedAt: now,
+          isPaid,
+          paidAt,
+          holdReleaseEntryId,
+        },
+      });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'RELEASE_PAYROLL_SLIP_HOLD',
+        entity: 'PayrollSlip',
+        entityId: slipId,
+        details: {
+          payrollRunId: runId,
+          paymentMethod,
+          isPaid,
+          holdReleaseEntryId,
+          netSalary: Money.toDbString(slip.netSalary),
+        },
+      });
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
+  // 3.c CLOSE PAYROLL RUN (PAID -> CLOSED once all holds resolved & paid)
+  // =========================================================================
+
+  async closePayroll(hospitalId: number, id: number, userId: number) {
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${id} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+      if (lockedRuns[0].status !== PayrollStatus.PAID) {
+        throw new BadRequestException(
+          'يمكن إقفال كشوف المرتبات المصروفة فقط (PAID).',
+        );
+      }
+
+      const slips = await tx.payrollSlip.findMany({
+        where: { payrollRunId: id },
+        select: { id: true, isHold: true, isPaid: true, netSalary: true },
+      });
+      const unresolvedCount = slips.filter(
+        (s) => s.isHold || (!s.isPaid && Money.isPositive(s.netSalary)),
+      ).length;
+      if (unresolvedCount > 0) {
+        throw new BadRequestException(
+          `لا يمكن إقفال كشف المرتبات نهائيًا لوجود ${unresolvedCount} قسيمة مجمّدة أو غير مصروفة؛ يجب فك التجميد وصرفها أولًا.`,
+        );
+      }
+
+      const updated = await tx.payrollRun.update({
+        where: { id },
+        data: {
+          status: PayrollStatus.CLOSED,
+          closedById: userId,
+          closedAt: new Date(),
+        },
+      });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'CLOSE_PAYROLL_RUN',
+        entity: 'PayrollRun',
+        entityId: id,
+        details: {
+          month: updated.month,
+          year: updated.year,
+          slipsCount: slips.length,
+          totalNet: Money.toDbString(updated.totalNet),
         },
       });
 
@@ -2309,15 +2700,16 @@ export class PayrollService {
     if (!run) throw new NotFoundException('كشف الرواتب غير موجود.');
     if (
       run.status !== PayrollStatus.APPROVED &&
-      run.status !== PayrollStatus.PAID
+      run.status !== PayrollStatus.PAID &&
+      run.status !== PayrollStatus.CLOSED
     ) {
       throw new BadRequestException(
-        'تصدير حافظة المصرف متاح فقط بعد اعتماد كشف المرتبات (APPROVED / PAID).',
+        'تصدير حافظة المصرف متاح فقط بعد اعتماد كشف المرتبات (APPROVED / PAID / CLOSED).',
       );
     }
 
     const rows = run.slips
-      .filter((s) => Money.isPositive(s.netSalary))
+      .filter((s) => !s.isHold && Money.isPositive(s.netSalary))
       .map((s, idx) => ({
         seq: idx + 1,
         employeeNo: s.employee?.employeeNo ?? `USR-${s.userId ?? s.id}`,

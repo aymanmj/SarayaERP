@@ -547,6 +547,8 @@ async function main() {
     { code: 'payroll:approve', description: 'مراجعة واعتماد مسودات الرواتب أو إرجاعها للموارد البشرية' },
     { code: 'payroll:disburse', description: 'صرف الرواتب المعتمدة وتصدير حوافظ المصرف' },
     { code: 'payroll:reverse', description: 'عكس مسير الرواتب المعتمد غير المصروف' },
+    { code: 'payroll:hold:release', description: 'فك تجميد مستحقات الكادر الطبي بعد تجديد التراخيص وصرفها' },
+    { code: 'payroll:close', description: 'الإقفال النهائي لكشوف المرتبات المصروفة بالكامل' },
     { code: 'payroll:manage', description: 'إدارة الرواتب والأجور' },
     { code: 'attendance:manage', description: 'إدارة الحضور والانصراف والبصمة' },
     { code: 'quality:incidents:view', description: 'عرض حوادث الجودة وسلامة المرضى' },
@@ -883,6 +885,7 @@ async function main() {
       'payroll:approve',
       'payroll:disburse',
       'payroll:reverse',
+      'payroll:hold:release',
       'reports:manage',
       'analytics:manage',
       'commission:view',
@@ -1014,11 +1017,103 @@ async function main() {
       'system:manage',
       'integration:manage',
     ],
+
+    // 15. المدير المالي (Finance Manager)
+    FINANCE_MANAGER: [
+      ...baselineStaffPermissions,
+      'acc:dashboard:view',
+      'acc:entries:view',
+      'acc:entries:create',
+      'acc:reports:view',
+      'acc:settings:manage',
+      'acc:year:close',
+      'acc:cost_centers:manage',
+      'acc:opening-balances',
+      'acc:treasury:manage',
+      'acc:treasury:approve',
+      'payroll:view',
+      'payroll:approve',
+      'payroll:disburse',
+      'payroll:reverse',
+      'payroll:hold:release',
+      'payroll:close',
+      'commission:view',
+      'commission:manage',
+      'reports:manage',
+      'analytics:manage',
+      'hr:view',
+      'hr:employees:view',
+      'hr:credentials:view',
+    ],
+
+    // 16. مدير الموارد البشرية (HR Manager)
+    HR_MANAGER: [
+      ...baselineStaffPermissions,
+      'hr:view',
+      'hr:manage',
+      'payroll:view',
+      'payroll:prepare',
+      'attendance:manage',
+      'departments:view',
+      'specialties:view',
+      'hr:dashboard:view',
+      'hr:employees:view',
+      'hr:employees:manage',
+      'hr:shifts:manage',
+      'hr:leave:manage',
+      'hr:payroll:manage',
+      'hr:attendance:manage',
+      'hr:credentials:view',
+      'hr:credentials:manage',
+      'hr:credentials:verify',
+      'commission:view',
+      'commission:manage',
+      'archive:view',
+      'archive:correspondence:route',
+    ],
+
+    // 17. موظف موارد بشرية (HR Officer)
+    HR_OFFICER: [
+      ...baselineStaffPermissions,
+      'hr:view',
+      'hr:dashboard:view',
+      'hr:employees:view',
+      'hr:employees:manage',
+      'hr:attendance:manage',
+      'attendance:manage',
+      'hr:credentials:view',
+      'hr:payroll:manage',
+      'departments:view',
+      'payroll:view',
+      'payroll:prepare',
+    ],
+
+    // 18. المدقق المالي والأمني (Auditor)
+    AUDITOR: [
+      ...baselineStaffPermissions,
+      'acc:dashboard:view',
+      'acc:entries:view',
+      'acc:reports:view',
+      'payroll:view',
+      'commission:view',
+      'hr:view',
+      'hr:employees:view',
+      'hr:credentials:view',
+      'admin:audit:view',
+      'compliance:view',
+      'audit:manage',
+      'reports:manage',
+      'analytics:manage',
+      'archive:view',
+    ],
   };
 
   for (const [roleName, permissions] of Object.entries(rolePermissionMapping)) {
-    const role = await prisma.role.findUnique({ where: { name: roleName } });
-    if (!role) continue;
+    const role = await prisma.role.upsert({
+      where: { name: roleName },
+      update: {},
+      create: { name: roleName, isSystem: true },
+    });
 
     for (const permCode of permissions) {
       const permission = await prisma.permission.findUnique({

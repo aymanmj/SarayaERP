@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Param,
@@ -15,6 +16,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { AuditInTransaction } from '../audit/audit.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
 import { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 
@@ -89,20 +91,48 @@ export class UsersController {
     return this.usersService.findAllPermissions();
   }
 
-  // ✅ [NEW] Update role permissions
+  // ✅ [NEW] Sync enterprise RBAC catalog idempotently
+  @Post('roles/sync-catalog')
+  @AuditInTransaction()
+  @Permissions('users:manage')
+  async syncCatalog() {
+    return this.usersService.syncRbacCatalog();
+  }
+
+  // ✅ [NEW] Create custom role
+  @Post('roles')
+  @AuditInTransaction()
+  @Permissions('users:manage')
+  async createRole(
+    @Body()
+    body: { name: string; description?: string; permissionIds?: number[] },
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.usersService.createRole(body, Boolean(user.isSuperAdmin));
+  }
+
+  // ✅ [NEW] Delete unused custom role
+  @Delete('roles/:id')
+  @AuditInTransaction()
+  @Permissions('users:manage')
+  async deleteRole(@Param('id', ParseIntPipe) id: number) {
+    return this.usersService.deleteRole(id);
+  }
+
+  // ✅ [NEW] Update role permissions (hospital ADMIN can manage non-sovereign roles)
   @Patch('roles/:id/permissions')
+  @AuditInTransaction()
   @Permissions('users:manage')
   async updateRolePermissions(
     @Param('id', ParseIntPipe) id: number,
     @Body() body: UpdateRolePermissionsDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    if (!user.isSuperAdmin) {
-      throw new ForbiddenException(
-        'إدارة الأدوار العامة متاحة لإدارة المنصة فقط',
-      );
-    }
-    return this.usersService.updateRolePermissions(id, body.permissionIds);
+    return this.usersService.updateRolePermissions(
+      id,
+      body.permissionIds,
+      Boolean(user.isSuperAdmin),
+    );
   }
 
   // ✅ [Diagnostic] Fix Doctor Permissions

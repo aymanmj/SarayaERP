@@ -3,6 +3,8 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Logger,
+  OnModuleInit,
   Optional,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -11,8 +13,16 @@ import * as bcrypt from 'bcrypt';
 import { LicenseService } from '../licensing/license.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { invalidateStaffSessions } from '../auth/staff-session-lock';
+import { syncRbacCatalog } from './rbac-catalog';
 
 const PLATFORM_PRIVILEGED_ROLES = new Set(['SUPER_ADMIN', 'SYSTEM_ADMIN']);
+const HOSPITAL_PROTECTED_ROLES = new Set([
+  'SUPER_ADMIN',
+  'SYSTEM_ADMIN',
+  'ADMIN',
+]);
+const PLATFORM_RESTRICTED_PERMS = new Set(['admin:all', 'system:manage']);
+const ROLE_CODE_REGEX = /^[A-Z][A-Z0-9_]{2,49}$/;
 
 function sanitizeUser<
   T extends { passwordHash?: unknown; mfaSecret?: unknown },
@@ -63,12 +73,34 @@ export interface UpdateUserInput {
 }
 
 @Injectable()
-export class UsersService {
+export class UsersService implements OnModuleInit {
+  private readonly logger = new Logger(UsersService.name);
+
   constructor(
     private prisma: PrismaService,
     private licenseService: LicenseService,
     @Optional() private eventEmitter?: EventEmitter2,
   ) {}
+
+  async onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    try {
+      const summary = await syncRbacCatalog(this.prisma);
+      this.logger.log(
+        `RBAC catalog synced: ${summary.permissionsUpserted} permissions, ${summary.rolesSynced} roles (+${summary.assignmentsAdded}/-${summary.assignmentsRemoved} links)`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `RBAC catalog auto-sync skipped: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  async syncRbacCatalog() {
+    const result = await syncRbacCatalog(this.prisma);
+    this.eventEmitter?.emit('auth.role_permissions_updated', { roleId: 0 });
+    return result;
+  }
 
   async findAll(hospitalId: number) {
     const users = await this.prisma.user.findMany({
@@ -434,8 +466,118 @@ export class UsersService {
     });
   }
 
+  // ✅ [NEW] Create custom role
+  async createRole(
+    data: { name: string; description?: string; permissionIds?: number[] },
+    actorIsSuperAdmin = false,
+  ) {
+    const normalizedName = (data.name ?? '').trim().toUpperCase();
+    if (!ROLE_CODE_REGEX.test(normalizedName)) {
+      throw new BadRequestException(
+        'اسم الدور يجب أن يبدأ بحرف إنجليزي كبير ويتكون من أحرف/أرقام/شرطة سفلية (3 إلى 50 حرفًا).',
+      );
+    }
+    if (HOSPITAL_PROTECTED_ROLES.has(normalizedName)) {
+      throw new ForbiddenException('لا يمكن إنشاء دور بهذا الاسم المحجوز.');
+    }
+    const existing = await this.prisma.role.findUnique({
+      where: { name: normalizedName },
+    });
+    if (existing) {
+      throw new BadRequestException('يوجد دور بهذا الاسم مسبقًا.');
+    }
+
+    const permissionIds = Array.isArray(data.permissionIds)
+      ? [...new Set(data.permissionIds)]
+      : [];
+    if (
+      permissionIds.some(
+        (id) => !Number.isSafeInteger(id) || id <= 0 || id > 2147483647,
+      )
+    ) {
+      throw new BadRequestException('معرفات الصلاحيات غير صالحة.');
+    }
+
+    if (permissionIds.length > 0 && !actorIsSuperAdmin) {
+      const restricted = await this.prisma.permission.findMany({
+        where: {
+          id: { in: permissionIds },
+          code: { in: [...PLATFORM_RESTRICTED_PERMS] },
+        },
+        select: { code: true },
+      });
+      if (restricted.length > 0) {
+        throw new ForbiddenException(
+          'لا تملك صلاحية إسناد صلاحيات إدارة المنصة.',
+        );
+      }
+    }
+
+    const role = await this.prisma.$transaction(async (tx) => {
+      if (permissionIds.length > 0) {
+        const count = await tx.permission.count({
+          where: { id: { in: permissionIds } },
+        });
+        if (count !== permissionIds.length) {
+          throw new BadRequestException('تحتوي القائمة على صلاحية غير موجودة.');
+        }
+      }
+      const created = await tx.role.create({
+        data: {
+          name: normalizedName,
+          description: data.description?.trim() || null,
+          isSystem: false,
+        },
+      });
+      if (permissionIds.length > 0) {
+        await tx.rolePermission.createMany({
+          data: permissionIds.map((permissionId) => ({
+            roleId: created.id,
+            permissionId,
+          })),
+        });
+      }
+      return tx.role.findUniqueOrThrow({
+        where: { id: created.id },
+        include: { rolePermissions: { include: { permission: true } } },
+      });
+    });
+
+    this.eventEmitter?.emit('auth.role_permissions_updated', {
+      roleId: role.id,
+    });
+    return role;
+  }
+
+  // ✅ [NEW] Delete unused custom role
+  async deleteRole(roleId: number) {
+    const role = await this.prisma.role.findUnique({
+      where: { id: roleId },
+      include: { _count: { select: { userRoles: true } } },
+    });
+    if (!role) throw new NotFoundException('الدور غير موجود.');
+    if (role.isSystem || HOSPITAL_PROTECTED_ROLES.has(role.name)) {
+      throw new BadRequestException('لا يمكن حذف الأدوار النظامية الأساسية.');
+    }
+    if (role._count.userRoles > 0) {
+      throw new BadRequestException(
+        'لا يمكن حذف دور مسند حاليًا لمستخدمين؛ انقل المستخدمين أولًا.',
+      );
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.rolePermission.deleteMany({ where: { roleId } });
+      await tx.role.delete({ where: { id: roleId } });
+    });
+    this.eventEmitter?.emit('auth.role_permissions_updated', { roleId });
+    return { deleted: true, roleId };
+  }
+
   // ✅ [NEW] Update permissions for a role
-  async updateRolePermissions(roleId: number, permissionIds: number[]) {
+  async updateRolePermissions(
+    roleId: number,
+    permissionIds: number[],
+    actorIsSuperAdmin = false,
+  ) {
     if (
       !Number.isSafeInteger(roleId) ||
       roleId <= 0 ||
@@ -448,10 +590,32 @@ export class UsersService {
     )
       throw new BadRequestException('معرفات الدور والصلاحيات غير صالحة');
     const updatedRole = await this.prisma.$transaction(async (tx) => {
-      const roles = await tx.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Role" WHERE id = ${roleId} FOR UPDATE
+      const roles = await tx.$queryRaw<{ id: number; name: string }[]>`
+        SELECT id, name FROM "Role" WHERE id = ${roleId} FOR UPDATE
       `;
       if (!roles.length) throw new NotFoundException('الدور غير موجود');
+      if (
+        !actorIsSuperAdmin &&
+        HOSPITAL_PROTECTED_ROLES.has(roles[0].name.trim().toUpperCase())
+      ) {
+        throw new ForbiddenException(
+          'لا تملك صلاحية تعديل صلاحيات الأدوار السيادية.',
+        );
+      }
+      if (permissionIds.length > 0 && !actorIsSuperAdmin) {
+        const restricted = await tx.permission.findMany({
+          where: {
+            id: { in: permissionIds },
+            code: { in: [...PLATFORM_RESTRICTED_PERMS] },
+          },
+          select: { code: true },
+        });
+        if (restricted.length > 0) {
+          throw new ForbiddenException(
+            'لا تملك صلاحية إسناد صلاحيات إدارة المنصة.',
+          );
+        }
+      }
       const permissions = await tx.permission.count({
         where: { id: { in: permissionIds } },
       });

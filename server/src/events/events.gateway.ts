@@ -619,4 +619,10 @@ export class EventsGateway
     if (!this.server) return;
     this.server.emit('license:updated', payload);
   }
+
+  @OnEvent('auth.role_permissions_updated')
+  handleRolePermissionsUpdated(payload: { roleId: number }) {
+    if (!this.server) return;
+    this.server.emit('permissions:updated', payload);
+  }
 }

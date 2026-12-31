@@ -102,6 +102,12 @@ const roleColors: Record<string, string> = {
   LAB_TECH: "bg-indigo-500/10 text-indigo-400 border-indigo-500/30",
   RADIOLOGY_TECH: "bg-cyan-500/10 text-cyan-400 border-cyan-500/30",
   QUALITY_MANAGER: "bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/30",
+  FINANCE_MANAGER: "bg-emerald-500/15 text-emerald-300 border-emerald-500/40",
+  ACCOUNTANT: "bg-amber-500/15 text-amber-300 border-amber-500/40",
+  HR_MANAGER: "bg-violet-500/15 text-violet-300 border-violet-500/40",
+  HR_OFFICER: "bg-pink-500/15 text-pink-300 border-pink-500/40",
+  HR: "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-500/40",
+  AUDITOR: "bg-slate-500/20 text-slate-200 border-slate-400/40",
 };
 
 // ===== PERMISSION GROUP LABELS =====
@@ -121,6 +127,17 @@ const getPermissionGroupLabels = (t: any): Record<string, { label: string; icon:
   inventory: { label: t("settings.usersAndRoles.key_2133566806", "المخزون"), icon: "🏭" },
   assets: { label: t("settings.usersAndRoles.key_706667227", "الأصول والصيانة"), icon: "🏗️" },
   integration: { label: t("settings.usersAndRoles.key_94601681", "الربط والأنظمة"), icon: "🔌" },
+  payroll: { label: "الرواتب والأجور", icon: "💵" },
+  commission: { label: "عمولات الأطباء والزائرين", icon: "🩺" },
+  insurance: { label: "التأمين الصحي", icon: "🛡️" },
+  claims: { label: "المطالبات الطبية", icon: "📑" },
+  quality: { label: "الجودة وسلامة المرضى", icon: "✅" },
+  archive: { label: "الأرشيف الطبي", icon: "🗂️" },
+  reports: { label: "التقارير الإدارية والمالية", icon: "📊" },
+  analytics: { label: "التحليلات ومؤشرات الأداء", icon: "📈" },
+  users: { label: "المستخدمون والأدوار", icon: "🔐" },
+  departments: { label: "الأقسام والوحدات", icon: "🏢" },
+  services: { label: "الخدمات والأسعار", icon: "🧾" },
   system: { label: t("settings.usersAndRoles.key_622975059", "النظام"), icon: "🖥️" },
 });
 
@@ -163,6 +180,12 @@ export default function UsersAndRolesPage() {
   const [selectedRole, setSelectedRole] = useState<Role | null>(null);
   const [selectedPermissionIds, setSelectedPermissionIds] = useState<number[]>([]);
   const [saving, setSaving] = useState(false);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [showCreateRoleModal, setShowCreateRoleModal] = useState(false);
+  const [newRoleName, setNewRoleName] = useState("");
+  const [newRoleDesc, setNewRoleDesc] = useState("");
+  const [creatingRole, setCreatingRole] = useState(false);
+  const [deletingRole, setDeletingRole] = useState(false);
 
   // ===== DATA LOADING =====
   const loadUsersData = async () => {
@@ -194,6 +217,15 @@ export default function UsersAndRolesPage() {
       ]);
       setRoles(rolesRes.data);
       setAllPermissions(permsRes.data);
+      setSelectedRole((prev) => {
+        if (!prev) return prev;
+        const updated = rolesRes.data.find((r) => r.id === prev.id);
+        if (updated) {
+          setSelectedPermissionIds(updated.rolePermissions?.map((rp) => rp.permission.id) || []);
+          return updated;
+        }
+        return null;
+      });
     } catch {
       toast.error(t("settings.usersAndRoles.key_711151424", "فشل تحميل بيانات الأدوار"));
     } finally {
@@ -319,6 +351,103 @@ export default function UsersAndRolesPage() {
     setSelectedPermissionIds((prev) =>
       prev.includes(permId) ? prev.filter((id) => id !== permId) : [...prev, permId]
     );
+  };
+
+  const sodWarnings = useMemo(() => {
+    const selectedCodes = new Set(
+      allPermissions
+        .filter((p) => selectedPermissionIds.includes(p.id))
+        .map((p) => p.code)
+    );
+    const conflictPairs: Array<[string, string, string]> = [
+      [
+        "payroll:prepare",
+        "payroll:approve",
+        "تعارض فصل المهام (SoD): الجمع بين إعداد مسودة الرواتب (payroll:prepare) واعتمادها مالياً (payroll:approve) في نفس الدور.",
+      ],
+      [
+        "payroll:prepare",
+        "payroll:disburse",
+        "تعارض فصل المهام (SoD): الجمع بين إعداد مسودة الرواتب (payroll:prepare) وصرفها (payroll:disburse) في نفس الدور.",
+      ],
+      [
+        "payroll:prepare",
+        "payroll:reverse",
+        "تعارض فصل المهام (SoD): الجمع بين إعداد مسودة الرواتب (payroll:prepare) وعكسها (payroll:reverse) في نفس الدور.",
+      ],
+      [
+        "payroll:prepare",
+        "payroll:hold:release",
+        "تعارض فصل المهام (SoD): الجمع بين إعداد مسودة الرواتب (payroll:prepare) وفك تجميد القسائم (payroll:hold:release) في نفس الدور.",
+      ],
+      [
+        "payroll:prepare",
+        "payroll:close",
+        "تعارض فصل المهام (SoD): الجمع بين إعداد مسودة الرواتب (payroll:prepare) وإقفال الكشف نهائياً (payroll:close) في نفس الدور.",
+      ],
+    ];
+    return conflictPairs
+      .filter(([a, b]) => selectedCodes.has(a) && selectedCodes.has(b))
+      .map(([, , message]) => message);
+  }, [allPermissions, selectedPermissionIds]);
+
+  const handleSyncCatalog = async () => {
+    setSyncingCatalog(true);
+    try {
+      await apiClient.post("/users/roles/sync-catalog");
+      toast.success("تمت مزامنة الصلاحيات والأدوار القياسية بنجاح");
+      await loadRolesData();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || "فشل مزامنة الصلاحيات والأدوار القياسية");
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
+
+  const handleCreateRole = async () => {
+    const trimmedName = newRoleName.trim();
+    if (!trimmedName) {
+      toast.warning("يرجى إدخال اسم الدور المخصّص");
+      return;
+    }
+    setCreatingRole(true);
+    try {
+      const res = await apiClient.post<Role>("/users/roles", {
+        name: trimmedName,
+        description: newRoleDesc.trim() || undefined,
+      });
+      toast.success(`تم إنشاء الدور المخصّص "${res.data?.name || trimmedName}" بنجاح`);
+      setNewRoleName("");
+      setNewRoleDesc("");
+      setShowCreateRoleModal(false);
+      await loadRolesData();
+      if (res.data?.id) {
+        setSelectedRole(res.data);
+        setSelectedPermissionIds(res.data.rolePermissions?.map((rp) => rp.permission.id) || []);
+      }
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || "فشل إنشاء الدور المخصّص");
+    } finally {
+      setCreatingRole(false);
+    }
+  };
+
+  const handleDeleteRole = async () => {
+    if (!selectedRole || selectedRole.isSystem) return;
+    const confirmed = window.confirm(`هل أنت متأكد من حذف الدور المخصّص "${selectedRole.name}"؟`);
+    if (!confirmed) return;
+    setDeletingRole(true);
+    try {
+      await apiClient.delete(`/users/roles/${selectedRole.id}`);
+      toast.success(`تم حذف الدور "${selectedRole.name}" بنجاح`);
+      setSelectedRole(null);
+      setSelectedPermissionIds([]);
+      await loadRolesData();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || "فشل حذف الدور المخصّص");
+    } finally {
+      setDeletingRole(false);
+    }
   };
 
   const handleSaveRolePermissions = async () => {
@@ -522,9 +651,26 @@ export default function UsersAndRolesPage() {
           <div className="h-full flex gap-6">
             {/* Roles Sidebar */}
             <div className="w-72 flex-shrink-0 bg-slate-900/50 border border-slate-800 rounded-2xl p-4 overflow-y-auto custom-scrollbar">
-              <div className="text-xs text-slate-500 uppercase tracking-wider mb-4 flex items-center justify-between">
+              <div className="text-xs text-slate-500 uppercase tracking-wider mb-3 flex items-center justify-between">
                 <span>{t("settings.usersAndRoles.key_316572214", "الأدوار المتاحة")}</span>
                 <span className="bg-purple-500/20 text-purple-400 px-2 py-0.5 rounded-full">{roles.length}</span>
+              </div>
+              <div className="flex flex-col gap-2 mb-4">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateRoleModal(true)}
+                  className="w-full py-2 px-3 rounded-xl bg-purple-600/20 hover:bg-purple-600/35 border border-purple-500/40 text-purple-200 text-xs font-bold transition"
+                >
+                  + إنشاء دور مخصّص
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncCatalog}
+                  disabled={syncingCatalog}
+                  className="w-full py-2 px-3 rounded-xl bg-sky-600/15 hover:bg-sky-600/30 disabled:opacity-60 border border-sky-500/30 text-sky-300 text-xs font-semibold transition"
+                >
+                  {syncingCatalog ? "جاري المزامنة..." : "↻ مزامنة الصلاحيات والأدوار القياسية"}
+                </button>
               </div>
               <div className="space-y-2">
                 {roles.map((role) => (
@@ -581,13 +727,25 @@ export default function UsersAndRolesPage() {
                         <p className="text-sm text-slate-400">{selectedRole.description}</p>
                       </div>
                     </div>
-                    <button
-                      onClick={handleSaveRolePermissions}
-                      disabled={saving}
-                      className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 disabled:from-slate-700 disabled:to-slate-700 text-white rounded-xl font-bold shadow-lg transition-all"
-                    >
-                      {saving ? t("settings.usersAndRoles.key_1833166381", "جاري الحفظ...") : t("settings.usersAndRoles.key_34990796", "💾 حفظ التغييرات")}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {!selectedRole.isSystem && (
+                        <button
+                          type="button"
+                          onClick={handleDeleteRole}
+                          disabled={deletingRole}
+                          className="flex items-center gap-2 px-4 py-3 bg-rose-600/20 hover:bg-rose-600/35 disabled:opacity-60 border border-rose-500/40 text-rose-300 rounded-xl text-sm font-bold transition-all"
+                        >
+                          {deletingRole ? "جاري الحذف..." : "حذف الدور"}
+                        </button>
+                      )}
+                      <button
+                        onClick={handleSaveRolePermissions}
+                        disabled={saving}
+                        className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 disabled:from-slate-700 disabled:to-slate-700 text-white rounded-xl font-bold shadow-lg transition-all"
+                      >
+                        {saving ? t("settings.usersAndRoles.key_1833166381", "جاري الحفظ...") : t("settings.usersAndRoles.key_34990796", "💾 حفظ التغييرات")}
+                      </button>
+                    </div>
                   </div>
 
                   {/* Stats Bar */}
@@ -603,10 +761,31 @@ export default function UsersAndRolesPage() {
                     <div className="h-2 flex-1 bg-slate-800 rounded-full overflow-hidden">
                       <div
                         className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all"
-                        style={{ width: `${(selectedPermissionIds.length / allPermissions.length) * 100}%` }}
+                        style={{ width: `${(selectedPermissionIds.length / Math.max(allPermissions.length, 1)) * 100}%` }}
                       />
                     </div>
                   </div>
+
+                  {/* Live SoD Conflict Warning Banner */}
+                  {sodWarnings.length > 0 && (
+                    <div
+                      role="alert"
+                      className="mb-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-200 text-xs space-y-1.5"
+                    >
+                      <div className="font-bold text-amber-300 flex items-center gap-2">
+                        <span>⚠️</span>
+                        <span>تحذير تعارض فصل المهام (Segregation of Duties)</span>
+                      </div>
+                      <ul className="list-disc list-inside space-y-1">
+                        {sodWarnings.map((warning, idx) => (
+                          <li key={idx}>{warning}</li>
+                        ))}
+                      </ul>
+                      <div className="text-[11px] text-amber-300/80">
+                        يُنصح بإبقاء صلاحيات إدارة الموارد البشرية منفصلة عن صلاحيات الاعتماد والصرف في الإدارة المالية لحماية رقابة المؤسسة.
+                      </div>
+                    </div>
+                  )}
 
                   {/* Permissions Grid */}
                   <div className="flex-1 overflow-y-auto custom-scrollbar space-y-6">
@@ -679,6 +858,69 @@ export default function UsersAndRolesPage() {
           </div>
         )}
       </div>
+
+      {/* ===== CREATE CUSTOM ROLE MODAL ===== */}
+      {showCreateRoleModal && (
+        <div
+          className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="إنشاء دور مخصّص"
+        >
+          <div className="bg-slate-950 border border-slate-700 rounded-2xl p-6 w-full max-w-md space-y-5 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-white">إنشاء دور مخصّص جديد</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateRoleModal(false)}
+                className="text-slate-500 hover:text-white text-xl"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <label className="text-slate-400 text-xs block mb-1">اسم الدور (بالإنجليزية) *</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  placeholder="مثال: PAYROLL_REVIEWER"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 outline-none focus:border-purple-500 font-mono text-sm"
+                  value={newRoleName}
+                  onChange={(e) => setNewRoleName(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="text-slate-400 text-xs block mb-1">الوصف</label>
+                <input
+                  type="text"
+                  placeholder="وصف موجز لمهام الدور داخل المؤسسة"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 outline-none focus:border-purple-500 text-sm"
+                  value={newRoleDesc}
+                  onChange={(e) => setNewRoleDesc(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowCreateRoleModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 hover:bg-slate-700 text-xs"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateRole}
+                disabled={creatingRole}
+                className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-60 text-white text-xs font-bold"
+              >
+                {creatingRole ? "جاري الإنشاء..." : "إنشاء الدور"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ===== USER MODAL ===== */}
       {showUserModal && (

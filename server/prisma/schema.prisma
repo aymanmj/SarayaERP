@@ -3513,6 +3513,7 @@ model AccountingEntry {
   payrollRun            PayrollRun?
   payrollDisbursement   PayrollRun?            @relation("PayrollDisbursementEntry")
   payrollReversal       PayrollRun?            @relation("PayrollReversalEntry")
+  payrollSlipHoldRelease PayrollSlip?          @relation("PayrollSlipHoldReleaseEntry")
   doctorSettlementAccrual      DoctorSettlement? @relation("DoctorSettlementAccrual")
   doctorSettlementDisbursement DoctorSettlement? @relation("DoctorSettlementDisbursement")
   doctorSettlementReversal     DoctorSettlement? @relation("DoctorSettlementReversal")
@@ -3997,8 +3998,10 @@ model PayrollStatutoryPolicy {
   firstBracketLimit          Decimal  @default(1000.000) @db.Decimal(18, 3)
   firstBracketRate           Decimal  @default(0.050000) @db.Decimal(19, 6)
   excessBracketRate          Decimal  @default(0.100000) @db.Decimal(19, 6)
-  enforceFourEyesApproval    Boolean             @default(true)
-  commissionBasisMode        CommissionBasisMode @default(BILLED_ISSUED)
+  enforceFourEyesApproval      Boolean             @default(true)
+  enforceRegulatoryHolds       Boolean             @default(false)
+  enforceUnresolvedAbsenceGate Boolean             @default(false)
+  commissionBasisMode          CommissionBasisMode @default(BILLED_ISSUED)
   createdById                Int?
   updatedById                Int?
   createdAt                  DateTime @default(now())
@@ -4046,6 +4049,9 @@ model PayrollRun {
   reversedAt                  DateTime?
   reversalReason              String?             @db.VarChar(500)
   reversalEntryId             Int?                @unique
+  policySnapshotJson          Json?
+  closedById                  Int?
+  closedAt                    DateTime?
   accountingEntry             AccountingEntry?    @relation(fields: [accountingEntryId], references: [id])
   disbursementEntry           AccountingEntry?    @relation("PayrollDisbursementEntry", fields: [disbursementEntryId], references: [id])
   reversalEntry               AccountingEntry?    @relation("PayrollReversalEntry", fields: [reversalEntryId], references: [id])
@@ -4090,6 +4096,14 @@ model PayrollSlip {
   costCenterId           Int?
   statutoryBreakdownJson Json?
   loanInstallmentsJson   Json?
+  isHold                 Boolean    @default(false)
+  holdReason             String?    @db.VarChar(500)
+  holdReleasedById       Int?
+  holdReleasedAt         DateTime?
+  isPaid                 Boolean    @default(false)
+  paidAt                 DateTime?
+  holdReleaseEntryId     Int?       @unique
+  holdReleaseEntry       AccountingEntry? @relation("PayrollSlipHoldReleaseEntry", fields: [holdReleaseEntryId], references: [id])
   payrollRun             PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
   user                   User?      @relation(fields: [userId], references: [id])
   employee               Employee?  @relation(fields: [employeeId], references: [id])
@@ -5164,6 +5178,7 @@ enum PayrollStatus {
   RETURNED_TO_HR
   APPROVED
   PAID
+  CLOSED
   REVERSED
   CANCELLED
 }

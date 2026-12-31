@@ -65,6 +65,10 @@ export const useSocketStore = create<SocketState>((set, get) => ({
       }
     });
 
+    socket.on("permissions:updated", () => {
+      void useAuthStore.getState().refreshPermissions();
+    });
+
     socket.on("notification", (data: any) => {
       // عرض الإشعار اللحظي
       // data = { title, message, type, link }

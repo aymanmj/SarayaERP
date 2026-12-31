@@ -43,7 +43,7 @@ import {
 type MenuItem = {
   label: string;
   path: string;
-  access?: string;
+  access?: string | string[];
   requiredModule?: string;
   translationKey?: string;
   group?: string;
@@ -95,6 +95,7 @@ export function MainLayout() {
   }, [accessibleBranches, currentBranchId, t]);
 
   const fetchLicenseStatus = useLicenseStore((s) => s.fetchLicenseStatus);
+  const refreshPermissions = useAuthStore((s) => s.refreshPermissions);
   const isModuleEnabled = useLicenseStore((s) => s.isModuleEnabled);
   const licenseDetails = useLicenseStore((s) => s.details);
   const licenseState = useLicenseStore((s) => s.licenseState);
@@ -110,13 +111,25 @@ export function MainLayout() {
   const { connect, disconnect } = useSocketStore();
 
   useEffect(() => {
-    if (user) {
-      connect();
-      fetchLicenseStatus();
-    }
-    return () => disconnect();
+    if (!user) return;
+    connect();
+    fetchLicenseStatus();
+    void refreshPermissions();
+
+    let lastRefresh = Date.now();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastRefresh >= 30_000) {
+        lastRefresh = Date.now();
+        void refreshPermissions();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user?.id]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -133,7 +146,10 @@ export function MainLayout() {
 
     const permissionCode = item.access;
     if (permissionCode) {
-      return Boolean(user.permissions && user.permissions.includes(permissionCode));
+      if (!user.permissions) return false;
+      return Array.isArray(permissionCode)
+        ? permissionCode.some((code) => user.permissions.includes(code))
+        : user.permissions.includes(permissionCode);
     }
 
     if (allowedRoles && allowedRoles.length > 0) {
@@ -368,8 +384,18 @@ export function MainLayout() {
         { label: "جدول المناوبات والتراخيص", path: "/hr/roster", access: "hr:shifts:manage", translationKey: "roster" },
         { label: "الحضور وساعات البصمة", path: "/attendance", access: "hr:attendance:manage", translationKey: "attendance" },
         { label: "إدارة الإجازات", path: "/hr/leaves", access: "hr:leave:manage", translationKey: "leaves" },
-        { label: "الرواتب والأجور", path: "/payroll", access: "hr:payroll:manage", translationKey: "payroll" },
-        { label: "تسويات الأطباء المتعاونين", path: "/hr/doctor-settlements", access: "commission:view", translationKey: "doctorSettlements" },
+        {
+          label: "الرواتب والأجور",
+          path: "/payroll",
+          access: ["hr:payroll:manage", "payroll:prepare", "payroll:view"],
+          translationKey: "payroll",
+        },
+        {
+          label: "تسويات الأطباء المتعاونين",
+          path: "/hr/doctor-settlements",
+          access: ["commission:view", "commission:manage", "payroll:prepare"],
+          translationKey: "doctorSettlements",
+        },
         { label: "بوابتي الذاتية (My HR)", path: "/my-hr", access: "hr:self:view", translationKey: "myHrPortal" },
       ],
     },
@@ -490,8 +516,26 @@ export function MainLayout() {
         { label: "قائمة الدخل", path: "/accounting/income-statement", access: "acc:reports:view", translationKey: "incomeStatement" },
         { label: "مراكز التكلفة", path: "/accounting/cost-centers", access: "acc:cost_centers:manage", translationKey: "costCenters" },
         { label: "أذونات الصرف والقبض", path: "/accounting/vouchers", access: "acc:entries:create", translationKey: "vouchers" },
-        { label: "مراجعة واعتماد المرتبات", path: "/payroll", access: "payroll:approve", requiredModule: "HR", translationKey: "payrollFinanceReview" },
-        { label: "تسويات الأطباء المتعاونين", path: "/hr/doctor-settlements", access: "payroll:approve", requiredModule: "HR", translationKey: "doctorSettlements" },
+        {
+          label: "مراجعة واعتماد المرتبات",
+          path: "/payroll",
+          access: [
+            "payroll:view",
+            "payroll:approve",
+            "payroll:disburse",
+            "payroll:reverse",
+            "payroll:close",
+          ],
+          requiredModule: "HR",
+          translationKey: "payrollFinanceReview",
+        },
+        {
+          label: "تسويات الأطباء المتعاونين",
+          path: "/hr/doctor-settlements",
+          access: ["payroll:approve", "payroll:disburse", "commission:view"],
+          requiredModule: "HR",
+          translationKey: "doctorSettlements",
+        },
         { label: "الميزانية العمومية", path: "/accounting/balance-sheet", access: "acc:reports:view", translationKey: "balanceSheet" },
         { label: "إقفال السنة", path: "/accounting/year-closing", access: "acc:year:close", translationKey: "closing" },
       ],

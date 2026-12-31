@@ -15,6 +15,7 @@ const { authState, licenseState, socketState } = vi.hoisted(() => ({
     accessibleBranches: [],
     currentBranchId: 1,
     switchBranch: vi.fn(),
+    refreshPermissions: vi.fn().mockResolvedValue(undefined),
     isSwitchingBranch: false,
   },
   licenseState: {
@@ -137,6 +138,42 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
           a?.classList.contains("saraya-sidebar-link-active"),
         ),
       ).toBe(true);
+    } finally {
+      authState.user = prevUser;
+      licenseState.isModuleEnabled = prevIsModuleEnabled;
+      licenseState.features = prevFeatures;
+    }
+  });
+
+  it("shows payroll review link under Accounting for ACCOUNTANT with payroll:view", () => {
+    const prevUser = authState.user;
+    const prevIsModuleEnabled = licenseState.isModuleEnabled;
+    const prevFeatures = licenseState.features;
+    authState.user = {
+      id: 22,
+      fullName: "محاسب المؤسسة",
+      roles: ["ACCOUNTANT"],
+      permissions: ["acc:dashboard:view", "payroll:view"],
+    };
+    licenseState.isModuleEnabled = (mod: string) =>
+      ["ACCOUNTS", "HR"].includes(mod.toUpperCase());
+    licenseState.features = ["ACCOUNTS", "HR"];
+
+    try {
+      render(
+        <MemoryRouter initialEntries={["/payroll"]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route path="/payroll" element={<div>Payroll Workspace</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByText("مراجعة واعتماد المرتبات").closest("a")).toHaveAttribute(
+        "href",
+        "/payroll",
+      );
     } finally {
       authState.user = prevUser;
       licenseState.isModuleEnabled = prevIsModuleEnabled;

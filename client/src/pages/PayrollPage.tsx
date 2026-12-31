@@ -29,6 +29,7 @@ import {
 import { useAuthStore } from "../stores/authStore";
 import { HrFinancialModal } from "../components/hr/HrFinancialModal";
 import { PayslipPrintModal } from "../components/hr/PayslipPrintModal";
+import { PrintablePayrollSheetModal } from "../components/hr/PrintablePayrollSheetModal";
 import {
   SarayaKpiCard,
   SarayaLtrBadge,
@@ -54,6 +55,8 @@ interface StatutoryPolicyState {
   firstBracketRate: string;
   excessBracketRate: string;
   enforceFourEyesApproval: boolean;
+  enforceRegulatoryHolds?: boolean;
+  enforceUnresolvedAbsenceGate?: boolean;
   commissionBasisMode?: "BILLED_ISSUED" | "COLLECTED_CASH_ONLY" | "COLLECTED_TOTAL";
 }
 
@@ -72,6 +75,8 @@ const DEFAULT_POLICY_FORM: StatutoryPolicyState = {
   firstBracketRate: "0.050000",
   excessBracketRate: "0.100000",
   enforceFourEyesApproval: true,
+  enforceRegulatoryHolds: false,
+  enforceUnresolvedAbsenceGate: false,
   commissionBasisMode: "BILLED_ISSUED",
 };
 
@@ -106,6 +111,14 @@ export default function PayrollPage() {
   const canApprove = hasPerm("payroll:approve") || hasPerm("payroll:manage");
   const canDisburse = hasPerm("payroll:disburse") || hasPerm("payroll:manage");
   const canReverse = hasPerm("payroll:reverse") || hasPerm("payroll:manage");
+  const canReleaseHold =
+    hasPerm("payroll:hold:release") ||
+    hasPerm("payroll:disburse") ||
+    hasPerm("payroll:manage");
+  const canClose =
+    hasPerm("payroll:close") ||
+    hasPerm("payroll:approve") ||
+    hasPerm("payroll:manage");
 
   const [runs, setRuns] = useState<any[]>([]);
   const [selectedRun, setSelectedRun] = useState<any | null>(null);
@@ -116,6 +129,7 @@ export default function PayrollPage() {
   const [year, setYear] = useState(new Date().getFullYear());
   const [showHrFinancialModal, setShowHrFinancialModal] = useState(false);
   const [printSlipId, setPrintSlipId] = useState<number | null>(null);
+  const [showOfficialSheet, setShowOfficialSheet] = useState(false);
 
   // Return to HR modal
   const [showReturnModal, setShowReturnModal] = useState(false);
@@ -139,6 +153,7 @@ export default function PayrollPage() {
   const [reverseReason, setReverseReason] = useState("");
 
   const getStatusLabel = (s: string) => {
+    if (s === "CLOSED") return "مقفل نهائيًا";
     if (s === "PAID") return t("hr.payroll.statusPaid", "مصروف");
     if (s === "APPROVED") return t("hr.payroll.statusApproved", "معتمد");
     if (s === "PENDING_FINANCE_REVIEW") return "بانتظار مراجعة الإدارة المالية";
@@ -149,6 +164,8 @@ export default function PayrollPage() {
   };
 
   const getStatusClass = (s: string) => {
+    if (s === "CLOSED")
+      return "bg-slate-600/25 text-slate-200 border-slate-500/50";
     if (s === "PAID")
       return "bg-sky-500/15 text-sky-300 border-sky-500/40";
     if (s === "APPROVED")
@@ -246,6 +263,34 @@ export default function PayrollPage() {
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleReleaseHold = async (slipId: number) => {
+    if (!selectedRun) return;
+    try {
+      await apiClient.post(
+        `/payroll/${selectedRun.id}/slips/${slipId}/release-hold`,
+        { paymentMethod: "BANK" },
+      );
+      toast.success("تم التحقق من سريان الترخيص وفك التجميد وصرف المستحق بنجاح");
+      await loadRuns();
+      await handleViewDetails(selectedRun.id);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "تعذّر فك التجميد");
+    }
+  };
+
+  const handleCloseRun = async () => {
+    if (!selectedRun) return;
+    if (!confirm("هل أنت متأكد من الإقفال النهائي لكشف المرتبات؟")) return;
+    try {
+      await apiClient.post(`/payroll/${selectedRun.id}/close`);
+      toast.success("تم الإقفال النهائي لكشف المرتبات بنجاح");
+      await loadRuns();
+      await handleViewDetails(selectedRun.id);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "تعذّر إقفال الكشف");
     }
   };
 
@@ -637,6 +682,14 @@ export default function PayrollPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowOfficialSheet(true)}
+                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    طباعة الكشف الرسمي
+                  </button>
                   {(selectedRun.status === "DRAFT" ||
                     selectedRun.status === "RETURNED_TO_HR") &&
                     canPrepare && (
@@ -733,9 +786,27 @@ export default function PayrollPage() {
                     </>
                   )}
                   {selectedRun.status === "PAID" && (
-                    <div className="flex items-center gap-1.5 px-3 py-2 bg-sky-500/15 text-sky-300 border border-sky-500/40 rounded-xl text-xs font-bold">
+                    <>
+                      <div className="flex items-center gap-1.5 px-3 py-2 bg-sky-500/15 text-sky-300 border border-sky-500/40 rounded-xl text-xs font-bold">
+                        <CheckBadgeIcon className="w-4 h-4" />
+                        مصروف ({selectedRun.paymentMethod || "BANK"})
+                      </div>
+                      {canClose && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCloseRun()}
+                          className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          إقفال الكشف نهائيًا
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {selectedRun.status === "CLOSED" && (
+                    <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-700/40 text-slate-200 border border-slate-500/50 rounded-xl text-xs font-bold">
                       <CheckBadgeIcon className="w-4 h-4" />
-                      مصروف ({selectedRun.paymentMethod || "BANK"})
+                      مقفل نهائيًا
                     </div>
                   )}
                 </div>
@@ -809,6 +880,16 @@ export default function PayrollPage() {
                                   {slip.employee.iban}
                                 </span>
                               )}
+                              {slip.isHold && (
+                                <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/40 text-[10px] font-bold">
+                                  ⛔ مجمّد تنظيميًا: {slip.holdReason || "تحقق من الترخيص"}
+                                </span>
+                              )}
+                              {!slip.isHold && slip.isPaid && (
+                                <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-bold">
+                                  مصروف
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-3 text-slate-200">
@@ -834,14 +915,28 @@ export default function PayrollPage() {
                             </span>
                           </td>
                           <td className="px-4 py-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => setPrintSlipId(slip.id)}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              طباعة
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              {slip.isHold &&
+                                canReleaseHold &&
+                                (selectedRun.status === "APPROVED" ||
+                                  selectedRun.status === "PAID") && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleReleaseHold(slip.id)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 text-amber-200 border border-amber-500/40 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    فك التجميد وصرف
+                                  </button>
+                                )}
+                              <button
+                                type="button"
+                                onClick={() => setPrintSlipId(slip.id)}
+                                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                طباعة
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -1029,6 +1124,37 @@ export default function PayrollPage() {
               </label>
             </div>
 
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs pt-2 border-t border-slate-800">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(policyForm.enforceUnresolvedAbsenceGate)}
+                  onChange={(e) =>
+                    setPolicyForm({
+                      ...policyForm,
+                      enforceUnresolvedAbsenceGate: e.target.checked,
+                    })
+                  }
+                  className="accent-emerald-500"
+                />
+                <span>بوابة منع التوليد عند وجود غياب غير مصنّف</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(policyForm.enforceRegulatoryHolds)}
+                  onChange={(e) =>
+                    setPolicyForm({
+                      ...policyForm,
+                      enforceRegulatoryHolds: e.target.checked,
+                    })
+                  }
+                  className="accent-emerald-500"
+                />
+                <span>تجميد صرف الكادر الطبي عند انتهاء المزاولة/الشهادة الصحية</span>
+              </label>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1206,6 +1332,12 @@ export default function PayrollPage() {
           runId={selectedRun.id}
           slipId={printSlipId}
           onClose={() => setPrintSlipId(null)}
+        />
+      )}
+      {showOfficialSheet && selectedRun && (
+        <PrintablePayrollSheetModal
+          run={selectedRun}
+          onClose={() => setShowOfficialSheet(false)}
         />
       )}
     </div>

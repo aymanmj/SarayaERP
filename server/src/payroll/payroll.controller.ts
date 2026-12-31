@@ -203,6 +203,35 @@ export class PayrollController {
     );
   }
 
+  @Post(':id/slips/:slipId/release-hold')
+  @AuditInTransaction()
+  @Permissions('payroll:hold:release', 'payroll:disburse', 'payroll:manage')
+  async releaseSlipHold(
+    @Req() req: AuthedReq,
+    @Param('id', ParseIntPipe) id: number,
+    @Param('slipId', ParseIntPipe) slipId: number,
+    @Body() body: { paymentMethod?: 'BANK' | 'CASH' },
+  ) {
+    return this.payrollService.releaseSlipHold(
+      req.user.hospitalId,
+      id,
+      slipId,
+      req.user.sub,
+      body?.paymentMethod ?? 'BANK',
+    );
+  }
+
+  @Post(':id/close')
+  @AuditInTransaction()
+  @Permissions('payroll:close', 'payroll:approve', 'payroll:manage')
+  async close(@Req() req: AuthedReq, @Param('id', ParseIntPipe) id: number) {
+    return this.payrollService.closePayroll(
+      req.user.hospitalId,
+      id,
+      req.user.sub,
+    );
+  }
+
   @Post(':id/reverse')
   @AuditInTransaction()
   @Permissions('payroll:reverse', 'payroll:manage')

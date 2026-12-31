@@ -40,6 +40,7 @@ interface AuthState {
   clearSession: () => void;
   acceptRefreshedSession: (hospitalId: number, userId: number) => boolean;
   switchBranch: (targetHospitalId: number) => Promise<void>;
+  refreshPermissions: () => Promise<void>;
   hydrateFromStorage: () => void;
 }
 
@@ -190,6 +191,34 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } catch (error) {
       set({ isSwitchingBranch: false });
       throw error;
+    }
+  },
+
+  async refreshPermissions() {
+    const state = get();
+    if (!state.isAuthenticated || !state.user) return;
+    try {
+      const res = await apiClient.get<{
+        sub?: number;
+        roles?: string[];
+        permissions?: string[];
+      }>("/auth/me");
+      if (
+        res.data &&
+        Array.isArray(res.data.roles) &&
+        Array.isArray(res.data.permissions) &&
+        (!res.data.sub || res.data.sub === state.user.id)
+      ) {
+        const updatedUser: User = {
+          ...state.user,
+          roles: res.data.roles,
+          permissions: res.data.permissions,
+        };
+        localStorage.setItem("user_info", JSON.stringify(updatedUser));
+        set({ user: updatedUser });
+      }
+    } catch {
+      // Keep existing session state on transient network failure
     }
   },
 
