@@ -625,6 +625,24 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
     const empAuth = await auth.createTestUser('emp-approve-user', 'synthetic', {
       hospitalId,
     });
+    const approverAuth = await auth.createTestUser(
+      'hr-payroll-approver',
+      'synthetic',
+      {
+        hospitalId,
+        permissions: ['hr:view', 'payroll:view', 'payroll:manage'],
+      },
+    );
+    const approverToken = approverAuth.accessToken;
+    await db.user.update({
+      where: { id: approverAuth.user.id },
+      data: {
+        basicSalary: '0.000',
+        housingAllowance: '0.000',
+        transportAllowance: '0.000',
+        otherAllowance: '0.000',
+      },
+    });
 
     await db.user.update({
       where: { id: empAuth.user.id },
@@ -643,6 +661,12 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
       .send({ month: 11, year: 2026 })
       .expect(201);
     const runId = responseBody<TestResponse>(genRes).id;
+
+    // 0. 4-eyes segregation of duties: creator cannot self-approve
+    await request(app.getHttpServer())
+      .post(`/payroll/${runId}/approve`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(403);
 
     // 1. Simulate audit failure on APPROVE_PAYROLL_RUN -> atomic rollback of status and accounting entry
     await db.$executeRawUnsafe(`
@@ -666,7 +690,7 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
 
     const failedApprove = await request(app.getHttpServer())
       .post(`/payroll/${runId}/approve`)
-      .set('Authorization', `Bearer ${adminToken}`);
+      .set('Authorization', `Bearer ${approverToken}`);
     expect(failedApprove.status).toBeGreaterThanOrEqual(400);
 
     const runAfterFailedApprove = await db.payrollRun.findUniqueOrThrow({
@@ -691,10 +715,10 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
     const [res1, res2] = await Promise.all([
       request(app.getHttpServer())
         .post(`/payroll/${runId}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`),
+        .set('Authorization', `Bearer ${approverToken}`),
       request(app.getHttpServer())
         .post(`/payroll/${runId}/approve`)
-        .set('Authorization', `Bearer ${adminToken}`),
+        .set('Authorization', `Bearer ${approverToken}`),
     ]);
 
     expect([res1.status, res2.status].sort()).toEqual([201, 400]);

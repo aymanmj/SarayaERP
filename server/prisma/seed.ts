@@ -1756,6 +1756,21 @@ async function main() {
     { code: '200100', name: 'دائنون (موردين)', type: AccountType.LIABILITY },
     { code: '200300', name: 'رواتب مستحقة', type: AccountType.LIABILITY },
     {
+      code: '200360',
+      name: 'التزامات صندوق الضمان الاجتماعي',
+      type: AccountType.LIABILITY,
+    },
+    {
+      code: '200370',
+      name: 'ضريبة المرتبات والأجور المستحقة',
+      type: AccountType.LIABILITY,
+    },
+    {
+      code: '200380',
+      name: 'اشتراك صندوق التضامن الاجتماعي المستحق',
+      type: AccountType.LIABILITY,
+    },
+    {
       code: '200900',
       name: 'وسيط مشتريات (GRN Suspense)',
       type: AccountType.LIABILITY,
@@ -1815,6 +1830,11 @@ async function main() {
       name: 'مصروف مكافآت وتصفية نهاية الخدمة',
       type: AccountType.EXPENSE,
     },
+    {
+      code: '500160',
+      name: 'مصروف الضمان الاجتماعي — حصة جهة العمل',
+      type: AccountType.EXPENSE,
+    },
   ];
 
   for (const acc of accounts) {
@@ -1852,6 +1872,10 @@ async function main() {
     { k: SystemAccountKey.EMPLOYEE_ADVANCES, c: '120500' },
     { k: SystemAccountKey.EMPLOYEE_DEDUCTIONS_PAYABLE, c: '200350' },
     { k: SystemAccountKey.EOS_EXPENSE, c: '500150' },
+    { k: SystemAccountKey.EMPLOYER_SOCIAL_SECURITY_EXPENSE, c: '500160' },
+    { k: SystemAccountKey.SOCIAL_SECURITY_PAYABLE, c: '200360' },
+    { k: SystemAccountKey.PAYROLL_TAX_PAYABLE, c: '200370' },
+    { k: SystemAccountKey.SOLIDARITY_FUND_PAYABLE, c: '200380' },
   ];
 
   for (const m of systemMappings) {

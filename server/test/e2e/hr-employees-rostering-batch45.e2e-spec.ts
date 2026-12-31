@@ -148,6 +148,7 @@ describe('Batch 45 Phase 2 — Enterprise HR Employees Separation, Rostering, Ov
         basicSalary: 1850,
         housingAllowance: 150,
         currency: 'LYD',
+        hireDate: '2026-11-01',
         qualifications: [
           {
             degree: 'دبلوم عالي',
@@ -402,7 +403,8 @@ describe('Batch 45 Phase 2 — Enterprise HR Employees Separation, Rostering, Ov
     expect(slip!.userId).toBeNull();
     expect(slip!.basicSalary.toFixed(3)).toBe('1850.000');
     expect(slip!.housingAllowance.toFixed(3)).toBe('150.000');
-    expect(slip!.netSalary.toFixed(3)).toBe('2000.000');
+    expect(slip!.nightShiftAllowance.toFixed(3)).toBe('35.000');
+    expect(slip!.netSalary.toFixed(3)).toBe('2035.000');
   });
 
   it('accepts >100KB JSON bulk-import payloads, parses Excel serial dates, and avoids EMP sequence gaps on Altamam re-imports', async () => {

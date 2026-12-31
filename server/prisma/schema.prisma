@@ -172,6 +172,7 @@ model Hospital {
   patients                  Patient[]
   payments                  Payment[]
   payrollRuns               PayrollRun[]
+  payrollStatutoryPolicies  PayrollStatutoryPolicy[]
   preAuthorizations         PreAuthorization[]
   prescriptions             Prescription[]
   priceLists                PriceList[]
@@ -3508,6 +3509,8 @@ model AccountingEntry {
   goodsReceipt          GoodsReceipt?          @relation("GRNEntry")
   inventoryCount        InventoryCount?        @relation("InventoryCountEntry")
   payrollRun            PayrollRun?
+  payrollDisbursement   PayrollRun?            @relation("PayrollDisbursementEntry")
+  payrollReversal       PayrollRun?            @relation("PayrollReversalEntry")
   purchaseInvoice       PurchaseInvoice?       @relation("PurchaseInvoiceEntry")
   purchaseReturn        PurchaseReturn?        @relation("PurchaseReturnEntry")
   supplierPayments      SupplierPayment[]
@@ -3972,57 +3975,116 @@ model EncounterDiagnosis {
   @@index([diagnosisCodeId])
 }
 
-model PayrollRun {
-  id                Int              @id @default(autoincrement())
-  hospitalId        Int
-  month             Int
-  year              Int
-  status            PayrollStatus    @default(DRAFT)
-  totalBasic        Decimal          @default(0) @db.Decimal(18, 3)
-  totalAllowances   Decimal          @default(0) @db.Decimal(18, 3)
-  totalDeductions   Decimal          @default(0) @db.Decimal(18, 3)
-  totalNet          Decimal          @default(0) @db.Decimal(18, 3)
-  note              String?
-  createdAt         DateTime         @default(now())
-  updatedAt         DateTime         @updatedAt
-  createdById       Int?
-  approvedById      Int?
-  accountingEntryId Int?             @unique
-  accountingEntry   AccountingEntry? @relation(fields: [accountingEntryId], references: [id])
-  hospital          Hospital         @relation(fields: [hospitalId], references: [id])
-  slips             PayrollSlip[]
-  appliedDeductions EmployeeDeduction[]
-  appliedOvertimes  OvertimeRequest[]
+model PayrollStatutoryPolicy {
+  id                         Int      @id @default(autoincrement())
+  hospitalId                 Int
+  name                       String   @db.VarChar(160)
+  effectiveFrom              DateTime @db.Date
+  isActive                   Boolean  @default(true)
+  employeeSocialSecurityRate Decimal  @default(0.037500) @db.Decimal(19, 6)
+  employerSocialSecurityRate Decimal  @default(0.105000) @db.Decimal(19, 6)
+  solidarityEnabled          Boolean  @default(true)
+  solidarityRate             Decimal  @default(0.010000) @db.Decimal(19, 6)
+  taxEnabled                 Boolean  @default(true)
+  singleMonthlyExemption     Decimal  @default(150.000) @db.Decimal(18, 3)
+  marriedMonthlyExemption    Decimal  @default(200.000) @db.Decimal(18, 3)
+  childMonthlyExemption      Decimal  @default(25.000) @db.Decimal(18, 3)
+  firstBracketLimit          Decimal  @default(1000.000) @db.Decimal(18, 3)
+  firstBracketRate           Decimal  @default(0.050000) @db.Decimal(19, 6)
+  excessBracketRate          Decimal  @default(0.100000) @db.Decimal(19, 6)
+  enforceFourEyesApproval    Boolean  @default(true)
+  createdById                Int?
+  updatedById                Int?
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
 
-  @@unique([hospitalId, month, year])
+  hospital Hospital @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+
+  @@index([hospitalId, isActive, effectiveFrom])
+}
+
+model PayrollRun {
+  id                          Int                 @id @default(autoincrement())
+  hospitalId                  Int
+  month                       Int
+  year                        Int
+  runType                     String              @default("REGULAR") @db.VarChar(24)
+  status                      PayrollStatus       @default(DRAFT)
+  totalBasic                  Decimal             @default(0) @db.Decimal(18, 3)
+  totalAllowances             Decimal             @default(0) @db.Decimal(18, 3)
+  totalDeductions             Decimal             @default(0) @db.Decimal(18, 3)
+  totalNet                    Decimal             @default(0) @db.Decimal(18, 3)
+  totalEmployerSocialSecurity Decimal             @default(0) @db.Decimal(18, 3)
+  totalEmployeeSocialSecurity Decimal             @default(0) @db.Decimal(18, 3)
+  totalSolidarity             Decimal             @default(0) @db.Decimal(18, 3)
+  totalTax                    Decimal             @default(0) @db.Decimal(18, 3)
+  note                        String?
+  createdAt                   DateTime            @default(now())
+  updatedAt                   DateTime            @updatedAt
+  createdById                 Int?
+  approvedById                Int?
+  accountingEntryId           Int?                @unique
+  paidById                    Int?
+  paidAt                      DateTime?
+  paymentMethod               String?             @db.VarChar(24)
+  bankDisbursedAmount         Decimal             @default(0) @db.Decimal(18, 3)
+  cashDisbursedAmount         Decimal             @default(0) @db.Decimal(18, 3)
+  paymentReference            String?             @db.VarChar(120)
+  disbursementEntryId         Int?                @unique
+  reversedById                Int?
+  reversedAt                  DateTime?
+  reversalReason              String?             @db.VarChar(500)
+  reversalEntryId             Int?                @unique
+  accountingEntry             AccountingEntry?    @relation(fields: [accountingEntryId], references: [id])
+  disbursementEntry           AccountingEntry?    @relation("PayrollDisbursementEntry", fields: [disbursementEntryId], references: [id])
+  reversalEntry               AccountingEntry?    @relation("PayrollReversalEntry", fields: [reversalEntryId], references: [id])
+  hospital                    Hospital            @relation(fields: [hospitalId], references: [id])
+  slips                       PayrollSlip[]
+  appliedDeductions           EmployeeDeduction[]
+  appliedOvertimes            OvertimeRequest[]
+
+  @@index([hospitalId, month, year])
 }
 
 model PayrollSlip {
-  id                   Int        @id @default(autoincrement())
-  payrollRunId         Int
-  userId               Int?
-  employeeId           Int?
-  basicSalary          Decimal    @default(0) @db.Decimal(18, 3)
-  housingAllowance     Decimal    @default(0) @db.Decimal(18, 3)
-  transportAllowance   Decimal    @default(0) @db.Decimal(18, 3)
-  otherAllowance       Decimal    @default(0) @db.Decimal(18, 3)
-  deductions           Decimal    @default(0) @db.Decimal(18, 3)
-  netSalary            Decimal    @default(0) @db.Decimal(18, 3)
-  commissionAmount     Decimal    @default(0) @db.Decimal(18, 3)
-  payBasis             String     @default("MONTHLY") @db.VarChar(24)
-  workedHours          Decimal    @default(0) @db.Decimal(10, 3)
-  workedShiftsCount    Int        @default(0)
-  taxDeduction         Decimal    @default(0) @db.Decimal(18, 3)
-  advanceDeduction     Decimal    @default(0) @db.Decimal(18, 3)
-  recurringDeduction   Decimal    @default(0) @db.Decimal(18, 3)
-  unpaidLeaveDeduction Decimal    @default(0) @db.Decimal(18, 3)
-  overtimePay          Decimal    @default(0) @db.Decimal(18, 3)
-  loanInstallmentsJson Json?
-  payrollRun           PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
-  user                 User?      @relation(fields: [userId], references: [id])
-  employee             Employee?  @relation(fields: [employeeId], references: [id])
+  id                     Int        @id @default(autoincrement())
+  payrollRunId           Int
+  userId                 Int?
+  employeeId             Int?
+  basicSalary            Decimal    @default(0) @db.Decimal(18, 3)
+  housingAllowance       Decimal    @default(0) @db.Decimal(18, 3)
+  transportAllowance     Decimal    @default(0) @db.Decimal(18, 3)
+  otherAllowance         Decimal    @default(0) @db.Decimal(18, 3)
+  nightShiftAllowance    Decimal    @default(0) @db.Decimal(18, 3)
+  onCallAllowance        Decimal    @default(0) @db.Decimal(18, 3)
+  deductions             Decimal    @default(0) @db.Decimal(18, 3)
+  netSalary              Decimal    @default(0) @db.Decimal(18, 3)
+  commissionAmount       Decimal    @default(0) @db.Decimal(18, 3)
+  payBasis               String     @default("MONTHLY") @db.VarChar(24)
+  workedHours            Decimal    @default(0) @db.Decimal(10, 3)
+  workedShiftsCount      Int        @default(0)
+  nightShiftsCount       Int        @default(0)
+  onCallDaysCount        Int        @default(0)
+  prorationFactor        Decimal    @default(1) @db.Decimal(10, 6)
+  employeeSocialSecurity Decimal    @default(0) @db.Decimal(18, 3)
+  employerSocialSecurity Decimal    @default(0) @db.Decimal(18, 3)
+  solidarityDeduction    Decimal    @default(0) @db.Decimal(18, 3)
+  familyExemptionAmount  Decimal    @default(0) @db.Decimal(18, 3)
+  taxableIncome          Decimal    @default(0) @db.Decimal(18, 3)
+  taxDeduction           Decimal    @default(0) @db.Decimal(18, 3)
+  advanceDeduction       Decimal    @default(0) @db.Decimal(18, 3)
+  recurringDeduction     Decimal    @default(0) @db.Decimal(18, 3)
+  unpaidLeaveDeduction   Decimal    @default(0) @db.Decimal(18, 3)
+  overtimePay            Decimal    @default(0) @db.Decimal(18, 3)
+  costCenterId           Int?
+  statutoryBreakdownJson Json?
+  loanInstallmentsJson   Json?
+  payrollRun             PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  user                   User?      @relation(fields: [userId], references: [id])
+  employee               Employee?  @relation(fields: [employeeId], references: [id])
 
   @@index([payrollRunId, employeeId])
+  @@index([payrollRunId, costCenterId])
 }
 
 model AttendanceRecord {
@@ -5007,6 +5069,7 @@ enum PayrollStatus {
   DRAFT
   APPROVED
   PAID
+  REVERSED
   CANCELLED
 }
 
@@ -5100,6 +5163,10 @@ enum SystemAccountKey {
   EMPLOYEE_ADVANCES
   EMPLOYEE_DEDUCTIONS_PAYABLE
   EOS_EXPENSE
+  EMPLOYER_SOCIAL_SECURITY_EXPENSE
+  SOCIAL_SECURITY_PAYABLE
+  PAYROLL_TAX_PAYABLE
+  SOLIDARITY_FUND_PAYABLE
 }
 
 enum SupplierType {
@@ -9026,6 +9093,7 @@ enum RosterDayType {
   REST
   OFF
   LEAVE
+  ON_CALL
 }
 
 enum EmployeeActionType {

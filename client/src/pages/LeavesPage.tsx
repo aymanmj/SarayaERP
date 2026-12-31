@@ -19,8 +19,16 @@ type LeaveRequest = {
   daysCount: number;
   reason: string | null;
   status: LeaveStatus;
-  user: { fullName: string };
+  user?: { fullName: string } | null;
+  employee?: { id: number; employeeNo: string; fullName: string } | null;
   createdAt: string;
+};
+
+type EmployeeOption = {
+  id: number;
+  employeeNo: string;
+  fullName: string;
+  userId?: number | null;
 };
 
 const TYPE_LABELS: Record<LeaveType, string> = {
@@ -37,12 +45,14 @@ export default function LeavesPage() {
   const isAdmin = user?.roles.includes("ADMIN") || user?.roles.includes("HR");
 
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const [loading, setLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
 
   // Form
   const [form, setForm] = useState({
+    employeeId: "",
     type: "ANNUAL" as LeaveType,
     startDate: "",
     endDate: "",
@@ -83,18 +93,39 @@ export default function LeavesPage() {
   };
 
   useEffect(() => {
-    loadLeaves();
+    void loadLeaves();
+    if (isAdmin) {
+      apiClient
+        .get<{ items?: EmployeeOption[] } | EmployeeOption[]>("/hr/employees?limit=500")
+        .then((res) => {
+          const list = Array.isArray(res.data)
+            ? res.data
+            : Array.isArray(res.data?.items)
+              ? res.data.items
+              : [];
+          setEmployees(list);
+        })
+        .catch(() => undefined);
+    }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleSubmit = async () => {
     if (!form.startDate || !form.endDate) return;
     try {
-      await apiClient.post("/hr/leaves", form);
+      await apiClient.post("/hr/leaves", {
+        type: form.type,
+        startDate: form.startDate,
+        endDate: form.endDate,
+        reason: form.reason,
+        ...(isAdmin && form.employeeId
+          ? { employeeId: Number(form.employeeId) }
+          : {}),
+      });
       toast.success(t("hr.leaves.requestSent", "تم إرسال طلب الإجازة"));
       setShowModal(false);
-      loadLeaves();
-     
+      setForm({ employeeId: "", type: "ANNUAL", startDate: "", endDate: "", reason: "" });
+      void loadLeaves();
     } catch (err: any) {
       toast.error(err?.response?.data?.message || t("hr.leaves.requestFailed", "فشل الطلب"));
     }
@@ -152,7 +183,14 @@ export default function LeavesPage() {
           <tbody className="divide-y divide-slate-800">
             {leaves.map((L) => (
               <tr key={L.id} className="hover:bg-slate-800/40">
-                <td className="px-4 py-3 font-semibold">{L.user.fullName}</td>
+                <td className="px-4 py-3 font-semibold">
+                  <div>{L.employee?.fullName || L.user?.fullName || "—"}</div>
+                  {L.employee?.employeeNo && (
+                    <span className="text-[10px] font-mono text-sky-400">
+                      {L.employee.employeeNo}
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-3">{getLeaveTypeLabel(L.type)}</td>
                 <td className="px-4 py-3 text-xs text-slate-300">
                   {formatDate(L.startDate)} -{" "}
@@ -202,6 +240,23 @@ export default function LeavesPage() {
           <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-md space-y-4">
             <h3 className="text-lg font-bold">{t("hr.leaves.modalTitle", "تقديم طلب إجازة")}</h3>
             <div className="space-y-3">
+              {isAdmin && employees.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-slate-400">الموظف (اتركه فارغًا لنفسك)</label>
+                  <select
+                    value={form.employeeId}
+                    onChange={(e) => setForm({ ...form, employeeId: e.target.value })}
+                    className="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm"
+                  >
+                    <option value="">-- حسابي الشخصي --</option>
+                    {employees.map((emp) => (
+                      <option key={emp.id} value={String(emp.id)}>
+                        {emp.fullName} ({emp.employeeNo})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex flex-col gap-1">
                 <label className="text-xs text-slate-400">{t("hr.leaves.leaveTypeLabel", "نوع الإجازة")}</label>
                 <select

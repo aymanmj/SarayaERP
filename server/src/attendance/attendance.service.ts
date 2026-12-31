@@ -36,7 +36,7 @@ export class AttendanceService {
         select: { id: true },
       });
       if (!user) {
-        throw new NotFoundException('الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
       }
     } else if (typeof this.prisma.user?.findUnique === 'function') {
       const user = await this.prisma.user.findUnique({
@@ -192,27 +192,77 @@ export class AttendanceService {
   }
 
   /**
-   * ✅ المحرك التحليلي للحضور: حساب ملخص كامل للموظف
+   * ✅ المحرك التحليلي الموحّد للحضور (Employee-Centric):
+   * يدمج EmployeeShiftDay (الحديثة) و EmployeeRoster (القديمة كاحتياط)،
+   * ويحسب الغياب والتأخير والإضافي ومناوبات السهر (nightAllowance) وأيام الاستدعاء (ON_CALL).
    */
-  async getEmployeeMonthlyStats(
-    userId: number,
-    startDate: Date,
-    endDate: Date,
-    tx?: Prisma.TransactionClient,
-  ) {
-    const client = tx ?? this.prisma;
+  async getUnifiedMonthlyStats(params: {
+    hospitalId?: number | null;
+    employeeId?: number | null;
+    userId?: number | null;
+    startDate: Date;
+    endDate: Date;
+    tx?: Prisma.TransactionClient;
+  }) {
+    const client = params.tx ?? this.prisma;
+    const { hospitalId, employeeId, userId, startDate, endDate } = params;
+
+    const ownerFilters: Array<{ employeeId: number } | { userId: number }> = [];
+    if (employeeId) ownerFilters.push({ employeeId });
+    if (userId) ownerFilters.push({ userId });
+
+    if (!ownerFilters.length) {
+      return {
+        totalLateMinutes: 0,
+        absentDays: 0,
+        overtimeHours: 0,
+        workDaysCount: 0,
+        nightShiftsCount: 0,
+        nightShiftAllowance: '0.000',
+        onCallDaysCount: 0,
+      };
+    }
+
+    const ownerWhere =
+      ownerFilters.length === 1 ? ownerFilters[0] : { OR: ownerFilters };
+
     const records = await client.attendanceRecord.findMany({
-      where: { userId, date: { gte: startDate, lte: endDate } },
+      where: {
+        ...ownerWhere,
+        date: { gte: startDate, lte: endDate },
+      },
     });
 
-    const rosters = await client.employeeRoster.findMany({
-      where: { userId, date: { gte: startDate, lte: endDate } },
-      include: { shift: true },
-    });
+    const shiftDays =
+      typeof client.employeeShiftDay?.findMany === 'function'
+        ? await client.employeeShiftDay.findMany({
+            where: {
+              ...(hospitalId ? { hospitalId } : {}),
+              ...(employeeId
+                ? { employeeId }
+                : { employee: { userId: userId ?? -1 } }),
+              rosterDate: { gte: startDate, lte: endDate },
+            },
+            include: { shift: true },
+          })
+        : [];
+
+    const legacyRosters =
+      typeof client.employeeRoster?.findMany === 'function'
+        ? await client.employeeRoster.findMany({
+            where: {
+              ...(hospitalId ? { hospitalId } : {}),
+              ...ownerWhere,
+              date: { gte: startDate, lte: endDate },
+            },
+            include: { shift: true },
+          })
+        : [];
 
     const paidLeaves = await client.leaveRequest.findMany({
       where: {
-        userId,
+        ...(hospitalId ? { hospitalId } : {}),
+        ...ownerWhere,
         status: 'APPROVED',
         type: { not: 'UNPAID' },
         startDate: { lte: endDate },
@@ -221,25 +271,60 @@ export class AttendanceService {
       select: { startDate: true, endDate: true },
     });
 
-    const employeeMeta =
-      typeof client.user?.findUnique === 'function'
-        ? await client.user.findUnique({
-            where: { id: userId },
-            select: { hospitalId: true },
-          })
-        : null;
     const holidays =
-      employeeMeta && typeof client.holiday?.findMany === 'function'
+      hospitalId && typeof client.holiday?.findMany === 'function'
         ? await client.holiday.findMany({
-            where: { hospitalId: employeeMeta.hospitalId, isActive: true },
+            where: { hospitalId, isActive: true },
             select: { date: true, isAnnual: true },
           })
         : [];
+
+    type ScheduleEntry = {
+      date: Date;
+      dateKey: string;
+      isOffDay: boolean;
+      isOnCall: boolean;
+      shift: {
+        startTime: string;
+        endTime: string;
+        isOvernight?: boolean;
+        nightAllowance?: Prisma.Decimal | number | string | null;
+      } | null;
+    };
+
+    const scheduleByDay = new Map<string, ScheduleEntry>();
+    for (const r of legacyRosters) {
+      const dateKey = r.date.toISOString().slice(0, 10);
+      scheduleByDay.set(dateKey, {
+        date: r.date,
+        dateKey,
+        isOffDay: r.isOffDay,
+        isOnCall: false,
+        shift: r.shift,
+      });
+    }
+    // EmployeeShiftDay overrides legacy EmployeeRoster for the same date
+    for (const sd of shiftDays) {
+      const dateKey = sd.rosterDate.toISOString().slice(0, 10);
+      const isOff =
+        sd.dayType === 'OFF' || sd.dayType === 'REST' || sd.dayType === 'LEAVE';
+      const isOnCall = sd.dayType === 'ON_CALL';
+      scheduleByDay.set(dateKey, {
+        date: sd.rosterDate,
+        dateKey,
+        isOffDay: isOff,
+        isOnCall,
+        shift: sd.shift,
+      });
+    }
 
     let totalLateMinutes = 0;
     let absentDays = 0;
     let overtimeMinutes = 0;
     let workDaysCount = 0;
+    let nightShiftsCount = 0;
+    let nightShiftAllowanceDec = Money.decimal(0);
+    let onCallDaysCount = 0;
 
     const recordsMap = new Map(
       records.map((r) => [r.date.toISOString().slice(0, 10), r]),
@@ -255,28 +340,36 @@ export class AttendanceService {
         );
       });
 
-    for (const rosterItem of rosters) {
-      const dateKey = rosterItem.date.toISOString().slice(0, 10);
-      const record = recordsMap.get(dateKey);
+    for (const item of scheduleByDay.values()) {
+      const record = recordsMap.get(item.dateKey);
 
-      if (rosterItem.isOffDay) {
+      if (item.isOnCall) {
+        onCallDaysCount += 1;
         if (record && record.checkIn && record.checkOut) {
           const duration =
             (record.checkOut.getTime() - record.checkIn.getTime()) / 60000;
-          overtimeMinutes += duration;
+          if (duration > 0) overtimeMinutes += duration;
+        }
+        continue;
+      }
+
+      if (item.isOffDay) {
+        if (record && record.checkIn && record.checkOut) {
+          const duration =
+            (record.checkOut.getTime() - record.checkIn.getTime()) / 60000;
+          if (duration > 0) overtimeMinutes += duration;
         }
         continue;
       }
 
       workDaysCount++;
 
-      const rosterDay = rosterItem.date.toISOString().slice(0, 10);
       if (
-        isOfficialHoliday(rosterItem.date) ||
+        isOfficialHoliday(item.date) ||
         paidLeaves.some(
           (leave) =>
-            leave.startDate.toISOString().slice(0, 10) <= rosterDay &&
-            leave.endDate.toISOString().slice(0, 10) >= rosterDay,
+            leave.startDate.toISOString().slice(0, 10) <= item.dateKey &&
+            leave.endDate.toISOString().slice(0, 10) >= item.dateKey,
         )
       ) {
         continue;
@@ -295,11 +388,31 @@ export class AttendanceService {
       } else {
         totalLateMinutes += record.lateMinutes || 0;
 
-        if (record.checkOut && rosterItem.shift) {
-          const shiftEnd = this.parseShiftTime(
-            rosterItem.date,
-            rosterItem.shift.endTime,
+        if (record.checkIn && item.shift) {
+          const nightAllowDec = Money.roundDecimal(
+            item.shift.nightAllowance ?? 0,
+            3,
           );
+          if (nightAllowDec.gt(0) || item.shift.isOvernight) {
+            nightShiftsCount += 1;
+            if (nightAllowDec.gt(0)) {
+              nightShiftAllowanceDec = Money.sumPosted(
+                nightShiftAllowanceDec,
+                nightAllowDec,
+              );
+            }
+          }
+        }
+
+        if (record.checkOut && item.shift) {
+          const shiftStart = this.parseShiftTime(
+            item.date,
+            item.shift.startTime,
+          );
+          const shiftEnd = this.parseShiftTime(item.date, item.shift.endTime);
+          if (item.shift.isOvernight || shiftEnd <= shiftStart) {
+            shiftEnd.setUTCDate(shiftEnd.getUTCDate() + 1);
+          }
           if (record.checkOut > shiftEnd) {
             const extra =
               (record.checkOut.getTime() - shiftEnd.getTime()) / 60000;
@@ -314,7 +427,48 @@ export class AttendanceService {
       absentDays,
       overtimeHours: Math.floor(overtimeMinutes / 60),
       workDaysCount,
+      nightShiftsCount,
+      nightShiftAllowance: Money.toDbString(nightShiftAllowanceDec),
+      onCallDaysCount,
     };
+  }
+
+  /**
+   * ✅ المحرك التحليلي للحضور: حساب ملخص كامل للموظف (توافق خلفي مع UserId)
+   */
+  async getEmployeeMonthlyStats(
+    userId: number,
+    startDate: Date,
+    endDate: Date,
+    tx?: Prisma.TransactionClient,
+  ) {
+    const client = tx ?? this.prisma;
+    const employeeMeta =
+      typeof client.user?.findUnique === 'function'
+        ? await client.user.findUnique({
+            where: { id: userId },
+            select: { hospitalId: true },
+          })
+        : null;
+    const linkedEmployee =
+      employeeMeta && typeof client.employee?.findFirst === 'function'
+        ? await client.employee.findFirst({
+            where: {
+              hospitalId: employeeMeta.hospitalId,
+              userId,
+              deletedAt: null,
+            },
+            select: { id: true },
+          })
+        : null;
+    return this.getUnifiedMonthlyStats({
+      hospitalId: employeeMeta?.hospitalId ?? null,
+      employeeId: linkedEmployee?.id ?? null,
+      userId,
+      startDate,
+      endDate,
+      tx,
+    });
   }
 
   /**

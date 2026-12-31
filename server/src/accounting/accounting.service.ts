@@ -247,6 +247,24 @@ const SAMPLE_COA: SampleAccountDef[] = [
     parentCode: '200000',
   },
   {
+    code: '200360',
+    name: 'التزامات صندوق الضمان الاجتماعي',
+    type: 'LIABILITY',
+    parentCode: '200000',
+  },
+  {
+    code: '200370',
+    name: 'ضريبة المرتبات والأجور المستحقة',
+    type: 'LIABILITY',
+    parentCode: '200000',
+  },
+  {
+    code: '200380',
+    name: 'اشتراك صندوق التضامن الاجتماعي المستحق',
+    type: 'LIABILITY',
+    parentCode: '200000',
+  },
+  {
     code: '200400',
     name: 'ضرائب ورسوم مستحقة',
     type: 'LIABILITY',
@@ -348,6 +366,12 @@ const SAMPLE_COA: SampleAccountDef[] = [
   {
     code: '500100',
     name: 'رواتب وأجور',
+    type: 'EXPENSE',
+    parentCode: '500000',
+  },
+  {
+    code: '500160',
+    name: 'مصروف الضمان الاجتماعي — حصة جهة العمل',
     type: 'EXPENSE',
     parentCode: '500000',
   },
@@ -530,7 +554,7 @@ export class AccountingService {
         );
       }
       throw new BadRequestException(
-        `لم يتم إعداد الحساب النظامي للمفتاح ${key} لهذه المنشأة.`,
+        `لم يتم إعداد الحساب النظامي للمفتاح ${key} لهذه المؤسسة.`,
       );
     }
     return mapping.account;
@@ -836,7 +860,7 @@ export class AccountingService {
     });
 
     if (!account) {
-      throw new NotFoundException('الحساب غير موجود أو لا ينتمي لهذه المنشأة.');
+      throw new NotFoundException('الحساب غير موجود أو لا ينتمي لهذه المؤسسة.');
     }
 
     const normalSide = this.getNormalSide(account.type);
@@ -1261,7 +1285,7 @@ export class AccountingService {
         });
         if (!insuranceAccount)
           throw new BadRequestException(
-            'حساب ذمة التأمين لا ينتمي إلى المنشأة أو غير نشط',
+            'حساب ذمة التأمين لا ينتمي إلى المؤسسة أو غير نشط',
           );
         insuranceAccId = insuranceAccount.id;
       } else {
@@ -4140,7 +4164,7 @@ export class AccountingService {
         accountId = selected.id;
       } else if (line.productId) {
         if (!line.product || line.product.hospitalId !== hospitalId)
-          throw new BadRequestException('المنتج خارج نطاق المنشأة');
+          throw new BadRequestException('المنتج خارج نطاق المؤسسة');
         const categoryAccount = line.product.category?.inventoryAccountId
           ? await db.account.findFirst({
               where: {
@@ -5058,7 +5082,7 @@ export class AccountingService {
       params;
     const db = prisma ?? this.prisma;
 
-    // 1. جلب الفاتورة الأصلية والمرتجع مع عزل المنشأة
+    // 1. جلب الفاتورة الأصلية والمرتجع مع عزل المؤسسة
     const original = await db.invoice.findFirst({
       where: { id: originalInvoiceId, hospitalId },
     });
@@ -5403,7 +5427,7 @@ export class AccountingService {
         where: { id: item.productId, hospitalId },
         include: { category: true },
       });
-      if (!product) throw new BadRequestException('الصنف خارج المنشأة');
+      if (!product) throw new BadRequestException('الصنف خارج المؤسسة');
       const inventory = product.category?.inventoryAccountId
         ? await tx.account.findFirst({
             where: {

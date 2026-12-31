@@ -63,6 +63,22 @@ export class HrFinancialController {
     );
   }
 
+  @Patch('employees-record/:employeeId/compensation')
+  @AuditInTransaction()
+  @Permissions('hr:manage', 'payroll:manage')
+  updateEmployeeRecordCompensation(
+    @CurrentUser() user: JwtPayload,
+    @Param('employeeId', ParseIntPipe) employeeId: number,
+    @Body() dto: UpdateEmployeeCompensationDto,
+  ) {
+    return this.service.updateEmployeeRecordCompensation(
+      user.hospitalId,
+      employeeId,
+      user.sub,
+      dto,
+    );
+  }
+
   @Get('tax-brackets')
   @Permissions('hr:view', 'payroll:view')
   listTaxBrackets(@CurrentUser() user: JwtPayload) {
@@ -95,12 +111,14 @@ export class HrFinancialController {
   listAdvances(
     @CurrentUser() user: JwtPayload,
     @Query('userId') userId?: string,
+    @Query('employeeId') employeeId?: string,
     @Query('status') status?: string,
   ) {
     return this.service.listAdvances(
       user.hospitalId,
       userId ? Number(userId) : undefined,
       status,
+      employeeId ? Number(employeeId) : undefined,
     );
   }
 
@@ -142,12 +160,14 @@ export class HrFinancialController {
   listDeductions(
     @CurrentUser() user: JwtPayload,
     @Query('userId') userId?: string,
+    @Query('employeeId') employeeId?: string,
     @Query('kind') kind?: string,
   ) {
     return this.service.listDeductions(
       user.hospitalId,
       userId ? Number(userId) : undefined,
       kind,
+      employeeId ? Number(employeeId) : undefined,
     );
   }
 
@@ -177,12 +197,14 @@ export class HrFinancialController {
   listOvertimes(
     @CurrentUser() user: JwtPayload,
     @Query('userId') userId?: string,
+    @Query('employeeId') employeeId?: string,
     @Query('status') status?: string,
   ) {
     return this.service.listOvertimes(
       user.hospitalId,
       userId ? Number(userId) : undefined,
       status,
+      employeeId ? Number(employeeId) : undefined,
     );
   }
 

@@ -8,8 +8,11 @@ type TabKey = "compensation" | "advances" | "deductions" | "settlements";
 
 interface EmployeeCompRow {
   id: number;
+  employeeId?: number | null;
+  userId?: number | null;
+  employeeNo?: string | null;
   fullName: string;
-  username: string;
+  username: string | null;
   payBasis: "MONTHLY" | "HOURLY" | "FIXED_SHIFT";
   basicSalary: string;
   hourlyRate: string;
@@ -35,7 +38,8 @@ interface AdvanceRow {
   monthlyDeduction: string;
   remainingAmount: string;
   status: string;
-  user?: { id: number; fullName: string };
+  user?: { id: number; fullName: string } | null;
+  employee?: { id: number; employeeNo: string; fullName: string } | null;
 }
 
 interface DeductionRow {
@@ -46,7 +50,8 @@ interface DeductionRow {
   amount: string;
   isRecurring: boolean;
   isActive: boolean;
-  user?: { id: number; fullName: string };
+  user?: { id: number; fullName: string } | null;
+  employee?: { id: number; employeeNo: string; fullName: string } | null;
 }
 
 interface SettlementRow {
@@ -62,7 +67,8 @@ interface SettlementRow {
   isFinanceCleared: boolean;
   isHrCleared: boolean;
   status: string;
-  user?: { id: number; fullName: string };
+  user?: { id: number; fullName: string } | null;
+  employee?: { id: number; employeeNo: string; fullName: string } | null;
 }
 
 interface EosPreview {
@@ -139,13 +145,29 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
     void loadAll();
   }, []);
 
+  const staffTargetPayload = (selectedKey: string) => {
+    const found = employees.find((emp) => String(emp.id) === selectedKey);
+    if (found?.employeeId) return { employeeId: found.employeeId };
+    if (found?.userId) return { userId: found.userId };
+    return { userId: Number(selectedKey) };
+  };
+
+  const formatEmpOptionLabel = (emp: EmployeeCompRow) =>
+    emp.username
+      ? `${emp.fullName} (@${emp.username})`
+      : `${emp.fullName} (${emp.employeeNo || "بدون حساب"})`;
+
   const handleSaveCompensation = async () => {
     if (!compUserId) {
       toast.error("اختر الموظف أولاً");
       return;
     }
     try {
-      await apiClient.patch(`/hr/financial/employees/${compUserId}/compensation`, {
+      const found = employees.find((emp) => String(emp.id) === compUserId);
+      const url = found?.employeeId
+        ? `/hr/financial/employees-record/${found.employeeId}/compensation`
+        : `/hr/financial/employees/${compUserId}/compensation`;
+      await apiClient.patch(url, {
         payBasis,
         hourlyRate: Number(hourlyRate || 0),
         fixedShift12hRate: Number(shift12Rate || 0),
@@ -165,7 +187,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
     }
     try {
       await apiClient.post("/hr/financial/advances", {
-        userId: Number(advUserId),
+        ...staffTargetPayload(advUserId),
         amount: Number(advAmount),
         installments: Number(advInstallments || 1),
         reason: advReason || undefined,
@@ -200,7 +222,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
     }
     try {
       await apiClient.post("/hr/financial/deductions", {
-        userId: Number(dedUserId),
+        ...staffTargetPayload(dedUserId),
         kind: dedKind,
         category: dedCategory,
         title: dedTitle.trim(),
@@ -224,7 +246,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
     }
     try {
       const res = await apiClient.post("/hr/financial/settlements/preview", {
-        userId: Number(eosUserId),
+        ...staffTargetPayload(eosUserId),
         effectiveDate: `${eosDate}T00:00:00.000Z`,
         terminationType: eosType,
       });
@@ -239,7 +261,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
     if (!eosUserId || !eosDate) return;
     try {
       await apiClient.post("/hr/financial/settlements", {
-        userId: Number(eosUserId),
+        ...staffTargetPayload(eosUserId),
         effectiveDate: `${eosDate}T00:00:00.000Z`,
         terminationType: eosType,
       });
@@ -349,7 +371,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 <option value="">-- اختر الموظف --</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={String(emp.id)}>
-                    {emp.fullName} ({emp.username})
+                    {formatEmpOptionLabel(emp)}
                   </option>
                 ))}
               </select>
@@ -400,7 +422,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 <option value="">-- اختر الموظف --</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={String(emp.id)}>
-                    {emp.fullName} ({emp.username})
+                    {formatEmpOptionLabel(emp)}
                   </option>
                 ))}
               </select>
@@ -442,7 +464,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 >
                   <div>
                     <div className="font-bold">
-                      {a.advanceNumber} — {a.user?.fullName ?? `#${a.id}`}
+                      {a.advanceNumber} — {a.employee?.fullName ?? a.user?.fullName ?? `#${a.id}`}
                     </div>
                     <div className="text-slate-400 font-mono">
                       المبلغ: {Money.toFixed(a.amount)} | المتبقي: {Money.toFixed(a.remainingAmount)} | القسط: {Money.toFixed(a.monthlyDeduction)} ({a.status})
@@ -475,7 +497,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 <option value="">-- اختر الموظف --</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={String(emp.id)}>
-                    {emp.fullName} ({emp.username})
+                    {formatEmpOptionLabel(emp)}
                   </option>
                 ))}
               </select>
@@ -533,7 +555,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 <option value="">-- اختر الموظف --</option>
                 {employees.map((emp) => (
                   <option key={emp.id} value={String(emp.id)}>
-                    {emp.fullName} ({emp.username})
+                    {formatEmpOptionLabel(emp)}
                   </option>
                 ))}
               </select>
@@ -592,7 +614,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
                 >
                   <div>
                     <div className="font-bold">
-                      {s.settlementNo} — {s.user?.fullName ?? `#${s.id}`} ({s.status})
+                      {s.settlementNo} — {s.employee?.fullName ?? s.user?.fullName ?? `#${s.id}`} ({s.status})
                     </div>
                     <div className="text-slate-400 font-mono">
                       المستحقات: {Money.toFixed(s.totalEarnings)} | الخصومات: {Money.toFixed(s.totalDeductions)} | الصافي: {Money.toFixed(s.netAmount)}

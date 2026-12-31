@@ -131,10 +131,17 @@ export class CreateTaxBracketDto {
 }
 
 export class CreateEmployeeAdvanceDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  userId!: number;
+  userId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  employeeId?: number;
 
   @Type(() => Number)
   @IsNumber()
@@ -178,10 +185,17 @@ export class ApproveEmployeeAdvanceDto {
 }
 
 export class CreateEmployeeDeductionDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  userId!: number;
+  userId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  employeeId?: number;
 
   @IsIn(DEDUCTION_KINDS)
   kind!: (typeof DEDUCTION_KINDS)[number];
@@ -216,10 +230,17 @@ export class CreateEmployeeDeductionDto {
 }
 
 export class CreateOvertimeRequestDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  userId!: number;
+  userId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  employeeId?: number;
 
   @IsDateString()
   date!: string;
@@ -265,10 +286,17 @@ export class ApproveOvertimeRequestDto {
 }
 
 export class PreviewEndOfServiceDto {
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(1)
-  userId!: number;
+  userId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  employeeId?: number;
 
   @IsDateString()
   effectiveDate!: string;

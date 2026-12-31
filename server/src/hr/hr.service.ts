@@ -173,7 +173,7 @@ export class HrService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('الوردية غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الوردية غير موجودة في هذه المؤسسة.');
     }
 
     const startTime = data.startTime ?? existing.startTime;
@@ -254,7 +254,7 @@ export class HrService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('الوردية غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الوردية غير موجودة في هذه المؤسسة.');
     }
     return this.prisma.workShift.update({
       where: { id: existing.id },
@@ -953,7 +953,7 @@ export class HrService {
         select: { id: true },
       });
       if (!employee) {
-        throw new NotFoundException('الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
       }
 
       // CAP12: منع جدولة ورديات عمل لموظف انتهى/عُلّق إذن مزاولته أو شهادته الصحية
@@ -966,7 +966,7 @@ export class HrService {
         select: { id: true },
       });
       if (!shift) {
-        throw new NotFoundException('الوردية غير موجودة في هذه المنشأة.');
+        throw new NotFoundException('الوردية غير موجودة في هذه المؤسسة.');
       }
 
       // 1. حذف أي جدول سابق في هذه الأيام لهذا الموظف
@@ -1020,7 +1020,7 @@ export class HrService {
         select: { id: true },
       });
       if (!shift) {
-        throw new NotFoundException('الوردية غير موجودة في هذه المنشأة.');
+        throw new NotFoundException('الوردية غير موجودة في هذه المؤسسة.');
       }
     }
 
@@ -1056,7 +1056,8 @@ export class HrService {
 
   async requestLeave(params: {
     hospitalId: number;
-    userId: number;
+    userId?: number | null;
+    employeeId?: number | null;
     type: LeaveType;
     startDate: Date;
     endDate: Date;
@@ -1078,20 +1079,58 @@ export class HrService {
 
     const daysCount =
       Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+    const leaveYear = start.getUTCFullYear();
 
     return this.prisma.$transaction(async (tx) => {
-      const lockedUsers = await tx.$queryRaw<
-        Array<{ id: number; hospitalId: number; isDeleted: boolean }>
-      >`SELECT "id", "hospitalId", "isDeleted" FROM "User" WHERE "id" = ${params.userId} AND "hospitalId" = ${params.hospitalId} FOR UPDATE`;
+      let targetUserId: number | null = params.userId ?? null;
+      let targetEmployeeId: number | null = params.employeeId ?? null;
 
-      if (!lockedUsers.length || lockedUsers[0].isDeleted) {
-        throw new NotFoundException('الموظف غير موجود في هذه المنشأة.');
+      if (targetEmployeeId) {
+        const lockedEmp = await tx.$queryRaw<
+          Array<{
+            id: number;
+            hospitalId: number;
+            userId: number | null;
+            isActive: boolean;
+            deletedAt: Date | null;
+          }>
+        >`SELECT "id", "hospitalId", "userId", "isActive", "deletedAt" FROM "Employee" WHERE "id" = ${targetEmployeeId} AND "hospitalId" = ${params.hospitalId} FOR UPDATE`;
+        if (!lockedEmp.length || lockedEmp[0].deletedAt) {
+          throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
+        }
+        targetUserId = lockedEmp[0].userId;
+        if (targetUserId) {
+          await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${targetUserId} AND "hospitalId" = ${params.hospitalId} FOR UPDATE`;
+        }
+      } else if (targetUserId) {
+        const lockedUsers = await tx.$queryRaw<
+          Array<{ id: number; hospitalId: number; isDeleted: boolean }>
+        >`SELECT "id", "hospitalId", "isDeleted" FROM "User" WHERE "id" = ${targetUserId} AND "hospitalId" = ${params.hospitalId} FOR UPDATE`;
+        if (!lockedUsers.length || lockedUsers[0].isDeleted) {
+          throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
+        }
+        const linkedEmp = await tx.employee.findFirst({
+          where: {
+            hospitalId: params.hospitalId,
+            userId: targetUserId,
+            deletedAt: null,
+          },
+          select: { id: true },
+        });
+        targetEmployeeId = linkedEmp?.id ?? null;
+      } else {
+        throw new BadRequestException('يجب تحديد الموظف صاحب طلب الإجازة.');
       }
+
+      const ownerFilters: Prisma.LeaveRequestWhereInput[] = [
+        ...(targetEmployeeId ? [{ employeeId: targetEmployeeId }] : []),
+        ...(targetUserId ? [{ userId: targetUserId }] : []),
+      ];
 
       const overlapping = await tx.leaveRequest.findFirst({
         where: {
           hospitalId: params.hospitalId,
-          userId: params.userId,
+          OR: ownerFilters,
           status: { in: [LeaveStatus.PENDING, LeaveStatus.APPROVED] },
           startDate: { lte: end },
           endDate: { gte: start },
@@ -1104,21 +1143,49 @@ export class HrService {
       }
 
       if (params.type === LeaveType.ANNUAL) {
-        const user = await tx.user.findUnique({
-          where: { id: params.userId },
-          select: { annualLeaveBalance: true },
-        });
+        let baseBalance = 0;
+        if (targetEmployeeId) {
+          const lb = await tx.leaveBalance.findUnique({
+            where: {
+              hospitalId_employeeId_year_leaveType: {
+                hospitalId: params.hospitalId,
+                employeeId: targetEmployeeId,
+                year: leaveYear,
+                leaveType: LeaveType.ANNUAL,
+              },
+            },
+          });
+          if (lb) {
+            baseBalance =
+              Number(lb.entitledDays) +
+              Number(lb.carriedOverDays) -
+              Number(lb.usedDays);
+          } else {
+            const empRow = await tx.employee.findUnique({
+              where: { id: targetEmployeeId },
+              select: { annualLeaveBalance: true },
+            });
+            baseBalance = empRow?.annualLeaveBalance ?? 0;
+          }
+        } else if (targetUserId) {
+          const user = await tx.user.findUnique({
+            where: { id: targetUserId },
+            select: { annualLeaveBalance: true },
+          });
+          baseBalance = user?.annualLeaveBalance ?? 0;
+        }
+
         const pendingAnnual = await tx.leaveRequest.aggregate({
           where: {
             hospitalId: params.hospitalId,
-            userId: params.userId,
+            OR: ownerFilters,
             type: LeaveType.ANNUAL,
             status: LeaveStatus.PENDING,
           },
           _sum: { daysCount: true },
         });
         const reservedDays = pendingAnnual._sum.daysCount ?? 0;
-        const availableBalance = (user?.annualLeaveBalance ?? 0) - reservedDays;
+        const availableBalance = baseBalance - reservedDays;
 
         if (availableBalance < daysCount) {
           throw new BadRequestException('رصيد الإجازات السنوية لا يكفي.');
@@ -1128,13 +1195,18 @@ export class HrService {
       return tx.leaveRequest.create({
         data: {
           hospitalId: params.hospitalId,
-          userId: params.userId,
+          userId: targetUserId,
+          employeeId: targetEmployeeId,
           type: params.type,
           startDate: start,
           endDate: end,
           reason: params.reason,
           daysCount,
           status: LeaveStatus.PENDING,
+        },
+        include: {
+          user: { select: { id: true, fullName: true } },
+          employee: { select: { id: true, employeeNo: true, fullName: true } },
         },
       });
     });
@@ -1158,10 +1230,11 @@ export class HrService {
         Array<{
           id: number;
           hospitalId: number;
-          userId: number;
+          userId: number | null;
+          employeeId: number | null;
           status: string;
         }>
-      >`SELECT "id", "hospitalId", "userId", "status" FROM "LeaveRequest" WHERE "id" = ${requestId} FOR UPDATE`;
+      >`SELECT "id", "hospitalId", "userId", "employeeId", "status" FROM "LeaveRequest" WHERE "id" = ${requestId} FOR UPDATE`;
 
       if (!lockedLeaves.length || lockedLeaves[0].hospitalId !== hospitalId) {
         throw new NotFoundException('الطلب غير موجود');
@@ -1179,20 +1252,45 @@ export class HrService {
           'تم البت في طلب الإجازة مسبقاً ولا يمكن تغيير حالته مرة أخرى.',
         );
       }
-      if (leave.userId === null) {
+
+      let targetUserId = leave.userId;
+      let targetEmployeeId = leave.employeeId;
+
+      if (targetEmployeeId) {
+        const lockedEmp = await tx.$queryRaw<
+          Array<{ id: number; userId: number | null }>
+        >`SELECT "id", "userId" FROM "Employee" WHERE "id" = ${targetEmployeeId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+        if (lockedEmp.length && !targetUserId) {
+          targetUserId = lockedEmp[0].userId;
+        }
+      }
+      if (targetUserId) {
+        await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${targetUserId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+        if (!targetEmployeeId) {
+          const linkedEmp = await tx.employee.findFirst({
+            where: { hospitalId, userId: targetUserId, deletedAt: null },
+            select: { id: true },
+          });
+          targetEmployeeId = linkedEmp?.id ?? null;
+        }
+      }
+
+      if (!targetUserId && !targetEmployeeId) {
         throw new BadRequestException(
-          'المستخدم المرتبط بطلب الإجازة غير محدد.',
+          'الموظف أو المستخدم المرتبط بطلب الإجازة غير محدد.',
         );
       }
-      const targetUserId = leave.userId;
 
-      await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${targetUserId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+      const ownerFilters: Prisma.LeaveRequestWhereInput[] = [
+        ...(targetEmployeeId ? [{ employeeId: targetEmployeeId }] : []),
+        ...(targetUserId ? [{ userId: targetUserId }] : []),
+      ];
 
       if (status === LeaveStatus.APPROVED) {
         const overlappingApproved = await tx.leaveRequest.findFirst({
           where: {
             hospitalId,
-            userId: targetUserId,
+            OR: ownerFilters,
             id: { not: requestId },
             status: LeaveStatus.APPROVED,
             startDate: { lte: leave.endDate },
@@ -1206,24 +1304,88 @@ export class HrService {
         }
 
         if (leave.type === LeaveType.ANNUAL) {
-          const user = await tx.user.findUnique({
-            where: { id: targetUserId },
-            select: { annualLeaveBalance: true },
-          });
-          if (!user || user.annualLeaveBalance < leave.daysCount) {
-            throw new BadRequestException('رصيد الإجازات السنوية لا يكفي.');
+          const leaveYear = leave.startDate.getUTCFullYear();
+          if (targetEmployeeId) {
+            const lb = await tx.leaveBalance.findUnique({
+              where: {
+                hospitalId_employeeId_year_leaveType: {
+                  hospitalId,
+                  employeeId: targetEmployeeId,
+                  year: leaveYear,
+                  leaveType: LeaveType.ANNUAL,
+                },
+              },
+            });
+            const empRow = await tx.employee.findUnique({
+              where: { id: targetEmployeeId },
+              select: { annualLeaveBalance: true },
+            });
+            const available = lb
+              ? Number(lb.entitledDays) +
+                Number(lb.carriedOverDays) -
+                Number(lb.usedDays)
+              : (empRow?.annualLeaveBalance ?? 0);
+            if (available < leave.daysCount) {
+              throw new BadRequestException('رصيد الإجازات السنوية لا يكفي.');
+            }
+            if (lb) {
+              await tx.leaveBalance.update({
+                where: { id: lb.id },
+                data: { usedDays: { increment: leave.daysCount } },
+              });
+            } else {
+              await tx.leaveBalance.create({
+                data: {
+                  hospitalId,
+                  employeeId: targetEmployeeId,
+                  year: leaveYear,
+                  leaveType: LeaveType.ANNUAL,
+                  entitledDays: empRow?.annualLeaveBalance ?? leave.daysCount,
+                  usedDays: leave.daysCount,
+                  carriedOverDays: 0,
+                },
+              });
+            }
+            if (empRow) {
+              await tx.employee.update({
+                where: { id: targetEmployeeId },
+                data: {
+                  annualLeaveBalance: Math.max(
+                    0,
+                    empRow.annualLeaveBalance - leave.daysCount,
+                  ),
+                },
+              });
+            }
           }
-
-          await tx.user.update({
-            where: { id: targetUserId },
-            data: { annualLeaveBalance: { decrement: leave.daysCount } },
-          });
+          if (targetUserId) {
+            const user = await tx.user.findUnique({
+              where: { id: targetUserId },
+              select: { annualLeaveBalance: true },
+            });
+            if (
+              !targetEmployeeId &&
+              (!user || user.annualLeaveBalance < leave.daysCount)
+            ) {
+              throw new BadRequestException('رصيد الإجازات السنوية لا يكفي.');
+            }
+            if (user && user.annualLeaveBalance >= leave.daysCount) {
+              await tx.user.update({
+                where: { id: targetUserId },
+                data: { annualLeaveBalance: { decrement: leave.daysCount } },
+              });
+            }
+          }
         }
       }
 
       const updated = await tx.leaveRequest.update({
         where: { id: requestId },
         data: { status, approvedById: approverId },
+        include: {
+          user: { select: { id: true, fullName: true } },
+          employee: { select: { id: true, employeeNo: true, fullName: true } },
+        },
       });
 
       committedAudit = await appendChainedAuditInTransaction(tx, {
@@ -1236,7 +1398,8 @@ export class HrService {
         entity: 'LeaveRequest',
         entityId: requestId,
         details: {
-          employeeId: leave.userId,
+          userId: targetUserId,
+          employeeId: targetEmployeeId,
           type: leave.type,
           daysCount: leave.daysCount,
           previousStatus: leave.status,
@@ -1258,6 +1421,7 @@ export class HrService {
       },
       include: {
         user: { select: { id: true, fullName: true } },
+        employee: { select: { id: true, employeeNo: true, fullName: true } },
         approvedBy: { select: { fullName: true } },
       },
       orderBy: { createdAt: 'desc' },

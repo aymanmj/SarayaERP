@@ -2,6 +2,7 @@
 
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
   Logger,
@@ -20,6 +21,7 @@ import {
   SurgeryStatus,
   LeaveStatus,
   LeaveType,
+  MaritalStatus,
   Prisma,
 } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
@@ -31,6 +33,72 @@ import {
   computeShiftDurationHours,
   resolveFixedShiftRate,
 } from '../hr/hr-financial.util';
+import {
+  calculateLibyanStatutoryPayroll,
+  calculateMonthlyProration,
+  LIBYA_2025_STATUTORY_DEFAULTS,
+} from '../hr/libyan-payroll-statutory.util';
+
+export interface StatutoryPolicyUpsertInput {
+  name?: string;
+  effectiveFrom?: string;
+  isActive?: boolean;
+  employeeSocialSecurityRate?: number | string;
+  employerSocialSecurityRate?: number | string;
+  solidarityEnabled?: boolean;
+  solidarityRate?: number | string;
+  taxEnabled?: boolean;
+  singleMonthlyExemption?: number | string;
+  marriedMonthlyExemption?: number | string;
+  childMonthlyExemption?: number | string;
+  firstBracketLimit?: number | string;
+  firstBracketRate?: number | string;
+  excessBracketRate?: number | string;
+  enforceFourEyesApproval?: boolean;
+}
+
+export interface DisbursePayrollInput {
+  paymentMethod: 'BANK' | 'CASH' | 'SPLIT';
+  bankAmount?: number | string;
+  cashAmount?: number | string;
+  paymentReference?: string;
+}
+
+type UnifiedStaffMember = {
+  employeeId: number | null;
+  userId: number | null;
+  fullName: string;
+  isDoctor: boolean;
+  commissionRate: Prisma.Decimal | string | number | null;
+  payBasis: string;
+  basicSalary: Prisma.Decimal;
+  housingAllowance: Prisma.Decimal;
+  transportAllowance: Prisma.Decimal;
+  otherAllowance: Prisma.Decimal;
+  hourlyRate: Prisma.Decimal;
+  fixedShift6hRate: Prisma.Decimal;
+  fixedShift12hRate: Prisma.Decimal;
+  fixedShift24hRate: Prisma.Decimal;
+  onCallDailyRate: Prisma.Decimal;
+  hireDate: Date | null;
+  terminationDate: Date | null;
+  status: string;
+  maritalStatus: MaritalStatus | null;
+  dependentsCount: number;
+  isTaxExempt: boolean;
+  isSocialInsuranceExempt: boolean;
+  socialInsuranceRate: Prisma.Decimal | null;
+  costCenterId: number | null;
+};
+
+function csvEscape(val: string | number | null | undefined): string {
+  let raw = val === null || val === undefined ? '' : String(val);
+  // Protect Excel/Sheets from formula injection
+  if (/^[=+\-@\t\r]/.test(raw)) {
+    raw = `'${raw}`;
+  }
+  return `"${raw.replace(/"/g, '""')}"`;
+}
 
 @Injectable()
 export class PayrollService {
@@ -43,11 +111,185 @@ export class PayrollService {
     private commissionService: CommissionService,
   ) {}
 
+  // =========================================================================
+  // 0. LIBYAN POST-2025 STATUTORY PAYROLL POLICY (0% JIHAD TAX)
+  // =========================================================================
+
+  async getStatutoryPolicy(hospitalId: number) {
+    const active = await this.prisma.payrollStatutoryPolicy.findFirst({
+      where: { hospitalId, isActive: true },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+    });
+    return {
+      policy: active,
+      defaults: LIBYA_2025_STATUTORY_DEFAULTS,
+      jihadTaxStatus: LIBYA_2025_STATUTORY_DEFAULTS.jihadTaxStatus,
+    };
+  }
+
+  async upsertStatutoryPolicy(
+    hospitalId: number,
+    userId: number,
+    input: StatutoryPolicyUpsertInput,
+  ) {
+    const effDate = input.effectiveFrom
+      ? new Date(input.effectiveFrom)
+      : new Date('2025-07-01T00:00:00.000Z');
+    if (Number.isNaN(effDate.getTime())) {
+      throw new BadRequestException('تاريخ سريان السياسة غير صالح.');
+    }
+
+    const empSsRate = Money.toRateDbString(
+      input.employeeSocialSecurityRate ??
+        LIBYA_2025_STATUTORY_DEFAULTS.employeeSocialSecurityRate,
+    );
+    const employerSsRate = Money.toRateDbString(
+      input.employerSocialSecurityRate ??
+        LIBYA_2025_STATUTORY_DEFAULTS.employerSocialSecurityRate,
+    );
+    const solRate = Money.toRateDbString(
+      input.solidarityRate ?? LIBYA_2025_STATUTORY_DEFAULTS.solidarityRate,
+    );
+    const firstRate = Money.toRateDbString(
+      input.firstBracketRate ?? LIBYA_2025_STATUTORY_DEFAULTS.firstBracketRate,
+    );
+    const excessRate = Money.toRateDbString(
+      input.excessBracketRate ??
+        LIBYA_2025_STATUTORY_DEFAULTS.excessBracketRate,
+    );
+
+    if (
+      Money.decimal(empSsRate).lt(0) ||
+      Money.decimal(empSsRate).gt(1) ||
+      Money.decimal(employerSsRate).lt(0) ||
+      Money.decimal(employerSsRate).gt(1) ||
+      Money.decimal(solRate).lt(0) ||
+      Money.decimal(solRate).gt(1) ||
+      Money.decimal(firstRate).lt(0) ||
+      Money.decimal(firstRate).gt(1) ||
+      Money.decimal(excessRate).lt(0) ||
+      Money.decimal(excessRate).gt(1)
+    ) {
+      throw new BadRequestException('النسب القانونية يجب أن تكون بين 0 و 1.');
+    }
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const saved = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      const existing = await tx.payrollStatutoryPolicy.findFirst({
+        where: { hospitalId, isActive: true },
+        orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      });
+
+      const data = {
+        name: input.name?.trim() || LIBYA_2025_STATUTORY_DEFAULTS.name,
+        effectiveFrom: effDate,
+        isActive: input.isActive ?? true,
+        employeeSocialSecurityRate: empSsRate,
+        employerSocialSecurityRate: employerSsRate,
+        solidarityEnabled:
+          input.solidarityEnabled ??
+          LIBYA_2025_STATUTORY_DEFAULTS.solidarityEnabled,
+        solidarityRate: solRate,
+        taxEnabled:
+          input.taxEnabled ?? LIBYA_2025_STATUTORY_DEFAULTS.taxEnabled,
+        singleMonthlyExemption: Money.toDbString(
+          input.singleMonthlyExemption ??
+            LIBYA_2025_STATUTORY_DEFAULTS.singleMonthlyExemption,
+        ),
+        marriedMonthlyExemption: Money.toDbString(
+          input.marriedMonthlyExemption ??
+            LIBYA_2025_STATUTORY_DEFAULTS.marriedMonthlyExemption,
+        ),
+        childMonthlyExemption: Money.toDbString(
+          input.childMonthlyExemption ??
+            LIBYA_2025_STATUTORY_DEFAULTS.childMonthlyExemption,
+        ),
+        firstBracketLimit: Money.toDbString(
+          input.firstBracketLimit ??
+            LIBYA_2025_STATUTORY_DEFAULTS.firstBracketLimit,
+        ),
+        firstBracketRate: firstRate,
+        excessBracketRate: excessRate,
+        enforceFourEyesApproval: input.enforceFourEyesApproval ?? true,
+        updatedById: userId,
+      };
+
+      const record = existing
+        ? await tx.payrollStatutoryPolicy.update({
+            where: { id: existing.id },
+            data,
+          })
+        : await tx.payrollStatutoryPolicy.create({
+            data: {
+              hospitalId,
+              createdById: userId,
+              ...data,
+            },
+          });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'UPSERT_PAYROLL_STATUTORY_POLICY',
+        entity: 'PayrollStatutoryPolicy',
+        entityId: record.id,
+        details: {
+          name: record.name,
+          effectiveFrom: effDate.toISOString().slice(0, 10),
+          employeeSocialSecurityRate: empSsRate,
+          employerSocialSecurityRate: employerSsRate,
+          solidarityEnabled: record.solidarityEnabled,
+          taxEnabled: record.taxEnabled,
+          jihadTax: '0.000',
+        },
+      });
+
+      return record;
+    });
+
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return {
+      policy: saved,
+      jihadTaxStatus: LIBYA_2025_STATUTORY_DEFAULTS.jihadTaxStatus,
+    };
+  }
+
+  async seedLibya2025StatutoryPolicy(hospitalId: number, userId: number) {
+    return this.upsertStatutoryPolicy(hospitalId, userId, {
+      name: LIBYA_2025_STATUTORY_DEFAULTS.name,
+      effectiveFrom: '2025-07-01',
+      isActive: true,
+      employeeSocialSecurityRate:
+        LIBYA_2025_STATUTORY_DEFAULTS.employeeSocialSecurityRate,
+      employerSocialSecurityRate:
+        LIBYA_2025_STATUTORY_DEFAULTS.employerSocialSecurityRate,
+      solidarityEnabled: LIBYA_2025_STATUTORY_DEFAULTS.solidarityEnabled,
+      solidarityRate: LIBYA_2025_STATUTORY_DEFAULTS.solidarityRate,
+      taxEnabled: LIBYA_2025_STATUTORY_DEFAULTS.taxEnabled,
+      singleMonthlyExemption:
+        LIBYA_2025_STATUTORY_DEFAULTS.singleMonthlyExemption,
+      marriedMonthlyExemption:
+        LIBYA_2025_STATUTORY_DEFAULTS.marriedMonthlyExemption,
+      childMonthlyExemption:
+        LIBYA_2025_STATUTORY_DEFAULTS.childMonthlyExemption,
+      firstBracketLimit: LIBYA_2025_STATUTORY_DEFAULTS.firstBracketLimit,
+      firstBracketRate: LIBYA_2025_STATUTORY_DEFAULTS.firstBracketRate,
+      excessBracketRate: LIBYA_2025_STATUTORY_DEFAULTS.excessBracketRate,
+      enforceFourEyesApproval: true,
+    });
+  }
+
+  // =========================================================================
+  // 1. UNIFIED EMPLOYEE-CENTRIC PAYROLL GENERATION
+  // =========================================================================
+
   async generatePayroll(
     hospitalId: number,
     userId: number,
     month: number,
     year: number,
+    runType: 'REGULAR' | 'OFF_CYCLE' | 'SUPPLEMENTAL' = 'REGULAR',
   ) {
     if (!Number.isInteger(month) || month < 1 || month > 12) {
       throw new BadRequestException(
@@ -64,88 +306,283 @@ export class PayrollService {
         committedAudit = null;
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
 
-        const existing = await tx.payrollRun.findUnique({
-          where: { hospitalId_month_year: { hospitalId, month, year } },
-        });
+        if (runType === 'REGULAR') {
+          const existing = await tx.payrollRun.findFirst({
+            where: {
+              hospitalId,
+              month,
+              year,
+              runType: 'REGULAR',
+              status: {
+                notIn: [PayrollStatus.CANCELLED, PayrollStatus.REVERSED],
+              },
+            },
+          });
 
-        if (existing) {
-          if (existing.status === PayrollStatus.DRAFT) {
-            await tx.payrollSlip.deleteMany({
-              where: { payrollRunId: existing.id },
-            });
-            await tx.payrollRun.delete({ where: { id: existing.id } });
-          } else {
-            throw new BadRequestException(
-              `يوجد كشف رواتب معتمد لشهر ${month}/${year}.`,
-            );
+          if (existing) {
+            if (existing.status === PayrollStatus.DRAFT) {
+              await tx.payrollSlip.deleteMany({
+                where: { payrollRunId: existing.id },
+              });
+              await tx.payrollRun.delete({ where: { id: existing.id } });
+            } else {
+              throw new BadRequestException(
+                `يوجد كشف رواتب معتمد لشهر ${month}/${year}.`,
+              );
+            }
           }
         }
 
-        const employees = await tx.user.findMany({
-          where: { hospitalId, isActive: true, isDeleted: false },
-          orderBy: { id: 'asc' },
-        });
-
         const startDate = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
         const endDate = new Date(Date.UTC(year, month, 0, 23, 59, 59, 999));
+
+        const [employeeRows, legacyUsers, activePolicy, activeTaxBrackets] =
+          await Promise.all([
+            tx.employee.findMany({
+              where: {
+                hospitalId,
+                deletedAt: null,
+                isActive: true,
+                status: { notIn: ['SUSPENDED'] },
+              },
+              include: {
+                department: { select: { costCenterId: true } },
+                user: {
+                  select: {
+                    id: true,
+                    fullName: true,
+                    isDoctor: true,
+                    commissionRate: true,
+                    isDeleted: true,
+                    isActive: true,
+                    department: { select: { costCenterId: true } },
+                  },
+                },
+              },
+              orderBy: { id: 'asc' },
+            }),
+            tx.user.findMany({
+              where: {
+                hospitalId,
+                isActive: true,
+                isDeleted: false,
+                employeeProfile: { is: null },
+              },
+              include: {
+                department: { select: { costCenterId: true } },
+              },
+              orderBy: { id: 'asc' },
+            }),
+            tx.payrollStatutoryPolicy.findFirst({
+              where: {
+                hospitalId,
+                isActive: true,
+                effectiveFrom: { lte: endDate },
+              },
+              orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+            }),
+            tx.taxBracket.findMany({
+              where: { hospitalId, isActive: true },
+              orderBy: [{ sortOrder: 'asc' }, { fromAmount: 'asc' }],
+            }),
+          ]);
+
+        // Unify all staff into a single canonical list (zero duplicate processing)
+        const staffList: UnifiedStaffMember[] = [
+          ...employeeRows.map((e) => ({
+            employeeId: e.id,
+            userId: e.user && !e.user.isDeleted ? e.user.id : null,
+            fullName: e.fullName,
+            isDoctor: Boolean(e.user?.isDoctor),
+            commissionRate: e.user?.commissionRate ?? null,
+            payBasis: e.payBasis || 'MONTHLY',
+            basicSalary: e.basicSalary,
+            housingAllowance: e.housingAllowance,
+            transportAllowance: e.transportAllowance,
+            otherAllowance: e.otherAllowance,
+            hourlyRate: e.hourlyRate,
+            fixedShift6hRate: e.fixedShift6hRate,
+            fixedShift12hRate: e.fixedShift12hRate,
+            fixedShift24hRate: e.fixedShift24hRate,
+            onCallDailyRate: e.onCallDailyRate,
+            hireDate: e.hireDate,
+            terminationDate: e.terminationDate,
+            status: e.status,
+            maritalStatus: e.maritalStatus,
+            dependentsCount: e.dependentsCount ?? 0,
+            isTaxExempt: e.isTaxExempt,
+            isSocialInsuranceExempt: e.isSocialInsuranceExempt,
+            socialInsuranceRate: e.socialInsuranceRate,
+            costCenterId:
+              e.department?.costCenterId ??
+              e.user?.department?.costCenterId ??
+              null,
+          })),
+          ...legacyUsers.map((u) => ({
+            employeeId: null,
+            userId: u.id,
+            fullName: u.fullName,
+            isDoctor: Boolean(u.isDoctor),
+            commissionRate: u.commissionRate ?? null,
+            payBasis: u.payBasis || 'MONTHLY',
+            basicSalary: u.basicSalary,
+            housingAllowance: u.housingAllowance,
+            transportAllowance: u.transportAllowance,
+            otherAllowance: u.otherAllowance,
+            hourlyRate: u.hourlyRate,
+            fixedShift6hRate: u.fixedShift6hRate,
+            fixedShift12hRate: u.fixedShift12hRate,
+            fixedShift24hRate: u.fixedShift24hRate,
+            onCallDailyRate: Money.decimal(0),
+            hireDate: u.hireDate,
+            terminationDate: u.terminationDate,
+            status: u.employmentStatus,
+            maritalStatus: null,
+            dependentsCount: 0,
+            isTaxExempt: u.isTaxExempt,
+            isSocialInsuranceExempt: u.isSocialInsuranceExempt,
+            socialInsuranceRate: null,
+            costCenterId: u.department?.costCenterId ?? null,
+          })),
+        ];
 
         const run = await tx.payrollRun.create({
           data: {
             hospitalId,
             month,
             year,
+            runType,
             status: PayrollStatus.DRAFT,
             createdById: userId,
           },
-        });
-
-        const activeTaxBrackets = await tx.taxBracket.findMany({
-          where: { hospitalId, isActive: true },
-          orderBy: [{ sortOrder: 'asc' }, { fromAmount: 'asc' }],
         });
 
         let totalBasicDec = Money.decimal(0);
         let totalAllowancesDec = Money.decimal(0);
         let totalDeductionsDec = Money.decimal(0);
         let totalNetDec = Money.decimal(0);
+        let totalEmployerSsDec = Money.decimal(0);
+        let totalEmployeeSsDec = Money.decimal(0);
+        let totalSolidarityDec = Money.decimal(0);
+        let totalTaxDec = Money.decimal(0);
+        let processedCount = 0;
 
-        for (const emp of employees) {
-          const stats = await this.attendanceService.getEmployeeMonthlyStats(
-            emp.id,
+        for (const emp of staffList) {
+          const ownerFilters: Array<
+            { employeeId: number } | { userId: number }
+          > = [
+            ...(emp.employeeId ? [{ employeeId: emp.employeeId }] : []),
+            ...(emp.userId ? [{ userId: emp.userId }] : []),
+          ];
+
+          // Mid-month hire/termination proration for MONTHLY employees
+          const proration =
+            emp.payBasis === 'MONTHLY'
+              ? calculateMonthlyProration(
+                  emp.hireDate,
+                  emp.terminationDate,
+                  startDate,
+                  endDate,
+                )
+              : {
+                  activeDays: 1,
+                  monthDays: 1,
+                  prorationFactor: '1.000000',
+                  isEligible: true,
+                };
+
+          if (emp.hireDate && !proration.isEligible) {
+            continue;
+          }
+
+          processedCount += 1;
+
+          // Unified attendance, night shift allowance & on-call stats for EVERY staff member
+          const stats = await this.attendanceService.getUnifiedMonthlyStats({
+            hospitalId,
+            employeeId: emp.employeeId,
+            userId: emp.userId,
             startDate,
             endDate,
             tx,
-          );
+          });
 
-          // 🧮 الحسابات الأساسية بدقة Money Decimal حسب تصنيف الصرف (MONTHLY / HOURLY / FIXED_SHIFT)
+          const prorationDec = Money.decimal(proration.prorationFactor);
           const payBasis = emp.payBasis || 'MONTHLY';
           let basicDec = Money.roundDecimal(emp.basicSalary ?? 0);
+          let housingDec = Money.roundDecimal(emp.housingAllowance ?? 0);
+          let transportDec = Money.roundDecimal(emp.transportAllowance ?? 0);
+          let otherBaseDec = Money.roundDecimal(emp.otherAllowance ?? 0);
+
+          if (payBasis === 'MONTHLY' && prorationDec.lt(1)) {
+            basicDec = Money.roundDecimal(
+              Money.rateDecimal(basicDec, prorationDec),
+              3,
+            );
+            housingDec = Money.roundDecimal(
+              Money.rateDecimal(housingDec, prorationDec),
+              3,
+            );
+            transportDec = Money.roundDecimal(
+              Money.rateDecimal(transportDec, prorationDec),
+              3,
+            );
+            otherBaseDec = Money.roundDecimal(
+              Money.rateDecimal(otherBaseDec, prorationDec),
+              3,
+            );
+          }
+
           let workedHoursDec = Money.decimal(0);
           let workedShiftsCount = 0;
-          let dailyRateDec = Money.divide(basicDec, 30);
+          let dailyRateDec = Money.divide(emp.basicSalary ?? 0, 30);
           let hourlyRateDec = Money.divide(dailyRateDec, 8);
           let minuteRateDec = Money.divide(hourlyRateDec, 60);
 
           if (payBasis === 'HOURLY' || payBasis === 'FIXED_SHIFT') {
             const monthAttendance = await tx.attendanceRecord.findMany({
               where: {
-                userId: emp.id,
+                OR: ownerFilters,
                 date: { gte: startDate, lte: endDate },
                 checkIn: { not: null },
               },
               orderBy: { date: 'asc' },
             });
-            const monthRosters = await tx.employeeRoster.findMany({
-              where: {
-                hospitalId,
-                userId: emp.id,
-                date: { gte: startDate, lte: endDate },
-              },
-              include: { shift: true },
-            });
-            const rosterByDay = new Map(
-              monthRosters.map((r) => [r.date.toISOString().slice(0, 10), r]),
-            );
+            const [shiftDays, legacyRosters] = await Promise.all([
+              emp.employeeId
+                ? tx.employeeShiftDay.findMany({
+                    where: {
+                      hospitalId,
+                      employeeId: emp.employeeId,
+                      rosterDate: { gte: startDate, lte: endDate },
+                    },
+                    include: { shift: true },
+                  })
+                : Promise.resolve([]),
+              tx.employeeRoster.findMany({
+                where: {
+                  hospitalId,
+                  OR: ownerFilters,
+                  date: { gte: startDate, lte: endDate },
+                },
+                include: { shift: true },
+              }),
+            ]);
+            const shiftByDay = new Map<
+              string,
+              { startTime: string; endTime: string }
+            >();
+            for (const r of legacyRosters) {
+              shiftByDay.set(r.date.toISOString().slice(0, 10), r.shift);
+            }
+            for (const sd of shiftDays) {
+              if (sd.shift) {
+                shiftByDay.set(
+                  sd.rosterDate.toISOString().slice(0, 10),
+                  sd.shift,
+                );
+              }
+            }
 
             let shiftEarningsDec = Money.decimal(0);
             for (const att of monthAttendance) {
@@ -155,13 +592,13 @@ export class PayrollService {
                 hoursNum =
                   (att.checkOut.getTime() - att.checkIn.getTime()) / 3600000;
               } else {
-                const dayRoster = rosterByDay.get(
+                const shift = shiftByDay.get(
                   att.date.toISOString().slice(0, 10),
                 );
-                if (dayRoster?.shift) {
+                if (shift) {
                   hoursNum = computeShiftDurationHours(
-                    dayRoster.shift.startTime,
-                    dayRoster.shift.endTime,
+                    shift.startTime,
+                    shift.endTime,
                   );
                 }
               }
@@ -171,14 +608,11 @@ export class PayrollService {
                 );
               }
               if (payBasis === 'FIXED_SHIFT') {
-                const dayRoster = rosterByDay.get(
+                const shift = shiftByDay.get(
                   att.date.toISOString().slice(0, 10),
                 );
-                const shiftHours = dayRoster?.shift
-                  ? computeShiftDurationHours(
-                      dayRoster.shift.startTime,
-                      dayRoster.shift.endTime,
-                    )
+                const shiftHours = shift
+                  ? computeShiftDurationHours(shift.startTime, shift.endTime)
                   : hoursNum || 8;
                 const shiftRateStr = resolveFixedShiftRate(shiftHours, {
                   fixedShift6hRate: emp.fixedShift6hRate,
@@ -209,11 +643,7 @@ export class PayrollService {
             minuteRateDec = Money.divide(hourlyRateDec, 60);
           }
 
-          const housingDec = Money.roundDecimal(emp.housingAllowance ?? 0);
-          const transportDec = Money.roundDecimal(emp.transportAllowance ?? 0);
-          const otherBaseDec = Money.roundDecimal(emp.otherAllowance ?? 0);
-
-          // 1. الخصومات (غياب + تأخير + إجازة بدون راتب + استقطاعات دورية/جزاءات + ضريبة شرائح + أقساط السلف)
+          // 1. Attendance & Unpaid Leave deductions (applied equally to ALL employees!)
           const absentDeductionDec =
             payBasis === 'MONTHLY'
               ? Money.multiply(stats.absentDays, dailyRateDec)
@@ -223,11 +653,10 @@ export class PayrollService {
             minuteRateDec,
           );
 
-          // 1.أ إجازات بدون راتب معتمدة داخل الشهر
           const unpaidLeaves = await tx.leaveRequest.findMany({
             where: {
               hospitalId,
-              userId: emp.id,
+              OR: ownerFilters,
               type: LeaveType.UNPAID,
               status: LeaveStatus.APPROVED,
               startDate: { lte: endDate },
@@ -259,14 +688,21 @@ export class PayrollService {
               ? Money.roundDecimal(Money.multiply(unpaidDays, dailyRateDec))
               : Money.decimal(0);
 
-          // 1.ب الاستقطاعات والبدلات الدورية أو لمرة واحدة غير المطبقة (CAP11)
+          // 1.b Recurring & one-time allowances/deductions
           const compItems = await tx.employeeDeduction.findMany({
             where: {
               hospitalId,
-              userId: emp.id,
+              OR: ownerFilters,
               isActive: true,
               effectiveFrom: { lte: endDate },
-              OR: [{ effectiveTo: null }, { effectiveTo: { gte: startDate } }],
+              AND: [
+                {
+                  OR: [
+                    { effectiveTo: null },
+                    { effectiveTo: { gte: startDate } },
+                  ],
+                },
+              ],
             },
             select: {
               id: true,
@@ -277,26 +713,29 @@ export class PayrollService {
               appliedInPayrollRunId: true,
             },
           });
-          const applicableCompItems = compItems.filter(
+
+          const applicableComp = compItems.filter(
             (c) =>
               (c.isRecurring || c.appliedInPayrollRunId === null) &&
               !(
                 emp.isSocialInsuranceExempt && c.category === 'SOCIAL_SECURITY'
-              ),
+              ) &&
+              // Avoid double-charging manual SOCIAL_SECURITY item when statutory policy is active
+              !(activePolicy && c.category === 'SOCIAL_SECURITY'),
           );
-          const recurringAllowanceDec = applicableCompItems
+          const recurringAllowanceDec = applicableComp
             .filter((c) => c.kind === 'ALLOWANCE')
             .reduce(
               (acc, item) => Money.sumPosted(acc, item.amount),
               Money.decimal(0),
             );
-          const recurringDeductionDec = applicableCompItems
+          const recurringDeductionDec = applicableComp
             .filter((c) => c.kind === 'DEDUCTION')
             .reduce(
               (acc, item) => Money.sumPosted(acc, item.amount),
               Money.decimal(0),
             );
-          const socialSecurityDeductionDec = applicableCompItems
+          const manualSocialSecurityDec = applicableComp
             .filter(
               (c) => c.kind === 'DEDUCTION' && c.category === 'SOCIAL_SECURITY',
             )
@@ -305,11 +744,11 @@ export class PayrollService {
               Money.decimal(0),
             );
 
-          // 1.ج أقساط السلف النشطة المعتمدة (CAP11)
+          // 1.c Active advance/loan installments (for both login & standalone employees)
           const activeAdvances = await tx.employeeAdvance.findMany({
             where: {
               hospitalId,
-              userId: emp.id,
+              OR: ownerFilters,
               status: 'APPROVED',
               remainingAmount: { gt: 0 },
             },
@@ -347,161 +786,169 @@ export class PayrollService {
           const attendanceDeductionDec = Money.roundDecimal(
             Money.addDecimal(absentDeductionDec, lateDeductionDec),
           );
-          const totalDeductionsSlipDec = Money.sumPosted(
-            attendanceDeductionDec,
-            unpaidLeaveDeductionDec,
-            recurringDeductionDec,
-            advanceDeductionDec,
-          );
 
-          // 2. الإضافات (إضافي حضور + طلبات عمل إضافي معتمدة + بدلات دورية + عمولات)
-          const attendanceOvertimePayDec = Money.roundDecimal(
+          // 2. Overtime pay (attendance overtime + approved OvertimeRequest)
+          const attendanceOvertimeDec = Money.roundDecimal(
             Money.multiply(
               Money.multiply(stats.overtimeHours, hourlyRateDec),
-              '1.5',
+              1.5,
             ),
           );
           const approvedOvertimes = await tx.overtimeRequest.findMany({
             where: {
               hospitalId,
-              userId: emp.id,
+              OR: ownerFilters,
               status: 'APPROVED',
               appliedInPayrollRunId: null,
               date: { gte: startDate, lte: endDate },
             },
             select: { approvedHours: true, multiplier: true },
           });
-          let requestOvertimePayDec = Money.decimal(0);
+          let requestOvertimeDec = Money.decimal(0);
           for (const ot of approvedOvertimes) {
             if (ot.approvedHours) {
-              const otLine = Money.roundDecimal(
-                Money.multiply(
-                  Money.multiply(ot.approvedHours, hourlyRateDec),
-                  ot.multiplier,
+              requestOvertimeDec = Money.sumPosted(
+                requestOvertimeDec,
+                Money.roundDecimal(
+                  Money.multiply(
+                    Money.multiply(ot.approvedHours, hourlyRateDec),
+                    ot.multiplier,
+                  ),
                 ),
-              );
-              requestOvertimePayDec = Money.sumPosted(
-                requestOvertimePayDec,
-                otLine,
               );
             }
           }
           const overtimePayDec = Money.sumPosted(
-            attendanceOvertimePayDec,
-            requestOvertimePayDec,
+            attendanceOvertimeDec,
+            requestOvertimeDec,
           );
 
-          // 2.أ عمولات الطاقم الجراحي للحالات المكتملة في الشهر
-          const surgeryTeamEntries = await tx.surgeryTeam.findMany({
-            where: {
-              userId: emp.id,
-              commissionAmount: { gt: 0 },
-              surgeryCase: {
-                hospitalId,
-                status: SurgeryStatus.COMPLETED,
-                OR: [
-                  { actualEnd: { gte: startDate, lte: endDate } },
-                  {
-                    actualEnd: null,
-                    scheduledStart: { gte: startDate, lte: endDate },
-                  },
-                ],
-              },
-            },
-            select: { surgeryCaseId: true, commissionAmount: true },
-          });
-
-          const coveredSurgeryCaseIds = new Set(
-            surgeryTeamEntries.map((s) => s.surgeryCaseId),
+          // 2.b Night Shift & On-Call Medical Allowances
+          const nightShiftAllowanceDec = Money.roundDecimal(
+            stats.nightShiftAllowance,
+            3,
           );
-          const surgeryCommissionDec = surgeryTeamEntries.length
-            ? Money.sumPosted(
-                ...surgeryTeamEntries.map((s) => s.commissionAmount ?? 0),
-              )
-            : Money.decimal(0);
+          const onCallAllowanceDec =
+            stats.onCallDaysCount > 0 && Money.isPositive(emp.onCallDailyRate)
+              ? Money.roundDecimal(
+                  Money.multiply(stats.onCallDaysCount, emp.onCallDailyRate),
+                  3,
+                )
+              : Money.decimal(0);
 
-          // 2.ب عمولات الأطباء على البنود المفوترة غير الملغاة
-          let chargesCommissionDec = Money.decimal(0);
-          if (emp.isDoctor) {
-            const doctorCharges = await tx.encounterCharge.findMany({
+          // 2.c Doctor & Surgery Commissions (for linked doctor users)
+          let commissionDec = Money.decimal(0);
+          if (emp.userId) {
+            const surgeryTeamEntries = await tx.surgeryTeam.findMany({
               where: {
-                hospitalId,
-                performerId: emp.id,
-                createdAt: { gte: startDate, lte: endDate },
-                invoice: { status: { not: InvoiceStatus.CANCELLED } },
-              },
-              select: {
-                sourceType: true,
-                sourceId: true,
-                totalAmount: true,
-                serviceItem: { select: { type: true } },
-              },
-            });
-
-            const revenueByType = new Map<ServiceType, string>();
-            for (const ch of doctorCharges) {
-              if (
-                ch.sourceType === ChargeSource.SURGERY &&
-                ch.sourceId !== null &&
-                coveredSurgeryCaseIds.has(ch.sourceId)
-              ) {
-                continue;
-              }
-              const sType = ch.serviceItem?.type ?? ServiceType.CONSULTATION;
-              const prev = revenueByType.get(sType) ?? '0.000';
-              revenueByType.set(
-                sType,
-                Money.toDbString(Money.sumPosted(prev, ch.totalAmount)),
-              );
-            }
-
-            if (revenueByType.size > 0) {
-              const fallbackConsultationRate =
-                await this.commissionService.getDoctorRate(
+                userId: emp.userId,
+                surgeryCase: {
                   hospitalId,
-                  emp.id,
-                  ServiceType.CONSULTATION,
-                  tx,
-                );
-              const userFractionRate = Money.decimal(emp.commissionRate ?? 0);
+                  status: SurgeryStatus.COMPLETED,
+                  OR: [
+                    { actualEnd: { gte: startDate, lte: endDate } },
+                    {
+                      actualEnd: null,
+                      scheduledStart: { gte: startDate, lte: endDate },
+                    },
+                  ],
+                },
+              },
+              select: { surgeryCaseId: true, commissionAmount: true },
+            });
+            const coveredSurgeryCaseIds = new Set(
+              surgeryTeamEntries.map((s) => s.surgeryCaseId),
+            );
+            const surgeryCommissionDec = surgeryTeamEntries.length
+              ? Money.sumPosted(
+                  ...surgeryTeamEntries.map((s) => s.commissionAmount ?? 0),
+                )
+              : Money.decimal(0);
 
-              for (const [sType, revTotal] of revenueByType.entries()) {
-                let ruleRate =
-                  sType === ServiceType.CONSULTATION
-                    ? fallbackConsultationRate
-                    : await this.commissionService.getDoctorRate(
-                        hospitalId,
-                        emp.id,
-                        sType,
-                        tx,
-                      );
-                if (ruleRate <= 0 && fallbackConsultationRate > 0) {
-                  ruleRate = fallbackConsultationRate;
+            let chargesCommissionDec = Money.decimal(0);
+            if (emp.isDoctor) {
+              const doctorCharges = await tx.encounterCharge.findMany({
+                where: {
+                  hospitalId,
+                  performerId: emp.userId,
+                  createdAt: { gte: startDate, lte: endDate },
+                  invoice: { status: { not: InvoiceStatus.CANCELLED } },
+                },
+                select: {
+                  sourceType: true,
+                  sourceId: true,
+                  totalAmount: true,
+                  serviceItem: { select: { type: true } },
+                },
+              });
+
+              const revenueByType = new Map<ServiceType, string>();
+              for (const ch of doctorCharges) {
+                if (
+                  ch.sourceType === ChargeSource.SURGERY &&
+                  ch.sourceId !== null &&
+                  coveredSurgeryCaseIds.has(ch.sourceId)
+                ) {
+                  continue;
                 }
+                const sType = ch.serviceItem?.type ?? ServiceType.CONSULTATION;
+                const prev = revenueByType.get(sType) ?? '0.000';
+                revenueByType.set(
+                  sType,
+                  Money.toDbString(Money.sumPosted(prev, ch.totalAmount)),
+                );
+              }
 
-                if (ruleRate > 0) {
-                  chargesCommissionDec = Money.addDecimal(
-                    chargesCommissionDec,
-                    Money.percentDecimal(revTotal, ruleRate),
+              if (revenueByType.size > 0) {
+                const fallbackConsultationRate =
+                  await this.commissionService.getDoctorRate(
+                    hospitalId,
+                    emp.userId,
+                    ServiceType.CONSULTATION,
+                    tx,
                   );
-                } else if (userFractionRate.gt(0)) {
-                  chargesCommissionDec = Money.addDecimal(
-                    chargesCommissionDec,
-                    Money.rateDecimal(revTotal, userFractionRate),
-                  );
+                const userFractionRate = Money.decimal(emp.commissionRate ?? 0);
+
+                for (const [sType, revTotal] of revenueByType.entries()) {
+                  let ruleRate =
+                    sType === ServiceType.CONSULTATION
+                      ? fallbackConsultationRate
+                      : await this.commissionService.getDoctorRate(
+                          hospitalId,
+                          emp.userId,
+                          sType,
+                          tx,
+                        );
+                  if (ruleRate <= 0 && fallbackConsultationRate > 0) {
+                    ruleRate = fallbackConsultationRate;
+                  }
+                  if (ruleRate > 0) {
+                    chargesCommissionDec = Money.addDecimal(
+                      chargesCommissionDec,
+                      Money.percentDecimal(revTotal, ruleRate),
+                    );
+                  } else if (userFractionRate.gt(0)) {
+                    chargesCommissionDec = Money.addDecimal(
+                      chargesCommissionDec,
+                      Money.rateDecimal(revTotal, userFractionRate),
+                    );
+                  }
                 }
               }
             }
+
+            commissionDec = Money.roundDecimal(
+              Money.addDecimal(surgeryCommissionDec, chargesCommissionDec),
+            );
           }
 
-          const commissionDec = Money.roundDecimal(
-            Money.addDecimal(surgeryCommissionDec, chargesCommissionDec),
-          );
           const otherAllowanceDec = Money.roundDecimal(
             Money.sumDecimal(
               otherBaseDec,
               commissionDec,
               overtimePayDec,
+              nightShiftAllowanceDec,
+              onCallAllowanceDec,
               recurringAllowanceDec,
             ),
           );
@@ -509,28 +956,60 @@ export class PayrollService {
             Money.sumDecimal(housingDec, transportDec, otherAllowanceDec),
           );
 
-          // 3. ضريبة الدخل التصاعدية حسب الشرائح (TaxBracket) بعد خصم الغياب والضمان
+          // 3. Statutory Deductions (Libyan Post-2025 Policy OR legacy TaxBracket fallback)
           const adjustedGrossDec = Money.subtractDecimal(
             Money.addDecimal(basicDec, totalAdditionsSlipDec),
             Money.sumPosted(attendanceDeductionDec, unpaidLeaveDeductionDec),
           );
-          const taxableIncomeDec = adjustedGrossDec.gt(
-            socialSecurityDeductionDec,
-          )
-            ? Money.subtractDecimal(
-                adjustedGrossDec,
-                socialSecurityDeductionDec,
-              )
-            : Money.decimal(0);
-          const taxDeductionDec =
-            !emp.isTaxExempt && activeTaxBrackets.length > 0
-              ? Money.decimal(
-                  calculateProgressiveTax(taxableIncomeDec, activeTaxBrackets),
-                )
+
+          let employeeSsDec = Money.decimal(0);
+          let employerSsDec = Money.decimal(0);
+          let solidarityDec = Money.decimal(0);
+          let familyExemptionDec = Money.decimal(0);
+          let taxableIncomeDec = Money.decimal(0);
+          let taxDeductionDec = Money.decimal(0);
+          let statutoryBreakdownJson: Prisma.InputJsonValue | undefined;
+
+          if (activePolicy) {
+            const statutory = calculateLibyanStatutoryPayroll({
+              grossSalary: adjustedGrossDec,
+              policy: activePolicy,
+              maritalStatus: emp.maritalStatus,
+              dependentsCount: emp.dependentsCount,
+              isTaxExempt: emp.isTaxExempt,
+              isSocialInsuranceExempt: emp.isSocialInsuranceExempt,
+              customEmployeeSocialSecurityRate: emp.socialInsuranceRate,
+            });
+            employeeSsDec = Money.decimal(statutory.employeeSocialSecurity);
+            employerSsDec = Money.decimal(statutory.employerSocialSecurity);
+            solidarityDec = Money.decimal(statutory.solidarityDeduction);
+            familyExemptionDec = Money.decimal(statutory.familyExemptionAmount);
+            taxableIncomeDec = Money.decimal(statutory.taxableIncome);
+            taxDeductionDec = Money.decimal(statutory.incomeTax);
+            statutoryBreakdownJson =
+              statutory.statutoryBreakdownJson as unknown as Prisma.InputJsonValue;
+          } else {
+            taxableIncomeDec = adjustedGrossDec.gt(manualSocialSecurityDec)
+              ? Money.subtractDecimal(adjustedGrossDec, manualSocialSecurityDec)
               : Money.decimal(0);
+            taxDeductionDec =
+              !emp.isTaxExempt && activeTaxBrackets.length > 0
+                ? Money.decimal(
+                    calculateProgressiveTax(
+                      taxableIncomeDec,
+                      activeTaxBrackets,
+                    ),
+                  )
+                : Money.decimal(0);
+          }
 
           const finalDeductionsSlipDec = Money.sumPosted(
-            totalDeductionsSlipDec,
+            attendanceDeductionDec,
+            unpaidLeaveDeductionDec,
+            recurringDeductionDec,
+            advanceDeductionDec,
+            employeeSsDec,
+            solidarityDec,
             taxDeductionDec,
           );
           const netSlipDec = Money.roundDecimal(
@@ -543,22 +1022,35 @@ export class PayrollService {
           await tx.payrollSlip.create({
             data: {
               payrollRunId: run.id,
-              userId: emp.id,
+              userId: emp.userId,
+              employeeId: emp.employeeId,
               basicSalary: Money.toDbString(basicDec),
               housingAllowance: Money.toDbString(housingDec),
               transportAllowance: Money.toDbString(transportDec),
               otherAllowance: Money.toDbString(otherAllowanceDec),
+              nightShiftAllowance: Money.toDbString(nightShiftAllowanceDec),
+              onCallAllowance: Money.toDbString(onCallAllowanceDec),
               deductions: Money.toDbString(finalDeductionsSlipDec),
               netSalary: Money.toDbString(netSlipDec),
               commissionAmount: Money.toDbString(commissionDec),
               payBasis,
               workedHours: Money.toDbString(workedHoursDec),
               workedShiftsCount,
+              nightShiftsCount: stats.nightShiftsCount,
+              onCallDaysCount: stats.onCallDaysCount,
+              prorationFactor: proration.prorationFactor,
+              employeeSocialSecurity: Money.toDbString(employeeSsDec),
+              employerSocialSecurity: Money.toDbString(employerSsDec),
+              solidarityDeduction: Money.toDbString(solidarityDec),
+              familyExemptionAmount: Money.toDbString(familyExemptionDec),
+              taxableIncome: Money.toDbString(taxableIncomeDec),
               taxDeduction: Money.toDbString(taxDeductionDec),
               advanceDeduction: Money.toDbString(advanceDeductionDec),
               recurringDeduction: Money.toDbString(recurringDeductionDec),
               unpaidLeaveDeduction: Money.toDbString(unpaidLeaveDeductionDec),
               overtimePay: Money.toDbString(overtimePayDec),
+              costCenterId: emp.costCenterId,
+              statutoryBreakdownJson: statutoryBreakdownJson ?? Prisma.JsonNull,
               loanInstallmentsJson: loanInstallments.length
                 ? (loanInstallments as Prisma.InputJsonValue)
                 : Prisma.JsonNull,
@@ -575,280 +1067,19 @@ export class PayrollService {
             finalDeductionsSlipDec,
           );
           totalNetDec = Money.sumPosted(totalNetDec, netSlipDec);
-        }
-
-        // الموظفون المسجلون دون حساب مستخدم (userId IS NULL)
-        const standaloneEmployees = await tx.employee.findMany({
-          where: {
-            hospitalId,
-            userId: null,
-            isActive: true,
-            deletedAt: null,
-          },
-          orderBy: { id: 'asc' },
-        });
-
-        for (const emp of standaloneEmployees) {
-          const payBasis = emp.payBasis || 'MONTHLY';
-          let basicDec = Money.roundDecimal(emp.basicSalary ?? 0);
-          let workedHoursDec = Money.decimal(0);
-          let workedShiftsCount = 0;
-
-          if (payBasis === 'HOURLY' || payBasis === 'FIXED_SHIFT') {
-            const monthAttendance = await tx.attendanceRecord.findMany({
-              where: {
-                hospitalId,
-                employeeId: emp.id,
-                date: { gte: startDate, lte: endDate },
-                checkIn: { not: null },
-              },
-              orderBy: { date: 'asc' },
-            });
-            const shiftDays = await tx.employeeShiftDay.findMany({
-              where: {
-                hospitalId,
-                employeeId: emp.id,
-                rosterDate: { gte: startDate, lte: endDate },
-              },
-              include: { shift: true },
-            });
-            const shiftByDay = new Map(
-              shiftDays.map((s) => [
-                s.rosterDate.toISOString().slice(0, 10),
-                s,
-              ]),
-            );
-
-            let shiftEarningsDec = Money.decimal(0);
-            for (const att of monthAttendance) {
-              workedShiftsCount += 1;
-              let hoursNum = 0;
-              if (att.checkIn && att.checkOut && att.checkOut > att.checkIn) {
-                hoursNum =
-                  (att.checkOut.getTime() - att.checkIn.getTime()) / 3600000;
-              } else {
-                const sd = shiftByDay.get(att.date.toISOString().slice(0, 10));
-                if (sd?.shift) {
-                  hoursNum = computeShiftDurationHours(
-                    sd.shift.startTime,
-                    sd.shift.endTime,
-                  );
-                }
-              }
-              if (hoursNum > 0) {
-                workedHoursDec = workedHoursDec.plus(
-                  Money.roundDecimal(hoursNum, 3),
-                );
-              }
-              if (payBasis === 'FIXED_SHIFT') {
-                const sd = shiftByDay.get(att.date.toISOString().slice(0, 10));
-                const shiftHours = sd?.shift
-                  ? computeShiftDurationHours(
-                      sd.shift.startTime,
-                      sd.shift.endTime,
-                    )
-                  : hoursNum || 8;
-                const rateStr = resolveFixedShiftRate(shiftHours, {
-                  fixedShift6hRate: emp.fixedShift6hRate,
-                  fixedShift12hRate: emp.fixedShift12hRate,
-                  fixedShift24hRate: emp.fixedShift24hRate,
-                });
-                shiftEarningsDec = Money.sumPosted(shiftEarningsDec, rateStr);
-              }
-            }
-            if (payBasis === 'HOURLY') {
-              const hrDec = Money.decimal(emp.hourlyRate ?? 0);
-              basicDec = Money.roundDecimal(
-                Money.multiply(workedHoursDec, hrDec),
-              );
-            } else {
-              basicDec = shiftEarningsDec;
-            }
-          }
-
-          const housingDec = Money.roundDecimal(emp.housingAllowance ?? 0);
-          const transportDec = Money.roundDecimal(emp.transportAllowance ?? 0);
-          const otherBaseDec = Money.roundDecimal(emp.otherAllowance ?? 0);
-          const hourlyRateDec =
-            payBasis === 'HOURLY'
-              ? Money.decimal(emp.hourlyRate ?? 0)
-              : Money.divide(Money.divide(basicDec, 30), 8);
-
-          const compItems = await tx.employeeDeduction.findMany({
-            where: {
-              hospitalId,
-              employeeId: emp.id,
-              isActive: true,
-              effectiveFrom: { lte: endDate },
-              OR: [{ effectiveTo: null }, { effectiveTo: { gte: startDate } }],
-            },
-            select: {
-              id: true,
-              kind: true,
-              category: true,
-              amount: true,
-              isRecurring: true,
-              appliedInPayrollRunId: true,
-            },
-          });
-          const applicableComp = compItems.filter(
-            (c) =>
-              (c.isRecurring || c.appliedInPayrollRunId === null) &&
-              !(
-                emp.isSocialInsuranceExempt && c.category === 'SOCIAL_SECURITY'
-              ),
+          totalEmployerSsDec = Money.sumPosted(
+            totalEmployerSsDec,
+            employerSsDec,
           );
-          const recurringAllowanceDec = applicableComp
-            .filter((c) => c.kind === 'ALLOWANCE')
-            .reduce(
-              (acc, item) => Money.sumPosted(acc, item.amount),
-              Money.decimal(0),
-            );
-          const recurringDeductionDec = applicableComp
-            .filter((c) => c.kind === 'DEDUCTION')
-            .reduce(
-              (acc, item) => Money.sumPosted(acc, item.amount),
-              Money.decimal(0),
-            );
-          const socialSecurityDec = applicableComp
-            .filter(
-              (c) => c.kind === 'DEDUCTION' && c.category === 'SOCIAL_SECURITY',
-            )
-            .reduce(
-              (acc, item) => Money.sumPosted(acc, item.amount),
-              Money.decimal(0),
-            );
-
-          const activeAdvances = await tx.employeeAdvance.findMany({
-            where: {
-              hospitalId,
-              employeeId: emp.id,
-              status: 'APPROVED',
-              remainingAmount: { gt: 0 },
-            },
-            orderBy: { id: 'asc' },
-            select: {
-              id: true,
-              advanceNumber: true,
-              monthlyDeduction: true,
-              remainingAmount: true,
-            },
-          });
-          const loanInstallments: Array<{
-            advanceId: number;
-            advanceNumber: string;
-            amount: string;
-          }> = [];
-          let advanceDeductionDec = Money.decimal(0);
-          for (const adv of activeAdvances) {
-            const remDec = Money.roundDecimal(adv.remainingAmount, 3);
-            const monDec = Money.roundDecimal(adv.monthlyDeduction, 3);
-            const installmentDec = remDec.lt(monDec) ? remDec : monDec;
-            if (installmentDec.gt(0)) {
-              advanceDeductionDec = Money.sumPosted(
-                advanceDeductionDec,
-                installmentDec,
-              );
-              loanInstallments.push({
-                advanceId: adv.id,
-                advanceNumber: adv.advanceNumber,
-                amount: Money.toDbString(installmentDec),
-              });
-            }
-          }
-
-          const approvedOvertimes = await tx.overtimeRequest.findMany({
-            where: {
-              hospitalId,
-              employeeId: emp.id,
-              status: 'APPROVED',
-              appliedInPayrollRunId: null,
-              date: { gte: startDate, lte: endDate },
-            },
-            select: { approvedHours: true, multiplier: true },
-          });
-          let overtimePayDec = Money.decimal(0);
-          for (const ot of approvedOvertimes) {
-            if (ot.approvedHours) {
-              overtimePayDec = Money.sumPosted(
-                overtimePayDec,
-                Money.roundDecimal(
-                  Money.multiply(
-                    Money.multiply(ot.approvedHours, hourlyRateDec),
-                    ot.multiplier,
-                  ),
-                ),
-              );
-            }
-          }
-
-          const otherAllowanceDec = Money.roundDecimal(
-            Money.sumDecimal(
-              otherBaseDec,
-              overtimePayDec,
-              recurringAllowanceDec,
-            ),
+          totalEmployeeSsDec = Money.sumPosted(
+            totalEmployeeSsDec,
+            employeeSsDec,
           );
-          const totalAdditionsSlipDec = Money.roundDecimal(
-            Money.sumDecimal(housingDec, transportDec, otherAllowanceDec),
+          totalSolidarityDec = Money.sumPosted(
+            totalSolidarityDec,
+            solidarityDec,
           );
-
-          const grossDec = Money.addDecimal(basicDec, totalAdditionsSlipDec);
-          const taxableIncomeDec = grossDec.gt(socialSecurityDec)
-            ? Money.subtractDecimal(grossDec, socialSecurityDec)
-            : Money.decimal(0);
-          const taxDeductionDec =
-            !emp.isTaxExempt && activeTaxBrackets.length > 0
-              ? Money.decimal(
-                  calculateProgressiveTax(taxableIncomeDec, activeTaxBrackets),
-                )
-              : Money.decimal(0);
-
-          const finalDeductionsSlipDec = Money.sumPosted(
-            recurringDeductionDec,
-            advanceDeductionDec,
-            taxDeductionDec,
-          );
-          const netSlipDec = Money.roundDecimal(
-            Money.subtractDecimal(grossDec, finalDeductionsSlipDec),
-          );
-
-          await tx.payrollSlip.create({
-            data: {
-              payrollRunId: run.id,
-              userId: null,
-              employeeId: emp.id,
-              basicSalary: Money.toDbString(basicDec),
-              housingAllowance: Money.toDbString(housingDec),
-              transportAllowance: Money.toDbString(transportDec),
-              otherAllowance: Money.toDbString(otherAllowanceDec),
-              deductions: Money.toDbString(finalDeductionsSlipDec),
-              netSalary: Money.toDbString(netSlipDec),
-              commissionAmount: '0.000',
-              payBasis,
-              workedHours: Money.toDbString(workedHoursDec),
-              workedShiftsCount,
-              taxDeduction: Money.toDbString(taxDeductionDec),
-              advanceDeduction: Money.toDbString(advanceDeductionDec),
-              recurringDeduction: Money.toDbString(recurringDeductionDec),
-              unpaidLeaveDeduction: '0.000',
-              overtimePay: Money.toDbString(overtimePayDec),
-              loanInstallmentsJson: loanInstallments.length
-                ? (loanInstallments as Prisma.InputJsonValue)
-                : Prisma.JsonNull,
-            },
-          });
-
-          totalBasicDec = Money.sumPosted(totalBasicDec, basicDec);
-          totalAllowancesDec = Money.sumPosted(
-            totalAllowancesDec,
-            totalAdditionsSlipDec,
-          );
-          totalDeductionsDec = Money.sumPosted(
-            totalDeductionsDec,
-            finalDeductionsSlipDec,
-          );
-          totalNetDec = Money.sumPosted(totalNetDec, netSlipDec);
+          totalTaxDec = Money.sumPosted(totalTaxDec, taxDeductionDec);
         }
 
         const updatedRun = await tx.payrollRun.update({
@@ -858,6 +1089,10 @@ export class PayrollService {
             totalAllowances: Money.toDbString(totalAllowancesDec),
             totalDeductions: Money.toDbString(totalDeductionsDec),
             totalNet: Money.toDbString(totalNetDec),
+            totalEmployerSocialSecurity: Money.toDbString(totalEmployerSsDec),
+            totalEmployeeSocialSecurity: Money.toDbString(totalEmployeeSsDec),
+            totalSolidarity: Money.toDbString(totalSolidarityDec),
+            totalTax: Money.toDbString(totalTaxDec),
           },
         });
 
@@ -870,11 +1105,17 @@ export class PayrollService {
           details: {
             month,
             year,
-            employeesCount: employees.length + standaloneEmployees.length,
+            runType,
+            employeesCount: processedCount,
+            statutoryPolicyId: activePolicy?.id ?? null,
             totalBasic: Money.toDbString(totalBasicDec),
             totalAllowances: Money.toDbString(totalAllowancesDec),
             totalDeductions: Money.toDbString(totalDeductionsDec),
             totalNet: Money.toDbString(totalNetDec),
+            totalEmployerSocialSecurity: Money.toDbString(totalEmployerSsDec),
+            totalEmployeeSocialSecurity: Money.toDbString(totalEmployeeSsDec),
+            totalSolidarity: Money.toDbString(totalSolidarityDec),
+            totalTax: Money.toDbString(totalTaxDec),
           },
         };
         await appendChainedAuditInTransaction(tx, auditFields);
@@ -887,6 +1128,10 @@ export class PayrollService {
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
     return result;
   }
+
+  // =========================================================================
+  // 2. APPROVE PAYROLL (4-EYES + COST CENTER GL + SPLIT STATUTORY ACCOUNTS)
+  // =========================================================================
 
   async approvePayroll(hospitalId: number, id: number, userId: number) {
     let committedAudit: Record<string, unknown> | null = null;
@@ -911,6 +1156,20 @@ export class PayrollService {
         throw new NotFoundException('كشف الرواتب غير موجود.');
       if (run.status !== PayrollStatus.DRAFT)
         throw new BadRequestException('الكشف معتمد مسبقاً.');
+
+      // 4-Eyes Segregation of Duties
+      const policy = await tx.payrollStatutoryPolicy.findFirst({
+        where: { hospitalId, isActive: true },
+        orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+        select: { enforceFourEyesApproval: true },
+      });
+      const enforceFourEyes = policy ? policy.enforceFourEyesApproval : true;
+      if (enforceFourEyes && run.createdById && run.createdById === userId) {
+        throw new ForbiddenException(
+          'رقابة 4 عيون: لا يجوز لمنشئ كشف المرتبات اعتماده بنفسه.',
+        );
+      }
+
       if (!run.slips.length || !Money.isPositive(run.totalNet)) {
         throw new BadRequestException(
           'لا يمكن اعتماد كشف رواتب فارغ أو بصافي صفري/سالب.',
@@ -929,21 +1188,73 @@ export class PayrollService {
         );
       }
 
-      // CAP11: قفل والتحقق من أرصدة السلف المقتطعة وخصمها ذريًا
+      // Accumulate totals & group expenses by department CostCenter
       let totalAdvanceDeductionDec = Money.decimal(0);
-      let totalRecurringDeductionDec = Money.decimal(0);
+      let totalOtherRecurringDec = Money.decimal(0);
+      let totalEmployeeSsDec = Money.decimal(0);
+      let totalEmployerSsDec = Money.decimal(0);
+      let totalSolidarityDec = Money.decimal(0);
+      let totalTaxDec = Money.decimal(0);
+      const salaryExpenseByCc = new Map<string, string>();
+      const employerSsByCc = new Map<string, string>();
       const installmentPlan: Array<{ advanceId: number; amount: string }> = [];
 
       for (const slip of run.slips) {
+        const ccKey =
+          slip.costCenterId === null ? 'NONE' : String(slip.costCenterId);
+
+        const slipExpenseDec = Money.sumPosted(
+          slip.netSalary,
+          slip.advanceDeduction,
+          slip.recurringDeduction,
+          slip.employeeSocialSecurity,
+          slip.solidarityDeduction,
+          slip.taxDeduction,
+        );
+        salaryExpenseByCc.set(
+          ccKey,
+          Money.toDbString(
+            Money.sumPosted(
+              salaryExpenseByCc.get(ccKey) ?? '0.000',
+              slipExpenseDec,
+            ),
+          ),
+        );
+
+        if (Money.isPositive(slip.employerSocialSecurity)) {
+          employerSsByCc.set(
+            ccKey,
+            Money.toDbString(
+              Money.sumPosted(
+                employerSsByCc.get(ccKey) ?? '0.000',
+                slip.employerSocialSecurity,
+              ),
+            ),
+          );
+        }
+
         totalAdvanceDeductionDec = Money.sumPosted(
           totalAdvanceDeductionDec,
           slip.advanceDeduction,
         );
-        totalRecurringDeductionDec = Money.sumPosted(
-          totalRecurringDeductionDec,
+        totalOtherRecurringDec = Money.sumPosted(
+          totalOtherRecurringDec,
           slip.recurringDeduction,
-          slip.taxDeduction,
         );
+        totalEmployeeSsDec = Money.sumPosted(
+          totalEmployeeSsDec,
+          slip.employeeSocialSecurity,
+        );
+        totalEmployerSsDec = Money.sumPosted(
+          totalEmployerSsDec,
+          slip.employerSocialSecurity,
+        );
+        totalSolidarityDec = Money.sumPosted(
+          totalSolidarityDec,
+          slip.solidarityDeduction,
+        );
+        totalTaxDec = Money.sumPosted(totalTaxDec, slip.taxDeduction);
+
         if (Array.isArray(slip.loanInstallmentsJson)) {
           for (const rawItem of slip.loanInstallmentsJson as Array<{
             advanceId?: number;
@@ -959,6 +1270,7 @@ export class PayrollService {
         }
       }
 
+      // Lock & deduct advance installments atomically
       if (installmentPlan.length > 0) {
         const sortedIds = [
           ...new Set(installmentPlan.map((i) => i.advanceId)),
@@ -993,7 +1305,7 @@ export class PayrollService {
         }
       }
 
-      // وسم بنود الاستقطاعات/البدلات لمرة واحدة وطلبات العمل الإضافي المعتمدة كـ "مطبّقة"
+      // Mark one-time allowances/deductions & approved overtime as applied
       const monthStart = new Date(
         Date.UTC(run.year, run.month - 1, 1, 0, 0, 0),
       );
@@ -1002,10 +1314,10 @@ export class PayrollService {
       );
       const slipUserIds = run.slips
         .map((s) => s.userId)
-        .filter((id): id is number => id !== null);
+        .filter((uid): uid is number => uid !== null);
       const slipEmployeeIds = run.slips
         .map((s) => s.employeeId)
-        .filter((id): id is number => id !== null);
+        .filter((eid): eid is number => eid !== null);
       const ownerTargets: Prisma.EmployeeDeductionWhereInput[] = [
         ...(slipUserIds.length ? [{ userId: { in: slipUserIds } }] : []),
         ...(slipEmployeeIds.length
@@ -1067,32 +1379,59 @@ export class PayrollService {
         );
       }
 
-      const netAmountText = Money.toDbString(run.totalNet);
-      const totalExpenseDec = Money.sumPosted(
-        run.totalNet,
-        totalAdvanceDeductionDec,
-        totalRecurringDeductionDec,
-      );
       const entryLines: Array<{
         accountId: number;
+        costCenterId?: number | null;
         debit: string;
         credit: string;
         description: string;
-      }> = [
-        {
-          accountId: expenseAcc.id,
-          debit: Money.toDbString(totalExpenseDec),
-          credit: '0.000',
-          description: 'مصروف الرواتب والبدلات',
-        },
-        {
-          accountId: payableAcc.id,
-          debit: '0.000',
-          credit: netAmountText,
-          description: 'صافي الرواتب المستحقة',
-        },
-      ];
+      }> = [];
 
+      // DR SALARIES_EXPENSE grouped by department CostCenter
+      for (const [ccKey, amountStr] of salaryExpenseByCc.entries()) {
+        if (!Money.isPositive(amountStr)) continue;
+        const ccId = ccKey === 'NONE' ? null : Number(ccKey);
+        entryLines.push({
+          accountId: expenseAcc.id,
+          costCenterId: ccId,
+          debit: amountStr,
+          credit: '0.000',
+          description: ccId
+            ? `مصروف الرواتب والبدلات (مركز تكلفة #${ccId}) - ${run.month}/${run.year}`
+            : `مصروف الرواتب والبدلات - ${run.month}/${run.year}`,
+        });
+      }
+
+      // DR EMPLOYER_SOCIAL_SECURITY_EXPENSE grouped by department CostCenter
+      if (totalEmployerSsDec.gt(0)) {
+        const employerSsAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.EMPLOYER_SOCIAL_SECURITY_EXPENSE,
+          tx,
+        );
+        for (const [ccKey, amountStr] of employerSsByCc.entries()) {
+          if (!Money.isPositive(amountStr)) continue;
+          const ccId = ccKey === 'NONE' ? null : Number(ccKey);
+          entryLines.push({
+            accountId: employerSsAcc.id,
+            costCenterId: ccId,
+            debit: amountStr,
+            credit: '0.000',
+            description: `حصة جهة العمل في الضمان الاجتماعي (مركز تكلفة #${ccId ?? 'عام'}) - ${run.month}/${run.year}`,
+          });
+        }
+      }
+
+      const netAmountText = Money.toDbString(run.totalNet);
+      // CR SALARIES_PAYABLE
+      entryLines.push({
+        accountId: payableAcc.id,
+        debit: '0.000',
+        credit: netAmountText,
+        description: 'صافي الرواتب المستحقة',
+      });
+
+      // CR EMPLOYEE_ADVANCES
       if (totalAdvanceDeductionDec.gt(0)) {
         const advAcc = await this.accounting.getSystemAccountOrThrow(
           hospitalId,
@@ -1106,7 +1445,69 @@ export class PayrollService {
           description: `استرداد أقساط سلف الموظفين لشهر ${run.month}/${run.year}`,
         });
       }
-      if (totalRecurringDeductionDec.gt(0)) {
+
+      // CR SOCIAL_SECURITY_PAYABLE (Employee + Employer SS)
+      const totalSsPayableDec = Money.sumPosted(
+        totalEmployeeSsDec,
+        totalEmployerSsDec,
+      );
+      if (totalSsPayableDec.gt(0)) {
+        const ssPayableAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.SOCIAL_SECURITY_PAYABLE,
+          tx,
+        );
+        entryLines.push({
+          accountId: ssPayableAcc.id,
+          debit: '0.000',
+          credit: Money.toDbString(totalSsPayableDec),
+          description: `التزامات صندوق الضمان الاجتماعي (موظف + مؤسسة) لشهر ${run.month}/${run.year}`,
+        });
+      }
+
+      // CR SOLIDARITY_FUND_PAYABLE
+      if (totalSolidarityDec.gt(0)) {
+        const solidarityAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.SOLIDARITY_FUND_PAYABLE,
+          tx,
+        );
+        entryLines.push({
+          accountId: solidarityAcc.id,
+          debit: '0.000',
+          credit: Money.toDbString(totalSolidarityDec),
+          description: `اشتراك صندوق التضامن الاجتماعي لشهر ${run.month}/${run.year}`,
+        });
+      }
+
+      // CR PAYROLL_TAX_PAYABLE (fallback to EMPLOYEE_DEDUCTIONS_PAYABLE only for unmapped legacy hospitals)
+      let legacyMergedDeductionsDec = totalOtherRecurringDec;
+      if (totalTaxDec.gt(0)) {
+        const taxMapping = await tx.systemAccountMapping.findFirst({
+          where: {
+            hospitalId,
+            key: SystemAccountKey.PAYROLL_TAX_PAYABLE,
+            isActive: true,
+          },
+          select: { accountId: true },
+        });
+        if (taxMapping) {
+          entryLines.push({
+            accountId: taxMapping.accountId,
+            debit: '0.000',
+            credit: Money.toDbString(totalTaxDec),
+            description: `ضريبة المرتبات والأجور المستحقة (القانون 7/2010) لشهر ${run.month}/${run.year}`,
+          });
+        } else {
+          legacyMergedDeductionsDec = Money.sumPosted(
+            legacyMergedDeductionsDec,
+            totalTaxDec,
+          );
+        }
+      }
+
+      // CR EMPLOYEE_DEDUCTIONS_PAYABLE
+      if (legacyMergedDeductionsDec.gt(0)) {
         const dedAcc = await this.accounting.getSystemAccountOrThrow(
           hospitalId,
           SystemAccountKey.EMPLOYEE_DEDUCTIONS_PAYABLE,
@@ -1115,9 +1516,18 @@ export class PayrollService {
         entryLines.push({
           accountId: dedAcc.id,
           debit: '0.000',
-          credit: Money.toDbString(totalRecurringDeductionDec),
-          description: `استقطاعات وضمانات الموظفين لشهر ${run.month}/${run.year}`,
+          credit: Money.toDbString(legacyMergedDeductionsDec),
+          description: `استقطاعات الموظفين لشهر ${run.month}/${run.year}`,
         });
+      }
+
+      // Final double-entry balance assertion
+      const sumDr = Money.sumPosted(...entryLines.map((l) => l.debit));
+      const sumCr = Money.sumPosted(...entryLines.map((l) => l.credit));
+      if (!Money.eq(sumDr, sumCr)) {
+        throw new BadRequestException(
+          `القيد المحاسبي للمرتبات غير متوازن (مدين ${Money.toDbString(sumDr)} ≠ دائن ${Money.toDbString(sumCr)}).`,
+        );
       }
 
       const entry = await tx.accountingEntry.create({
@@ -1154,7 +1564,9 @@ export class PayrollService {
           month: run.month,
           year: run.year,
           totalNet: netAmountText,
+          totalEmployerSocialSecurity: Money.toDbString(totalEmployerSsDec),
           accountingEntryId: entry.id,
+          costCenterCount: salaryExpenseByCc.size,
         },
       };
       await appendChainedAuditInTransaction(tx, auditFields);
@@ -1166,10 +1578,319 @@ export class PayrollService {
     return result;
   }
 
+  // =========================================================================
+  // 3. DISBURSE PAYROLL (APPROVED -> PAID: BANK / CASH / SPLIT)
+  // =========================================================================
+
+  async disbursePayroll(
+    hospitalId: number,
+    id: number,
+    userId: number,
+    input: DisbursePayrollInput,
+  ) {
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${id} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+
+      const run = await tx.payrollRun.findUniqueOrThrow({ where: { id } });
+      if (run.status !== PayrollStatus.APPROVED) {
+        throw new BadRequestException(
+          'الصرف الفعلي متاح فقط لكشف مرتبات معتمد (APPROVED).',
+        );
+      }
+
+      const totalNetDec = Money.roundDecimal(run.totalNet, 3);
+      let bankDec = Money.decimal(0);
+      let cashDec = Money.decimal(0);
+
+      if (input.paymentMethod === 'BANK') {
+        bankDec = totalNetDec;
+      } else if (input.paymentMethod === 'CASH') {
+        cashDec = totalNetDec;
+      } else if (input.paymentMethod === 'SPLIT') {
+        bankDec = Money.roundDecimal(input.bankAmount ?? 0, 3);
+        cashDec = Money.roundDecimal(input.cashAmount ?? 0, 3);
+        if (bankDec.lt(0) || cashDec.lt(0)) {
+          throw new BadRequestException('مبالغ الصرف لا يمكن أن تكون سالبة.');
+        }
+        if (!Money.eq(Money.sumPosted(bankDec, cashDec), totalNetDec)) {
+          throw new BadRequestException(
+            `مجموع الصرف المصرفي والنقدي يجب أن يساوي صافي الكشف (${Money.toDbString(totalNetDec)} د.ل).`,
+          );
+        }
+      } else {
+        throw new BadRequestException('طريقة الصرف غير صالحة.');
+      }
+
+      const payDate = new Date();
+      const { financialYear: fy, period } = await financialPeriod(
+        tx,
+        hospitalId,
+        payDate,
+      );
+      const payableAcc = await this.accounting.getSystemAccountOrThrow(
+        hospitalId,
+        SystemAccountKey.SALARIES_PAYABLE,
+        tx,
+      );
+
+      const lines: Array<{
+        accountId: number;
+        debit: string;
+        credit: string;
+        description: string;
+      }> = [
+        {
+          accountId: payableAcc.id,
+          debit: Money.toDbString(totalNetDec),
+          credit: '0.000',
+          description: `إقفال رواتب مستحقة لشهر ${run.month}/${run.year}`,
+        },
+      ];
+
+      if (bankDec.gt(0)) {
+        const bankAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.BANK_MAIN,
+          tx,
+        );
+        lines.push({
+          accountId: bankAcc.id,
+          debit: '0.000',
+          credit: Money.toDbString(bankDec),
+          description: `تحويل مصرفي لرواتب شهر ${run.month}/${run.year}`,
+        });
+      }
+      if (cashDec.gt(0)) {
+        const cashAcc = await this.accounting.getSystemAccountOrThrow(
+          hospitalId,
+          SystemAccountKey.CASH_MAIN,
+          tx,
+        );
+        lines.push({
+          accountId: cashAcc.id,
+          debit: '0.000',
+          credit: Money.toDbString(cashDec),
+          description: `صرف نقدي لرواتب شهر ${run.month}/${run.year}`,
+        });
+      }
+
+      const entry = await tx.accountingEntry.create({
+        data: {
+          hospitalId,
+          entryDate: payDate,
+          financialYearId: fy.id,
+          financialPeriodId: period.id,
+          sourceModule: AccountingSourceModule.PAYROLL,
+          sourceId: run.id,
+          postingKey: `payroll-disbursement:${hospitalId}:${run.id}`,
+          description: `صرف رواتب شهر ${run.month}/${run.year} (${input.paymentMethod})`,
+          createdById: userId,
+          lines: { create: lines },
+        },
+      });
+
+      const updated = await tx.payrollRun.update({
+        where: { id: run.id },
+        data: {
+          status: PayrollStatus.PAID,
+          paidById: userId,
+          paidAt: payDate,
+          paymentMethod: input.paymentMethod,
+          bankDisbursedAmount: Money.toDbString(bankDec),
+          cashDisbursedAmount: Money.toDbString(cashDec),
+          paymentReference: input.paymentReference?.trim() || null,
+          disbursementEntryId: entry.id,
+        },
+      });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'DISBURSE_PAYROLL_RUN',
+        entity: 'PayrollRun',
+        entityId: run.id,
+        details: {
+          month: run.month,
+          year: run.year,
+          paymentMethod: input.paymentMethod,
+          bankAmount: Money.toDbString(bankDec),
+          cashAmount: Money.toDbString(cashDec),
+          paymentReference: updated.paymentReference,
+          disbursementEntryId: entry.id,
+        },
+      });
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
+  // 4. CONTROLLED REVERSAL (APPROVED -> REVERSED)
+  // =========================================================================
+
+  async reversePayroll(
+    hospitalId: number,
+    id: number,
+    userId: number,
+    reason: string,
+  ) {
+    const cleanReason = reason?.trim() || '';
+    if (cleanReason.length < 5) {
+      throw new BadRequestException(
+        'سبب عكس كشف المرتبات يجب أن لا يقل عن 5 أحرف.',
+      );
+    }
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${id} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+
+      const run = await tx.payrollRun.findUniqueOrThrow({
+        where: { id },
+        include: {
+          slips: true,
+          accountingEntry: { include: { lines: true } },
+        },
+      });
+      if (run.status !== PayrollStatus.APPROVED) {
+        throw new BadRequestException(
+          'يمكن عكس كشف مرتبات معتمد غير مصروف فقط (APPROVED). لا يمكن عكس كشف مسودة أو مصروف.',
+        );
+      }
+      if (!run.accountingEntry) {
+        throw new BadRequestException(
+          'القيد المحاسبي المرتبط بالكشف غير موجود.',
+        );
+      }
+
+      const revDate = new Date();
+      const { financialYear: fy, period } = await financialPeriod(
+        tx,
+        hospitalId,
+        revDate,
+      );
+
+      // Post balanced reversing entry
+      const reversalEntry = await tx.accountingEntry.create({
+        data: {
+          hospitalId,
+          entryDate: revDate,
+          financialYearId: fy.id,
+          financialPeriodId: period.id,
+          sourceModule: AccountingSourceModule.JOURNAL_REVERSAL,
+          sourceId: run.accountingEntry.id,
+          postingKey: `payroll-reversal:${hospitalId}:${run.id}`,
+          description: `عكس استحقاق رواتب شهر ${run.month}/${run.year} — السبب: ${cleanReason}`,
+          createdById: userId,
+          lines: {
+            create: run.accountingEntry.lines.map((l) => ({
+              accountId: l.accountId,
+              costCenterId: l.costCenterId,
+              debit: Money.toDbString(l.credit),
+              credit: Money.toDbString(l.debit),
+              description: `عكس: ${l.description ?? ''}`,
+            })),
+          },
+        },
+      });
+
+      // Restore deducted advance installments atomically
+      for (const slip of run.slips) {
+        if (!Array.isArray(slip.loanInstallmentsJson)) continue;
+        for (const rawItem of slip.loanInstallmentsJson as Array<{
+          advanceId?: number;
+          amount?: string;
+        }>) {
+          if (!rawItem.advanceId || !rawItem.amount) continue;
+          const adv = await tx.employeeAdvance.findFirst({
+            where: { id: Number(rawItem.advanceId), hospitalId },
+          });
+          if (!adv) continue;
+          const restoredRemDec = Money.sumPosted(
+            adv.remainingAmount,
+            rawItem.amount,
+          );
+          const cappedRemDec = restoredRemDec.gt(adv.amount)
+            ? Money.roundDecimal(adv.amount, 3)
+            : restoredRemDec;
+          await tx.employeeAdvance.update({
+            where: { id: adv.id },
+            data: {
+              remainingAmount: Money.toDbString(cappedRemDec),
+              status: 'APPROVED',
+            },
+          });
+        }
+      }
+
+      // Release one-time deductions & approved overtime requests back to pending
+      await tx.employeeDeduction.updateMany({
+        where: { hospitalId, appliedInPayrollRunId: run.id },
+        data: { appliedInPayrollRunId: null },
+      });
+      await tx.overtimeRequest.updateMany({
+        where: { hospitalId, appliedInPayrollRunId: run.id },
+        data: { appliedInPayrollRunId: null },
+      });
+
+      const updated = await tx.payrollRun.update({
+        where: { id: run.id },
+        data: {
+          status: PayrollStatus.REVERSED,
+          reversedById: userId,
+          reversedAt: revDate,
+          reversalReason: cleanReason,
+          reversalEntryId: reversalEntry.id,
+        },
+      });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'REVERSE_PAYROLL_RUN',
+        entity: 'PayrollRun',
+        entityId: run.id,
+        details: {
+          month: run.month,
+          year: run.year,
+          reason: cleanReason,
+          reversalEntryId: reversalEntry.id,
+        },
+      });
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
+  // 5. QUERIES, INDIVIDUAL PAYSLIP & BANK SALARY FILE EXPORT (CSV / JSON)
+  // =========================================================================
+
   async findAll(hospitalId: number) {
     return this.prisma.payrollRun.findMany({
       where: { hospitalId },
-      orderBy: [{ year: 'desc' }, { month: 'desc' }],
+      orderBy: [{ year: 'desc' }, { month: 'desc' }, { id: 'desc' }],
     });
   }
 
@@ -1180,7 +1901,12 @@ export class PayrollService {
         slips: {
           include: {
             user: {
-              select: { fullName: true, username: true, basicSalary: true },
+              select: {
+                id: true,
+                fullName: true,
+                username: true,
+                basicSalary: true,
+              },
             },
             employee: {
               select: {
@@ -1189,6 +1915,11 @@ export class PayrollService {
                 fullName: true,
                 basicSalary: true,
                 currency: true,
+                bankName: true,
+                bankAccountNo: true,
+                iban: true,
+                department: { select: { name: true, nameAr: true } },
+                jobTitle: { select: { name: true, nameEn: true } },
               },
             },
           },
@@ -1212,6 +1943,164 @@ export class PayrollService {
     };
   }
 
+  async getSlipDetail(hospitalId: number, runId: number, slipId: number) {
+    const slip = await this.prisma.payrollSlip.findFirst({
+      where: { id: slipId, payrollRunId: runId, payrollRun: { hospitalId } },
+      include: {
+        payrollRun: {
+          include: {
+            hospital: { select: { name: true, phone: true } },
+          },
+        },
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+            username: true,
+            department: { select: { name: true, nameAr: true } },
+          },
+        },
+        employee: {
+          select: {
+            id: true,
+            employeeNo: true,
+            fullName: true,
+            nationalId: true,
+            currency: true,
+            bankName: true,
+            bankAccountNo: true,
+            iban: true,
+            maritalStatus: true,
+            dependentsCount: true,
+            socialInsuranceNo: true,
+            department: { select: { name: true, nameAr: true } },
+            jobTitle: { select: { name: true, nameEn: true } },
+          },
+        },
+      },
+    });
+    if (!slip) {
+      throw new NotFoundException('قسيمة الراتب غير موجودة.');
+    }
+    return {
+      ...slip,
+      totalAllowances: Money.toDbString(
+        Money.sumPosted(
+          slip.housingAllowance,
+          slip.transportAllowance,
+          slip.otherAllowance,
+        ),
+      ),
+      jihadTax: '0.000',
+      jihadTaxStatus: LIBYA_2025_STATUTORY_DEFAULTS.jihadTaxStatus,
+    };
+  }
+
+  async exportBankSalaryFile(
+    hospitalId: number,
+    runId: number,
+    format: 'csv' | 'json' = 'csv',
+  ) {
+    const run = await this.prisma.payrollRun.findFirst({
+      where: { id: runId, hospitalId },
+      include: {
+        hospital: { select: { name: true } },
+        slips: {
+          include: {
+            user: { select: { fullName: true, username: true } },
+            employee: {
+              select: {
+                employeeNo: true,
+                fullName: true,
+                nationalId: true,
+                currency: true,
+                bankName: true,
+                bankAccountNo: true,
+                iban: true,
+              },
+            },
+          },
+          orderBy: { id: 'asc' },
+        },
+      },
+    });
+    if (!run) throw new NotFoundException('كشف الرواتب غير موجود.');
+    if (
+      run.status !== PayrollStatus.APPROVED &&
+      run.status !== PayrollStatus.PAID
+    ) {
+      throw new BadRequestException(
+        'تصدير حافظة المصرف متاح فقط بعد اعتماد كشف المرتبات (APPROVED / PAID).',
+      );
+    }
+
+    const rows = run.slips
+      .filter((s) => Money.isPositive(s.netSalary))
+      .map((s, idx) => ({
+        seq: idx + 1,
+        employeeNo: s.employee?.employeeNo ?? `USR-${s.userId ?? s.id}`,
+        fullName: s.employee?.fullName ?? s.user?.fullName ?? '—',
+        nationalId: s.employee?.nationalId ?? '',
+        bankName: s.employee?.bankName ?? '',
+        bankAccountNo: s.employee?.bankAccountNo ?? '',
+        iban: s.employee?.iban ?? '',
+        netSalary: Money.toDbString(s.netSalary),
+        currency: s.employee?.currency ?? 'LYD',
+        reference: `SAL-${run.year}${String(run.month).padStart(2, '0')}-${run.id}-${s.id}`,
+      }));
+
+    if (format === 'json') {
+      return {
+        hospitalName: run.hospital.name,
+        month: run.month,
+        year: run.year,
+        runId: run.id,
+        status: run.status,
+        totalNet: Money.toDbString(run.totalNet),
+        count: rows.length,
+        rows,
+      };
+    }
+
+    const headers = [
+      'م',
+      'الرقم الوظيفي',
+      'اسم الموظف',
+      'الرقم الوطني',
+      'المصرف',
+      'رقم الحساب',
+      'IBAN',
+      'صافي المرتب',
+      'العملة',
+      'المرجع',
+    ];
+    const csvLines = [
+      headers.map(csvEscape).join(','),
+      ...rows.map((r) =>
+        [
+          r.seq,
+          r.employeeNo,
+          r.fullName,
+          r.nationalId,
+          r.bankName,
+          r.bankAccountNo,
+          r.iban,
+          r.netSalary,
+          r.currency,
+          r.reference,
+        ]
+          .map(csvEscape)
+          .join(','),
+      ),
+    ];
+    // UTF-8 BOM for proper Arabic rendering in Excel
+    const csvContent = `\uFEFF${csvLines.join('\r\n')}\r\n`;
+    return {
+      filename: `saraya-bank-payroll-${run.year}-${String(run.month).padStart(2, '0')}-run${run.id}.csv`,
+      buffer: Buffer.from(csvContent, 'utf8'),
+    };
+  }
+
   // ❌ حذف الكشف (مسموح فقط للـ DRAFT)
   async deletePayroll(hospitalId: number, id: number) {
     return this.prisma.$transaction(async (tx) => {
@@ -1225,9 +2114,9 @@ export class PayrollService {
         throw new NotFoundException('كشف الرواتب غير موجود.');
       }
 
-      if (lockedRuns[0].status === PayrollStatus.APPROVED) {
+      if (lockedRuns[0].status !== PayrollStatus.DRAFT) {
         throw new BadRequestException(
-          'لا يمكن حذف كشف رواتب معتمد ومرحل للمالية. يرجى مراجعة المحاسب.',
+          'لا يمكن حذف كشف رواتب معتمد أو مصروف أو معكوس. يرجى مراجعة المحاسب.',
         );
       }
 

@@ -304,15 +304,29 @@ export class HrController {
     @Req() req: AuthedReq,
     @Body()
     body: {
+      employeeId?: number;
+      userId?: number;
       type: LeaveType;
       startDate: string;
       endDate: string;
       reason?: string;
     },
   ) {
+    const canSubmitForOthers =
+      req.user.permissions?.includes('hr:manage') ||
+      req.user.roles?.some((r) => ['ADMIN', 'HR'].includes(r));
+    const requestedEmployeeId =
+      canSubmitForOthers && body.employeeId ? Number(body.employeeId) : null;
+    const requestedUserId =
+      canSubmitForOthers && body.userId
+        ? Number(body.userId)
+        : requestedEmployeeId
+          ? null
+          : req.user.sub;
     return this.hrService.requestLeave({
       hospitalId: req.user.hospitalId,
-      userId: req.user.sub,
+      userId: requestedUserId,
+      employeeId: requestedEmployeeId,
       type: body.type,
       startDate: new Date(body.startDate),
       endDate: new Date(body.endDate),
