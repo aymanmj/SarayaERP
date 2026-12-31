@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { io, Socket } from "socket.io-client";
 import { useAuthStore } from "./authStore";
+import { useLicenseStore } from "./licenseStore";
 import { toast } from "sonner";
 import { getSocketUrl } from "../utils/socketUrl";
 
@@ -34,6 +35,36 @@ export const useSocketStore = create<SocketState>((set, get) => ({
     });
 
      
+    socket.on("license:updated", (payload: {
+      isValid?: boolean;
+      subscriptionState?: string;
+      enforcementMode?: string;
+      isReadOnly?: boolean;
+      reason?: string;
+    }) => {
+      void useLicenseStore.getState().refetchLicenseStatus();
+      if (
+        payload?.enforcementMode === "HARD_LOCK" ||
+        payload?.subscriptionState === "REVOKED" ||
+        payload?.isValid === false
+      ) {
+        toast.error(
+          payload?.reason || "تم إيقاف أو إلغاء الاشتراك من لوحة التحكم.",
+        );
+        if (!window.location.pathname.includes("/activation")) {
+          window.location.href = "/activation";
+        }
+      } else if (
+        payload?.isReadOnly ||
+        payload?.enforcementMode === "READ_ONLY"
+      ) {
+        toast.warning(
+          payload?.reason ||
+            "تم تحويل النظام إلى وضع القراءة فقط بسبب تعليق الاشتراك.",
+        );
+      }
+    });
+
     socket.on("notification", (data: any) => {
       // عرض الإشعار اللحظي
       // data = { title, message, type, link }

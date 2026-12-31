@@ -8,7 +8,9 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as jwt from 'jsonwebtoken';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -132,25 +134,50 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
   private _lastValidationTime = 0;
   private _lastSyncedAt: string | undefined;
   private _syncTimer: ReturnType<typeof setInterval> | null = null;
+  private _sseAbortController: AbortController | null = null;
+  private _sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private _sseBackoffMs = 2000;
+  private _destroyed = false;
   private readonly CACHE_TTL_MS = 30 * 1000;
+
+  constructor(@Optional() private readonly eventEmitter?: EventEmitter2) {}
 
   onModuleInit(): Promise<void> {
     this.logger.log('🔑 Initializing License Service v4.1...');
+    this._destroyed = false;
     this._loadPublicKey();
     this._initMachineId();
     this._validateLicenseInternal();
     registerShadowLedgerModeProvider(() => this.isShadowLedgerEnabled());
     this._startPeriodicControlPlaneSync();
+    this._startControlPlaneSseStream();
     this.logger.log('🔑 License Service Ready');
     return Promise.resolve();
   }
 
   onModuleDestroy() {
+    this._destroyed = true;
     clearShadowLedgerModeProvider();
     if (this._syncTimer) {
       clearInterval(this._syncTimer);
       this._syncTimer = null;
     }
+    this._stopControlPlaneSseStream();
+  }
+
+  private _emitLicenseUpdated(status: LicenseStatus): void {
+    this.eventEmitter?.emit('license.updated', {
+      isValid: status.isValid,
+      subscriptionState: status.subscriptionState,
+      enforcementMode: status.enforcementMode,
+      isReadOnly: status.isReadOnly,
+      revocationVersion: status.revocationVersion,
+      reason: status.reason,
+      modules: status.modules,
+      plan: status.plan,
+      maxWorkstations: status.maxWorkstations ?? status.maxUsers,
+      expiryDate: status.expiryDate,
+    });
   }
 
   private _initMachineId(): void {
@@ -398,6 +425,8 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       this._clearBonusMetadata();
       this._cachedStatus = null;
       this._lastValidationTime = 0;
+      const nextStatus = this.getStatus(true);
+      this._emitLicenseUpdated(nextStatus);
 
       this.logger.log(
         `✅ License activated for ${decoded.hospitalName}, expires ${decoded.expiryDate}`,
@@ -428,6 +457,8 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       this._clearBonusMetadata();
       this._cachedStatus = null;
       this._lastValidationTime = 0;
+      const nextStatus = this.getStatus(true);
+      this._emitLicenseUpdated(nextStatus);
 
       this.logger.log(
         `🔄 License renewed for ${newLicense.hospitalName}. New expiry: ${finalExpiryDate}`,
@@ -460,6 +491,7 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       this._cachedStatus = null;
       this._lastValidationTime = 0;
       const nextStatus = this.getStatus(true);
+      this._emitLicenseUpdated(nextStatus);
 
       return {
         success: true,
@@ -551,6 +583,116 @@ export class LicenseService implements OnModuleInit, OnModuleDestroy {
       void this.syncWithControlPlane();
     }, intervalMs);
     this._syncTimer.unref?.();
+  }
+
+  private _stopControlPlaneSseStream() {
+    if (this._sseReconnectTimer) {
+      clearTimeout(this._sseReconnectTimer);
+      this._sseReconnectTimer = null;
+    }
+    if (this._sseAbortController) {
+      this._sseAbortController.abort();
+      this._sseAbortController = null;
+    }
+  }
+
+  private _startControlPlaneSseStream() {
+    const baseUrl = (process.env.SARAYA_LICENSE_SERVER_URL || '').trim();
+    if (!baseUrl || process.env.NODE_ENV === 'test' || this._destroyed) {
+      return;
+    }
+    this._stopControlPlaneSseStream();
+    void this._runSseLoop();
+  }
+
+  private async _runSseLoop() {
+    if (this._destroyed) return;
+    const connectedOk = await this.consumeControlPlaneEventStreamOnce();
+    if (this._destroyed) return;
+    if (connectedOk) {
+      this._sseBackoffMs = 2000;
+    }
+    const delayMs = this._sseBackoffMs;
+    this._sseBackoffMs = Math.min(60_000, this._sseBackoffMs * 2);
+    this._sseReconnectTimer = setTimeout(() => {
+      void this._runSseLoop();
+    }, delayMs);
+    this._sseReconnectTimer.unref?.();
+  }
+
+  async consumeControlPlaneEventStreamOnce(): Promise<boolean> {
+    const baseUrl = (process.env.SARAYA_LICENSE_SERVER_URL || '').trim();
+    if (!baseUrl) return false;
+
+    const current = this.getStatus();
+    const params = new URLSearchParams({
+      machineId: this._machineId,
+      ...(current.licenseId ? { licenseId: current.licenseId } : {}),
+    });
+    const endpoint = `${baseUrl.replace(/\/+$/, '')}/api/v1/fleet/stream?${params.toString()}`;
+    const fleetToken = (process.env.SARAYA_FLEET_AUTH_TOKEN || '').trim();
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+    };
+    if (fleetToken) {
+      headers['X-Saraya-Fleet-Token'] = fleetToken;
+    }
+
+    const controller = new AbortController();
+    this._sseAbortController = controller;
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+      if (!response.ok || !response.body) {
+        this.logger.warn(
+          `Control Plane SSE stream returned HTTP ${response.status}; falling back to periodic sync.`,
+        );
+        return false;
+      }
+
+      this._sseBackoffMs = 2000;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!this._destroyed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? '';
+
+        for (const frame of frames) {
+          const eventLine = frame
+            .split(/\r?\n/)
+            .find((line) => line.startsWith('event:'));
+          const eventName = eventLine ? eventLine.slice(6).trim() : 'message';
+          if (eventName === 'lease_updated') {
+            this.logger.log(
+              '⚡ Instant lease_updated signal received — syncing with Control Plane now.',
+            );
+            void this.syncWithControlPlane();
+          }
+        }
+      }
+      return true;
+    } catch (e: unknown) {
+      if (this._destroyed || controller.signal.aborted) {
+        return true;
+      }
+      this.logger.warn(
+        `Control Plane SSE stream disconnected: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return false;
+    } finally {
+      if (this._sseAbortController === controller) {
+        this._sseAbortController = null;
+      }
+    }
   }
 
   private get _bonusMetadataPath(): string {

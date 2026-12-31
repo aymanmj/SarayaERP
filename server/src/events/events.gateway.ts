@@ -613,4 +613,10 @@ export class EventsGateway
       link: '/cashier',
     });
   }
+
+  @OnEvent('license.updated')
+  handleLicenseUpdated(payload: Record<string, unknown>) {
+    if (!this.server) return;
+    this.server.emit('license:updated', payload);
+  }
 }

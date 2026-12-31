@@ -219,9 +219,57 @@ function createControlPlaneApp(options = {}) {
   const loginUserAttempts = new Map();
   const fleetSyncAttempts = new Map();
   const upgradeReportAttempts = new Map();
+  const sseSubscribers = new Map(); // machineId -> Set<{ res, heartbeat }>
   const requireFleetSyncAuth =
     (options.requireFleetSyncAuth ??
       process.env.CONTROL_PLANE_REQUIRE_FLEET_SYNC_AUTH) !== 'false';
+
+  function closeTenantSseStreams(machineId) {
+    const subs = sseSubscribers.get(machineId);
+    if (!subs) return;
+    for (const sub of Array.from(subs)) {
+      clearInterval(sub.heartbeat);
+      try {
+        sub.res.end();
+      } catch {
+        // Ignore already-closed stream
+      }
+    }
+    sseSubscribers.delete(machineId);
+  }
+
+  function notifyTenantChange(tenant, reason) {
+    if (!tenant || !tenant.machineId) return;
+    const subs = sseSubscribers.get(tenant.machineId);
+    if (!subs || subs.size === 0) return;
+    const payload = JSON.stringify({
+      machineId: tenant.machineId,
+      licenseId: tenant.licenseId,
+      subscriptionState: tenant.subscriptionState,
+      enforcementMode: tenant.enforcementMode,
+      revocationVersion: tenant.revocationVersion,
+      targetVersion: tenant.targetVersion || '',
+      reason,
+      emittedAt: new Date().toISOString(),
+    });
+    const frame = `event: lease_updated\ndata: ${payload}\n\n`;
+    for (const sub of Array.from(subs)) {
+      try {
+        if (sub.res.writableEnded || sub.res.destroyed) {
+          clearInterval(sub.heartbeat);
+          subs.delete(sub);
+          continue;
+        }
+        sub.res.write(frame);
+      } catch {
+        clearInterval(sub.heartbeat);
+        subs.delete(sub);
+      }
+    }
+    if (subs.size === 0) {
+      sseSubscribers.delete(tenant.machineId);
+    }
+  }
 
   function verifySameOrigin(req, res) {
     const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
@@ -293,6 +341,87 @@ function createControlPlaneApp(options = {}) {
           version: '2.0.0',
           apiVersion: '2.1',
         });
+        return;
+      }
+
+      // Public Hospital Outbound SSE Push Stream (instant lease_updated signal)
+      if (method === 'GET' && pathname === '/api/v1/fleet/stream') {
+        const ip = getClientIp(req);
+        if (!consumeRateBucket(fleetSyncAttempts, ip, 120)) {
+          sendJson(res, 429, {
+            message: 'تم تجاوز معدل اتصال بث التحديثات. يرجى المحاولة لاحقًا.',
+          });
+          return;
+        }
+        const machineId = String(urlObj.searchParams.get('machineId') || '').trim();
+        const licenseId = String(urlObj.searchParams.get('licenseId') || '').trim();
+        if (!machineId) {
+          sendJson(res, 400, { message: 'machineId is required' });
+          return;
+        }
+        const providedToken = String(req.headers['x-saraya-fleet-token'] || '').trim();
+        const auth = store.verifyFleetAuth(machineId, licenseId || undefined, providedToken);
+        if (!auth.found) {
+          sendJson(res, 404, {
+            message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
+          });
+          return;
+        }
+        if ((requireFleetSyncAuth || providedToken) && !auth.authorized) {
+          sendJson(res, 401, {
+            error: 'INVALID_FLEET_TOKEN',
+            message: 'رمز مصادقة الأسطول (X-Saraya-Fleet-Token) مفقود أو غير صحيح.',
+          });
+          return;
+        }
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          ...SECURITY_HEADERS,
+        });
+        res.flushHeaders?.();
+        res.write(
+          `event: connected\ndata: ${JSON.stringify({
+            machineId,
+            revocationVersion: auth.tenantRow.revocation_version,
+            connectedAt: new Date().toISOString(),
+          })}\n\n`,
+        );
+
+        const heartbeat = setInterval(() => {
+          if (res.writableEnded || res.destroyed) {
+            clearInterval(heartbeat);
+            return;
+          }
+          try {
+            res.write(': keepalive\n\n');
+          } catch {
+            clearInterval(heartbeat);
+          }
+        }, 25_000);
+        heartbeat.unref?.();
+
+        const sub = { res, heartbeat };
+        let set = sseSubscribers.get(machineId);
+        if (!set) {
+          set = new Set();
+          sseSubscribers.set(machineId, set);
+        }
+        set.add(sub);
+
+        const cleanup = () => {
+          clearInterval(heartbeat);
+          const current = sseSubscribers.get(machineId);
+          if (current) {
+            current.delete(sub);
+            if (current.size === 0) sseSubscribers.delete(machineId);
+          }
+        };
+        req.on('close', cleanup);
+        res.on('close', cleanup);
         return;
       }
 
@@ -528,6 +657,7 @@ function createControlPlaneApp(options = {}) {
         const id = Number(tenantEditMatch[1]);
         const body = await readJsonBody(req);
         const updated = store.updateTenantPackage(id, body, session.username);
+        notifyTenantChange(updated, 'package_updated');
         sendJson(res, 200, { tenant: updated });
         return;
       }
@@ -539,6 +669,7 @@ function createControlPlaneApp(options = {}) {
         if (!session) return;
         const id = Number(tenantRotateTokenMatch[1]);
         const tenant = store.rotateFleetAuthToken(id, session.username);
+        closeTenantSseStreams(tenant.machineId);
         sendJson(res, 200, { tenant });
         return;
       }
@@ -551,6 +682,7 @@ function createControlPlaneApp(options = {}) {
         const id = Number(tenantUpgradeMatch[1]);
         const body = await readJsonBody(req);
         const tenant = store.assignTenantUpgrade(id, body, session.username);
+        notifyTenantChange(tenant, 'upgrade_assigned');
         sendJson(res, 200, { tenant });
         return;
       }
@@ -600,6 +732,7 @@ function createControlPlaneApp(options = {}) {
           );
         }
 
+        notifyTenantChange(tenant, action);
         sendJson(res, 200, { tenant });
         return;
       }
@@ -683,6 +816,10 @@ function createControlPlaneApp(options = {}) {
     publicKeyFingerprint,
     close: () =>
       new Promise((resolve) => {
+        for (const machineId of Array.from(sseSubscribers.keys())) {
+          closeTenantSseStreams(machineId);
+        }
+        server.closeAllConnections?.();
         server.close(() => {
           store.close();
           resolve();

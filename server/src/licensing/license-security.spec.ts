@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as jwt from 'jsonwebtoken';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { LicenseService, type LicensePayload } from './license.service';
 import { SystemFeature } from './enums/system-features.enum';
 
@@ -413,6 +414,75 @@ describe('Signed license expiry integrity', () => {
       );
     } finally {
       fetchSpy.mockRestore();
+      if (prevUrl === undefined) delete process.env.SARAYA_LICENSE_SERVER_URL;
+      else process.env.SARAYA_LICENSE_SERVER_URL = prevUrl;
+      if (prevToken === undefined) delete process.env.SARAYA_FLEET_AUTH_TOKEN;
+      else process.env.SARAYA_FLEET_AUTH_TOKEN = prevToken;
+    }
+  });
+
+  it('emits license.updated on EventEmitter2 when applying a signed lease and triggers immediate sync on SSE lease_updated', async () => {
+    const emitter = new EventEmitter2();
+    const emitSpy = jest.spyOn(emitter, 'emit');
+    const reactiveService = new LicenseService(emitter);
+    Object.assign(reactiveService, {
+      _publicKey: keys.publicKey,
+      _machineId: hwId,
+    });
+
+    const suspendedLease = sign('2040-01-01', {
+      plan: 'HOSPITAL',
+      subscriptionState: 'SUSPENDED',
+      enforcementMode: 'READ_ONLY',
+      reason: 'تأخر السداد',
+      revocationVersion: 5,
+    });
+    const applied = reactiveService.applySignedLease(suspendedLease);
+    expect(applied.success).toBe(true);
+    expect(emitSpy).toHaveBeenCalledWith(
+      'license.updated',
+      expect.objectContaining({
+        subscriptionState: 'SUSPENDED',
+        enforcementMode: 'READ_ONLY',
+        isReadOnly: true,
+        revocationVersion: 5,
+      }),
+    );
+
+    const prevUrl = process.env.SARAYA_LICENSE_SERVER_URL;
+    const prevToken = process.env.SARAYA_FLEET_AUTH_TOKEN;
+    const syncSpy = jest
+      .spyOn(reactiveService, 'syncWithControlPlane')
+      .mockResolvedValue({ success: true, message: 'ok' });
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          encoder.encode(
+            'event: connected\ndata: {"revocationVersion":5}\n\nevent: lease_updated\ndata: {"reason":"suspended"}\n\n',
+          ),
+        );
+        controller.close();
+      },
+    });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({
+      ok: true,
+      status: 200,
+      body: stream,
+    } as unknown as Response);
+
+    try {
+      process.env.SARAYA_LICENSE_SERVER_URL =
+        'https://licenses.alsarayatech.ly';
+      process.env.SARAYA_FLEET_AUTH_TOKEN = 'sse-secret-token';
+      const ok = await reactiveService.consumeControlPlaneEventStreamOnce();
+      expect(ok).toBe(true);
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      reactiveService.onModuleDestroy();
+      fetchSpy.mockRestore();
+      syncSpy.mockRestore();
       if (prevUrl === undefined) delete process.env.SARAYA_LICENSE_SERVER_URL;
       else process.env.SARAYA_LICENSE_SERVER_URL = prevUrl;
       if (prevToken === undefined) delete process.env.SARAYA_FLEET_AUTH_TOKEN;

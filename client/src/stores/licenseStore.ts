@@ -54,7 +54,8 @@ interface LicenseStoreState {
 
 // Interval ID for periodic checks
 let periodicCheckInterval: ReturnType<typeof setInterval> | null = null;
-const PERIODIC_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+let visibilityChangeHandler: (() => void) | null = null;
+const PERIODIC_CHECK_INTERVAL_MS = 60 * 1000; // 60 seconds fallback (SSE + Socket.io handle instant push)
 
 // ============================================================
 // Feature / Module Normalization Helpers
@@ -328,28 +329,37 @@ export const useLicenseStore = create<LicenseStoreState>((set, get) => ({
   },
 
   /**
-   * Start periodic license re-checks (every 5 minutes).
-   * Ensures grace period expiry is detected without page reload.
+   * Start periodic license re-checks (every 60s fallback) and tab visibility refresh.
+   * Ensures rapid sync even if a browser tab missed a real-time socket push.
    */
   startPeriodicCheck: () => {
     if (periodicCheckInterval) return; // Already running
 
     periodicCheckInterval = setInterval(() => {
-      console.log("[LicenseStore] 🔄 Periodic license re-check...");
       get().refetchLicenseStatus();
     }, PERIODIC_CHECK_INTERVAL_MS);
 
-    console.log("[LicenseStore] ⏱️ Periodic checks started (every 5 min)");
+    if (typeof document !== "undefined" && !visibilityChangeHandler) {
+      visibilityChangeHandler = () => {
+        if (document.visibilityState === "visible") {
+          void get().refetchLicenseStatus();
+        }
+      };
+      document.addEventListener("visibilitychange", visibilityChangeHandler);
+    }
   },
 
   /**
-   * Stop periodic checks.
+   * Stop periodic checks and tab visibility listener.
    */
   stopPeriodicCheck: () => {
     if (periodicCheckInterval) {
       clearInterval(periodicCheckInterval);
       periodicCheckInterval = null;
-      console.log("[LicenseStore] ⏱️ Periodic checks stopped");
+    }
+    if (typeof document !== "undefined" && visibilityChangeHandler) {
+      document.removeEventListener("visibilitychange", visibilityChangeHandler);
+      visibilityChangeHandler = null;
     }
   },
 

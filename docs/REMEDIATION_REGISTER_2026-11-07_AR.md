@@ -1,6 +1,31 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
-**2026-12-31 — إغلاق واجهة صندوق وارد والرد على استيضاحات `NCHIC` (`COMMUNICATION_REQUESTED`) + التحقق الحي من `Wave 4C` (`4311658`) على الـ VPS.**
+**2026-12-31 — إصلاح خلل حد نهاية السنة المالية / منتصف الليل UTC (`Dec 31 Boundary`) في `AccountingService` (السبب الجذري لفشل `CI E2E Shard 1/4` للالتزام `3dda96b7`).**
+
+- **الخلل المكتشف (عيب إنتاجي حقيقي في يوم `31 ديسمبر` ونهاية كل شهر بعد `00:00:00.000Z`):** تُخزَّن حقول `FinancialYear.endDate` و`FinancialPeriod.monthEndDate` عند منتصف الليل UTC (`YYYY-12-31T00:00:00.000Z`). كانت دالتان داخل [accounting.service.ts](../server/src/accounting/accounting.service.ts) تقارنان الطابع الزمني الخام (مثل `2026-12-31T12:47:00Z`) مباشرةً بـ `endDate`/`monthEndDate` بدل تطبيعه إلى `startOfDayUtc`:
+  1. **`getOpenPeriodForDate`:** فشل صرف الدواء (`POST /pharmacy/prescriptions/:id/dispense` ← `recordCogsEntry`) يوم `31 ديسمبر` بخطأ `400 Bad Request: لا توجد سنة مالية حالية مفتوحة تشمل هذا التاريخ.`؛ كما كانت تستخدم التوقيت المحلي للسيرفر وتقع احتياطيًا على `periods[periods.length - 1]` دون المرور بدعم `Shadow Ledger`. تم تفويضها مباشرةً إلى **`this.ensureOpenFinancialPeriod(hospitalId, date, tx)`** (تطبيع `startOfDayUtc`، مطابقة صارمة للفترة المفتوحة، تصفية `deletedAt: null`، ودعم `ensureShadowCalendarYearAndPeriods`) مع تمرير معامل المعاملة `prisma` في `recordCreditNoteEntry` و`recordVoucherEntry`.
+  2. **`reverseEntry`:** كانت تقارن `entryDate = new Date()` الخام دون تطبيع `startOfDayUtc` أو `deletedAt: null` أو احتياط `Shadow Ledger`. تم تطبيع الاستعلام إلى `targetDate = startOfDayUtc(entryDate)` مع الاحتفاظ بالطابع الزمني الكامل `entryDate` على القيد العكسي المنشأ.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - اختبارات التكامل المعزولة (`scripts/test-isolated-repair.ps1` — PostgreSQL + Redis):
+    - `test/e2e/patient-journeys-wave2.e2e-spec.ts`: **`PASS` — `2/2` (`11.849s`)** *(بعد أن كان يفشل عند السطر `434` على `2026-12-31`)*.
+    - `test/e2e/pharmacy-dispense-integrity.e2e-spec.ts`: **`PASS` — `93/93` (`106.693s`)** متضمنًا التراجع عند الفترة المغلقة.
+  - اختبارات الوحدة (`server`): `jest src/accounting/ --runInBand` (**`PASS` — `5/5` مجموعات، `20/20` اختبارًا** قبل تنظيف التنسيق)، ثم إعادة `accounting.service.spec.ts` (**`PASS` — `8/8`** متضمنًا اختبارَي الانحدار لـ `2026-12-31T14:45:00Z` و`2026-12-31T15:30:00Z` في `getOpenPeriodForDate` و`reverseEntry`).
+  - الفحوص الساكنة والبناء (`server`): `tsc --noEmit` (**`0` أخطاء**)، `npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`**)، `nest build` (**`PASS`**)، و`0` إضافات `eslint-disable`.
+- **الحالة:** جاهز في شجرة العمل مع دفعة **`Instant Fleet Enforcement`** (`8` ملفات) بانتظار اعتماد صاحب النظام للـ `commit` المحلي.
+
+**2026-12-31 — التنفيذ الفوري لاشتراكات لوحة التحكم (`Instant Fleet Enforcement` عبر `Outbound SSE Push` + `Socket.io` + `Client Live Sync`).** *(عقب تثبيت `COMMUNICATION_REQUESTED` في الالتزام المحلي **`3dda96b7`**.)*
+
+- **تقليص زمن إنفاذ قرارات لوحة التحكم من حتى `10` دقائق (`5m + 5m Polling`) إلى `~1` ثانية دون فتح أي منفذ وارد على جدار حماية المستشفى:**
+  - **لوحة التحكم ([server.cjs](../control-plane/src/server.cjs)):** إضافة مسار البث الصادر **`GET /api/v1/fleet/stream`** (`X-Saraya-Fleet-Token` + حد معدل + `X-Accel-Buffering: no` + نبض كل `25s`)، وبث إشارة `lease_updated` لحظيًا عند أي تعديل باقة أو تجديد أو تعليق (`READ_ONLY`) أو إلغاء (`HARD_LOCK`) أو إعادة تفعيل أو تعيين ترقية، وفصل البث فورًا عند تدوير `fleetAuthToken`.
+  - **خادم المستشفى ([license.service.ts](../server/src/licensing/license.service.ts) و[events.gateway.ts](../server/src/events/events.gateway.ts)):** عميل `SSE` صادر يعيد الاتصال بتأخير أُسّي (`2s..60s`) ويستدعي `syncWithControlPlane()` فور وصول `lease_updated` (مع بقاء المزامنة كل `5` دقائق كاحتياط)، وبث حدث `license.updated` عبر `EventEmitter2` ← `Socket.io` **`license:updated`** لجميع المتصفحات المتصلة فور تطبيق أي ترخيص/تجميد/إلغاء.
+  - **المتصفح ([socketStore.ts](../client/src/stores/socketStore.ts) و[licenseStore.ts](../client/src/stores/licenseStore.ts)):** الاستماع الفوري لحدث `license:updated` (تحديث الصلاحيات + تنبيه `READ_ONLY` + تحويل فوري لـ `/activation` عند `HARD_LOCK`/`REVOKED`)، وتقليص الفحص الاحتياطي بالمتصفح إلى `60` ثانية مع التحديث الفوري عند عودة التبويب (`visibilitychange`).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `control-plane`: **`PASS` — `4/4`** على **Windows (`126ms` لبث `SSE`)** و**Linux `node:24-bookworm` (`105ms` لبث `SSE`)**.
+  - `server`: `tsc --noEmit` (**`0` أخطاء**)، `jest src/licensing/ --runInBand` (**`PASS` — `5/5` مجموعات، `78/78` اختبارًا**)، `nest build` (**`PASS`**)، `npm run lint:ci` (**`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`**)، و`0` إضافات `eslint-disable`.
+  - `client`: `eslint src/stores/socketStore.ts src/stores/licenseStore.ts` (**`0` أخطاء**)، و`npm run build` (`tsc -b && vite build` — **`PASS`، `17.35s`**).
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي ثم الدفع مع **`3dda96b7`** لبناء واحد مشترك في GitHub Actions.
+
+**2026-12-31 — إغلاق واجهة صندوق وارد والرد على استيضاحات `NCHIC` (`COMMUNICATION_REQUESTED`) + التحقق الحي من `Wave 4C` (`4311658`) على الـ VPS.** *(ثُبّتت في الالتزام المحلي **`3dda96b7`**.)*
 
 - **التشغيل والتحصين الحي لـ `Wave 4C` (`4311658`) على الـ VPS (`vmi3800219`):**
   - **لوحة التحكم (`https://licenses.alsarayatech.ly/`):** ترقّت إلى `sha-4311658...` (`v2.1`)، وحُذف الحساب القديم المكرر `admin` (`ADMINS_NOW: [{"id":2,"username":"saraya-owner"}]`)، وتأكّد دخول المالك بنجاح.

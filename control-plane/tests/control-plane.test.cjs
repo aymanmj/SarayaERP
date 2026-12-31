@@ -664,3 +664,95 @@ test('Control Plane enforces production fail-closed startup, CSRF Origin guard, 
     await ctx.cleanup();
   }
 });
+
+test('Control Plane outbound SSE stream pushes instant lease_updated signals and disconnects on token rotation', async () => {
+  const ctx = await startTestApp();
+  try {
+    const { cookie } = await loginCookie(ctx.baseUrl);
+    const machineId = 'hw-sse-instant-001';
+    const createRes = await fetch(`${ctx.baseUrl}/api/admin/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        code: 'SSE-HOSP',
+        hospitalName: 'مستشفى التحديث الفوري',
+        machineId,
+        edition: 'HOSPITAL',
+        expiryDate: '2029-12-31',
+      }),
+    });
+    const { tenant } = await createRes.json();
+
+    // 1. Reject unauthenticated SSE stream with 401
+    const unauthStream = await fetch(
+      `${ctx.baseUrl}/api/v1/fleet/stream?machineId=${encodeURIComponent(machineId)}`,
+    );
+    assert.equal(unauthStream.status, 401);
+
+    // 2. Open authenticated SSE stream and verify connected + instant lease_updated on suspend
+    const abortCtrl = new AbortController();
+    const streamRes = await fetch(
+      `${ctx.baseUrl}/api/v1/fleet/stream?machineId=${encodeURIComponent(machineId)}&licenseId=${encodeURIComponent(tenant.licenseId)}`,
+      {
+        headers: {
+          Accept: 'text/event-stream',
+          'X-Saraya-Fleet-Token': tenant.fleetAuthToken,
+        },
+        signal: abortCtrl.signal,
+      },
+    );
+    assert.equal(streamRes.status, 200);
+    assert.match(streamRes.headers.get('content-type') || '', /text\/event-stream/);
+    assert.equal(streamRes.headers.get('x-accel-buffering'), 'no');
+
+    const reader = streamRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const readUntil = async (marker, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline && !buffer.includes(marker)) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+      return buffer;
+    };
+
+    const initialText = await readUntil('event: connected');
+    assert.match(initialText, /event: connected/);
+
+    const startedAt = Date.now();
+    const suspendRes = await fetch(
+      `${ctx.baseUrl}/api/admin/tenants/${tenant.id}/suspend`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          enforcementMode: 'READ_ONLY',
+          reason: 'اختبار التعليق الفوري',
+        }),
+      },
+    );
+    assert.equal(suspendRes.status, 200);
+
+    const updatedText = await readUntil('event: lease_updated');
+    const elapsedMs = Date.now() - startedAt;
+    assert.match(updatedText, /event: lease_updated/);
+    assert.match(updatedText, /"subscriptionState":"SUSPENDED"/);
+    assert.match(updatedText, /"enforcementMode":"READ_ONLY"/);
+    assert.ok(elapsedMs < 1500, `Expected instant SSE push (<1500ms), got ${elapsedMs}ms`);
+
+    // 3. Rotating fleet token closes the existing SSE stream
+    await fetch(`${ctx.baseUrl}/api/admin/tenants/${tenant.id}/rotate-fleet-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({}),
+    });
+    const endRead = await reader.read();
+    assert.equal(endRead.done, true);
+    abortCtrl.abort();
+  } finally {
+    await ctx.cleanup();
+  }
+});
