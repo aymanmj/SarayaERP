@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import {
   AlertTriangle,
   Baby,
+  Banknote,
   BarChart3,
   Building2,
   Calculator,
@@ -37,6 +38,7 @@ import {
   Shield,
   ShieldCheck,
   Stethoscope,
+  UserCheck,
   Users,
 } from "lucide-react";
 
@@ -167,6 +169,21 @@ export function MainLayout() {
       icon: <Home size={18} strokeWidth={1.75} />,
       allowedRoles: [],
       items: [{ label: "لوحة المتابعة", path: "/", translationKey: "dashboard" }],
+    },
+    {
+      key: "selfService",
+      title: "الخدمة الذاتية",
+      translationKey: "selfServiceSection",
+      icon: <UserCheck size={18} strokeWidth={1.75} />,
+      allowedRoles: [],
+      items: [
+        {
+          label: "بوابتي الذاتية (My HR)",
+          path: "/my-hr",
+          access: "hr:self:view",
+          translationKey: "myHrPortal",
+        },
+      ],
     },
     {
       key: "clinical",
@@ -384,19 +401,42 @@ export function MainLayout() {
         { label: "جدول المناوبات والتراخيص", path: "/hr/roster", access: "hr:shifts:manage", translationKey: "roster" },
         { label: "الحضور وساعات البصمة", path: "/attendance", access: "hr:attendance:manage", translationKey: "attendance" },
         { label: "إدارة الإجازات", path: "/hr/leaves", access: "hr:leave:manage", translationKey: "leaves" },
+      ],
+    },
+    {
+      key: "payroll",
+      title: "الرواتب والأجور",
+      translationKey: "payrollSection",
+      icon: <Banknote size={18} strokeWidth={1.75} />,
+      allowedRoles: [],
+      requiredModule: "HR",
+      items: [
         {
-          label: "الرواتب والأجور",
+          label: "كشوفات الرواتب والأجور",
           path: "/payroll",
-          access: ["hr:payroll:manage", "payroll:prepare", "payroll:view"],
-          translationKey: "payroll",
+          access: [
+            "payroll:view",
+            "payroll:prepare",
+            "payroll:approve",
+            "payroll:disburse",
+            "payroll:reverse",
+            "payroll:close",
+            "hr:payroll:manage",
+          ],
+          translationKey: "payrollRuns",
         },
         {
           label: "تسويات الأطباء المتعاونين",
           path: "/hr/doctor-settlements",
-          access: ["commission:view", "commission:manage", "payroll:prepare"],
+          access: [
+            "commission:view",
+            "commission:manage",
+            "payroll:prepare",
+            "payroll:approve",
+            "payroll:disburse",
+          ],
           translationKey: "doctorSettlements",
         },
-        { label: "بوابتي الذاتية (My HR)", path: "/my-hr", access: "hr:self:view", translationKey: "myHrPortal" },
       ],
     },
     {
@@ -516,26 +556,6 @@ export function MainLayout() {
         { label: "قائمة الدخل", path: "/accounting/income-statement", access: "acc:reports:view", translationKey: "incomeStatement" },
         { label: "مراكز التكلفة", path: "/accounting/cost-centers", access: "acc:cost_centers:manage", translationKey: "costCenters" },
         { label: "أذونات الصرف والقبض", path: "/accounting/vouchers", access: "acc:entries:create", translationKey: "vouchers" },
-        {
-          label: "مراجعة واعتماد المرتبات",
-          path: "/payroll",
-          access: [
-            "payroll:view",
-            "payroll:approve",
-            "payroll:disburse",
-            "payroll:reverse",
-            "payroll:close",
-          ],
-          requiredModule: "HR",
-          translationKey: "payrollFinanceReview",
-        },
-        {
-          label: "تسويات الأطباء المتعاونين",
-          path: "/hr/doctor-settlements",
-          access: ["payroll:approve", "payroll:disburse", "commission:view"],
-          requiredModule: "HR",
-          translationKey: "doctorSettlements",
-        },
         { label: "الميزانية العمومية", path: "/accounting/balance-sheet", access: "acc:reports:view", translationKey: "balanceSheet" },
         { label: "إقفال السنة", path: "/accounting/year-closing", access: "acc:year:close", translationKey: "closing" },
       ],

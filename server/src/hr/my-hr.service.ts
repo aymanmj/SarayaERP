@@ -218,7 +218,23 @@ export class MyHrService {
       include: {
         payrollRun: {
           include: {
-            hospital: { select: { name: true, phone: true } },
+            hospital: {
+              select: {
+                name: true,
+                nameAr: true,
+                nameEn: true,
+                displayName: true,
+                displayNameAr: true,
+                displayNameEn: true,
+                addressLine1: true,
+                addressLine1Ar: true,
+                city: true,
+                phone: true,
+                email: true,
+                website: true,
+                logoUrl: true,
+              },
+            },
           },
         },
         user: {

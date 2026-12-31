@@ -15,7 +15,7 @@ describe("PayslipPrintModal", () => {
     getMock.mockReset();
   });
 
-  it("renders Libyan Post-2025 RTL payslip with 0% Jihad tax notice, Employer SS note, and Arabic tafqeet", async () => {
+  it("renders theme-immune Libyan Post-2025 RTL payslip with gross total, clean tafqeet, and 3 signature blocks", async () => {
     getMock.mockResolvedValueOnce({
       data: {
         id: 10,
@@ -67,12 +67,18 @@ describe("PayslipPrintModal", () => {
     await waitFor(() => {
       expect(screen.getByText("سالم الفزاني")).toBeInTheDocument();
     });
+    const paper = screen.getByTestId("printable-payslip-paper");
+    expect(paper).toHaveStyle({ backgroundColor: "#ffffff" });
     expect(screen.getByText("EMP-W1-001")).toBeInTheDocument();
     expect(screen.getByText("الطوارئ والإسعاف")).toBeInTheDocument();
+    expect(screen.getByText("نوفمبر 2026")).toBeInTheDocument();
+    expect(screen.getByText("مصروف ومُرحّل")).toBeInTheDocument();
+    expect(screen.getByText("2,150.000")).toBeInTheDocument();
     expect(screen.getByText(/ضريبة الجهاد \(ملغاة بحكم 5\/64ق 2025\)/)).toBeInTheDocument();
     expect(screen.getByText(/225\.750/)).toBeInTheDocument();
     expect(screen.getByText(/فقط وقدره:/)).toBeInTheDocument();
-    expect(screen.getByText("قسيمة راتب شهرية رسمية")).toBeInTheDocument();
+    expect(paper.textContent).not.toContain("فقط وقدره: فقط");
+    expect(screen.getByText("قسيمة راتب واستحقاق موظف")).toBeInTheDocument();
     expect(
       screen.queryByText(/إدارة الموارد البشرية والشؤون المالية/),
     ).not.toBeInTheDocument();
@@ -81,6 +87,9 @@ describe("PayslipPrintModal", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText("مراجعة واعتماد وصرف: الإدارة المالية"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("توقيع الموظف بالاستلام"),
     ).toBeInTheDocument();
   });
 });

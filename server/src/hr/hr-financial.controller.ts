@@ -134,7 +134,7 @@ export class HrFinancialController {
 
   @Post('advances/:id/approve')
   @AuditInTransaction()
-  @Permissions('hr:manage', 'payroll:manage')
+  @Permissions('payroll:approve', 'hr:manage', 'payroll:manage')
   approveAdvance(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
@@ -145,7 +145,7 @@ export class HrFinancialController {
 
   @Post('advances/:id/reject')
   @AuditInTransaction()
-  @Permissions('hr:manage', 'payroll:manage')
+  @Permissions('payroll:approve', 'hr:manage', 'payroll:manage')
   rejectAdvance(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
@@ -276,7 +276,7 @@ export class HrFinancialController {
 
   @Post('settlements/:id/approve')
   @AuditInTransaction()
-  @Permissions('hr:manage', 'payroll:manage')
+  @Permissions('payroll:approve', 'hr:manage', 'payroll:manage')
   approveSettlement(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,
@@ -292,7 +292,7 @@ export class HrFinancialController {
 
   @Post('settlements/:id/pay')
   @AuditInTransaction()
-  @Permissions('hr:manage', 'payroll:manage')
+  @Permissions('payroll:disburse', 'hr:manage', 'payroll:manage')
   paySettlement(
     @CurrentUser() user: JwtPayload,
     @Param('id', ParseIntPipe) id: number,

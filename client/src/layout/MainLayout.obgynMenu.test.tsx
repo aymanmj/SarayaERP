@@ -145,21 +145,62 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
     }
   });
 
-  it("shows payroll review link under Accounting for ACCOUNTANT with payroll:view", () => {
+  it("separates HR and Accounting sidebars strictly and exposes standalone Payroll and Self-Service sections", () => {
     const prevUser = authState.user;
     const prevIsModuleEnabled = licenseState.isModuleEnabled;
     const prevFeatures = licenseState.features;
-    authState.user = {
-      id: 22,
-      fullName: "محاسب المؤسسة",
-      roles: ["ACCOUNTANT"],
-      permissions: ["acc:dashboard:view", "payroll:view"],
-    };
+
     licenseState.isModuleEnabled = (mod: string) =>
       ["ACCOUNTS", "HR"].includes(mod.toUpperCase());
     licenseState.features = ["ACCOUNTS", "HR"];
 
     try {
+      // 1. ACCOUNTANT sees Payroll, Accounting, Self-Service — NEVER Human Resources
+      authState.user = {
+        id: 22,
+        fullName: "محاسب المؤسسة",
+        roles: ["ACCOUNTANT"],
+        permissions: [
+          "acc:dashboard:view",
+          "payroll:view",
+          "payroll:approve",
+          "hr:self:view",
+        ],
+      };
+
+      const { unmount } = render(
+        <MemoryRouter initialEntries={["/payroll"]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route path="/payroll" element={<div>Payroll Workspace</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(screen.getByTestId("menu-section-payroll")).toBeInTheDocument();
+      expect(screen.getByTestId("menu-section-accounting")).toBeInTheDocument();
+      expect(screen.getByTestId("menu-section-selfService")).toBeInTheDocument();
+      expect(screen.queryByTestId("menu-section-humanResources")).not.toBeInTheDocument();
+      expect(screen.getByText("كشوفات الرواتب والأجور").closest("a")).toHaveAttribute(
+        "href",
+        "/payroll",
+      );
+      unmount();
+
+      // 2. HR_MANAGER sees Human Resources, Payroll, Self-Service — NEVER Accounting
+      authState.user = {
+        id: 23,
+        fullName: "مدير الموارد البشرية",
+        roles: ["HR_MANAGER"],
+        permissions: [
+          "hr:employees:view",
+          "payroll:prepare",
+          "payroll:view",
+          "hr:self:view",
+        ],
+      };
+
       render(
         <MemoryRouter initialEntries={["/payroll"]}>
           <Routes>
@@ -170,10 +211,10 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
         </MemoryRouter>,
       );
 
-      expect(screen.getByText("مراجعة واعتماد المرتبات").closest("a")).toHaveAttribute(
-        "href",
-        "/payroll",
-      );
+      expect(screen.getByTestId("menu-section-humanResources")).toBeInTheDocument();
+      expect(screen.getByTestId("menu-section-payroll")).toBeInTheDocument();
+      expect(screen.getByTestId("menu-section-selfService")).toBeInTheDocument();
+      expect(screen.queryByTestId("menu-section-accounting")).not.toBeInTheDocument();
     } finally {
       authState.user = prevUser;
       licenseState.isModuleEnabled = prevIsModuleEnabled;

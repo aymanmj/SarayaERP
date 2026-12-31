@@ -2571,6 +2571,23 @@ export class PayrollService {
     const run = await this.prisma.payrollRun.findFirst({
       where: { id, hospitalId },
       include: {
+        hospital: {
+          select: {
+            name: true,
+            nameAr: true,
+            nameEn: true,
+            displayName: true,
+            displayNameAr: true,
+            displayNameEn: true,
+            addressLine1: true,
+            addressLine1Ar: true,
+            city: true,
+            phone: true,
+            email: true,
+            website: true,
+            logoUrl: true,
+          },
+        },
         slips: {
           include: {
             user: {
@@ -2579,12 +2596,15 @@ export class PayrollService {
                 fullName: true,
                 username: true,
                 basicSalary: true,
+                department: { select: { name: true, nameAr: true } },
               },
             },
             employee: {
               select: {
                 id: true,
                 employeeNo: true,
+                biometricId: true,
+                staffCategory: true,
                 fullName: true,
                 basicSalary: true,
                 currency: true,
@@ -2622,7 +2642,23 @@ export class PayrollService {
       include: {
         payrollRun: {
           include: {
-            hospital: { select: { name: true, phone: true } },
+            hospital: {
+              select: {
+                name: true,
+                nameAr: true,
+                nameEn: true,
+                displayName: true,
+                displayNameAr: true,
+                displayNameEn: true,
+                addressLine1: true,
+                addressLine1Ar: true,
+                city: true,
+                phone: true,
+                email: true,
+                website: true,
+                logoUrl: true,
+              },
+            },
           },
         },
         user: {

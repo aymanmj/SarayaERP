@@ -247,12 +247,30 @@ async function main() {
     { code: 'lab:dashboard:view', description: 'عرض لوحة تحكم المختبر' },
     { code: 'labs:view', description: 'عرض قائمة ونتائج المختبر' },
     { code: 'labs:manage', description: 'إدارة عمليات وعينات المختبر' },
-    { code: 'lab:specimens:collect', description: 'سحب ووسم عينات المختبر بالباركود' },
-    { code: 'lab:specimens:receive', description: 'استلام ورفض وتشغيل عينات المختبر' },
-    { code: 'blood-bank:view', description: 'عرض مخزون بنك الدم وسجلات التوافق ونقل الدم' },
-    { code: 'blood-bank:inventory:manage', description: 'إدارة استلام وفحص وإتلاف وحدات بنك الدم' },
-    { code: 'blood-bank:crossmatch:manage', description: 'إجراء واعتماد فحص التوافق وصرف وحدات الدم' },
-    { code: 'blood-bank:transfusion:manage', description: 'التحقق المزدوج بجانب السرير وإدارة نقل الدم وتفاعلاته' },
+    {
+      code: 'lab:specimens:collect',
+      description: 'سحب ووسم عينات المختبر بالباركود',
+    },
+    {
+      code: 'lab:specimens:receive',
+      description: 'استلام ورفض وتشغيل عينات المختبر',
+    },
+    {
+      code: 'blood-bank:view',
+      description: 'عرض مخزون بنك الدم وسجلات التوافق ونقل الدم',
+    },
+    {
+      code: 'blood-bank:inventory:manage',
+      description: 'إدارة استلام وفحص وإتلاف وحدات بنك الدم',
+    },
+    {
+      code: 'blood-bank:crossmatch:manage',
+      description: 'إجراء واعتماد فحص التوافق وصرف وحدات الدم',
+    },
+    {
+      code: 'blood-bank:transfusion:manage',
+      description: 'التحقق المزدوج بجانب السرير وإدارة نقل الدم وتفاعلاته',
+    },
     { code: 'lab:requests:view', description: 'عرض طلبات التحليل' },
     { code: 'lab:requests:create', description: 'إنشاء طلب تحليل جديد' },
     { code: 'lab:results:enter', description: 'إدخال نتائج التحاليل' },
@@ -310,7 +328,10 @@ async function main() {
 
     // --- الموارد البشرية (HR) ---
     { code: 'hr:dashboard:view', description: 'عرض لوحة الموارد البشرية' },
-    { code: 'hr:employees:view', description: 'عرض ملفات الموظفين والهيكل الوظيفي' },
+    {
+      code: 'hr:employees:view',
+      description: 'عرض ملفات الموظفين والهيكل الوظيفي',
+    },
     { code: 'hr:employees:manage', description: 'إدارة بيانات الموظفين' },
     { code: 'hr:shifts:manage', description: 'إدارة الورديات والمناوبات' },
     { code: 'hr:leave:manage', description: 'إدارة الإجازات' },
@@ -332,12 +353,18 @@ async function main() {
 
     // --- الأرشفة الإلكترونية والصادر والوارد (Archive DMS) ---
     { code: 'archive:view', description: 'عرض الأرشيف الإلكتروني والمراسلات' },
-    { code: 'archive:manage', description: 'إدارة المستندات والإصدارات والتصنيفات' },
+    {
+      code: 'archive:manage',
+      description: 'إدارة المستندات والإصدارات والتصنيفات',
+    },
     {
       code: 'archive:correspondence:route',
       description: 'تسجيل وإحالة المراسلات الصادرة والواردة',
     },
-    { code: 'archive:delete', description: 'حذف المستندات والتصنيفات المؤرشفة' },
+    {
+      code: 'archive:delete',
+      description: 'حذف المستندات والتصنيفات المؤرشفة',
+    },
 
     // --- الفوترة والحسابات (Billing & Accounting) ---
     {
@@ -384,7 +411,8 @@ async function main() {
     },
     {
       code: 'acc:treasury:approve',
-      description: 'اعتماد أسعار الصرف وإغلاق جلسات التسوية البنكية برقابة 4 عيون',
+      description:
+        'اعتماد أسعار الصرف وإغلاق جلسات التسوية البنكية برقابة 4 عيون',
     },
 
     // --- المشتريات والمخزون (Purchases & Inventory) ---
@@ -482,7 +510,10 @@ async function main() {
     { code: 'notifications:manage', description: 'إدارة وقراءة الإشعارات' },
     { code: 'patients:view', description: 'عرض ملفات المرضى' },
     { code: 'encounters:view', description: 'عرض الزيارات والحالات الطبية' },
-    { code: 'encounters:manage', description: 'إدارة الزيارات والحالات الطبية' },
+    {
+      code: 'encounters:manage',
+      description: 'إدارة الزيارات والحالات الطبية',
+    },
     { code: 'appointments:view', description: 'عرض جدول المواعيد' },
     { code: 'appointments:manage', description: 'إدارة المواعيد' },
     { code: 'visits:view', description: 'عرض الزيارات الخارجية' },
@@ -501,16 +532,28 @@ async function main() {
     { code: 'beds:manage', description: 'إدارة الأسرة والغرف' },
     { code: 'admission:view', description: 'عرض طلبات وسجلات الإيواء' },
     { code: 'admission:manage', description: 'إدارة الإيواء والتحويلات' },
-    { code: 'inpatient:transfers:approve', description: 'اعتماد نقل المرضى الداخليين' },
+    {
+      code: 'inpatient:transfers:approve',
+      description: 'اعتماد نقل المرضى الداخليين',
+    },
     { code: 'INPATIENT_VIEW_MY_PATIENTS', description: 'عرض مرضاي الداخليين' },
-    { code: 'INPATIENT_VIEW_ALL_PATIENTS', description: 'عرض جميع المرضى الداخليين' },
-    { code: 'INPATIENT_VIEW_CARE_PLAN', description: 'عرض خطة الرعاية التمريضية' },
+    {
+      code: 'INPATIENT_VIEW_ALL_PATIENTS',
+      description: 'عرض جميع المرضى الداخليين',
+    },
+    {
+      code: 'INPATIENT_VIEW_CARE_PLAN',
+      description: 'عرض خطة الرعاية التمريضية',
+    },
     { code: 'INPATIENT_ADD_ORDER', description: 'إضافة أمر علاجي داخلي' },
     { code: 'INPATIENT_EXECUTE_ORDER', description: 'تنفيذ أمر علاجي داخلي' },
     { code: 'INPATIENT_COMPLETE_ORDER', description: 'إكمال أمر علاجي داخلي' },
     { code: 'INPATIENT_VIEW_EXECUTIONS', description: 'عرض سجل تنفيذ الأوامر' },
     { code: 'INPATIENT_ADD_NOTE', description: 'إضافة ملاحظة جولة داخلية' },
-    { code: 'INPATIENT_VIEW_NOTES', description: 'عرض ملاحظات الجولات الداخلية' },
+    {
+      code: 'INPATIENT_VIEW_NOTES',
+      description: 'عرض ملاحظات الجولات الداخلية',
+    },
     { code: 'lab:view', description: 'عرض المختبر وضبط الجودة' },
     { code: 'lab:manage', description: 'إدارة المختبر وضبط الجودة' },
     { code: 'lab-orders:view', description: 'عرض طلبات المختبر' },
@@ -524,18 +567,36 @@ async function main() {
     { code: 'obgyn:view', description: 'عرض قسم النساء والولادة' },
     { code: 'obgyn:manage', description: 'إدارة قسم النساء والولادة' },
     { code: 'billing:view', description: 'عرض الفواتير والتعديلات' },
-    { code: 'accounting:view', description: 'عرض المحاسبة والموازنات والسندات' },
-    { code: 'accounting:manage', description: 'إدارة المحاسبة والموازنات والسندات' },
-    { code: 'financial-years:manage', description: 'إدارة السنوات والفترات المالية' },
+    {
+      code: 'accounting:view',
+      description: 'عرض المحاسبة والموازنات والسندات',
+    },
+    {
+      code: 'accounting:manage',
+      description: 'إدارة المحاسبة والموازنات والسندات',
+    },
+    {
+      code: 'financial-years:manage',
+      description: 'إدارة السنوات والفترات المالية',
+    },
     { code: 'insurance:view', description: 'عرض شركات وبوالص التأمين' },
     { code: 'insurance:manage', description: 'إدارة شركات وبوالص التأمين' },
     { code: 'inventory:view', description: 'عرض المخزون والمستودعات' },
     { code: 'inventory:manage', description: 'إدارة المخزون والمستودعات' },
-    { code: 'inventory:recall-disposal:review', description: 'مراجعة استدعاء وإتلاف المخزون' },
-    { code: 'inventory:recall-disposal:post', description: 'اعتماد وترحيل إتلاف المخزون' },
+    {
+      code: 'inventory:recall-disposal:review',
+      description: 'مراجعة استدعاء وإتلاف المخزون',
+    },
+    {
+      code: 'inventory:recall-disposal:post',
+      description: 'اعتماد وترحيل إتلاف المخزون',
+    },
     { code: 'purchases:manage', description: 'إدارة المشتريات والمرتجعات' },
     { code: 'purchases:invoice:create', description: 'إنشاء فواتير المشتريات' },
-    { code: 'purchases:invoice:approve', description: 'اعتماد فواتير المشتريات' },
+    {
+      code: 'purchases:invoice:approve',
+      description: 'اعتماد فواتير المشتريات',
+    },
     { code: 'suppliers:manage', description: 'إدارة الموردين' },
     { code: 'assets:view', description: 'عرض الأصول الثابتة والصيانة' },
     { code: 'hr:view', description: 'عرض الموارد البشرية والاعتمادات' },
@@ -543,23 +604,59 @@ async function main() {
     { code: 'hr:self:view', description: 'عرض بوابة الخدمة الذاتية للموظف' },
     { code: 'hr:leaves:request', description: 'تقديم طلب إجازة شخصية' },
     { code: 'payroll:view', description: 'عرض الرواتب والأجور' },
-    { code: 'payroll:prepare', description: 'إعداد مسودات الرواتب وإحالتها للإدارة المالية' },
-    { code: 'payroll:approve', description: 'مراجعة واعتماد مسودات الرواتب أو إرجاعها للموارد البشرية' },
-    { code: 'payroll:disburse', description: 'صرف الرواتب المعتمدة وتصدير حوافظ المصرف' },
-    { code: 'payroll:reverse', description: 'عكس مسير الرواتب المعتمد غير المصروف' },
-    { code: 'payroll:hold:release', description: 'فك تجميد مستحقات الكادر الطبي بعد تجديد التراخيص وصرفها' },
-    { code: 'payroll:close', description: 'الإقفال النهائي لكشوف المرتبات المصروفة بالكامل' },
+    {
+      code: 'payroll:prepare',
+      description: 'إعداد مسودات الرواتب وإحالتها للإدارة المالية',
+    },
+    {
+      code: 'payroll:approve',
+      description: 'مراجعة واعتماد مسودات الرواتب أو إرجاعها للموارد البشرية',
+    },
+    {
+      code: 'payroll:disburse',
+      description: 'صرف الرواتب المعتمدة وتصدير حوافظ المصرف',
+    },
+    {
+      code: 'payroll:reverse',
+      description: 'عكس مسير الرواتب المعتمد غير المصروف',
+    },
+    {
+      code: 'payroll:hold:release',
+      description: 'فك تجميد مستحقات الكادر الطبي بعد تجديد التراخيص وصرفها',
+    },
+    {
+      code: 'payroll:close',
+      description: 'الإقفال النهائي لكشوف المرتبات المصروفة بالكامل',
+    },
     { code: 'payroll:manage', description: 'إدارة الرواتب والأجور' },
-    { code: 'attendance:manage', description: 'إدارة الحضور والانصراف والبصمة' },
-    { code: 'quality:incidents:view', description: 'عرض حوادث الجودة وسلامة المرضى' },
-    { code: 'quality:incidents:report', description: 'الإبلاغ عن حادثة جودة أو Near Miss' },
+    {
+      code: 'attendance:manage',
+      description: 'إدارة الحضور والانصراف والبصمة',
+    },
+    {
+      code: 'quality:incidents:view',
+      description: 'عرض حوادث الجودة وسلامة المرضى',
+    },
+    {
+      code: 'quality:incidents:report',
+      description: 'الإبلاغ عن حادثة جودة أو Near Miss',
+    },
     { code: 'clinical:view', description: 'عرض السجلات الطبية وفجوات الرعاية' },
-    { code: 'clinical:manage', description: 'إدارة السجلات الطبية وفجوات الرعاية' },
+    {
+      code: 'clinical:manage',
+      description: 'إدارة السجلات الطبية وفجوات الرعاية',
+    },
     { code: 'clinical:analytics', description: 'عرض تحليلات الجودة السريرية' },
     { code: 'consent-forms:view', description: 'عرض نماذج الموافقة المستنيرة' },
-    { code: 'consent-forms:manage', description: 'إدارة نماذج الموافقة المستنيرة' },
+    {
+      code: 'consent-forms:manage',
+      description: 'إدارة نماذج الموافقة المستنيرة',
+    },
     { code: 'scheduling:view', description: 'عرض الجدولة المتقدمة للموارد' },
-    { code: 'scheduling:manage', description: 'إدارة الجدولة المتقدمة للموارد' },
+    {
+      code: 'scheduling:manage',
+      description: 'إدارة الجدولة المتقدمة للموارد',
+    },
     { code: 'telehealth:start', description: 'بدء جلسات التطبيب عن بُعد' },
     { code: 'telehealth:manage', description: 'إدارة جلسات التطبيب عن بُعد' },
     { code: 'referral:manage', description: 'إدارة الإحالات الطبية' },
@@ -587,7 +684,10 @@ async function main() {
     { code: 'organizations:read', description: 'عرض الشبكة والمؤسسات' },
     { code: 'organizations:create', description: 'إنشاء مؤسسات جديدة' },
     { code: 'organizations:update', description: 'تحديث بيانات المؤسسات' },
-    { code: 'NPHIES_SUBMIT_CLAIM', description: 'إرسال مطالبات التأمين الإلكتروني' },
+    {
+      code: 'NPHIES_SUBMIT_CLAIM',
+      description: 'إرسال مطالبات التأمين الإلكتروني',
+    },
     { code: 'system:manage', description: 'إدارة المهام المجدولة والنظام' },
   ];
 
@@ -1041,9 +1141,6 @@ async function main() {
       'commission:manage',
       'reports:manage',
       'analytics:manage',
-      'hr:view',
-      'hr:employees:view',
-      'hr:credentials:view',
     ],
 
     // 16. مدير الموارد البشرية (HR Manager)
@@ -1214,7 +1311,12 @@ async function main() {
       true,
     );
     await createUser('nurse_laila', 'الممرضة ليلى', ['NURSE'], userPass);
-    await createUser('reception_user', 'موظف الاستقبال', ['RECEPTION'], userPass);
+    await createUser(
+      'reception_user',
+      'موظف الاستقبال',
+      ['RECEPTION'],
+      userPass,
+    );
     await createUser('pharm_ali', 'د. علي (صيدلي)', ['PHARMACIST'], userPass);
     await createUser('cashier_mo', 'محمد (كاشير)', ['CASHIER'], userPass);
     await createUser('acc_samir', 'سمير (محاسب)', ['ACCOUNTANT'], userPass);
