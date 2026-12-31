@@ -628,7 +628,7 @@ export class CDSSService {
       where: { id: patientId },
     });
     if (!patient || !patient.dateOfBirth) return alerts;
-    const age = new Date().getFullYear() - patient.dateOfBirth.getFullYear();
+    const age = this.computePatientAge(patient.dateOfBirth).ageYears ?? 0;
     const gender = patient.gender || 'MALE';
 
     // جلب أحدث فحص للكرياتينين (يدعم النتائج متعددة البراميترات والنتائج الأحادية في LabOrder.resultValue)
@@ -1508,7 +1508,7 @@ export class CDSSService {
       where: { id: input.patientId, hospitalId: input.hospitalId },
       select: { dateOfBirth: true, gender: true },
     });
-    if (!patient) throw new NotFoundException('المريض غير موجود في المنشأة');
+    if (!patient) throw new NotFoundException('المريض غير موجود في المؤسسة');
     const { ageYears, ageDays } = this.computePatientAge(patient.dateOfBirth);
     const alert = await this.checkLabCriticalValue({
       testCode: input.testCode,
@@ -1557,7 +1557,7 @@ export class CDSSService {
       where: { id: input.patientId, hospitalId: input.hospitalId },
       select: { dateOfBirth: true },
     });
-    if (!patient) throw new NotFoundException('المريض غير موجود في المنشأة');
+    if (!patient) throw new NotFoundException('المريض غير موجود في المؤسسة');
     const { ageYears, ageDays } = this.computePatientAge(patient.dateOfBirth);
 
     const alerts: CDSSAlertResult[] = [];
@@ -1738,10 +1738,7 @@ export class CDSSService {
       };
     }
 
-    const age = Math.floor(
-      (Date.now() - patient.dateOfBirth.getTime()) /
-        (365.25 * 24 * 60 * 60 * 1000),
-    );
+    const age = this.computePatientAge(patient.dateOfBirth).ageYears ?? 0;
     const gender = patient.gender || 'MALE';
 
     // جلب أحدث فحص كرياتينين

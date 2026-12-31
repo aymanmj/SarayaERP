@@ -396,7 +396,7 @@ describe('CDSSService', () => {
           encounterId: 5,
           pulse: 150,
         }),
-      ).rejects.toThrow('المريض غير موجود في المنشأة');
+      ).rejects.toThrow('المريض غير موجود في المؤسسة');
 
       mockPrismaService.patient.findFirst.mockResolvedValueOnce({
         dateOfBirth: new Date('1985-01-01T00:00:00.000Z'),
@@ -542,7 +542,7 @@ describe('CDSSService', () => {
       // Setup mock patient (Age 50, Male, Weight ignored in mock returns 70 default)
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 50, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 50, 0, 1)),
         gender: 'MALE',
       });
 
@@ -574,7 +574,7 @@ describe('CDSSService', () => {
     it('should generate a CRITICAL Renal Dose alert when eGFR is below 30', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 50, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 50, 0, 1)),
         gender: 'MALE',
       });
 
@@ -599,7 +599,7 @@ describe('CDSSService', () => {
     it('should generate a CRITICAL alert when Paracetamol dose exceeds 1000mg per dose', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 30, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 30, 0, 1)),
       });
 
       mockPrismaService.drugDoseRange.findMany.mockResolvedValue([
@@ -628,7 +628,7 @@ describe('CDSSService', () => {
     it('should NOT generate an alert when Paracetamol dose is safe (1000mg)', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 30, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 30, 0, 1)),
       });
 
       mockPrismaService.drugDoseRange.findMany.mockResolvedValue([
@@ -657,7 +657,7 @@ describe('CDSSService', () => {
       // Patient: Male, age 50, creatinine 1.5
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 50, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 50, 0, 1)),
         gender: 'MALE',
       });
 
@@ -679,7 +679,7 @@ describe('CDSSService', () => {
     it('should compute eGFR for a female patient (0.85 multiplier)', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 2,
-        dateOfBirth: new Date(new Date().getFullYear() - 50, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 50, 0, 1)),
         gender: 'FEMALE',
       });
 
@@ -698,7 +698,7 @@ describe('CDSSService', () => {
     it('should classify Stage G5 (Kidney Failure) for eGFR < 15', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 3,
-        dateOfBirth: new Date(new Date().getFullYear() - 70, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 70, 0, 1)),
         gender: 'MALE',
       });
 
@@ -719,7 +719,7 @@ describe('CDSSService', () => {
     it('should return available:false when patient has no creatinine results', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 4,
-        dateOfBirth: new Date(new Date().getFullYear() - 40, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 40, 0, 1)),
         gender: 'MALE',
       });
 
@@ -839,7 +839,7 @@ describe('CDSSService', () => {
     it('should suppress a warning if it was overridden within the last 24 hours', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 30, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 30, 0, 1)),
         gender: 'MALE',
       });
       mockPrismaService.labOrderResult.findFirst.mockResolvedValue(null);
@@ -883,7 +883,7 @@ describe('CDSSService', () => {
     it('should not suppress warning if overridden by another doctor or for another patient', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue({
         id: 1,
-        dateOfBirth: new Date(new Date().getFullYear() - 30, 0, 1),
+        dateOfBirth: new Date(Date.UTC(new Date().getUTCFullYear() - 30, 0, 1)),
         gender: 'MALE',
       });
       mockPrismaService.labOrderResult.findFirst.mockResolvedValue(null);
