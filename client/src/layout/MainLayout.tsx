@@ -369,6 +369,8 @@ export function MainLayout() {
         { label: "الحضور وساعات البصمة", path: "/attendance", access: "hr:attendance:manage", translationKey: "attendance" },
         { label: "إدارة الإجازات", path: "/hr/leaves", access: "hr:leave:manage", translationKey: "leaves" },
         { label: "الرواتب والأجور", path: "/payroll", access: "hr:payroll:manage", translationKey: "payroll" },
+        { label: "تسويات الأطباء المتعاونين", path: "/hr/doctor-settlements", access: "commission:view", translationKey: "doctorSettlements" },
+        { label: "بوابتي الذاتية (My HR)", path: "/my-hr", access: "hr:self:view", translationKey: "myHrPortal" },
       ],
     },
     {
@@ -489,6 +491,7 @@ export function MainLayout() {
         { label: "مراكز التكلفة", path: "/accounting/cost-centers", access: "acc:cost_centers:manage", translationKey: "costCenters" },
         { label: "أذونات الصرف والقبض", path: "/accounting/vouchers", access: "acc:entries:create", translationKey: "vouchers" },
         { label: "مراجعة واعتماد المرتبات", path: "/payroll", access: "payroll:approve", requiredModule: "HR", translationKey: "payrollFinanceReview" },
+        { label: "تسويات الأطباء المتعاونين", path: "/hr/doctor-settlements", access: "payroll:approve", requiredModule: "HR", translationKey: "doctorSettlements" },
         { label: "الميزانية العمومية", path: "/accounting/balance-sheet", access: "acc:reports:view", translationKey: "balanceSheet" },
         { label: "إقفال السنة", path: "/accounting/year-closing", access: "acc:year:close", translationKey: "closing" },
       ],

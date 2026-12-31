@@ -10,6 +10,8 @@ import { FertilityController } from '../modules/obgyn/controllers/fertility.cont
 import { ObstetricHistoryController } from '../modules/obgyn/controllers/obstetric-history.controller';
 import { HrController } from '../hr/hr.controller';
 import { HrFinancialController } from '../hr/hr-financial.controller';
+import { MyHrController } from '../hr/my-hr.controller';
+import { DoctorSettlementController } from '../commission/doctor-settlement.controller';
 import { AttendanceController } from '../attendance/attendance.controller';
 import { PayrollController } from '../payroll/payroll.controller';
 import { AccountingController } from '../accounting/accounting.controller';
@@ -71,6 +73,8 @@ describe('Feature Gating Controller Metadata Matrix', () => {
     [ObstetricHistoryController, SystemFeature.OBGYN],
     [HrController, SystemFeature.HR],
     [HrFinancialController, SystemFeature.HR],
+    [MyHrController, SystemFeature.HR],
+    [DoctorSettlementController, SystemFeature.HR],
     [AttendanceController, SystemFeature.HR],
     [PayrollController, SystemFeature.HR],
     [AccountingController, SystemFeature.ACCOUNTS],

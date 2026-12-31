@@ -173,6 +173,7 @@ model Hospital {
   payments                  Payment[]
   payrollRuns               PayrollRun[]
   payrollStatutoryPolicies  PayrollStatutoryPolicy[]
+  doctorSettlements         DoctorSettlement[]
   preAuthorizations         PreAuthorization[]
   prescriptions             Prescription[]
   priceLists                PriceList[]
@@ -840,6 +841,7 @@ model User {
 
   // Commission Rules
   commissionRules CommissionRule[] @relation("DoctorCommissionRules")
+  doctorSettlements DoctorSettlement[] @relation("DoctorCommissionSettlements")
 
   // Referrals
   sentReferrals     Referral[] @relation("ReferralFrom")
@@ -3511,6 +3513,9 @@ model AccountingEntry {
   payrollRun            PayrollRun?
   payrollDisbursement   PayrollRun?            @relation("PayrollDisbursementEntry")
   payrollReversal       PayrollRun?            @relation("PayrollReversalEntry")
+  doctorSettlementAccrual      DoctorSettlement? @relation("DoctorSettlementAccrual")
+  doctorSettlementDisbursement DoctorSettlement? @relation("DoctorSettlementDisbursement")
+  doctorSettlementReversal     DoctorSettlement? @relation("DoctorSettlementReversal")
   purchaseInvoice       PurchaseInvoice?       @relation("PurchaseInvoiceEntry")
   purchaseReturn        PurchaseReturn?        @relation("PurchaseReturnEntry")
   supplierPayments      SupplierPayment[]
@@ -3992,7 +3997,8 @@ model PayrollStatutoryPolicy {
   firstBracketLimit          Decimal  @default(1000.000) @db.Decimal(18, 3)
   firstBracketRate           Decimal  @default(0.050000) @db.Decimal(19, 6)
   excessBracketRate          Decimal  @default(0.100000) @db.Decimal(19, 6)
-  enforceFourEyesApproval    Boolean  @default(true)
+  enforceFourEyesApproval    Boolean             @default(true)
+  commissionBasisMode        CommissionBasisMode @default(BILLED_ISSUED)
   createdById                Int?
   updatedById                Int?
   createdAt                  DateTime @default(now())
@@ -4947,6 +4953,88 @@ model CommissionRule {
 
   @@unique([hospitalId, serviceType, doctorId])
   @@map("CommissionRule")
+}
+
+enum CommissionBasisMode {
+  BILLED_ISSUED
+  COLLECTED_CASH_ONLY
+  COLLECTED_TOTAL
+}
+
+enum DoctorSettlementStatus {
+  DRAFT
+  PENDING_FINANCE_REVIEW
+  APPROVED
+  PAID
+  REVERSED
+}
+
+model DoctorSettlement {
+  id                    Int                    @id @default(autoincrement())
+  hospitalId            Int
+  settlementNo          String                 @db.VarChar(64)
+  doctorId              Int
+  employeeId            Int?
+  periodStart           DateTime
+  periodEnd             DateTime
+  basisMode             CommissionBasisMode    @default(BILLED_ISSUED)
+  status                DoctorSettlementStatus @default(DRAFT)
+  grossBilled           Decimal                @default(0) @db.Decimal(18, 3)
+  refundsAndAdjustments Decimal                @default(0) @db.Decimal(18, 3)
+  eligibleRevenue       Decimal                @default(0) @db.Decimal(18, 3)
+  totalCommission       Decimal                @default(0) @db.Decimal(18, 3)
+  withholdingTax        Decimal                @default(0) @db.Decimal(18, 3)
+  netPayable            Decimal                @default(0) @db.Decimal(18, 3)
+  paymentMethod         String?                @db.VarChar(24)
+  paymentReference      String?                @db.VarChar(120)
+  notes                 String?                @db.VarChar(500)
+  createdById           Int?
+  submittedById         Int?
+  submittedAt           DateTime?
+  approvedById          Int?
+  approvedAt            DateTime?
+  paidById              Int?
+  paidAt                DateTime?
+  reversedById          Int?
+  reversedAt            DateTime?
+  reversalReason        String?                @db.VarChar(500)
+  accountingEntryId     Int?                   @unique
+  disbursementEntryId   Int?                   @unique
+  reversalEntryId       Int?                   @unique
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+
+  hospital          Hospital               @relation(fields: [hospitalId], references: [id], onDelete: Restrict)
+  doctor            User                   @relation("DoctorCommissionSettlements", fields: [doctorId], references: [id], onDelete: Restrict)
+  employee          Employee?              @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  accountingEntry   AccountingEntry?       @relation("DoctorSettlementAccrual", fields: [accountingEntryId], references: [id])
+  disbursementEntry AccountingEntry?       @relation("DoctorSettlementDisbursement", fields: [disbursementEntryId], references: [id])
+  reversalEntry     AccountingEntry?       @relation("DoctorSettlementReversal", fields: [reversalEntryId], references: [id])
+  lines             DoctorSettlementLine[]
+
+  @@unique([hospitalId, settlementNo])
+  @@index([hospitalId, doctorId, status])
+}
+
+model DoctorSettlementLine {
+  id               Int          @id @default(autoincrement())
+  settlementId     Int
+  sourceKind       String       @db.VarChar(24)
+  chargeId         Int?
+  surgeryTeamId    Int?
+  invoiceId        Int?
+  serviceType      ServiceType?
+  description      String       @db.VarChar(255)
+  grossAmount      Decimal      @default(0) @db.Decimal(18, 3)
+  eligibleAmount   Decimal      @default(0) @db.Decimal(18, 3)
+  commissionRate   Decimal      @default(0) @db.Decimal(19, 6)
+  commissionAmount Decimal      @default(0) @db.Decimal(18, 3)
+
+  settlement DoctorSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+
+  @@index([settlementId])
+  @@index([chargeId])
+  @@index([surgeryTeamId])
 }
 
 enum ChargeSource {
@@ -9283,6 +9371,7 @@ model Employee {
   settlements         EmployeeSettlement[]     @relation("SettlementEmployee")
   credentials         StaffCredential[]        @relation("StaffCredentialEmployee")
   payrollSlips        PayrollSlip[]
+  doctorSettlements   DoctorSettlement[]
 
   @@unique([hospitalId, employeeNo])
   @@unique([hospitalId, altamamEmployeeNo])

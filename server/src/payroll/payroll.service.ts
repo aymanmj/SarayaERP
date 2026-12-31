@@ -11,13 +11,15 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AccountingService } from '../accounting/accounting.service';
 import { AttendanceService } from '../attendance/attendance.service';
 import { CommissionService } from '../commission/commission.service';
+import { computeDoctorCommissionBreakdown } from '../commission/doctor-commission.util';
 import {
+  CommissionBasisMode,
+  DoctorSettlementStatus,
   PayrollStatus,
   SystemAccountKey,
   AccountingSourceModule,
   InvoiceStatus,
   ServiceType,
-  ChargeSource,
   SurgeryStatus,
   LeaveStatus,
   LeaveType,
@@ -55,6 +57,7 @@ export interface StatutoryPolicyUpsertInput {
   firstBracketRate?: number | string;
   excessBracketRate?: number | string;
   enforceFourEyesApproval?: boolean;
+  commissionBasisMode?: CommissionBasisMode;
 }
 
 export interface DisbursePayrollInput {
@@ -212,6 +215,10 @@ export class PayrollService {
         firstBracketRate: firstRate,
         excessBracketRate: excessRate,
         enforceFourEyesApproval: input.enforceFourEyesApproval ?? true,
+        commissionBasisMode:
+          input.commissionBasisMode ??
+          existing?.commissionBasisMode ??
+          CommissionBasisMode.BILLED_ISSUED,
         updatedById: userId,
       };
 
@@ -277,6 +284,7 @@ export class PayrollService {
       firstBracketRate: LIBYA_2025_STATUTORY_DEFAULTS.firstBracketRate,
       excessBracketRate: LIBYA_2025_STATUTORY_DEFAULTS.excessBracketRate,
       enforceFourEyesApproval: true,
+      commissionBasisMode: CommissionBasisMode.BILLED_ISSUED,
     });
   }
 
@@ -845,110 +853,216 @@ export class PayrollService {
                 )
               : Money.decimal(0);
 
-          // 2.c Doctor & Surgery Commissions (for linked doctor users)
+          // 2.c Doctor & Surgery Commissions (3-mode engine + anti-double-settlement exclusion)
           let commissionDec = Money.decimal(0);
           if (emp.userId) {
-            const surgeryTeamEntries = await tx.surgeryTeam.findMany({
-              where: {
-                userId: emp.userId,
-                surgeryCase: {
-                  hospitalId,
-                  status: SurgeryStatus.COMPLETED,
-                  OR: [
-                    { actualEnd: { gte: startDate, lte: endDate } },
-                    {
-                      actualEnd: null,
-                      scheduledStart: { gte: startDate, lte: endDate },
-                    },
-                  ],
-                },
-              },
-              select: { surgeryCaseId: true, commissionAmount: true },
-            });
-            const coveredSurgeryCaseIds = new Set(
-              surgeryTeamEntries.map((s) => s.surgeryCaseId),
-            );
-            const surgeryCommissionDec = surgeryTeamEntries.length
-              ? Money.sumPosted(
-                  ...surgeryTeamEntries.map((s) => s.commissionAmount ?? 0),
-                )
-              : Money.decimal(0);
-
-            let chargesCommissionDec = Money.decimal(0);
-            if (emp.isDoctor) {
-              const doctorCharges = await tx.encounterCharge.findMany({
+            const [surgeryTeamEntries, settledLines] = await Promise.all([
+              tx.surgeryTeam.findMany({
                 where: {
-                  hospitalId,
-                  performerId: emp.userId,
-                  createdAt: { gte: startDate, lte: endDate },
-                  invoice: { status: { not: InvoiceStatus.CANCELLED } },
+                  userId: emp.userId,
+                  surgeryCase: {
+                    hospitalId,
+                    status: SurgeryStatus.COMPLETED,
+                    OR: [
+                      { actualEnd: { gte: startDate, lte: endDate } },
+                      {
+                        actualEnd: null,
+                        scheduledStart: { gte: startDate, lte: endDate },
+                      },
+                    ],
+                  },
                 },
                 select: {
-                  sourceType: true,
-                  sourceId: true,
-                  totalAmount: true,
-                  serviceItem: { select: { type: true } },
+                  id: true,
+                  surgeryCaseId: true,
+                  commissionAmount: true,
+                  surgeryCase: { select: { surgeryName: true } },
                 },
-              });
+              }),
+              tx.doctorSettlementLine.findMany({
+                where: {
+                  settlement: {
+                    hospitalId,
+                    doctorId: emp.userId,
+                    status: {
+                      in: [
+                        DoctorSettlementStatus.DRAFT,
+                        DoctorSettlementStatus.PENDING_FINANCE_REVIEW,
+                        DoctorSettlementStatus.APPROVED,
+                        DoctorSettlementStatus.PAID,
+                      ],
+                    },
+                  },
+                },
+                select: { chargeId: true, surgeryTeamId: true },
+              }),
+            ]);
 
-              const revenueByType = new Map<ServiceType, string>();
-              for (const ch of doctorCharges) {
-                if (
-                  ch.sourceType === ChargeSource.SURGERY &&
-                  ch.sourceId !== null &&
-                  coveredSurgeryCaseIds.has(ch.sourceId)
-                ) {
-                  continue;
-                }
-                const sType = ch.serviceItem?.type ?? ServiceType.CONSULTATION;
-                const prev = revenueByType.get(sType) ?? '0.000';
-                revenueByType.set(
-                  sType,
-                  Money.toDbString(Money.sumPosted(prev, ch.totalAmount)),
-                );
-              }
+            const excludedChargeIds = new Set<number>(
+              settledLines
+                .map((l) => l.chargeId)
+                .filter((v): v is number => v !== null),
+            );
+            const excludedSurgeryTeamIds = new Set<number>(
+              settledLines
+                .map((l) => l.surgeryTeamId)
+                .filter((v): v is number => v !== null),
+            );
 
-              if (revenueByType.size > 0) {
-                const fallbackConsultationRate =
-                  await this.commissionService.getDoctorRate(
+            const doctorCharges = emp.isDoctor
+              ? await tx.encounterCharge.findMany({
+                  where: {
+                    hospitalId,
+                    performerId: emp.userId,
+                    createdAt: { gte: startDate, lte: endDate },
+                    invoice: { status: { not: InvoiceStatus.CANCELLED } },
+                  },
+                  select: {
+                    id: true,
+                    sourceType: true,
+                    sourceId: true,
+                    totalAmount: true,
+                    serviceItem: { select: { type: true, name: true } },
+                    invoice: {
+                      select: {
+                        id: true,
+                        status: true,
+                        totalAmount: true,
+                        discountAmount: true,
+                        paidAmount: true,
+                        patientShare: true,
+                        insuranceShare: true,
+                        claimStatus: true,
+                        charges: { select: { totalAmount: true } },
+                        adjustments: {
+                          where: { status: 'POSTED' },
+                          select: {
+                            chargeId: true,
+                            status: true,
+                            delta: true,
+                            insuranceDelta: true,
+                          },
+                        },
+                        refunds: {
+                          where: { status: 'EXECUTED' },
+                          select: { status: true, amount: true },
+                        },
+                        insuranceSettlementAllocations: {
+                          select: {
+                            amount: true,
+                            refunds: {
+                              select: {
+                                amount: true,
+                                refund: { select: { status: true } },
+                              },
+                            },
+                          },
+                        },
+                        claims: {
+                          select: {
+                            paidAmount: true,
+                            status: true,
+                            receipts: {
+                              select: {
+                                amount: true,
+                                refunds: {
+                                  select: { status: true, amount: true },
+                                },
+                              },
+                            },
+                          },
+                        },
+                        insuranceClaimWriteOffs: {
+                          where: { status: 'POSTED' },
+                          select: { status: true, amount: true },
+                        },
+                      },
+                    },
+                  },
+                })
+              : [];
+
+            const distinctTypes = [
+              ...new Set(
+                doctorCharges.map(
+                  (ch) => ch.serviceItem?.type ?? ServiceType.CONSULTATION,
+                ),
+              ),
+            ];
+            const fallbackConsultationRate =
+              distinctTypes.length > 0
+                ? await this.commissionService.getDoctorRate(
                     hospitalId,
                     emp.userId,
                     ServiceType.CONSULTATION,
                     tx,
-                  );
-                const userFractionRate = Money.decimal(emp.commissionRate ?? 0);
-
-                for (const [sType, revTotal] of revenueByType.entries()) {
-                  let ruleRate =
-                    sType === ServiceType.CONSULTATION
-                      ? fallbackConsultationRate
-                      : await this.commissionService.getDoctorRate(
-                          hospitalId,
-                          emp.userId,
-                          sType,
-                          tx,
-                        );
-                  if (ruleRate <= 0 && fallbackConsultationRate > 0) {
-                    ruleRate = fallbackConsultationRate;
-                  }
-                  if (ruleRate > 0) {
-                    chargesCommissionDec = Money.addDecimal(
-                      chargesCommissionDec,
-                      Money.percentDecimal(revTotal, ruleRate),
+                  )
+                : 0;
+            const rateByServiceType: Partial<Record<ServiceType, number>> = {};
+            for (const sType of distinctTypes) {
+              rateByServiceType[sType] =
+                sType === ServiceType.CONSULTATION
+                  ? fallbackConsultationRate
+                  : await this.commissionService.getDoctorRate(
+                      hospitalId,
+                      emp.userId,
+                      sType,
+                      tx,
                     );
-                  } else if (userFractionRate.gt(0)) {
-                    chargesCommissionDec = Money.addDecimal(
-                      chargesCommissionDec,
-                      Money.rateDecimal(revTotal, userFractionRate),
-                    );
-                  }
-                }
-              }
             }
 
-            commissionDec = Money.roundDecimal(
-              Money.addDecimal(surgeryCommissionDec, chargesCommissionDec),
-            );
+            const breakdown = computeDoctorCommissionBreakdown({
+              basisMode:
+                activePolicy?.commissionBasisMode ??
+                CommissionBasisMode.BILLED_ISSUED,
+              charges: doctorCharges
+                .filter((ch) => ch.invoice !== null)
+                .map((ch) => {
+                  const inv = ch.invoice!;
+                  const chargesTotal = Money.sumDecimal(
+                    ...inv.charges.map((c) => c.totalAmount),
+                  );
+                  return {
+                    id: ch.id,
+                    sourceType: ch.sourceType,
+                    sourceId: ch.sourceId,
+                    totalAmount: ch.totalAmount,
+                    serviceType:
+                      ch.serviceItem?.type ?? ServiceType.CONSULTATION,
+                    serviceName: ch.serviceItem?.name ?? null,
+                    invoice: {
+                      id: inv.id,
+                      status: inv.status,
+                      totalAmount: inv.totalAmount,
+                      discountAmount: inv.discountAmount,
+                      paidAmount: inv.paidAmount,
+                      patientShare: inv.patientShare,
+                      insuranceShare: inv.insuranceShare,
+                      claimStatus: inv.claimStatus,
+                      chargesTotal,
+                      adjustments: inv.adjustments,
+                      refunds: inv.refunds,
+                      insuranceSettlementAllocations:
+                        inv.insuranceSettlementAllocations,
+                      claims: inv.claims,
+                      insuranceClaimWriteOffs: inv.insuranceClaimWriteOffs,
+                    },
+                  };
+                }),
+              surgeryTeamEntries: surgeryTeamEntries.map((s) => ({
+                id: s.id,
+                surgeryCaseId: s.surgeryCaseId,
+                surgeryName: s.surgeryCase.surgeryName,
+                commissionAmount: s.commissionAmount ?? 0,
+              })),
+              rateByServiceType,
+              fallbackConsultationRate,
+              userFractionRate: emp.commissionRate ?? 0,
+              excludedChargeIds,
+              excludedSurgeryTeamIds,
+            });
+
+            commissionDec = Money.decimal(breakdown.totalCommission);
           }
 
           const otherAllowanceDec = Money.roundDecimal(

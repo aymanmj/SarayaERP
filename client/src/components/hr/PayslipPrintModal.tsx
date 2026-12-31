@@ -73,10 +73,12 @@ interface SlipDetail {
 export function PayslipPrintModal({
   runId,
   slipId,
+  apiUrl,
   onClose,
 }: {
-  runId: number;
+  runId?: number;
   slipId: number;
+  apiUrl?: string;
   onClose: () => void;
 }) {
   const [slip, setSlip] = useState<SlipDetail | null>(null);
@@ -85,8 +87,9 @@ export function PayslipPrintModal({
 
   useEffect(() => {
     let active = true;
+    const endpoint = apiUrl ?? `/payroll/${runId}/slips/${slipId}`;
     apiClient
-      .get<SlipDetail>(`/payroll/${runId}/slips/${slipId}`)
+      .get<SlipDetail>(endpoint)
       .then((res) => {
         if (active) setSlip(res.data);
       })
@@ -99,7 +102,7 @@ export function PayslipPrintModal({
     return () => {
       active = false;
     };
-  }, [runId, slipId]);
+  }, [apiUrl, runId, slipId]);
 
   const currency = slip?.employee?.currency || "LYD";
   const displayName = slip?.employee?.fullName || slip?.user?.fullName || "—";

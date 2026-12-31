@@ -6,8 +6,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { Prisma, ServiceType } from '@prisma/client';
+import { CommissionBasisMode, Prisma, ServiceType } from '@prisma/client';
 import { Money } from '../common/utils/money.util';
+import { appendChainedAuditInTransaction } from '../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../audit/siem.logger';
+import { LIBYA_2025_STATUTORY_DEFAULTS } from '../hr/libyan-payroll-statutory.util';
 
 @Injectable()
 export class CommissionService {
@@ -158,5 +161,100 @@ export class CommissionService {
 
     // 3. لا توجد قاعدة
     return 0;
+  }
+
+  /**
+   * جلب سياسة احتساب عمولات الأطباء المعتمدة للمؤسسة (3 أوضاع)
+   */
+  async getCommissionBasisMode(hospitalId: number) {
+    const active = await this.prisma.payrollStatutoryPolicy.findFirst({
+      where: { hospitalId, isActive: true },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      select: { id: true, name: true, commissionBasisMode: true },
+    });
+    return {
+      commissionBasisMode:
+        active?.commissionBasisMode ?? CommissionBasisMode.BILLED_ISSUED,
+      policyId: active?.id ?? null,
+      policyName: active?.name ?? null,
+    };
+  }
+
+  /**
+   * تحديث سياسة احتساب عمولات الأطباء للمؤسسة
+   */
+  async setCommissionBasisMode(
+    hospitalId: number,
+    userId: number,
+    mode: CommissionBasisMode,
+  ) {
+    if (!Object.values(CommissionBasisMode).includes(mode)) {
+      throw new BadRequestException(
+        'وضع احتساب العمولات غير صالح. القيم المدعومة: BILLED_ISSUED | COLLECTED_CASH_ONLY | COLLECTED_TOTAL.',
+      );
+    }
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const saved = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      const existing = await tx.payrollStatutoryPolicy.findFirst({
+        where: { hospitalId, isActive: true },
+        orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      });
+
+      const record = existing
+        ? await tx.payrollStatutoryPolicy.update({
+            where: { id: existing.id },
+            data: { commissionBasisMode: mode, updatedById: userId },
+          })
+        : await tx.payrollStatutoryPolicy.create({
+            data: {
+              hospitalId,
+              name: LIBYA_2025_STATUTORY_DEFAULTS.name,
+              effectiveFrom: new Date('2025-07-01T00:00:00.000Z'),
+              isActive: true,
+              employeeSocialSecurityRate:
+                LIBYA_2025_STATUTORY_DEFAULTS.employeeSocialSecurityRate,
+              employerSocialSecurityRate:
+                LIBYA_2025_STATUTORY_DEFAULTS.employerSocialSecurityRate,
+              solidarityEnabled:
+                LIBYA_2025_STATUTORY_DEFAULTS.solidarityEnabled,
+              solidarityRate: LIBYA_2025_STATUTORY_DEFAULTS.solidarityRate,
+              taxEnabled: LIBYA_2025_STATUTORY_DEFAULTS.taxEnabled,
+              singleMonthlyExemption:
+                LIBYA_2025_STATUTORY_DEFAULTS.singleMonthlyExemption,
+              marriedMonthlyExemption:
+                LIBYA_2025_STATUTORY_DEFAULTS.marriedMonthlyExemption,
+              childMonthlyExemption:
+                LIBYA_2025_STATUTORY_DEFAULTS.childMonthlyExemption,
+              firstBracketLimit:
+                LIBYA_2025_STATUTORY_DEFAULTS.firstBracketLimit,
+              firstBracketRate: LIBYA_2025_STATUTORY_DEFAULTS.firstBracketRate,
+              excessBracketRate:
+                LIBYA_2025_STATUTORY_DEFAULTS.excessBracketRate,
+              enforceFourEyesApproval: true,
+              commissionBasisMode: mode,
+              createdById: userId,
+              updatedById: userId,
+            },
+          });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'UPDATE_COMMISSION_BASIS_MODE',
+        entity: 'PayrollStatutoryPolicy',
+        entityId: record.id,
+        details: { commissionBasisMode: mode },
+      });
+
+      return record;
+    });
+
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return {
+      policyId: saved.id,
+      commissionBasisMode: saved.commissionBasisMode,
+    };
   }
 }

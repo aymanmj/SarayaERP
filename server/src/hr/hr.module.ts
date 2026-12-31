@@ -9,12 +9,15 @@ import { StaffCredentialingService } from './staff-credentialing.service';
 import { StaffCredentialingController } from './staff-credentialing.controller';
 import { HrFinancialService } from './hr-financial.service';
 import { HrFinancialController } from './hr-financial.controller';
+import { MyHrService } from './my-hr.service';
+import { MyHrController } from './my-hr.controller';
 import { PrismaModule } from '../prisma/prisma.module';
 import { AccountingModule } from '../accounting/accounting.module';
 
 @Module({
   imports: [PrismaModule, AccountingModule],
   controllers: [
+    MyHrController,
     StaffCredentialingController,
     HrFinancialController,
     EmployeesController,
@@ -25,6 +28,7 @@ import { AccountingModule } from '../accounting/accounting.module';
     EmployeesService,
     StaffCredentialingService,
     HrFinancialService,
+    MyHrService,
   ],
   exports: [
     HrService,

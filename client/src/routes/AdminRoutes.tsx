@@ -47,6 +47,10 @@ const EmployeesPage = lazy(() => import("../pages/hr/EmployeesPage"));
 const EmployeeFormPage = lazy(() => import("../pages/hr/EmployeeFormPage"));
 const EmployeeDetailsPage = lazy(() => import("../pages/hr/EmployeeDetailsPage"));
 const OrgStructurePage = lazy(() => import("../pages/hr/OrgStructurePage"));
+const MyHrPortalPage = lazy(() => import("../pages/hr/MyHrPortalPage"));
+const DoctorSettlementsPage = lazy(
+  () => import("../pages/hr/DoctorSettlementsPage"),
+);
 
 const DoctorSchedulesPage = lazy(() => import("../pages/settings/DoctorSchedulesPage"));
 
@@ -244,6 +248,22 @@ export const AdminRoutes = (
       element={
         <FeatureRoute feature="HR" moduleLabel="الرواتب والأجور">
           <PayrollPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/my-hr"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="بوابتي الذاتية">
+          <MyHrPortalPage />
+        </FeatureRoute>
+      }
+    />
+    <Route
+      path="/hr/doctor-settlements"
+      element={
+        <FeatureRoute feature="HR" moduleLabel="تسويات الأطباء المتعاونين">
+          <DoctorSettlementsPage />
         </FeatureRoute>
       }
     />

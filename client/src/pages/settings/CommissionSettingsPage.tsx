@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { toast } from "sonner";
 import { apiClient } from "../../api/apiClient";
 
 type CommissionRule = {
@@ -34,6 +36,30 @@ export default function CommissionSettingsPage() {
   // Default rates (doctorId = null)
   const [defaults, setDefaults] = useState<Record<string, number>>({});
   const [saving, setSaving] = useState(false);
+  const [basisSaving, setBasisSaving] = useState(false);
+
+  const { data: basisData } = useQuery<{ commissionBasisMode: string }>({
+    queryKey: ["commission-basis-mode"],
+    queryFn: async () => {
+      const res = await apiClient.get("/commission-rules/basis");
+      return res.data;
+    },
+  });
+
+  const handleSaveBasisMode = async (mode: string) => {
+    setBasisSaving(true);
+    try {
+      await apiClient.put("/commission-rules/basis", {
+        commissionBasisMode: mode,
+      });
+      await qc.invalidateQueries({ queryKey: ["commission-basis-mode"] });
+      toast.success("تم تحديث أساس احتساب عمولات الأطباء بنجاح");
+    } catch {
+      toast.error("تعذّر تحديث أساس احتساب العمولات");
+    } finally {
+      setBasisSaving(false);
+    }
+  };
 
   // Doctor-specific overrides
   const [showDoctorSection, setShowDoctorSection] = useState(false);
@@ -135,13 +161,71 @@ export default function CommissionSettingsPage() {
   return (
     <div className="flex flex-col gap-6 text-slate-100" dir={isRtl ? "rtl" : "ltr"}>
       {/* Header */}
-      <div>
-        <h1 className="text-3xl font-black text-white tracking-tight">
-          ⚙️ {t("commissionSettings.title", "إعدادات العمولات وتوزيع الإيرادات")}
-        </h1>
-        <p className="text-sm text-slate-400 mt-1">
-          {t("commissionSettings.subtitle", "تحديد نسب توزيع الإيرادات بين المستشفى والأطباء حسب نوع الخدمة")}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-black text-white tracking-tight">
+            ⚙️ {t("commissionSettings.title", "إعدادات العمولات وتوزيع الإيرادات")}
+          </h1>
+          <p className="text-sm text-slate-400 mt-1">
+            {t("commissionSettings.subtitle", "تحديد نسب توزيع الإيرادات بين المؤسسة والأطباء حسب نوع الخدمة")}
+          </p>
+        </div>
+        <Link
+          to="/hr/doctor-settlements"
+          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+        >
+          تسويات الأطباء المتعاونين ←
+        </Link>
+      </div>
+
+      {/* 3-Mode Commission Basis Selector */}
+      <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-5 space-y-3">
+        <div>
+          <h2 className="text-base font-bold text-white">
+            أساس احتساب عمولات الأطباء (3 أوضاع)
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            يُطبق تلقائياً على مسير الرواتب وكشوف تسويات الأطباء المتعاونين مع خصم المرتجعات والتعديلات.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          {[
+            {
+              key: "BILLED_ISSUED",
+              title: "الفواتير الصادرة (BILLED_ISSUED)",
+              desc: "استحقاق العمولة فور إصدار الفاتورة بعد الخصومات والتعديلات.",
+            },
+            {
+              key: "COLLECTED_CASH_ONLY",
+              title: "المحصّل النقدي فقط (COLLECTED_CASH_ONLY)",
+              desc: "احتساب العمولة فقط من صافي ما دفعه المريض نقداً (مخصوماً منه الاستردادات).",
+            },
+            {
+              key: "COLLECTED_TOTAL",
+              title: "إجمالي المحصّل (COLLECTED_TOTAL)",
+              desc: "احتساب العمولة من صافي دفع المريض مضافاً إليه تسويات شركات التأمين المحصّلة.",
+            },
+          ].map((opt) => {
+            const active =
+              (basisData?.commissionBasisMode ?? "BILLED_ISSUED") === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                disabled={basisSaving}
+                onClick={() => void handleSaveBasisMode(opt.key)}
+                className={`text-right p-4 rounded-xl border transition-all cursor-pointer ${
+                  active
+                    ? "bg-emerald-500/15 border-emerald-500/60 text-emerald-100"
+                    : "bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-800/50"
+                }`}
+              >
+                <div className="font-bold mb-1">{opt.title}</div>
+                <div className="text-[11px] opacity-80">{opt.desc}</div>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Default Rates Section */}

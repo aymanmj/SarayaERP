@@ -540,6 +540,8 @@ async function main() {
     { code: 'assets:view', description: 'عرض الأصول الثابتة والصيانة' },
     { code: 'hr:view', description: 'عرض الموارد البشرية والاعتمادات' },
     { code: 'hr:manage', description: 'إدارة الموارد البشرية والاعتمادات' },
+    { code: 'hr:self:view', description: 'عرض بوابة الخدمة الذاتية للموظف' },
+    { code: 'hr:leaves:request', description: 'تقديم طلب إجازة شخصية' },
     { code: 'payroll:view', description: 'عرض الرواتب والأجور' },
     { code: 'payroll:prepare', description: 'إعداد مسودات الرواتب وإحالتها للإدارة المالية' },
     { code: 'payroll:approve', description: 'مراجعة واعتماد مسودات الرواتب أو إرجاعها للموارد البشرية' },
@@ -611,6 +613,8 @@ async function main() {
     'notifications:manage',
     'quality:incidents:report',
     'users:view',
+    'hr:self:view',
+    'hr:leaves:request',
   ];
 
   const rolePermissionMapping: Record<string, string[]> = {

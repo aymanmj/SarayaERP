@@ -1,5 +1,34 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-31 — إطلاق الموجة الثانية من الموارد البشرية والمرتبات (`HR-Wave 2`: أوضاع عمولات الأطباء الثلاثة، تسويات الأطباء الزائرين/المتعاونين، وبوابة الخدمة الذاتية `My HR`).** *(عقب ترقية الـ VPS حيًّا إلى **`sha-720b60a942444d7a6e1866e621af7abfbd0b4e78`** عند الترحيل `#116`.)*
+
+- **1. Schema والترحيل `#117` والصلاحيات (`117` ترحيلًا إجمالًا):**
+  - [schema.prisma](../server/prisma/schema.prisma) والترحيل [20261231220000_hr_wave2_doctor_commissions_and_settlements](../server/prisma/migrations/20261231220000_hr_wave2_doctor_commissions_and_settlements/migration.sql): إضافة `CommissionBasisMode` (`BILLED_ISSUED`, `COLLECTED_CASH_ONLY`, `COLLECTED_TOTAL`)، `DoctorSettlementStatus`، عمود `commissionBasisMode` في `PayrollStatutoryPolicy`، وجدولَي `DoctorSettlement` و`DoctorSettlementLine`.
+  - مزامنة `11/11` مصدر إصدار ورأس الترحيل **`20261231220000_hr_wave2_doctor_commissions_and_settlements`** عند `v2.0.0` في [release-manifest.json](../release-manifest.json) و[version.ts](../server/src/common/version.ts).
+  - [seed.ts](../server/prisma/seed.ts): إضافة **`hr:self:view`** و**`hr:leaves:request`** ضمن `baselineStaffPermissions`.
+- **2. محرك عمولات الأطباء ثلاثي الأوضاع (`server`):**
+  - [doctor-commission.util.ts](../server/src/commission/doctor-commission.util.ts) و[doctor-commission.util.spec.ts](../server/src/commission/doctor-commission.util.spec.ts): احتساب دقيق بـ `Money` و`computeInvoiceSettlementSummary` للأوضاع الثلاثة مع خصم التعديلات المرحّلة والاستردادات المنفّذة، منع الازدواج مع `SurgeryTeam`، واستبعاد البنود المسوّاة مسبقًا.
+  - [payroll.service.ts](../server/src/payroll/payroll.service.ts): دمج المحرك في `generatePayroll` مع استبعاد أي `EncounterCharge`/`SurgeryTeam` مسوّاة في `DoctorSettlement` نشط.
+  - [commission.service.ts](../server/src/commission/commission.service.ts) و[commission.controller.ts](../server/src/commission/commission.controller.ts): مسارا `GET/PUT /commission-rules/basis`.
+- **3. تسويات الأطباء المتعاونين وبوابة الخدمة الذاتية (`My HR`) (`server`):**
+  - [doctor-settlement.service.ts](../server/src/commission/doctor-settlement.service.ts) و[doctor-settlement.controller.ts](../server/src/commission/doctor-settlement.controller.ts): دورة **`DRAFT → PENDING_FINANCE_REVIEW → APPROVED → PAID / REVERSED`** تحت قفل استشاري `pg_advisory_xact_lock(27008, hospitalId)`، منع الازدواج مع الرواتب، رقابة 4 عيون، قيود متوازنة بمراكز التكلفة وضريبة الاستقطاع الاختيارية، وعكس محكوم غير مسموح بعد `PAID`.
+  - [my-hr.service.ts](../server/src/hr/my-hr.service.ts) و[my-hr.controller.ts](../server/src/hr/my-hr.controller.ts): مسارات `/hr/my/*` مقيدة ذاتيًا (`profile`, `payslips` المعتمدة/المصروفة فقط دون `DRAFT`, `payslips/:slipId` مع حماية `IDOR -> 404`, `leaves`, `roster`, `attendance`, `commissions`).
+  - تحديث [feature-gating-matrix.spec.ts](../server/src/licensing/feature-gating-matrix.spec.ts) لضم المتحكمين الجديدين تحت `SystemFeature.HR`.
+- **4. الواجهات (`client`):**
+  - [PayslipPrintModal.tsx](../client/src/components/hr/PayslipPrintModal.tsx): دعم `apiUrl` اختياري لعرض قسيمة الموظف عبر `/hr/my/payslips/:slipId`.
+  - [MyHrPortalPage.tsx](../client/src/pages/hr/MyHrPortalPage.tsx) و[MyHrPortalPage.test.tsx](../client/src/pages/hr/MyHrPortalPage.test.tsx): بوابة من 5 تبويبات (الملف والرصيد، القسائم المعتمدة والطباعة، الإجازات وتقديم الطلب، المناوبات والحضور، والعمولات والتسويات).
+  - [DoctorSettlementsPage.tsx](../client/src/pages/hr/DoctorSettlementsPage.tsx) و[DoctorSettlementsPage.test.tsx](../client/src/pages/hr/DoctorSettlementsPage.test.tsx): معاينة، مسودة، إحالة، اعتماد مالي، صرف مصرفي، وعكس محكوم بصلاحيات `useAuthStore`.
+  - تحديث [CommissionSettingsPage.tsx](../client/src/pages/settings/CommissionSettingsPage.tsx)، [PayrollPage.tsx](../client/src/pages/PayrollPage.tsx)، [AdminRoutes.tsx](../client/src/routes/AdminRoutes.tsx)، [MainLayout.tsx](../client/src/layout/MainLayout.tsx)، وملفَي [ar.json](../client/src/locales/ar.json) و[en.json](../client/src/locales/en.json).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - الحوكمة والعقود: `check-version-sync.cjs` (**`PASS` — `11/11` + `#117`**)، `verify-tenant-isolation.js` (**`PASS` — `122` متحكمًا**)، `check-i18n.js` (**`PASS` — `7,887` + `40` متوازنة**).
+  - العميل (`client`): `vitest run` (**`PASS` — `4/4` ملفات، `5/5` اختبارات**)، `eslint` (**`0` أخطاء**، `4` تحذيرات سابقة في `CommissionSettingsPage.tsx`)، `tsc -b && vite build` (**`PASS` — `16.05s`**).
+  - الخادم (`server`): `prisma generate` (**`v6.19.3`**)، `jest src/commission/doctor-commission.util.spec.ts src/licensing/feature-gating-matrix.spec.ts --runInBand` (**`PASS` — `2/2` مجموعات، `60/60` اختبارًا**)، `tsc --noEmit` (**`0` أخطاء**)، `lint:ci` (**`PASS` — `ESLint: 859 files, 0 existing errors, 214 warnings`** بعد إصلاح `shiftDaysRaw` في `my-hr.service.ts`)، `nest build` (**`PASS`**).
+  - التكامل المعزول (`scripts/test-isolated-repair.ps1` بالتتابع — تطبيق الترحيل `#117` على PostgreSQL):
+    - `test/e2e/hr-wave2-commissions-and-my-hr.e2e-spec.ts`: **`PASS` — `1/1` (`19.652s`)** *(اختبار الأوضاع الثلاثة على فاتورة تأمين معدَّلة ومستردة جزئيًا بقيود PostgreSQL الفعلية، منع الازدواج مع الرواتب، دورة التسوية كاملةً `SoD + CostCenter GL + Reversal + PAID`، وبوابة `My HR` مع حجب `DRAFT` وحماية `IDOR -> 404`)*.
+    - `test/e2e/hr-payroll-wave1-enterprise.e2e-spec.ts`: **`PASS` — `1/1` (`11.038s`)**.
+    - `test/e2e/hr-payroll-integrity.e2e-spec.ts`: **`PASS` — `3/3` (`13.005s`)**.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2026-12-31 — الفصل المؤسسي الصارم بين الموارد البشرية والإدارة المالية في دورة الرواتب (`HR ↔ Finance SoD`) + إصلاح انحدار `CI` للالتزام `90433d5e`.**
 
 - **1. إصلاح فشل `CI` (`Static Checks, Unit Tests & Build` على الالتزام `90433d5e`):**

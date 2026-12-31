@@ -54,6 +54,7 @@ interface StatutoryPolicyState {
   firstBracketRate: string;
   excessBracketRate: string;
   enforceFourEyesApproval: boolean;
+  commissionBasisMode?: "BILLED_ISSUED" | "COLLECTED_CASH_ONLY" | "COLLECTED_TOTAL";
 }
 
 const DEFAULT_POLICY_FORM: StatutoryPolicyState = {
@@ -71,6 +72,7 @@ const DEFAULT_POLICY_FORM: StatutoryPolicyState = {
   firstBracketRate: "0.050000",
   excessBracketRate: "0.100000",
   enforceFourEyesApproval: true,
+  commissionBasisMode: "BILLED_ISSUED",
 };
 
 interface BankExportJson {
@@ -888,6 +890,26 @@ export default function PayrollPage() {
                   }
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2"
                 />
+              </label>
+              <label className="space-y-1 md:col-span-2">
+                <span className="text-slate-400">أساس احتساب عمولات الأطباء</span>
+                <select
+                  value={policyForm.commissionBasisMode ?? "BILLED_ISSUED"}
+                  onChange={(e) =>
+                    setPolicyForm({
+                      ...policyForm,
+                      commissionBasisMode: e.target.value as
+                        | "BILLED_ISSUED"
+                        | "COLLECTED_CASH_ONLY"
+                        | "COLLECTED_TOTAL",
+                    })
+                  }
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2"
+                >
+                  <option value="BILLED_ISSUED">الفواتير الصادرة (BILLED_ISSUED)</option>
+                  <option value="COLLECTED_CASH_ONLY">المحصّل النقدي فقط (COLLECTED_CASH_ONLY)</option>
+                  <option value="COLLECTED_TOTAL">إجمالي المحصّل نقدي + تأمين (COLLECTED_TOTAL)</option>
+                </select>
               </label>
               <label className="space-y-1">
                 <span className="text-slate-400">ضمان الموظف (نسبة عشرية)</span>

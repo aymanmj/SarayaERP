@@ -7,6 +7,7 @@ import {
   Delete,
   Body,
   Param,
+  Put,
   Req,
   UseGuards,
   ParseIntPipe,
@@ -15,8 +16,9 @@ import { CommissionService } from './commission.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { Permissions } from '../auth/permissions.decorator';
+import { AuditInTransaction } from '../audit/audit.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
-import type { ServiceType } from '@prisma/client';
+import type { CommissionBasisMode, ServiceType } from '@prisma/client';
 
 interface AuthenticatedRequest {
   user: JwtPayload;
@@ -38,6 +40,32 @@ export class CommissionController {
       return value;
     }
     return '';
+  }
+
+  /**
+   * GET /commission-rules/basis — جلب وضع احتساب العمولات المعتمد للمؤسسة
+   */
+  @Permissions('commission:view', 'payroll:view')
+  @Get('basis')
+  async getBasisMode(@Req() req: AuthenticatedRequest) {
+    return this.commissionService.getCommissionBasisMode(req.user.hospitalId);
+  }
+
+  /**
+   * PUT /commission-rules/basis — تحديث وضع احتساب العمولات المعتمد للمؤسسة
+   */
+  @AuditInTransaction()
+  @Permissions('commission:manage', 'payroll:approve', 'payroll:manage')
+  @Put('basis')
+  async setBasisMode(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { commissionBasisMode: CommissionBasisMode },
+  ) {
+    return this.commissionService.setCommissionBasisMode(
+      req.user.hospitalId,
+      req.user.sub,
+      body.commissionBasisMode,
+    );
   }
 
   /**
