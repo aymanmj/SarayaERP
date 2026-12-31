@@ -1,5 +1,17 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-31 — إصلاح أمني لنتيجة `E2E Shard 2/4` في GitHub Actions على الالتزام `bdff927` (`staff-authorization.e2e-spec.ts`).**
+
+- **السبب الجذري:** إزالة شرط `isSuperAdmin` من `PATCH /users/roles/:id/permissions` في [users.controller.ts](../server/src/users/users.controller.ts) دون بديل إداري سمح لأي مستخدم غير إداري يحمل `users:manage` فقط بتعديل صلاحيات الأدوار، وهو ما أوقف اختبار `withdraws platform administration despite a still-valid users:manage permission` (تصعيد صلاحيات فعلي التقطه CI).
+- **الإصلاح:** إضافة الحارس `assertRoleAdministrator(user)` في [users.controller.ts](../server/src/users/users.controller.ts) وتطبيقه على المسارات الأربعة (`POST /users/roles/sync-catalog`، `POST /users/roles`، `DELETE /users/roles/:id`، `PATCH /users/roles/:id/permissions`) ليحصرها في `isSuperAdmin` أو دور `ADMIN` فقط، مع بقاء حماية الأدوار السيادية وصلاحيات المنصة داخل [users.service.ts](../server/src/users/users.service.ts)؛ وتحديث [hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts](../server/test/e2e/hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts) لمنح `w3-admin` دور `ADMIN` وإضافة اختبارات رفض `403` صريحة لمستخدم يحمل `users:manage` فقط.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `node scripts/verify-tenant-isolation.js`: **`PASS` (`122` متحكمًا)**.
+  - الخادم (`server`): `prettier`، `tsc --noEmit` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `npm.cmd run lint:ci` (**دون `NODE_OPTIONS`** — **`PASS` — `ESLint: 864 files, 0 existing errors, 214 warnings`**).
+  - التكامل المعزول (`scripts/test-isolated-repair.ps1` بالتتابع):
+    - `test/e2e/staff-authorization.e2e-spec.ts`: **`PASS` — `15/15` (`18.253s`)** *(شاملًا `withdraws platform administration despite a still-valid users:manage permission`)*.
+    - `test/e2e/hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts`: **`PASS` — `1/1` (`10.409s`)** *(شاملًا رفض `403` لمستخدم `users:manage` بدون `ADMIN`)*.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2026-12-31 — الحزمة الأولى (`Enterprise RBAC 2.0`) والحزمة الثانية (`HR-Wave 3`: التجميد التنظيمي للتراخيص، بوابة الغياب غير المصنّف، لقطة السياسة، حالة `CLOSED`، وكشف المرتبات الرسمي للطباعة).** *(عقب نجاح بناء `1a7b907` في GitHub Actions؛ الديمو على الـ VPS لا يزال عند `sha-720b60a942444d7a6e1866e621af7abfbd0b4e78` / الترحيل `#116` بانتظار ترقية مجمّعة واحدة بعد الدفع.)*
 
 - **1. معالجة السبب الجذري لعدم ظهور تبويب/كشف المرتبات لدى المالية + `Enterprise RBAC 2.0`:**

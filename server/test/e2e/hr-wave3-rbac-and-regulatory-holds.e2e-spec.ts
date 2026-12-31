@@ -42,6 +42,7 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
     auth = new AuthHelper(db, app.get(JwtService));
 
     const admin = await auth.createTestUser('w3-admin', 'synthetic', {
+      roles: ['ADMIN'],
       permissions: ['users:view', 'users:manage', 'hr:view', 'payroll:view'],
     });
     hospitalId = admin.user.hospitalId;
@@ -233,7 +234,21 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
     });
     expect(fmRole).toBeTruthy();
 
-    // 2. Hospital ADMIN can create, update permissions, and delete custom role; cannot delete system role
+    // 2. Non-admin with ONLY users:manage cannot mutate roles (403); hospital ADMIN can create, update, and delete custom role
+    const nonAdmin = await auth.createTestUser('w3-nonadmin', 'synthetic', {
+      hospitalId,
+      permissions: ['users:manage'],
+    });
+    await request(app.getHttpServer())
+      .post('/users/roles/sync-catalog')
+      .auth(nonAdmin.accessToken, { type: 'bearer' })
+      .expect(403);
+    await request(app.getHttpServer())
+      .post('/users/roles')
+      .auth(nonAdmin.accessToken, { type: 'bearer' })
+      .send({ name: 'FORBIDDEN_ROLE', description: 'ممنوع' })
+      .expect(403);
+
     const customRes = await request(app.getHttpServer())
       .post('/users/roles')
       .auth(adminToken, { type: 'bearer' })
@@ -244,6 +259,15 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
     const pView = await db.permission.findUniqueOrThrow({
       where: { code: 'payroll:view' },
     });
+    await request(app.getHttpServer())
+      .patch(`/users/roles/${customRoleId}/permissions`)
+      .auth(nonAdmin.accessToken, { type: 'bearer' })
+      .send({ permissionIds: [pView.id] })
+      .expect(403);
+    await request(app.getHttpServer())
+      .delete(`/users/roles/${customRoleId}`)
+      .auth(nonAdmin.accessToken, { type: 'bearer' })
+      .expect(403);
     await request(app.getHttpServer())
       .patch(`/users/roles/${customRoleId}/permissions`)
       .auth(adminToken, { type: 'bearer' })

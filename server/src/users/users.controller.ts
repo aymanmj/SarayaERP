@@ -25,6 +25,17 @@ import { UpdateRolePermissionsDto } from './dto/update-role-permissions.dto';
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
+  private assertRoleAdministrator(user: JwtPayload) {
+    const isRoleAdmin = Boolean(
+      user.isSuperAdmin || (user.roles ?? []).includes('ADMIN'),
+    );
+    if (!isRoleAdmin) {
+      throw new ForbiddenException(
+        'إدارة الأدوار والصلاحيات متاحة لمدير المؤسسة (ADMIN) أو مدير المنصة فقط.',
+      );
+    }
+  }
+
   @Get()
   @Permissions('users:manage')
   async findAll(@Req() req: { user: JwtPayload }) {
@@ -95,7 +106,8 @@ export class UsersController {
   @Post('roles/sync-catalog')
   @AuditInTransaction()
   @Permissions('users:manage')
-  async syncCatalog() {
+  async syncCatalog(@CurrentUser() user: JwtPayload) {
+    this.assertRoleAdministrator(user);
     return this.usersService.syncRbacCatalog();
   }
 
@@ -108,6 +120,7 @@ export class UsersController {
     body: { name: string; description?: string; permissionIds?: number[] },
     @CurrentUser() user: JwtPayload,
   ) {
+    this.assertRoleAdministrator(user);
     return this.usersService.createRole(body, Boolean(user.isSuperAdmin));
   }
 
@@ -115,7 +128,11 @@ export class UsersController {
   @Delete('roles/:id')
   @AuditInTransaction()
   @Permissions('users:manage')
-  async deleteRole(@Param('id', ParseIntPipe) id: number) {
+  async deleteRole(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    this.assertRoleAdministrator(user);
     return this.usersService.deleteRole(id);
   }
 
@@ -128,6 +145,7 @@ export class UsersController {
     @Body() body: UpdateRolePermissionsDto,
     @CurrentUser() user: JwtPayload,
   ) {
+    this.assertRoleAdministrator(user);
     return this.usersService.updateRolePermissions(
       id,
       body.permissionIds,
