@@ -45,6 +45,17 @@ describe("MyHrPortalPage (Employee Self-Service)", () => {
         return Promise.resolve({
           data: [
             {
+              id: 92,
+              payrollRunId: 5,
+              month: 12,
+              year: 2026,
+              status: "CLOSED",
+              basicSalary: "3000.000",
+              totalAllowances: "400.000",
+              deductions: "100.000",
+              netSalary: "3300.000",
+            },
+            {
               id: 91,
               payrollRunId: 4,
               month: 11,
@@ -84,8 +95,10 @@ describe("MyHrPortalPage (Employee Self-Service)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "قسائم مرتباتي" }));
     await waitFor(() => {
-      expect(screen.getByText("3,300.000")).toBeInTheDocument();
+      expect(screen.getAllByText("3,300.000")).toHaveLength(2);
     });
+    expect(screen.getByText("مُقفل / مصروف")).toBeInTheDocument();
+    expect(screen.getByText("مصروف")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "عمولاتي وتسوياتي" }));
     await waitFor(() => {

@@ -156,7 +156,13 @@ export class MyHrService {
         ...ownerFilter,
         payrollRun: {
           hospitalId,
-          status: { in: [PayrollStatus.APPROVED, PayrollStatus.PAID] },
+          status: {
+            in: [
+              PayrollStatus.APPROVED,
+              PayrollStatus.PAID,
+              PayrollStatus.CLOSED,
+            ],
+          },
         },
       },
       include: {
@@ -212,7 +218,13 @@ export class MyHrService {
         ...ownerFilter,
         payrollRun: {
           hospitalId,
-          status: { in: [PayrollStatus.APPROVED, PayrollStatus.PAID] },
+          status: {
+            in: [
+              PayrollStatus.APPROVED,
+              PayrollStatus.PAID,
+              PayrollStatus.CLOSED,
+            ],
+          },
         },
       },
       include: {

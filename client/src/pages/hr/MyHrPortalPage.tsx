@@ -389,7 +389,11 @@ export default function MyHrPortalPage() {
                     </td>
                     <td className="px-4 py-3">
                       <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
-                        {s.status === "PAID" ? "مصروف" : "معتمد"}
+                        {s.status === "CLOSED"
+                          ? "مُقفل / مصروف"
+                          : s.status === "PAID"
+                            ? "مصروف"
+                            : "معتمد"}
                       </span>
                     </td>
                     <td className="px-4 py-3 font-mono" dir="ltr">

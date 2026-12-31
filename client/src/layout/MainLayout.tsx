@@ -176,11 +176,13 @@ export function MainLayout() {
       translationKey: "selfServiceSection",
       icon: <UserCheck size={18} strokeWidth={1.75} />,
       allowedRoles: [],
+      requiredModule: "HR",
       items: [
         {
           label: "بوابتي الذاتية (My HR)",
           path: "/my-hr",
           access: "hr:self:view",
+          requiredModule: "HR",
           translationKey: "myHrPortal",
         },
       ],

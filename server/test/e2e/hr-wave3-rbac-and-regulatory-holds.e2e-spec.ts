@@ -474,5 +474,32 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
       .auth(financeToken, { type: 'bearer' })
       .expect(201);
     expect((closeRes.body as { status: string }).status).toBe('CLOSED');
+
+    // Employee self-service (/hr/my/payslips & detail) MUST keep returning CLOSED payslips
+    const selfUser = await auth.createTestUser('w3-self-emp', 'synthetic', {
+      hospitalId,
+      permissions: ['hr:self:view'],
+    });
+    await db.employee.update({
+      where: { id: adminStaff.id },
+      data: { userId: selfUser.user.id },
+    });
+    const mySlipsRes = await request(app.getHttpServer())
+      .get('/hr/my/payslips')
+      .auth(selfUser.accessToken, { type: 'bearer' })
+      .expect(200);
+    expect(
+      (mySlipsRes.body as Array<{ id: number; status: string }>).some(
+        (s) => s.id === adminSlip.id && s.status === 'CLOSED',
+      ),
+    ).toBe(true);
+    const mySlipDetailRes = await request(app.getHttpServer())
+      .get(`/hr/my/payslips/${adminSlip.id}`)
+      .auth(selfUser.accessToken, { type: 'bearer' })
+      .expect(200);
+    expect(
+      (mySlipDetailRes.body as { payrollRun: { status: string } }).payrollRun
+        .status,
+    ).toBe('CLOSED');
   });
 });

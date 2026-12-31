@@ -1,5 +1,20 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2027-01-01 — إغلاق 4 ملاحظات تقاطع دقيقة (`Micro-Bugs`) من المراجعة الشاملة للدفعة `60e4153` (دون أي تغييرات schema أو ترحيلات).** *(عقب ترقية `saraya_demo` حيًّا إلى **`sha-60e41534`** عند الترحيل `#118`.)*
+
+- **الإصلاحات المنفّذة:**
+  1. **العزل الصامت لقسم «الخدمة الذاتية» في باقة `CLINIC`:** إضافة `requiredModule: "HR"` على قسم `selfService` وعنصر `/my-hr` في [MainLayout.tsx](../client/src/layout/MainLayout.tsx) مع اختبار تراجع صريح في [MainLayout.obgynMenu.test.tsx](../client/src/layout/MainLayout.obgynMenu.test.tsx) يثبت إخفاء القسم حتى مع دور `ADMIN` وصلاحية `hr:self:view` عند غياب وحدة `HR`.
+  2. **إتاحة قسائم الرواتب المقفلة (`CLOSED`) في بوابة الموظف (`My HR`):** ضم `PayrollStatus.CLOSED` إلى `getMyPayslips` و`getMyPayslipDetail` في [my-hr.service.ts](../server/src/hr/my-hr.service.ts)، وتحديث شارة الحالة في [MyHrPortalPage.tsx](../client/src/pages/hr/MyHrPortalPage.tsx) لعرض **`مُقفل / مصروف`** بدل السقوط إلى `معتمد`، مع اختبارات في [MyHrPortalPage.test.tsx](../client/src/pages/hr/MyHrPortalPage.test.tsx) و[hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts](../server/test/e2e/hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts).
+  3. **تعريب نمط أجر المناوبة `FIXED_SHIFT`:** إضافة `FIXED_SHIFT: "بالمناوبة"` إلى `PAY_BASIS_LABELS_AR` في [PayslipPrintModal.tsx](../client/src/components/hr/PayslipPrintModal.tsx) مع اختبار صريح في [PayslipPrintModal.test.tsx](../client/src/components/hr/PayslipPrintModal.test.tsx) يثبت عرض `بالمناوبة` وعدم ظهور النص الخام `FIXED_SHIFT`.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - الحوكمة: `check-version-sync.cjs` (**`PASS` — `11/11` + `#118`**)، `verify-tenant-isolation.js` (**`PASS` — `122` متحكمًا**)، `check-i18n.js` (**`PASS` — `7,890` + `40` متوازنة**).
+  - العميل (`client`): `vitest run` (`MainLayout.obgynMenu`, `MyHrPortalPage`, `PayslipPrintModal`, `PrintablePayrollSheetModal` — **`PASS` — `4/4` ملفات، `8/8` اختبارات، `2.18s`**)، `eslint` (**`0` أخطاء، `0` تحذيرات**)، `tsc -b && vite build` (**`PASS` — `16.89s`**).
+  - الخادم (`server`): `prettier`، `tsc --noEmit` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `npm.cmd run lint:ci` (**دون `NODE_OPTIONS`** — **`PASS` — `ESLint: 864 files, 0 existing errors, 214 warnings`**).
+  - التكامل المعزول (`scripts/test-isolated-repair.ps1` بالتتابع، بتاريخ نظام `2027-01-01`):
+    - `test/e2e/hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts`: **`PASS` — `1/1` (`16.906s`)** *(شاملًا إثبات `200` + `status: 'CLOSED'` على `/hr/my/payslips` وتفاصيل القسيمة بعد الإقفال النهائي)*.
+    - `test/e2e/hr-wave2-commissions-and-my-hr.e2e-spec.ts`: **`PASS` — `1/1` (`10.475s`)**.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2026-12-31 — إعادة تصميم طباعة كشف المرتبات والحافظة الفردية (محرك `iframe` معزول مقاوم للثيمات) + فصل قسم «الرواتب والأجور» وقسم «الخدمة الذاتية» وعزل `HR ↔ Finance` الصارم (مستوحى من `D:\SarayaManager`).** *(عقب ترقية الـ VPS الحيّة إلى **`sha-69c47d06c6151d3c1beb6e614834704e8e8d3b0c`** عند الترحيل `#118`.)*
 
 - **1. العزل الصارم بين الموارد البشرية والمالية + قسم «الرواتب والأجور» المستقل:**

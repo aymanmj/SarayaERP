@@ -109,6 +109,7 @@ const STATUS_LABELS_AR: Record<string, string> = {
 const PAY_BASIS_LABELS_AR: Record<string, string> = {
   MONTHLY: "شهري",
   HOURLY: "بالساعة",
+  FIXED_SHIFT: "بالمناوبة",
   SHIFT: "بالمناوبة",
   COMMISSION: "بالعمولة",
 };

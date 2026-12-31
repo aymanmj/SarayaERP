@@ -221,4 +221,40 @@ describe("MainLayout OB-GYN navigation and theme switcher", () => {
       licenseState.features = prevFeatures;
     }
   });
+
+  it("hides Self-Service (/my-hr) silently when HR module is not enabled (e.g. CLINIC tier)", () => {
+    const prevUser = authState.user;
+    const prevIsModuleEnabled = licenseState.isModuleEnabled;
+    const prevFeatures = licenseState.features;
+
+    authState.user = {
+      id: 99,
+      fullName: "مدير عيادة",
+      roles: ["ADMIN"],
+      permissions: ["hr:self:view", "dashboard:view"],
+    };
+    licenseState.isModuleEnabled = (mod: string) =>
+      mod.toUpperCase() === "RECEPTION";
+    licenseState.features = ["RECEPTION"];
+
+    try {
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <Routes>
+            <Route element={<MainLayout />}>
+              <Route path="/" element={<div>Clinic Dashboard</div>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>,
+      );
+
+      expect(screen.queryByTestId("menu-section-selfService")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("menu-section-payroll")).not.toBeInTheDocument();
+      expect(screen.queryByTestId("menu-section-humanResources")).not.toBeInTheDocument();
+    } finally {
+      authState.user = prevUser;
+      licenseState.isModuleEnabled = prevIsModuleEnabled;
+      licenseState.features = prevFeatures;
+    }
+  });
 });

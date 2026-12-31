@@ -92,4 +92,42 @@ describe("PayslipPrintModal", () => {
       screen.getByText("توقيع الموظف بالاستلام"),
     ).toBeInTheDocument();
   });
+
+  it("renders FIXED_SHIFT pay basis in Arabic as بالمناوبة", async () => {
+    getMock.mockResolvedValueOnce({
+      data: {
+        id: 11,
+        payrollRunId: 6,
+        basicSalary: "1200.000",
+        housingAllowance: "0.000",
+        transportAllowance: "0.000",
+        otherAllowance: "0.000",
+        deductions: "0.000",
+        netSalary: "1200.000",
+        payBasis: "FIXED_SHIFT",
+        prorationFactor: "1.000000",
+        payrollRun: {
+          id: 6,
+          month: 12,
+          year: 2026,
+          status: "CLOSED",
+          hospital: { name: "مستشفى السرايا الطبي" },
+        },
+        employee: {
+          employeeNo: "EMP-W1-002",
+          fullName: "ليلى المصراتي",
+          currency: "LYD",
+        },
+      },
+    });
+
+    render(<PayslipPrintModal runId={6} slipId={11} onClose={() => {}} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("ليلى المصراتي")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/بالمناوبة/)).toBeInTheDocument();
+    expect(screen.queryByText(/FIXED_SHIFT/)).not.toBeInTheDocument();
+    expect(screen.getByText("مُقفل نهائيًا")).toBeInTheDocument();
+  });
 });
