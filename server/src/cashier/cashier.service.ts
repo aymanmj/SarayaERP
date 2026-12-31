@@ -1471,7 +1471,7 @@ export class CashierService {
 
 //         if (!invoice) throw new NotFoundException('الفاتورة غير موجودة.');
 //         if (invoice.hospitalId !== hospitalId)
-//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المنشأة.');
+//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المؤسسة.');
 
 //         const totalAmount = Number(invoice.totalAmount);
 //         const discountAmount = Number(invoice.discountAmount);
@@ -2309,7 +2309,7 @@ export class CashierService {
 
 //         if (!invoice) throw new NotFoundException('الفاتورة غير موجودة.');
 //         if (invoice.hospitalId !== hospitalId)
-//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المنشأة.');
+//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المؤسسة.');
 
 //         const totalAmount = Number(invoice.totalAmount);
 //         const discountAmount = Number(invoice.discountAmount);
@@ -3134,7 +3134,7 @@ export class CashierService {
 
 //         if (!invoice) throw new NotFoundException('الفاتورة غير موجودة.');
 //         if (invoice.hospitalId !== hospitalId)
-//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المنشأة.');
+//           throw new BadRequestException('هذه الفاتورة لا تنتمي لهذه المؤسسة.');
 
 //         const totalAmount = Number(invoice.totalAmount);
 //         const discountAmount = Number(invoice.discountAmount);

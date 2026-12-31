@@ -27,7 +27,7 @@ export class LabOrdersService {
   ) {}
 
   /**
-   * جلب كل طلبات التحاليل المرتبطة بـ Encounter معيّن ضمن المنشأة نفسها فقط (عزل متعدد المنشآت)
+   * جلب كل طلبات التحاليل المرتبطة بـ Encounter معيّن ضمن المؤسسة نفسها فقط (عزل متعدد المنشآت)
    */
   async listForEncounter(encounterId: number, hospitalId: number) {
     const labOrders = await this.prisma.labOrder.findMany({

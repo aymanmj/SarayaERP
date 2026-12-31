@@ -317,7 +317,7 @@ export class AssetsService {
         select: { id: true },
       });
       if (!asset) {
-        throw new NotFoundException('الأصل غير موجود ضمن هذه المنشأة.');
+        throw new NotFoundException('الأصل غير موجود ضمن هذه المؤسسة.');
       }
 
       // تغيير حالة الأصل إلى "تحت الصيانة"
@@ -376,7 +376,7 @@ export class AssetsService {
         where: { id: ticketId, hospitalId },
       });
       if (!ticket) {
-        throw new NotFoundException('التذكرة غير موجودة ضمن هذه المنشأة');
+        throw new NotFoundException('التذكرة غير موجودة ضمن هذه المؤسسة');
       }
 
       // تحديث التذكرة بدقة Money
@@ -391,7 +391,7 @@ export class AssetsService {
         },
       });
 
-      // إذا أغلقت التذكرة، نعيد الأصل للخدمة ضمن نفس المنشأة
+      // إذا أغلقت التذكرة، نعيد الأصل للخدمة ضمن نفس المؤسسة
       if (
         newStatus === TicketStatus.CLOSED ||
         newStatus === TicketStatus.RESOLVED

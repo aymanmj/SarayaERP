@@ -183,7 +183,7 @@ function CorrectionForm({ batch, reload }: { batch: PayerBatch; reload: () => Pr
         correctionNumber: requestId, reason: reason.trim(), evidenceRef: evidence.trim(),
         clearingFeeAmount: Money.toDbString(fee), netPayableAmount: Money.toDbString(net),
       });
-      setMessage("سُجّل الإشعار للإرسال إلى المنشأة.");
+      setMessage("سُجّل الإشعار للإرسال إلى المؤسسة.");
       await reload();
     } catch (error) {
       setMessage((error as { response?: { data?: { message?: string } } }).response?.data?.message ||
@@ -1236,11 +1236,11 @@ export const PayerPortalPage: React.FC = () => {
                           <ol className="mt-2 space-y-1 text-xs">
                             {ap.supplement.results.map(result => (
                               <li key={result.sequence}>#{result.sequence} · {({
-                                MATCHED: "طابقت المنشأة الحوالة", REVERSED: "عكست المنشأة المطابقة", REFUNDED: "ردّت المنشأة مبلغًا",
+                                MATCHED: "طابقت المؤسسة الحوالة", REVERSED: "عكست المؤسسة المطابقة", REFUNDED: "ردّت المؤسسة مبلغًا",
                               })[result.action]} · {Money.formatLyd(result.amount)}</li>
                             ))}
                           </ol>
-                        ) : <p>بانتظار نتيجة المطابقة من المنشأة</p>}
+                        ) : <p>بانتظار نتيجة المطابقة من المؤسسة</p>}
                       </div>
                     ) : (ap.status === "APPROVED" || ap.status === "PARTIALLY_APPROVED") && (
                       <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => void settleSupplement(event, ap)}>

@@ -407,7 +407,7 @@ export class OutboxService implements OnModuleInit, OnModuleDestroy {
     });
     if (!existing) {
       throw new NotFoundException(
-        'الحدث المطلوب غير موجود أو لا يتبع لهذه المنشأة',
+        'الحدث المطلوب غير موجود أو لا يتبع لهذه المؤسسة',
       );
     }
 

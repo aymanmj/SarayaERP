@@ -20,7 +20,7 @@ export async function lockFinancialInvoice(
     where: { id: invoiceId, hospitalId },
   });
   if (!identity)
-    throw new NotFoundException('الفاتورة غير موجودة في هذه المنشأة');
+    throw new NotFoundException('الفاتورة غير موجودة في هذه المؤسسة');
   await tx.$queryRaw`SELECT "id" FROM "Patient" WHERE "id" = ${identity.patientId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT "id" FROM "Encounter" WHERE "id" = ${identity.encounterId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT "id" FROM "Invoice" WHERE "id" = ${invoiceId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
@@ -152,7 +152,7 @@ export async function postPayment(
     });
     if (!mapping)
       throw new BadRequestException(
-        `الحساب النظامي ${key} غير مهيأ أو غير نشط في هذه المنشأة`,
+        `الحساب النظامي ${key} غير مهيأ أو غير نشط في هذه المؤسسة`,
       );
     return mapping.accountId;
   };
@@ -164,7 +164,7 @@ export async function postPayment(
     });
     if (!customAccount) {
       throw new BadRequestException(
-        'حساب التسوية المحدد غير موجود أو غير نشط في هذه المنشأة',
+        'حساب التسوية المحدد غير موجود أو غير نشط في هذه المؤسسة',
       );
     }
     debit = customAccount.id;

@@ -63,7 +63,7 @@ export class DiagnosisService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
 
     let selectedCodeId = codeId;
@@ -142,7 +142,7 @@ export class DiagnosisService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
 
     return this.prisma.encounterDiagnosis.findMany({
@@ -172,7 +172,7 @@ export class DiagnosisService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('التشخيص غير موجود في هذه المنشأة');
+      throw new NotFoundException('التشخيص غير موجود في هذه المؤسسة');
     }
 
     return this.prisma.encounterDiagnosis.delete({

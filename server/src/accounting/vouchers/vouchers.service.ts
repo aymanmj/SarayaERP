@@ -33,7 +33,7 @@ export class VouchersService {
     const ids = new Set(accounts.map((a) => a.id));
     if (!ids.has(accountId) || !ids.has(cashAccountId)) {
       throw new NotFoundException(
-        'الحساب المحاسبي أو حساب الصندوق غير موجود ضمن هذه المنشأة.',
+        'الحساب المحاسبي أو حساب الصندوق غير موجود ضمن هذه المؤسسة.',
       );
     }
   }

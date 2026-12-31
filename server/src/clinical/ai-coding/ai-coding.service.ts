@@ -288,7 +288,7 @@ export class AiCodingService implements OnModuleInit {
   ): Promise<AiCodingSuggestion> {
     if (!(await isHospitalAiEnabled(this.prisma, hospitalId))) {
       throw new ForbiddenException(
-        'ميزة المساعد الذكي للترميز غير مفعّلة لهذه المنشأة — يلزم اعتماد سياسة الخصوصية على مستوى المنشأة أولاً.',
+        'ميزة المساعد الذكي للترميز غير مفعّلة لهذه المؤسسة — يلزم اعتماد سياسة الخصوصية على مستوى المؤسسة أولاً.',
       );
     }
 

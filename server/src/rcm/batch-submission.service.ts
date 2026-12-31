@@ -387,7 +387,7 @@ export class BatchSubmissionService {
   }
 
   /**
-   * إنشاء دفعة جديدة من المطالبات المفحوصة (SCRUBBED) لشركة تأمين ضمن المنشأة.
+   * إنشاء دفعة جديدة من المطالبات المفحوصة (SCRUBBED) لشركة تأمين ضمن المؤسسة.
    */
   async createBatch(
     providerId: number,
@@ -410,7 +410,7 @@ export class BatchSubmissionService {
       });
       if (!provider) {
         throw new NotFoundException(
-          'شركة التأمين غير موجودة أو غير نشطة ضمن المنشأة',
+          'شركة التأمين غير موجودة أو غير نشطة ضمن المؤسسة',
         );
       }
 
@@ -525,7 +525,7 @@ export class BatchSubmissionService {
           select: { id: true },
         });
         if (!activeUser) {
-          throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
         }
 
         const locked = await tx.$queryRaw<Array<{ id: number }>>`
@@ -693,7 +693,7 @@ export class BatchSubmissionService {
               select: { id: true },
             });
             if (!activeUser) {
-              throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+              throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
             }
           }
 

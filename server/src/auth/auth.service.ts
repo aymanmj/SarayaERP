@@ -172,7 +172,7 @@ export class AuthService {
     }
     if (!user.hospital?.isActive) {
       await this.recordFailedLogin(usernameKey);
-      throw new UnauthorizedException('المنشأة غير مفعلة');
+      throw new UnauthorizedException('المؤسسة غير مفعلة');
     }
 
     const passwordOk = await bcrypt.compare(password, user.passwordHash);
@@ -483,7 +483,7 @@ export class AuthService {
       select: { id: true, userId: true },
     });
     if (!target) {
-      throw new UnauthorizedException('جلسة المحطة غير موجودة في هذه المنشأة.');
+      throw new UnauthorizedException('جلسة المحطة غير موجودة في هذه المؤسسة.');
     }
     await this.prisma.$transaction(async (tx) => {
       await revokeStaffDevice(tx, target.userId, target.id);
@@ -521,7 +521,7 @@ export class AuthService {
         current,
         current.hospitalId,
       );
-      if (!branch) throw new UnauthorizedException('المنشأة غير مفعلة');
+      if (!branch) throw new UnauthorizedException('المؤسسة غير مفعلة');
       await this.enforceConcurrentWorkstationLimit(
         tx,
         branch.id,

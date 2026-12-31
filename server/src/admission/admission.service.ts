@@ -1203,7 +1203,7 @@ export class AdmissionService {
         where: { id: transferId, hospitalId },
       });
       if (!identity)
-        throw new NotFoundException('طلب النقل غير موجود في هذه المنشأة');
+        throw new NotFoundException('طلب النقل غير موجود في هذه المؤسسة');
       const { admission } = await lockActiveAdmission(
         tx,
         hospitalId,
@@ -1266,7 +1266,7 @@ export class AdmissionService {
         where: { id: transferId, hospitalId },
       });
       if (!identity)
-        throw new NotFoundException('طلب النقل غير موجود في هذه المنشأة');
+        throw new NotFoundException('طلب النقل غير موجود في هذه المؤسسة');
       await lockActiveAdmission(tx, hospitalId, identity.admissionId, false);
       await tx.$queryRaw`SELECT "id" FROM "bed_transfers" WHERE "id" = ${transferId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
       const transfer = await tx.bedTransfer.findFirstOrThrow({

@@ -51,7 +51,7 @@ export async function consumeSurgerySupply(
       where: { id: userId, hospitalId, isActive: true, isDeleted: false },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   const existing = await tx.surgeryConsumable.findUnique({
     where: { requestKey },
   });
@@ -65,12 +65,12 @@ export async function consumeSurgerySupply(
     include: { encounter: true },
   });
   if (!identity || identity.encounter.hospitalId !== hospitalId)
-    throw new NotFoundException('العملية غير موجودة ضمن المنشأة');
+    throw new NotFoundException('العملية غير موجودة ضمن المؤسسة');
   const patients = await tx.$queryRaw<
     { id: number }[]
   >`SELECT id FROM "Patient" WHERE id=${identity.encounter.patientId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
   if (patients.length !== 1)
-    throw new BadRequestException('المريض خارج المنشأة');
+    throw new BadRequestException('المريض خارج المؤسسة');
   await tx.$queryRaw`SELECT id FROM "Encounter" WHERE id=${identity.encounterId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "SurgeryCase" WHERE id=${caseId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT t.id FROM "OperatingTheatre" t JOIN "SurgeryCase" s ON s."theatreId"=t.id WHERE s.id=${caseId} AND s."hospitalId"=${hospitalId} AND t."hospitalId"=${hospitalId} FOR SHARE OF t`;
@@ -106,7 +106,7 @@ export async function consumeSurgerySupply(
     { id: number }[]
   >`SELECT id FROM "Warehouse" WHERE id=${warehouseId} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
   if (warehouses.length !== 1)
-    throw new BadRequestException('مصدر مخزون العمليات معطل أو خارج المنشأة');
+    throw new BadRequestException('مصدر مخزون العمليات معطل أو خارج المؤسسة');
   const rows = await tx.$queryRaw<
     { id: number }[]
   >`SELECT id FROM "Product" WHERE id=${productId} AND "hospitalId"=${hospitalId} AND "isActive"=true AND "isDeleted"=false AND type='SUPPLY' FOR UPDATE`;
@@ -126,7 +126,7 @@ export async function consumeSurgerySupply(
       product.category.valuationMethod !== 'WEIGHTED_AVERAGE')
   )
     throw new BadRequestException(
-      'التقييم مدعوم للمتوسط المرجح ضمن المنشأة فقط',
+      'التقييم مدعوم للمتوسط المرجح ضمن المؤسسة فقط',
     );
   if (product.costPrice.lt(0) || product.sellPrice.lt(0))
     throw new BadRequestException('التكلفة أو سعر البيع غير صالح');

@@ -363,7 +363,7 @@ function createControlPlaneApp(options = {}) {
         const auth = store.verifyFleetAuth(machineId, licenseId || undefined, providedToken);
         if (!auth.found) {
           sendJson(res, 404, {
-            message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
+            message: 'لم يتم تسجيل هذه المؤسسة لدى لوحة تحكم المورّد بعد.',
           });
           return;
         }
@@ -443,7 +443,7 @@ function createControlPlaneApp(options = {}) {
         const auth = store.verifyFleetAuth(body.machineId, body.licenseId, providedToken);
         if (!auth.found) {
           sendJson(res, 404, {
-            message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
+            message: 'لم يتم تسجيل هذه المؤسسة لدى لوحة تحكم المورّد بعد.',
           });
           return;
         }
@@ -477,7 +477,7 @@ function createControlPlaneApp(options = {}) {
         const auth = store.verifyFleetAuth(body.machineId, body.licenseId, providedToken);
         if (!auth.found) {
           sendJson(res, 404, {
-            message: 'لم يتم تسجيل هذه المنشأة لدى لوحة تحكم المورّد بعد.',
+            message: 'لم يتم تسجيل هذه المؤسسة لدى لوحة تحكم المورّد بعد.',
           });
           return;
         }
@@ -636,7 +636,7 @@ function createControlPlaneApp(options = {}) {
         const id = Number(tenantLicenseFileMatch[1]);
         const tenant = store.getTenantById(id);
         if (!tenant) {
-          sendJson(res, 404, { message: 'المنشأة غير موجودة.' });
+          sendJson(res, 404, { message: 'المؤسسة غير موجودة.' });
           return;
         }
         const safeCode = tenant.code.replace(/[^A-Z0-9_-]/gi, '_');

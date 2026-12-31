@@ -51,7 +51,7 @@ export function CrossmatchForm({
       );
       setEncounter(data);
     } catch {
-      toast.error("تعذر العثور على الزيارة في هذه المنشأة");
+      toast.error("تعذر العثور على الزيارة في هذه المؤسسة");
     } finally {
       setBusy(false);
     }

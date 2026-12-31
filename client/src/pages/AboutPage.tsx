@@ -185,7 +185,7 @@ export const AboutPage = () => {
             />
             <TelemetryItem
               icon={<Building2 className="w-4 h-4 text-amber-400" />}
-              label={t("about.meta.facility", "المنشأة المفعّلة")}
+              label={t("about.meta.facility", "المؤسسة المفعّلة")}
               value={facilityName}
             />
             <TelemetryItem

@@ -154,7 +154,7 @@ export class PayerFhirGatewayService {
           select: { id: true },
         });
         if (!activeUser) {
-          throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
         }
 
         const provider = await tx.insuranceProvider.findFirst({
@@ -163,7 +163,7 @@ export class PayerFhirGatewayService {
         });
         if (!provider) {
           throw new NotFoundException(
-            'شركة التأمين غير موجودة أو غير نشطة ضمن المنشأة',
+            'شركة التأمين غير موجودة أو غير نشطة ضمن المؤسسة',
           );
         }
 
@@ -270,7 +270,7 @@ export class PayerFhirGatewayService {
           select: { id: true },
         });
         if (!activeUser) {
-          throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
         }
 
         const batch = await tx.claimBatch.findFirst({
@@ -529,7 +529,7 @@ export class PayerFhirGatewayService {
     });
     if (!profile) {
       throw new NotFoundException(
-        'ملف تكامل الجهة الضامنة غير موجود أو غير نشط ضمن المنشأة',
+        'ملف تكامل الجهة الضامنة غير موجود أو غير نشط ضمن المؤسسة',
       );
     }
 
@@ -604,7 +604,7 @@ export class PayerFhirGatewayService {
       select: { id: true, providerId: true, status: true },
     });
     if (!targetBatch) {
-      throw new NotFoundException('دفعة المطالبات غير موجودة ضمن المنشأة');
+      throw new NotFoundException('دفعة المطالبات غير موجودة ضمن المؤسسة');
     }
 
     // Zero-Trust Cross-Payer Isolation: Payer A cannot adjudicate Payer B's batch

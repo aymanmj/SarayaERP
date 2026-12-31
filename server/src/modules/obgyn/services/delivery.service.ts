@@ -46,7 +46,7 @@ export class DeliveryService {
     });
 
     if (!encounter) {
-      throw new NotFoundException('الزيارة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة');
     }
     if (
       encounter.status === EncounterStatus.CLOSED ||

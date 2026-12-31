@@ -101,7 +101,7 @@ export class RadiologyService {
         select: { id: true },
       });
       if (!svc) {
-        throw new NotFoundException('بند الخدمة غير موجود ضمن المنشأة.');
+        throw new NotFoundException('بند الخدمة غير موجود ضمن المؤسسة.');
       }
     }
 
@@ -245,7 +245,7 @@ export class RadiologyService {
         select: { id: true, stationAet: true },
       });
       if (!existing) {
-        throw new NotFoundException('محطة الأشعة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('محطة الأشعة غير موجودة في هذه المؤسسة');
       }
       const updated = await tx.radiologyStation.update({
         where: { id: existing.id },
@@ -340,7 +340,7 @@ export class RadiologyService {
       },
     });
     if (!encounter || encounter.hospitalId !== params.hospitalId) {
-      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المنشأة.');
+      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المؤسسة.');
     }
 
     const studies = await this.prisma.radiologyStudy.findMany({
@@ -399,7 +399,7 @@ export class RadiologyService {
     });
     if (!encounter) throw new NotFoundException('الحالة غير موجودة.');
     if (encounter.hospitalId !== hospitalId)
-      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المنشأة.');
+      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المؤسسة.');
 
     const radOrders = await this.prisma.radiologyOrder.findMany({
       where: {
@@ -501,7 +501,7 @@ export class RadiologyService {
       include: { patient: { include: { insurancePolicy: true } } },
     });
     if (!encounterInfo || encounterInfo.hospitalId !== hospitalId) {
-      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المنشأة.');
+      throw new BadRequestException('هذه الحالة لا تنتمي لهذه المؤسسة.');
     }
     if (encounterInfo.status && encounterInfo.status !== 'OPEN') {
       throw new ConflictException(
@@ -519,7 +519,7 @@ export class RadiologyService {
         doctorInfo.isActive === false ||
         doctorInfo.isDeleted === true)
     ) {
-      throw new BadRequestException('الطبيب المحدّد غير نشط ضمن هذه المنشأة.');
+      throw new BadRequestException('الطبيب المحدّد غير نشط ضمن هذه المؤسسة.');
     }
 
     if (stationId) {
@@ -549,7 +549,7 @@ export class RadiologyService {
         throw new BadRequestException('لا توجد دراسات أشعة صالحة.');
       if (studies.length !== uniqueStudyIds.length) {
         throw new BadRequestException(
-          'بعض دراسات الأشعة المطلوبة غير موجودة أو غير مفعّلة ضمن المنشأة.',
+          'بعض دراسات الأشعة المطلوبة غير موجودة أو غير مفعّلة ضمن المؤسسة.',
         );
       }
 
@@ -1216,7 +1216,7 @@ export class RadiologyService {
           },
         });
         if (!radOrder) {
-          throw new NotFoundException('طلب الأشعة غير موجود في المنشأة.');
+          throw new NotFoundException('طلب الأشعة غير موجود في المؤسسة.');
         }
         if (
           (radOrder.reportStatus !== 'FINAL' &&
@@ -1324,7 +1324,7 @@ export class RadiologyService {
       },
     });
     if (!radOrder) {
-      throw new NotFoundException('طلب الأشعة غير موجود في المنشأة.');
+      throw new NotFoundException('طلب الأشعة غير موجود في المؤسسة.');
     }
     if (!radOrder.signedById || !radOrder.signedAt || !radOrder.signatureHash) {
       return {
@@ -1401,7 +1401,7 @@ export class RadiologyService {
     const { cancelled, audit } = await this.prisma.$transaction(async (tx) => {
       const locked = await lockRadiologyOrder(tx, hospitalId, radiologyOrderId);
       if (!locked || locked.isDeleted) {
-        throw new NotFoundException('طلب الأشعة غير موجود في المنشأة.');
+        throw new NotFoundException('طلب الأشعة غير موجود في المؤسسة.');
       }
       if (locked.radiologyStatus === RadiologyStatus.COMPLETED) {
         throw new ConflictException(

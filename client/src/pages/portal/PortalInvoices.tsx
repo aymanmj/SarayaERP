@@ -305,7 +305,7 @@ export default function PortalInvoices() {
             {gatewaysUnavailable || gateways.length === 0 ? (
               <div className="portal-form">
                 <p className="text-sm text-amber-300">
-                  الدفع الإلكتروني غير متاح حالياً لدى هذه المنشأة. يرجى السداد
+                  الدفع الإلكتروني غير متاح حالياً لدى هذه المؤسسة. يرجى السداد
                   في شباك الخزينة.
                 </p>
               </div>

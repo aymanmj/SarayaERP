@@ -75,7 +75,7 @@ export async function adjustPharmacyStock(
       where: { id: userId, hospitalId, isActive: true, isDeleted: false },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   const existing = await tx.stockTransaction.findUnique({
     where: { manualRequestKey: requestKey },
   });
@@ -89,7 +89,7 @@ export async function adjustPharmacyStock(
     { id: number }[]
   >`SELECT id FROM "Product" WHERE id=${drugItemId} AND "hospitalId"=${hospitalId} AND "isActive"=true AND "isDeleted"=false AND type='DRUG' FOR UPDATE`;
   if (rows.length !== 1)
-    throw new NotFoundException('الدواء غير متاح ضمن المنشأة');
+    throw new NotFoundException('الدواء غير متاح ضمن المؤسسة');
   const product = await tx.product.findUniqueOrThrow({
     where: { id: drugItemId },
     include: { category: true },

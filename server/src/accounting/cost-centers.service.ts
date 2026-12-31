@@ -47,7 +47,7 @@ export class CostCentersService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('مركز التكلفة غير موجود ضمن هذه المنشأة.');
+      throw new NotFoundException('مركز التكلفة غير موجود ضمن هذه المؤسسة.');
     }
     return this.prisma.costCenter.update({
       where: { id },

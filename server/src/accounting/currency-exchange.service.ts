@@ -69,7 +69,7 @@ export class CurrencyExchangeService {
       });
       if (existing) {
         throw new ConflictException(
-          `العملة ${code} مسجلة مسبقًا في هذه المنشأة`,
+          `العملة ${code} مسجلة مسبقًا في هذه المؤسسة`,
         );
       }
 
@@ -170,12 +170,12 @@ export class CurrencyExchangeService {
 
       if (!fromCurr) {
         throw new NotFoundException(
-          'عملة المصدر غير موجودة أو غير نشطة في هذه المنشأة',
+          'عملة المصدر غير موجودة أو غير نشطة في هذه المؤسسة',
         );
       }
       if (!toCurr) {
         throw new NotFoundException(
-          'عملة الهدف غير موجودة أو غير نشطة في هذه المنشأة',
+          'عملة الهدف غير موجودة أو غير نشطة في هذه المؤسسة',
         );
       }
 
@@ -255,7 +255,7 @@ export class CurrencyExchangeService {
         },
       });
       if (!existing) {
-        throw new NotFoundException('سعر الصرف غير موجود في هذه المنشأة');
+        throw new NotFoundException('سعر الصرف غير موجود في هذه المؤسسة');
       }
       if (existing.isVerified) {
         throw new ConflictException('تم اعتماد هذا السعر مسبقًا');

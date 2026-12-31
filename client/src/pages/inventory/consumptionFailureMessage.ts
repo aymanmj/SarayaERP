@@ -16,7 +16,7 @@ const messages: Record<string, { ar: string; en: string }> = {
     en: "Insufficient product summary stock; reconcile inventory",
   },
   ACCOUNT_MAPPING_INVALID: {
-    ar: "حسابات فئة المخزون غير صالحة أو خارج المنشأة",
+    ar: "حسابات فئة المخزون غير صالحة أو خارج المؤسسة",
     en: "Inventory category accounts are invalid or outside this hospital",
   },
   ACCOUNTING_POSTING_FAILED: {

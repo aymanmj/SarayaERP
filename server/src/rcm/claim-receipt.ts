@@ -68,7 +68,7 @@ export async function collectClaim(
       where: { id: userId, hospitalId, isActive: true, isDeleted: false },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   const replay = await tx.claimReceipt.findUnique({
     where: { requestKey: key },
   });
@@ -144,7 +144,7 @@ export async function collectClaim(
       where: { id: invoice.insuranceProviderId, hospitalId, isActive: true },
     }))
   )
-    throw new BadRequestException('شركة التأمين غير نشطة ضمن المنشأة');
+    throw new BadRequestException('شركة التأمين غير نشطة ضمن المؤسسة');
   const { net: paidBefore } = await claimCollectionBalance(
     tx,
     hospitalId,

@@ -44,7 +44,7 @@ export class RadiologyDoseService {
           },
         });
         if (!radOrder) {
-          throw new NotFoundException('طلب الأشعة غير موجود ضمن المنشأة.');
+          throw new NotFoundException('طلب الأشعة غير موجود ضمن المؤسسة.');
         }
 
         const existing = await tx.radiologyDoseRecord.findUnique({
@@ -178,7 +178,7 @@ export class RadiologyDoseService {
       select: { id: true, fullName: true, mrn: true },
     });
     if (!patient) {
-      throw new NotFoundException('المريض غير موجود ضمن المنشأة.');
+      throw new NotFoundException('المريض غير موجود ضمن المؤسسة.');
     }
 
     const records = await this.prisma.radiologyDoseRecord.findMany({

@@ -236,7 +236,7 @@ export class GatewayClearingLedgerService {
             select: { id: true },
           });
           if (!activeUser) {
-            throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+            throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
           }
 
           const locked = await tx.$queryRaw<Array<{ id: number }>>`
@@ -469,7 +469,7 @@ export class GatewayClearingLedgerService {
         select: { id: true },
       });
       if (!activeUser) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       const locked = await tx.$queryRaw<Array<{ id: number }>>`
@@ -751,7 +751,7 @@ export class GatewayClearingLedgerService {
             select: { id: true },
           });
           if (!activeUser) {
-            throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+            throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
           }
 
           const bank = await tx.bankAccount.findFirst({
@@ -919,7 +919,7 @@ export class GatewayClearingLedgerService {
             select: { id: true },
           });
           if (!activeUser) {
-            throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+            throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
           }
 
           const lockedLine = await tx.$queryRaw<Array<{ id: number }>>`
@@ -985,7 +985,7 @@ export class GatewayClearingLedgerService {
               FOR UPDATE
             `;
             if (lockedEra.length === 0) {
-              throw new NotFoundException('ملف ERA غير موجود ضمن المنشأة');
+              throw new NotFoundException('ملف ERA غير موجود ضمن المؤسسة');
             }
 
             const era = await tx.eRATransaction.findFirstOrThrow({
@@ -1115,7 +1115,7 @@ export class GatewayClearingLedgerService {
             `;
             if (lockedFee.length === 0) {
               throw new NotFoundException(
-                'فاتورة رسوم المشغّل غير موجودة ضمن المنشأة',
+                'فاتورة رسوم المشغّل غير موجودة ضمن المؤسسة',
               );
             }
 

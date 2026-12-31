@@ -141,7 +141,7 @@ export class BloodBankService {
       });
       if (existing) {
         throw new ConflictException(
-          `وحدة الدم برقم (${unitNumber}) مسجلة مسبقًا في هذه المنشأة`,
+          `وحدة الدم برقم (${unitNumber}) مسجلة مسبقًا في هذه المؤسسة`,
         );
       }
 
@@ -207,7 +207,7 @@ export class BloodBankService {
         where: { id: unitId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('وحدة الدم غير موجودة في هذه المنشأة');
+        throw new NotFoundException('وحدة الدم غير موجودة في هذه المؤسسة');
       }
       if (existing.status !== 'QUARANTINED') {
         throw new ConflictException(
@@ -277,7 +277,7 @@ export class BloodBankService {
         where: { id: unitId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('وحدة الدم غير موجودة في هذه المنشأة');
+        throw new NotFoundException('وحدة الدم غير موجودة في هذه المؤسسة');
       }
       if (['TRANSFUSED', 'DISCARDED'].includes(existing.status)) {
         throw new ConflictException(
@@ -384,7 +384,7 @@ export class BloodBankService {
       },
     });
     if (!encounter) {
-      throw new NotFoundException('لا توجد زيارة مطابقة لمريض في هذه المنشأة');
+      throw new NotFoundException('لا توجد زيارة مطابقة لمريض في هذه المؤسسة');
     }
     return encounter;
   }
@@ -423,7 +423,7 @@ export class BloodBankService {
       ]);
 
       if (!patient) {
-        throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+        throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
       }
       if (patient.isDeceased || patient.mergedIntoPatientId) {
         throw new ConflictException(
@@ -436,7 +436,7 @@ export class BloodBankService {
         );
       }
       if (!unit) {
-        throw new NotFoundException('وحدة الدم غير موجودة في هذه المنشأة');
+        throw new NotFoundException('وحدة الدم غير موجودة في هذه المؤسسة');
       }
 
       if (unit.screeningStatus !== 'CLEARED') {
@@ -547,7 +547,7 @@ export class BloodBankService {
         where: { id: crossmatchId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('سجل التوافق غير موجود في هذه المنشأة');
+        throw new NotFoundException('سجل التوافق غير موجود في هذه المؤسسة');
       }
       if (existing.status !== 'ACTIVE') {
         throw new ConflictException(
@@ -623,7 +623,7 @@ export class BloodBankService {
         include: { bloodUnit: true },
       });
       if (!existing) {
-        throw new NotFoundException('سجل التوافق غير موجود في هذه المنشأة');
+        throw new NotFoundException('سجل التوافق غير موجود في هذه المؤسسة');
       }
       if (existing.status !== 'ACTIVE') {
         throw new ConflictException(
@@ -736,7 +736,7 @@ export class BloodBankService {
           include: { bloodUnit: true },
         });
         if (!crossmatch) {
-          throw new NotFoundException('سجل التوافق غير موجود في هذه المنشأة');
+          throw new NotFoundException('سجل التوافق غير موجود في هذه المؤسسة');
         }
         if (crossmatch.status !== 'ACTIVE') {
           throw new ConflictException(
@@ -857,7 +857,7 @@ export class BloodBankService {
           },
         });
         if (!existing) {
-          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
+          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المؤسسة');
         }
         if (existing.status !== 'ISSUED') {
           throw new ConflictException(
@@ -975,7 +975,7 @@ export class BloodBankService {
           },
         });
         if (!existing) {
-          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
+          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المؤسسة');
         }
         if (existing.status !== 'VERIFIED_BEDSIDE') {
           throw new ConflictException(
@@ -1069,7 +1069,7 @@ export class BloodBankService {
         where: { id: transfusionId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
+        throw new NotFoundException('سجل نقل الدم غير موجود في هذه المؤسسة');
       }
       if (requestKey) {
         const lockKey = `blood-transfusion-vitals:${hospitalId}:${requestKey}`;
@@ -1144,7 +1144,7 @@ export class BloodBankService {
           include: { bloodUnit: true },
         });
         if (!existing) {
-          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
+          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المؤسسة');
         }
         if (existing.status !== 'IN_PROGRESS') {
           throw new ConflictException(
@@ -1220,7 +1220,7 @@ export class BloodBankService {
           },
         });
         if (!existing) {
-          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المنشأة');
+          throw new NotFoundException('سجل نقل الدم غير موجود في هذه المؤسسة');
         }
         if (!['IN_PROGRESS', 'COMPLETED'].includes(existing.status)) {
           throw new ConflictException(

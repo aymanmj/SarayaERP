@@ -74,7 +74,7 @@ export class CommissionService {
       });
       if (!doctor) {
         throw new NotFoundException(
-          'الطبيب غير موجود أو غير نشط في هذه المنشأة.',
+          'الطبيب غير موجود أو غير نشط في هذه المؤسسة.',
         );
       }
     }

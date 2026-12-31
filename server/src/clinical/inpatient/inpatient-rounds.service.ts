@@ -21,7 +21,7 @@ export class InpatientRoundsService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
     return encounter;
   }
@@ -38,7 +38,7 @@ export class InpatientRoundsService {
       select: { id: true },
     });
     if (!item) {
-      throw new NotFoundException('بند خطة الرعاية غير موجود في هذه المنشأة');
+      throw new NotFoundException('بند خطة الرعاية غير موجود في هذه المؤسسة');
     }
     return item;
   }

@@ -545,7 +545,7 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
       where: { id: deviceId, hospitalId },
     });
     if (!device) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
 
     const startedAt = Date.now();
@@ -588,7 +588,7 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
       where: { id: deviceId, hospitalId },
     });
     if (!device) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
 
     const effectiveProtocol = protocolOverride ?? device.protocol;
@@ -630,7 +630,7 @@ export class IntegrationService implements OnModuleInit, OnModuleDestroy {
       include: { device: { select: { protocol: true } } },
     });
     if (!log) {
-      throw new NotFoundException('سجل التكامل غير موجود في هذه المنشأة.');
+      throw new NotFoundException('سجل التكامل غير موجود في هذه المؤسسة.');
     }
     if (log.direction !== IntegrationDirection.INBOUND) {
       throw new BadRequestException(

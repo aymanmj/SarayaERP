@@ -36,7 +36,7 @@ export class IcuController {
   private requireHospitalId(req: AuthenticatedRequest): number {
     const hospitalId = Number(req?.user?.hospitalId);
     if (!Number.isInteger(hospitalId) || hospitalId <= 0) {
-      throw new UnauthorizedException('معرّف المنشأة مفقود من جلسة المستخدم');
+      throw new UnauthorizedException('معرّف المؤسسة مفقود من جلسة المستخدم');
     }
     return hospitalId;
   }

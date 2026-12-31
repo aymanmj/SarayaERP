@@ -117,7 +117,7 @@ export class PatientGovernanceService {
       },
     });
     if (!patient) {
-      throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
     }
 
     const [mergeHistory, deathEvents] = await Promise.all([
@@ -194,7 +194,7 @@ export class PatientGovernanceService {
 
       if (!source || !target) {
         throw new NotFoundException(
-          'أحد ملفي المريض غير موجود ضمن هذه المنشأة',
+          'أحد ملفي المريض غير موجود ضمن هذه المؤسسة',
         );
       }
 
@@ -933,7 +933,7 @@ export class PatientGovernanceService {
         },
       });
       if (!patient) {
-        throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+        throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
       }
       if (patient.mergedIntoPatientId !== null) {
         throw new ConflictException(
@@ -1217,7 +1217,7 @@ export class PatientGovernanceService {
         select: { id: true, isDeceased: true },
       });
       if (!patient) {
-        throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+        throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
       }
       if (!patient.isDeceased) {
         throw new ConflictException('ملف المريض غير مسجّل كمتوفى حاليًا');
@@ -1300,7 +1300,7 @@ export class PatientGovernanceService {
         select: { id: true, isDeceased: true },
       });
       if (!patient) {
-        throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+        throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
       }
 
       const requestEvent = await tx.patientDeathEvent.findFirst({

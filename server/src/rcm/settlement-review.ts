@@ -70,7 +70,7 @@ export function reviewSettlement(
           select: { id: true },
         }))
       )
-        throw new NotFoundException('الدفعة أو المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('الدفعة أو المستخدم غير متاح ضمن المؤسسة');
       const prior = await tx.nationalSettlementReview.findUnique({
         where: { batchId_requestId: { batchId, requestId } },
       });

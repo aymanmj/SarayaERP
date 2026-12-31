@@ -65,7 +65,7 @@ export async function applyInsuranceSettlementCredit(
       select: { id: true },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
 
   await tx.$queryRaw`SELECT id FROM "InsuranceSettlement" WHERE id = ${settlementId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   const settlement = await tx.insuranceSettlement.findFirst({
@@ -139,7 +139,7 @@ export async function applyInsuranceSettlementCredit(
       select: { id: true },
     }))
   )
-    throw new BadRequestException('شركة التأمين غير نشطة ضمن المنشأة');
+    throw new BadRequestException('شركة التأمين غير نشطة ضمن المؤسسة');
 
   const prepared = await prepareSettlementAllocations(
     tx,

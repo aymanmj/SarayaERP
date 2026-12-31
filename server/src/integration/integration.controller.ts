@@ -113,7 +113,7 @@ export class IntegrationController {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
 
     return this.prisma.medicalDevice.update({
@@ -141,7 +141,7 @@ export class IntegrationController {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -162,7 +162,7 @@ export class IntegrationController {
       select: { id: true },
     });
     if (!device) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
 
     return this.prisma.testMapping.findMany({
@@ -196,10 +196,10 @@ export class IntegrationController {
     ]);
 
     if (!device) {
-      throw new NotFoundException('الجهاز غير موجود في هذه المنشأة.');
+      throw new NotFoundException('الجهاز غير موجود في هذه المؤسسة.');
     }
     if (!labTest) {
-      throw new NotFoundException('التحليل المخبري غير موجود في هذه المنشأة.');
+      throw new NotFoundException('التحليل المخبري غير موجود في هذه المؤسسة.');
     }
 
     return this.prisma.testMapping.create({
@@ -222,7 +222,7 @@ export class IntegrationController {
       select: { id: true },
     });
     if (!mapping) {
-      throw new NotFoundException('ربط الكود غير موجود في هذه المنشأة.');
+      throw new NotFoundException('ربط الكود غير موجود في هذه المؤسسة.');
     }
 
     return this.prisma.testMapping.delete({ where: { id: mapping.id } });

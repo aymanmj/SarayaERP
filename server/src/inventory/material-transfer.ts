@@ -49,7 +49,7 @@ export async function transferWarehouses(
     where: { id: { in: [from, to] }, hospitalId, isActive: true },
   });
   if (count !== 2)
-    bad('مخزنا المصدر والوجهة يجب أن يكونا نشطين وضمن المنشأة نفسها');
+    bad('مخزنا المصدر والوجهة يجب أن يكونا نشطين وضمن المؤسسة نفسها');
 }
 export async function validateTransferRequest(
   tx: Tx,
@@ -71,7 +71,7 @@ export async function validateTransferRequest(
         isDeleted: false,
       },
     });
-    if (!product) bad('الصنف غير نشط أو خارج المنشأة');
+    if (!product) bad('الصنف غير نشط أو خارج المؤسسة');
     if (
       item.uomId &&
       item.uomId !== product.baseUomId &&
@@ -89,7 +89,7 @@ async function lockProducts(tx: Tx, hospitalId: number, ids: number[]) {
     const rows = await tx.$queryRaw<
       { id: number }[]
     >`SELECT id FROM "Product" WHERE id=${id} AND "hospitalId"=${hospitalId} FOR UPDATE`;
-    if (!rows.length) bad('صنف خارج المنشأة');
+    if (!rows.length) bad('صنف خارج المؤسسة');
   }
 }
 export async function assertOwnedQuantity(
@@ -231,7 +231,7 @@ export async function issueMaterialTransfer(
         },
         include: { category: true },
       });
-      if (!product) bad('الصنف غير نشط أو محذوف أو خارج المنشأة');
+      if (!product) bad('الصنف غير نشط أو محذوف أو خارج المؤسسة');
       // Current bounded contract: global weighted average; other valuation engines remain separate work.
       if (
         product.category &&

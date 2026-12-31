@@ -42,7 +42,7 @@ export async function lockCashier(
       where: { id: cashierId, hospitalId, isActive: true, isDeleted: false },
     }))
   )
-    throw new NotFoundException('الكاشير غير نشط أو لا ينتمي إلى المنشأة');
+    throw new NotFoundException('الكاشير غير نشط أو لا ينتمي إلى المؤسسة');
 }
 
 export async function guardCashierMovement(

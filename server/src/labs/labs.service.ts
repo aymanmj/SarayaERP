@@ -110,7 +110,7 @@ export class LabService {
       });
       if (existing && !existing.isDeleted) {
         throw new ConflictException(
-          `تحليل المختبر بالرمز (${code}) مسجل مسبقًا في هذه المنشأة`,
+          `تحليل المختبر بالرمز (${code}) مسجل مسبقًا في هذه المؤسسة`,
         );
       }
 
@@ -120,7 +120,7 @@ export class LabService {
         });
         if (!svc) {
           throw new NotFoundException(
-            'الخدمة التسعيرية غير موجودة في هذه المنشأة',
+            'الخدمة التسعيرية غير موجودة في هذه المؤسسة',
           );
         }
       }
@@ -189,7 +189,7 @@ export class LabService {
         where: { id: dto.labTestId, hospitalId, isDeleted: false },
       });
       if (!test) {
-        throw new NotFoundException('تحليل المختبر غير موجود في هذه المنشأة');
+        throw new NotFoundException('تحليل المختبر غير موجود في هذه المؤسسة');
       }
 
       if (dto.parameterId) {
@@ -429,7 +429,7 @@ export class LabService {
           !(doctorInfo.accessibleHospitals?.length > 0)))
     ) {
       throw new BadRequestException(
-        'الطبيب غير صالح أو لا يملك صلاحية العمل في هذه المنشأة.',
+        'الطبيب غير صالح أو لا يملك صلاحية العمل في هذه المؤسسة.',
       );
     }
 
@@ -446,7 +446,7 @@ export class LabService {
 
       if (tests.length !== uniqueTestIds.length) {
         throw new BadRequestException(
-          'بعض التحاليل المختارة غير موجودة أو غير نشطة في هذه المنشأة.',
+          'بعض التحاليل المختارة غير موجودة أو غير نشطة في هذه المؤسسة.',
         );
       }
 
@@ -1289,7 +1289,7 @@ export class LabService {
       });
       if (!existing) {
         throw new NotFoundException(
-          'تنبيه القيمة الحرجة غير موجود في هذه المنشأة.',
+          'تنبيه القيمة الحرجة غير موجود في هذه المؤسسة.',
         );
       }
       if (existing.status === 'ACKNOWLEDGED_READBACK') {

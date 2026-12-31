@@ -22,7 +22,7 @@ export class InventoryReportsService {
       select: { id: true },
     });
     if (!wh) {
-      throw new NotFoundException('المخزن غير موجود ضمن هذه المنشأة');
+      throw new NotFoundException('المخزن غير موجود ضمن هذه المؤسسة');
     }
   }
 
@@ -289,7 +289,7 @@ export class InventoryReportsService {
       },
     });
     if (!product) {
-      throw new NotFoundException('الصنف غير موجود ضمن هذه المنشأة');
+      throw new NotFoundException('الصنف غير موجود ضمن هذه المؤسسة');
     }
 
     let toEnd: Date | undefined;

@@ -173,7 +173,7 @@ export class EraProcessingService {
       select: { id: true },
     });
     if (!provider) {
-      throw new BadRequestException('شركة التأمين غير نشطة ضمن المنشأة');
+      throw new BadRequestException('شركة التأمين غير نشطة ضمن المؤسسة');
     }
 
     const totalPaidDec = parseNonNegativeMoney(data.totalPaid, 'totalPaid');
@@ -454,7 +454,7 @@ export class EraProcessingService {
           select: { id: true },
         }))
       ) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       await tx.$queryRaw`SELECT id FROM "ERATransaction" WHERE id = ${eraId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
@@ -618,7 +618,7 @@ export class EraProcessingService {
           select: { id: true },
         }))
       ) {
-        throw new BadRequestException('شركة التأمين غير نشطة ضمن المنشأة');
+        throw new BadRequestException('شركة التأمين غير نشطة ضمن المؤسسة');
       }
 
       if (!era.lineItems.length) {

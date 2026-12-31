@@ -76,12 +76,12 @@ export class SurgeryService {
           where: { id: userId, hospitalId, isActive: true, isDeleted: false },
         }))
       )
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       const warehouses = await tx.$queryRaw<
         { id: number }[]
       >`SELECT id FROM "Warehouse" WHERE id=${dto.warehouseId} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
       if (warehouses.length !== 1)
-        throw new BadRequestException('المخزن غير نشط أو خارج المنشأة');
+        throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة');
       const previous = await tx.surgeryWarehousePolicy.findUnique({
         where: { hospitalId },
       });
@@ -152,7 +152,7 @@ export class SurgeryService {
   }
 
   // --------------------------------------------------------
-  // 3. حجز وجدولة عملية (Booking) داخل معاملة ذرية مع عزل المنشأة
+  // 3. حجز وجدولة عملية (Booking) داخل معاملة ذرية مع عزل المؤسسة
   // --------------------------------------------------------
   async scheduleSurgery(params: {
     hospitalId: number;
@@ -198,7 +198,7 @@ export class SurgeryService {
         where: { id: encounterId, hospitalId, isDeleted: false },
       });
       if (!parent)
-        throw new BadRequestException('الحالة غير موجودة ضمن المنشأة');
+        throw new BadRequestException('الحالة غير موجودة ضمن المؤسسة');
       await tx.$queryRaw`SELECT id FROM "Patient" WHERE id=${parent.patientId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "Encounter" WHERE id=${encounterId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
       // قفل غرفة العمليات لمنع الحجز المتزامن المتضارب والتأكد من ملكيتها للمنشأة
@@ -209,7 +209,7 @@ export class SurgeryService {
       `;
       if (lockedTheatre.length !== 1) {
         throw new BadRequestException(
-          'غرفة العمليات غير موجودة أو غير نشطة في هذه المنشأة.',
+          'غرفة العمليات غير موجودة أو غير نشطة في هذه المؤسسة.',
         );
       }
 
@@ -229,7 +229,7 @@ export class SurgeryService {
         encounter.patient?.isDeleted
       ) {
         throw new BadRequestException(
-          'الحالة العلاجية غير موجودة أو مغلقة أو خارج المنشأة.',
+          'الحالة العلاجية غير موجودة أو مغلقة أو خارج المؤسسة.',
         );
       }
 
@@ -311,7 +311,7 @@ export class SurgeryService {
           });
           if (!staffUser) {
             throw new BadRequestException(
-              'عضو الطاقم الطبي غير موجود أو غير نشط في هذه المنشأة.',
+              'عضو الطاقم الطبي غير موجود أو غير نشط في هذه المؤسسة.',
             );
           }
 
@@ -435,7 +435,7 @@ export class SurgeryService {
         include: { encounter: true },
       });
       if (!identity || identity.encounter.hospitalId !== hospitalId)
-        throw new NotFoundException('العملية غير موجودة ضمن المنشأة');
+        throw new NotFoundException('العملية غير موجودة ضمن المؤسسة');
       await tx.$queryRaw`SELECT id FROM "Patient" WHERE id=${identity.encounter.patientId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "Encounter" WHERE id=${identity.encounterId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
       const locked = await tx.$queryRaw<{ id: number }[]>`
@@ -444,7 +444,7 @@ export class SurgeryService {
         FOR UPDATE
       `;
       if (locked.length !== 1) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       const existingCase = await tx.surgeryCase.findFirstOrThrow({
@@ -612,7 +612,7 @@ export class SurgeryService {
           });
           if (!surgeonUser) {
             throw new BadRequestException(
-              'الجراح الرئيسي المسجل خارج المنشأة.',
+              'الجراح الرئيسي المسجل خارج المؤسسة.',
             );
           }
         }
@@ -718,7 +718,7 @@ export class SurgeryService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+      throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
     }
 
     const updateData: Prisma.SurgeryCaseUncheckedUpdateInput = {
@@ -795,7 +795,7 @@ export class SurgeryService {
         select: { anesthesiaNotes: true },
       });
       if (!existing) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       return tx.surgeryCase.update({
@@ -825,7 +825,7 @@ export class SurgeryService {
         select: { surgeonNotes: true },
       });
       if (!existing) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       return tx.surgeryCase.update({
@@ -855,7 +855,7 @@ export class SurgeryService {
         select: { postOpDiagnosis: true },
       });
       if (!existing) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       return tx.surgeryCase.update({
@@ -870,7 +870,7 @@ export class SurgeryService {
   }
 
   // --------------------------------------------------------
-  // 5. إدارة الطاقم (Team) مع عزل المنشأة وحماية الحالة المكتملة
+  // 5. إدارة الطاقم (Team) مع عزل المؤسسة وحماية الحالة المكتملة
   // --------------------------------------------------------
   async addTeamMember(
     hospitalId: number,
@@ -911,7 +911,7 @@ export class SurgeryService {
         FOR UPDATE
       `;
       if (locked.length !== 1) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
       if (
         locked[0].status === SurgeryStatus.COMPLETED ||
@@ -928,7 +928,7 @@ export class SurgeryService {
       });
       if (!staffUser) {
         throw new BadRequestException(
-          'عضو الطاقم الطبي غير موجود أو غير نشط في هذه المنشأة.',
+          'عضو الطاقم الطبي غير موجود أو غير نشط في هذه المؤسسة.',
         );
       }
 
@@ -970,7 +970,7 @@ export class SurgeryService {
         member.surgeryCase.hospitalId !== hospitalId ||
         (caseId !== undefined && member.surgeryCaseId !== caseId)
       ) {
-        throw new NotFoundException('عضو الطاقم غير موجود ضمن المنشأة.');
+        throw new NotFoundException('عضو الطاقم غير موجود ضمن المؤسسة.');
       }
 
       await tx.$queryRaw`

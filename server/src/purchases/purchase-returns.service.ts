@@ -262,7 +262,7 @@ export class PurchaseReturnsService {
       },
     });
     if (!ret) {
-      throw new NotFoundException('مرتجع المشتريات غير موجود في المنشأة');
+      throw new NotFoundException('مرتجع المشتريات غير موجود في المؤسسة');
     }
 
     const createdBy = ret.createdById
@@ -353,7 +353,7 @@ export class PurchaseReturnsService {
           },
         });
         if (!invoice)
-          throw new NotFoundException('فاتورة الشراء غير موجودة في المنشأة');
+          throw new NotFoundException('فاتورة الشراء غير موجودة في المؤسسة');
         const requestKey = `purchase-return:${hospitalId}:${dto.purchaseInvoiceId}:${dto.requestId}`;
         const previous = await tx.purchaseReturn.findUnique({
           where: { requestKey },

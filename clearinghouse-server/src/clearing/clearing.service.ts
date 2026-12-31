@@ -169,7 +169,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     });
     if (!contract) {
       throw new ForbiddenException(
-        'لا يوجد عقد شبكي نشط وساري بين هذه المنشأة والجهة الضامنة',
+        'لا يوجد عقد شبكي نشط وساري بين هذه المؤسسة والجهة الضامنة',
       );
     }
 
@@ -613,7 +613,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
           const identifiers = validatedClaims[index].identifier as Array<{ value?: string }> | undefined;
           if (!id || (claim.preAuthCaseId && claim.preAuthCaseId !== id) ||
               (dto.claims?.length && identifiers?.[0]?.value !== claim.externalClaimId))
-            throw new BadRequestException('مرجع الموافقة الوطنية لا يطابق المطالبة أو المنشأة');
+            throw new BadRequestException('مرجع الموافقة الوطنية لا يطابق المطالبة أو المؤسسة');
           claim.preAuthCaseId = id;
         });
       }
@@ -2623,7 +2623,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     deliveryId: string, signature: string, timestampIso: string) {
     const providerOrgId = this.assertProviderOrg(actor);
     if (actor.authKind !== 'OAUTH_CLIENT' || !actor.clientId || deliveryId !== dto.requestId)
-      throw new ForbiddenException('يلزم عميل المنشأة الموقّع');
+      throw new ForbiddenException('يلزم عميل المؤسسة الموقّع');
     const client = await this.prisma.integrationClient.findFirst({
       where: { actorType: ActorType.PROVIDER, clientId: actor.clientId, providerOrgId, isActive: true },
     });
@@ -2637,7 +2637,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         targetActorType: ActorType.PROVIDER, targetOrgId: providerOrgId,
         eventType: 'CLAIM_APPEAL_SETTLED', entityType: 'ClaimAppeal',
         payload: { path: ['disbursementNumber'], equals: disbursementNumber } } });
-      if (!notice) throw new NotFoundException('الحوالة غير متاحة لهذه المنشأة');
+      if (!notice) throw new NotFoundException('الحوالة غير متاحة لهذه المؤسسة');
       const appealId = notice.entityId;
       await tx.$queryRaw`SELECT "appealId" FROM "AppealDisbursement" WHERE "appealId"=${appealId} FOR UPDATE`;
       const payment = await tx.appealDisbursement.findFirstOrThrow({
@@ -2676,7 +2676,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
     deliveryId: string, signature: string, timestampIso: string) {
     const providerOrgId = this.assertProviderOrg(actor);
     if (actor.authKind !== 'OAUTH_CLIENT' || !actor.clientId || deliveryId !== dto.requestId)
-      throw new ForbiddenException('يلزم عميل المنشأة الموقّع');
+      throw new ForbiddenException('يلزم عميل المؤسسة الموقّع');
     const client = await this.prisma.integrationClient.findFirst({
       where: { actorType: ActorType.PROVIDER, clientId: actor.clientId, providerOrgId, isActive: true },
     });
@@ -2690,7 +2690,7 @@ export class ClearingService implements OnModuleInit, OnModuleDestroy {
         targetActorType: ActorType.PROVIDER, targetOrgId: providerOrgId,
         eventType: 'CLAIM_BATCH_SETTLEMENT_CORRECTED', entityType: 'SettlementDisbursement',
         payload: { path: ['correctionNumber'], equals: correctionNumber } } });
-      if (!notice) throw new NotFoundException('إشعار التصحيح غير متاح لهذه المنشأة');
+      if (!notice) throw new NotFoundException('إشعار التصحيح غير متاح لهذه المؤسسة');
       const source = await tx.settlementDisbursement.findFirstOrThrow({
         where: { id: notice.entityId, providerOrgId }, include: { payer: true },
       });

@@ -79,7 +79,7 @@ export class BankReconciliationService {
 
         if (!glAccount) {
           throw new NotFoundException(
-            'حساب الأستاذ العام غير موجود أو غير نشط في هذه المنشأة',
+            'حساب الأستاذ العام غير موجود أو غير نشط في هذه المؤسسة',
           );
         }
         if (glAccount.type !== 'ASSET') {
@@ -89,7 +89,7 @@ export class BankReconciliationService {
         }
         if (!currency) {
           throw new NotFoundException(
-            'العملة المحددة غير موجودة أو غير نشطة في هذه المنشأة',
+            'العملة المحددة غير موجودة أو غير نشطة في هذه المؤسسة',
           );
         }
 
@@ -106,7 +106,7 @@ export class BankReconciliationService {
         }
         if (existingNumber) {
           throw new ConflictException(
-            `رقم الحساب البنكي (${accountNumber}) مسجل مسبقًا في هذه المنشأة`,
+            `رقم الحساب البنكي (${accountNumber}) مسجل مسبقًا في هذه المؤسسة`,
           );
         }
 
@@ -188,7 +188,7 @@ export class BankReconciliationService {
       });
       if (!bankAccount) {
         throw new NotFoundException(
-          'الحساب البنكي غير موجود أو غير نشط في هذه المنشأة',
+          'الحساب البنكي غير موجود أو غير نشط في هذه المؤسسة',
         );
       }
 
@@ -575,7 +575,7 @@ export class BankReconciliationService {
         where: { id: itemId, hospitalId },
       });
       if (!item) {
-        throw new NotFoundException('بند كشف البنك غير موجود في هذه المنشأة');
+        throw new NotFoundException('بند كشف البنك غير موجود في هذه المؤسسة');
       }
 
       const lockedSession = await this.lockEditableSession(
@@ -598,7 +598,7 @@ export class BankReconciliationService {
       });
       if (!line) {
         throw new NotFoundException(
-          'سطر القيد المحاسبي غير موجود أو لا ينتمي لحساب هذا البنك في هذه المنشأة',
+          'سطر القيد المحاسبي غير موجود أو لا ينتمي لحساب هذا البنك في هذه المؤسسة',
         );
       }
       if (line.treasuryStatementMatch) {
@@ -668,7 +668,7 @@ export class BankReconciliationService {
         where: { id: itemId, hospitalId },
       });
       if (!item) {
-        throw new NotFoundException('بند كشف البنك غير موجود في هذه المنشأة');
+        throw new NotFoundException('بند كشف البنك غير موجود في هذه المؤسسة');
       }
 
       const lockedSession = await this.lockEditableSession(
@@ -732,7 +732,7 @@ export class BankReconciliationService {
         where: { id: itemId, hospitalId },
       });
       if (!item) {
-        throw new NotFoundException('بند كشف البنك غير موجود في هذه المنشأة');
+        throw new NotFoundException('بند كشف البنك غير موجود في هذه المؤسسة');
       }
 
       const lockedSession = await this.lockEditableSession(
@@ -954,7 +954,7 @@ export class BankReconciliationService {
       });
       if (!existing) {
         throw new NotFoundException(
-          'جلسة التسوية البنكية غير موجودة في هذه المنشأة',
+          'جلسة التسوية البنكية غير موجودة في هذه المؤسسة',
         );
       }
       if (existing.status === 'CLOSED') {
@@ -1043,7 +1043,7 @@ export class BankReconciliationService {
       });
       if (!acc) {
         throw new NotFoundException(
-          'الحساب المقابل غير موجود أو غير نشط في هذه المنشأة',
+          'الحساب المقابل غير موجود أو غير نشط في هذه المؤسسة',
         );
       }
       return acc.id;
@@ -1064,7 +1064,7 @@ export class BankReconciliationService {
     });
     if (!mapping) {
       throw new BadRequestException(
-        `الحساب النظامي (${key}) غير مهيأ أو غير نشط في دليل الحسابات لهذه المنشأة`,
+        `الحساب النظامي (${key}) غير مهيأ أو غير نشط في دليل الحسابات لهذه المؤسسة`,
       );
     }
     return mapping.accountId;
@@ -1084,7 +1084,7 @@ export class BankReconciliationService {
     });
     if (!session) {
       throw new NotFoundException(
-        'جلسة التسوية البنكية غير موجودة في هذه المنشأة',
+        'جلسة التسوية البنكية غير موجودة في هذه المؤسسة',
       );
     }
     if (session.status === 'CLOSED') {
@@ -1204,7 +1204,7 @@ export class BankReconciliationService {
 
     if (!session) {
       throw new NotFoundException(
-        'جلسة التسوية البنكية غير موجودة في هذه المنشأة',
+        'جلسة التسوية البنكية غير موجودة في هذه المؤسسة',
       );
     }
 
@@ -1359,7 +1359,7 @@ export class BankReconciliationService {
         include: { currency: true, account: true },
       });
       if (!bankAccount) {
-        throw new NotFoundException('الحساب البنكي غير موجود ضمن المنشأة.');
+        throw new NotFoundException('الحساب البنكي غير موجود ضمن المؤسسة.');
       }
       if (bankAccount.currency.isBase) {
         throw new BadRequestException(
@@ -1388,7 +1388,7 @@ export class BankReconciliationService {
       });
       if (!baseCurrency) {
         throw new BadRequestException(
-          'لا توجد عملة أساسية مفعّلة لهذه المنشأة.',
+          'لا توجد عملة أساسية مفعّلة لهذه المؤسسة.',
         );
       }
 

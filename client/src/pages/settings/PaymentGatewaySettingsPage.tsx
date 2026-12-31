@@ -566,7 +566,7 @@ function ProviderConfigCard({
           </div>
         ) : (
           <span className="text-xs text-slate-500">
-            احفظ الإعدادات لتوليد رابط Webhook الخاص بهذه المنشأة.
+            احفظ الإعدادات لتوليد رابط Webhook الخاص بهذه المؤسسة.
           </span>
         )}
 

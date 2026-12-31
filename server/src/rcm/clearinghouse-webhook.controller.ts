@@ -13,7 +13,7 @@ import { NationalClearinghouseConnectorService } from './national-clearinghouse-
 /**
  * مستقبل الإشعارات الآلية الموقّعة بـ HMAC-SHA256 من المنصة الوطنية للتأمين الصحي والمقاصة (NCHIC).
  * يستقبل طلبات PING_HEALTHCHECK وCLAIM_BATCH_ADJUDICATED وPREAUTH_DECISION عبر الخوادم بدون JWT موظف،
- * وتُستنتج هوية المنشأة حصريًا من سجل ClaimBatch المطابق داخل قاعدة البيانات.
+ * وتُستنتج هوية المؤسسة حصريًا من سجل ClaimBatch المطابق داخل قاعدة البيانات.
  */
 @ApiTags('RCM Clearinghouse Webhooks')
 @Controller('webhooks/clearinghouse')

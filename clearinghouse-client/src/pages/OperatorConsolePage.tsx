@@ -457,7 +457,7 @@ export const OperatorConsolePage: React.FC = () => {
         clearingFeeRate: ctrFeeRate,
         defaultCopayRate: ctrCopayRate,
       });
-      setNotice(`تم تفعيل العقد الشبكي (${ctrCode}) بين المنشأة والضامن`);
+      setNotice(`تم تفعيل العقد الشبكي (${ctrCode}) بين المؤسسة والضامن`);
       setCtrCode("");
       await loadAll();
     } catch (err) {

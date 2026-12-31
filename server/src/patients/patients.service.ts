@@ -227,7 +227,7 @@ export class PatientsService {
 
     // ─── MPI Consent Record ────────────────────────────────────────────────────
     // الربط الوطني يحدث تلقائياً دائماً (لا يتحكم فيه أحد).
-    // لكن مشاركة البيانات قد تستلزم موافقة المريض عبر OTP — حسب إعداد المنشأة.
+    // لكن مشاركة البيانات قد تستلزم موافقة المريض عبر OTP — حسب إعداد المؤسسة.
     if (globalPatientId) {
       try {
         const requireOtp = await this.getRequireOtpSetting(hospitalId);
@@ -236,7 +236,7 @@ export class PatientsService {
           data: {
             globalPatientId,
             hospitalId,
-            // إذا لم تطلب المنشأة OTP → مشاركة مباشرة (ACTIVE)
+            // إذا لم تطلب المؤسسة OTP → مشاركة مباشرة (ACTIVE)
             // إذا طلبت OTP → الاشتراط معلّق حتى التحقق (PENDING_OTP)
             status: requireOtp ? 'PENDING_OTP' : 'ACTIVE',
             consentType: 'FULL',
@@ -257,7 +257,7 @@ export class PatientsService {
     return newPatient;
   }
 
-  /** يقرأ إعداد requirePatientOTP من المنشأة أو المستشفى */
+  /** يقرأ إعداد requirePatientOTP من المؤسسة أو المستشفى */
   private async getRequireOtpSetting(hospitalId: number): Promise<boolean> {
     // أولاً: هل للمستشفى منظومة أم مستقل؟
     const hospital = await this.prisma.hospital.findUnique({

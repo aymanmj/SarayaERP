@@ -28,7 +28,7 @@ export class IcuService {
       select: { id: true, status: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
     if (requireOpen && encounter.status !== 'OPEN') {
       throw new BadRequestException('لا يمكن تعديل بيانات حالة مغلقة أو ملغاة');

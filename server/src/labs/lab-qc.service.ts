@@ -47,7 +47,7 @@ export class LabQcService {
         select: { id: true, code: true, name: true },
       });
       if (!test) {
-        throw new NotFoundException('الفحص المخبري غير موجود ضمن المنشأة.');
+        throw new NotFoundException('الفحص المخبري غير موجود ضمن المؤسسة.');
       }
 
       const analyzerName = dto.analyzerName.trim();
@@ -123,7 +123,7 @@ export class LabQcService {
       });
       if (!lot) {
         throw new NotFoundException(
-          'تشغيلة ضبط الجودة غير موجودة ضمن المنشأة.',
+          'تشغيلة ضبط الجودة غير موجودة ضمن المؤسسة.',
         );
       }
 
@@ -196,7 +196,7 @@ export class LabQcService {
         where: { id: runId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('قراءة ضبط الجودة غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('قراءة ضبط الجودة غير موجودة ضمن المؤسسة.');
       }
       if (existing.performedById === reviewedById) {
         throw new ConflictException(
@@ -239,7 +239,7 @@ export class LabQcService {
       include: { test: { select: { id: true, code: true, name: true } } },
     });
     if (!lot) {
-      throw new NotFoundException('تشغيلة ضبط الجودة غير موجودة ضمن المنشأة.');
+      throw new NotFoundException('تشغيلة ضبط الجودة غير موجودة ضمن المؤسسة.');
     }
 
     const runs = await this.prisma.labQcRun.findMany({

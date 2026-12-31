@@ -220,7 +220,7 @@ export default function ActivationPage() {
 
               {licenseInfo.hospitalName && (
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-slate-500">المنشأة</span>
+                  <span className="text-xs text-slate-500">المؤسسة</span>
                   <span className="text-xs text-white font-medium">{licenseInfo.hospitalName}</span>
                 </div>
               )}

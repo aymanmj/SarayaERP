@@ -79,7 +79,7 @@ async function loadPacsExam(
     },
   });
   if (!exam)
-    throw new NotFoundException('مراجع طلب الأشعة غير متاحة في المنشأة');
+    throw new NotFoundException('مراجع طلب الأشعة غير متاحة في المؤسسة');
   return exam;
 }
 
@@ -359,7 +359,7 @@ export class RadiologyPacsService {
       },
     });
     if (!exam) {
-      throw new NotFoundException('مراجع طلب الأشعة غير متاحة في المنشأة');
+      throw new NotFoundException('مراجع طلب الأشعة غير متاحة في المؤسسة');
     }
     if (exam.dicomStudyUid) {
       return { studyInstanceUid: exam.dicomStudyUid, alreadyLinked: true };

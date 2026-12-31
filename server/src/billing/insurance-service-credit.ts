@@ -62,7 +62,7 @@ async function assertActiveActor(
       select: { id: true },
     }))
   )
-    throw new BadRequestException('المستخدم غير متاح ضمن المنشأة');
+    throw new BadRequestException('المستخدم غير متاح ضمن المؤسسة');
 }
 
 async function validateCredit(

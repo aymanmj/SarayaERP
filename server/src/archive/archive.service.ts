@@ -82,7 +82,7 @@ const DEFAULT_CATEGORIES: ReadonlyArray<{
 }> = [
   {
     code: 'CAT-LIC',
-    name: 'رخص واعتمادات المنشأة',
+    name: 'رخص واعتمادات المؤسسة',
     nameEn: 'Facility Licenses & Accreditations',
   },
   {
@@ -322,7 +322,7 @@ export class ArchiveService {
         select: { id: true },
       });
       if (!parent) {
-        throw new BadRequestException('التصنيف الأب غير موجود في هذه المنشأة.');
+        throw new BadRequestException('التصنيف الأب غير موجود في هذه المؤسسة.');
       }
     }
 
@@ -380,7 +380,7 @@ export class ArchiveService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('التصنيف غير موجود في هذه المنشأة.');
+      throw new NotFoundException('التصنيف غير موجود في هذه المؤسسة.');
     }
 
     if (dto.parentId !== undefined && dto.parentId !== null) {
@@ -438,7 +438,7 @@ export class ArchiveService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('التصنيف غير موجود في هذه المنشأة.');
+      throw new NotFoundException('التصنيف غير موجود في هذه المؤسسة.');
     }
     const updated = await this.prisma.$transaction(async (tx) => {
       const saved = await tx.archiveCategory.update({
@@ -546,7 +546,7 @@ export class ArchiveService {
       },
     });
     if (!doc) {
-      throw new NotFoundException('المستند المؤرشف غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند المؤرشف غير موجود في هذه المؤسسة.');
     }
     return doc;
   }
@@ -564,7 +564,7 @@ export class ArchiveService {
         select: { id: true },
       });
       if (!cat) {
-        throw new BadRequestException('التصنيف المحدد غير موجود في المنشأة.');
+        throw new BadRequestException('التصنيف المحدد غير موجود في المؤسسة.');
       }
     }
 
@@ -696,7 +696,7 @@ export class ArchiveService {
       where: { id, hospitalId, deletedAt: null },
     });
     if (!existing) {
-      throw new NotFoundException('المستند غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند غير موجود في هذه المؤسسة.');
     }
 
     if (dto.categoryId) {
@@ -705,7 +705,7 @@ export class ArchiveService {
         select: { id: true },
       });
       if (!cat) {
-        throw new BadRequestException('التصنيف المحدد غير موجود في المنشأة.');
+        throw new BadRequestException('التصنيف المحدد غير موجود في المؤسسة.');
       }
     }
 
@@ -754,7 +754,7 @@ export class ArchiveService {
       where: { id, hospitalId, deletedAt: null },
     });
     if (!existing) {
-      throw new NotFoundException('المستند غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند غير موجود في هذه المؤسسة.');
     }
     return this.updateDocument(
       hospitalId,
@@ -777,7 +777,7 @@ export class ArchiveService {
       where: { id: documentId, hospitalId, deletedAt: null },
     });
     if (!doc) {
-      throw new NotFoundException('المستند غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند غير موجود في هذه المؤسسة.');
     }
 
     const prepared = await this.scanAndPrepareEncryptedFile(
@@ -954,7 +954,7 @@ export class ArchiveService {
       where: { id, hospitalId, deletedAt: null },
     });
     if (!doc) {
-      throw new NotFoundException('المستند غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند غير موجود في هذه المؤسسة.');
     }
     return this.decryptAndAuditStoredFile({
       hospitalId,
@@ -985,7 +985,7 @@ export class ArchiveService {
       },
     });
     if (!version) {
-      throw new NotFoundException('نسخة المستند غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('نسخة المستند غير موجودة في هذه المؤسسة.');
     }
     return this.decryptAndAuditStoredFile({
       hospitalId,
@@ -1011,7 +1011,7 @@ export class ArchiveService {
       select: { id: true, documentNo: true, title: true },
     });
     if (!existing) {
-      throw new NotFoundException('المستند غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المستند غير موجود في هذه المؤسسة.');
     }
 
     const audit = await this.prisma.$transaction(async (tx) => {
@@ -1109,7 +1109,7 @@ export class ArchiveService {
       },
     });
     if (!item) {
-      throw new NotFoundException('المراسلة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('المراسلة غير موجودة في هذه المؤسسة.');
     }
     return item;
   }
@@ -1126,7 +1126,7 @@ export class ArchiveService {
         select: { id: true },
       });
       if (!doc) {
-        throw new BadRequestException('المستند المرتبط غير موجود في المنشأة.');
+        throw new BadRequestException('المستند المرتبط غير موجود في المؤسسة.');
       }
     }
     if (dto.relatedCorrespondenceId) {
@@ -1227,7 +1227,7 @@ export class ArchiveService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('المراسلة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('المراسلة غير موجودة في هذه المؤسسة.');
     }
     if (dto.documentId) {
       const doc = await this.prisma.archiveDocument.findFirst({
@@ -1305,7 +1305,7 @@ export class ArchiveService {
       select: { id: true, correspondenceNo: true },
     });
     if (!existing) {
-      throw new NotFoundException('المراسلة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('المراسلة غير موجودة في هذه المؤسسة.');
     }
 
     const audit = await this.prisma.$transaction(async (tx) => {
@@ -1336,7 +1336,7 @@ export class ArchiveService {
       where: { id: correspondenceId, hospitalId },
     });
     if (!correspondence) {
-      throw new NotFoundException('المراسلة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('المراسلة غير موجودة في هذه المؤسسة.');
     }
 
     const toUser = await this.prisma.user.findFirst({
@@ -1350,7 +1350,7 @@ export class ArchiveService {
     });
     if (!toUser) {
       throw new NotFoundException(
-        'المستخدم المحال إليه غير موجود أو غير نشط في هذه المنشأة.',
+        'المستخدم المحال إليه غير موجود أو غير نشط في هذه المؤسسة.',
       );
     }
 

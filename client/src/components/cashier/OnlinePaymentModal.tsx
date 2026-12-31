@@ -365,7 +365,7 @@ export function OnlinePaymentModal({
             </div>
           ) : gateways.length === 0 ? (
             <div className="rounded-xl border border-amber-500/30 bg-amber-950/30 p-4 text-amber-200">
-              لا توجد بوابات دفع إلكتروني مفعّلة حالياً لهذه المنشأة. فعّل
+              لا توجد بوابات دفع إلكتروني مفعّلة حالياً لهذه المؤسسة. فعّل
               إحداها من صفحة «إعدادات بوابات الدفع الإلكتروني».
             </div>
           ) : (

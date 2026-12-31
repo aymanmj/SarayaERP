@@ -58,7 +58,7 @@ export async function invoiceReceipts(
       },
     }))
   )
-    throw new BadRequestException('المورد غير متاح ضمن المنشأة');
+    throw new BadRequestException('المورد غير متاح ضمن المؤسسة');
   const ids = [...data.grnIds].sort((a, b) => a - b);
   for (const id of ids)
     await tx.$queryRaw`SELECT id FROM "GoodsReceipt" WHERE id=${id} AND "hospitalId"=${data.hospitalId} FOR UPDATE`;

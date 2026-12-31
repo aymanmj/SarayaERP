@@ -29,7 +29,7 @@ export class ReferralService {
       select: { id: true },
     });
     if (!patient) {
-      throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
     }
 
     const receivingDoctor = await this.prisma.user.findFirst({
@@ -38,7 +38,7 @@ export class ReferralService {
     });
     if (!receivingDoctor || !receivingDoctor.isActive) {
       throw new BadRequestException(
-        'الطبيب المحول إليه غير موجود أو غير نشط في هذه المنشأة',
+        'الطبيب المحول إليه غير موجود أو غير نشط في هذه المؤسسة',
       );
     }
 
@@ -48,7 +48,7 @@ export class ReferralService {
         select: { id: true, patientId: true },
       });
       if (!encounter) {
-        throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
       }
       if (encounter.patientId !== data.patientId) {
         throw new BadRequestException('الحالة المختارة لا تطابق المريض المحدد');

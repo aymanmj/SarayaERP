@@ -149,7 +149,7 @@ export class LabSpecimenService {
         },
       });
       if (!labOrder) {
-        throw new NotFoundException('طلب التحليل غير موجود في هذه المنشأة');
+        throw new NotFoundException('طلب التحليل غير موجود في هذه المؤسسة');
       }
       if (labOrder.order.status === OrderStatus.CANCELLED) {
         throw new ConflictException('لا يمكن سحب عينة لطلب تحليل ملغى');
@@ -193,7 +193,7 @@ export class LabSpecimenService {
       });
       if (duplicateBarcode) {
         throw new ConflictException(
-          'رقم باركود العينة مستخدم مسبقًا في هذه المنشأة',
+          'رقم باركود العينة مستخدم مسبقًا في هذه المؤسسة',
         );
       }
 
@@ -296,7 +296,7 @@ export class LabSpecimenService {
     });
     if (!specimen) {
       throw new NotFoundException(
-        'العينة غير موجودة بهذا الباركود في هذه المنشأة',
+        'العينة غير موجودة بهذا الباركود في هذه المؤسسة',
       );
     }
     return specimen;
@@ -314,7 +314,7 @@ export class LabSpecimenService {
       },
     });
     if (!labOrder) {
-      throw new NotFoundException('طلب التحليل غير موجود في هذه المنشأة');
+      throw new NotFoundException('طلب التحليل غير موجود في هذه المؤسسة');
     }
 
     const [specimens, cultureReports] = await Promise.all([
@@ -346,7 +346,7 @@ export class LabSpecimenService {
         where: { id: specimenId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('العينة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('العينة غير موجودة في هذه المؤسسة');
       }
       if (existing.status !== 'COLLECTED' && existing.status !== 'IN_TRANSIT') {
         throw new ConflictException(
@@ -430,7 +430,7 @@ export class LabSpecimenService {
         where: { id: specimenId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('العينة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('العينة غير موجودة في هذه المؤسسة');
       }
       if (
         ['REJECTED', 'RECOLLECT_REQUESTED', 'DISPOSED'].includes(
@@ -530,7 +530,7 @@ export class LabSpecimenService {
         where: { id: specimenId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('العينة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('العينة غير موجودة في هذه المؤسسة');
       }
       if (!allowedFrom[dto.status].includes(existing.status)) {
         throw new ConflictException(
@@ -634,7 +634,7 @@ export class LabSpecimenService {
         select: { id: true },
       });
       if (!labOrder) {
-        throw new NotFoundException('طلب التحليل غير موجود في هذه المنشأة');
+        throw new NotFoundException('طلب التحليل غير موجود في هذه المؤسسة');
       }
 
       if (dto.specimenId) {
@@ -799,7 +799,7 @@ export class LabSpecimenService {
         },
       });
       if (!existing) {
-        throw new NotFoundException('تقرير المزرعة غير موجود في هذه المنشأة');
+        throw new NotFoundException('تقرير المزرعة غير موجود في هذه المؤسسة');
       }
       if (existing.status === 'FINAL_VERIFIED') {
         throw new ConflictException('تقرير المزرعة معتمد نهائيًا مسبقًا');

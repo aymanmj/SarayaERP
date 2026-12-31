@@ -315,7 +315,7 @@ export async function uploadPreAuthAttachment(
           select: { id: true },
         });
         if (!activeUser) {
-          throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
         }
 
         const activeCount = await tx.preAuthorizationAttachment.count({
@@ -501,7 +501,7 @@ export async function retirePreAuthAttachment(
         select: { id: true },
       });
       if (!activeUser) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       const existing = await tx.preAuthorizationAttachment.findFirst({

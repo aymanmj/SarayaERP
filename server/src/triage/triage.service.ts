@@ -94,7 +94,7 @@ export class TriageService {
           select: { id: true, patientId: true, status: true, type: true },
         });
         if (!encounter) {
-          throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+          throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
         }
         if (encounter.type !== EncounterType.ER) {
           throw new BadRequestException('تقييم الفرز مخصص لحالات الطوارئ فقط');

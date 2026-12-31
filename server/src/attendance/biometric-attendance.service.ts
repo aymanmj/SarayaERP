@@ -191,7 +191,7 @@ export class BiometricAttendanceService {
         where: { id: deviceId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('جهاز البصمة غير موجود في هذه المنشأة.');
+        throw new NotFoundException('جهاز البصمة غير موجود في هذه المؤسسة.');
       }
 
       const saved = await tx.biometricDevice.update({
@@ -264,7 +264,7 @@ export class BiometricAttendanceService {
         select: { id: true },
       });
       if (!emp) {
-        throw new NotFoundException('الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
       }
 
       const conflict = await tx.user.findFirst({
@@ -277,7 +277,7 @@ export class BiometricAttendanceService {
       });
       if (conflict) {
         throw new ConflictException(
-          'رقم البصمة هذا مرتبط بموظف آخر في نفس المنشأة.',
+          'رقم البصمة هذا مرتبط بموظف آخر في نفس المؤسسة.',
         );
       }
 
@@ -508,7 +508,7 @@ export class BiometricAttendanceService {
       },
     });
     if (!dev) {
-      throw new NotFoundException('جهاز البصمة غير موجود في هذه المنشأة.');
+      throw new NotFoundException('جهاز البصمة غير موجود في هذه المؤسسة.');
     }
 
     const summary = await this.ingestAdmsAttlog(
@@ -575,7 +575,7 @@ export class BiometricAttendanceService {
         select: { id: true, userId: true },
       });
       if (!record) {
-        throw new NotFoundException('سجل الحضور غير موجود في هذه المنشأة.');
+        throw new NotFoundException('سجل الحضور غير موجود في هذه المؤسسة.');
       }
 
       const mov = await tx.attendanceMovement.create({
@@ -743,7 +743,7 @@ export class BiometricAttendanceService {
         select: { id: true },
       });
       if (!emp) {
-        throw new NotFoundException('الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الموظف غير موجود في هذه المؤسسة.');
       }
 
       const saved = await tx.attendanceRecord.upsert({
@@ -803,7 +803,7 @@ export class BiometricAttendanceService {
         },
       });
       if (!existing) {
-        throw new NotFoundException('سجل الحضور غير موجود في هذه المنشأة.');
+        throw new NotFoundException('سجل الحضور غير موجود في هذه المؤسسة.');
       }
 
       const saved = await tx.attendanceRecord.update({
@@ -909,7 +909,7 @@ export class BiometricAttendanceService {
         where: { id: holidayId, hospitalId },
       });
       if (!existing) {
-        throw new NotFoundException('العطلة الرسمية غير موجودة في المنشأة.');
+        throw new NotFoundException('العطلة الرسمية غير موجودة في المؤسسة.');
       }
       const saved = await tx.holiday.update({
         where: { id: existing.id },

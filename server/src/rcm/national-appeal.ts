@@ -29,7 +29,7 @@ async function lockClaim(
     select: { batchId: true, invoiceId: true },
   });
   if (!target?.batchId)
-    throw new NotFoundException('لا توجد مطالبة ضمن دفعة لهذه المنشأة');
+    throw new NotFoundException('لا توجد مطالبة ضمن دفعة لهذه المؤسسة');
   await tx.$queryRaw`SELECT id FROM "ClaimBatch" WHERE id=${target.batchId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "ERATransaction" WHERE id=(SELECT "eraTransactionId" FROM "ClaimBatch" WHERE id=${target.batchId}) FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id=${target.invoiceId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
@@ -436,7 +436,7 @@ export async function receiveAppealDecision(
       typeof externalAppealId !== 'string' ||
       !externalAppealId.startsWith(prefix)
     )
-      throw new ConflictException('مرجع الطعن لا يطابق المنشأة');
+      throw new ConflictException('مرجع الطعن لا يطابق المؤسسة');
     const appeal = await tx.nationalClaimAppeal.findUnique({
       where: { requestId: externalAppealId.slice(prefix.length) },
     });

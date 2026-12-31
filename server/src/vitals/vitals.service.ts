@@ -101,7 +101,7 @@ export class VitalsService {
           },
         });
         if (!encounter)
-          throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+          throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
         if (requestKey) {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${requestKey}, 0))`;
           const previous = await tx.vitalSign.findUnique({

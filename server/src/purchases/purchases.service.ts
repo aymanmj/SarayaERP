@@ -251,7 +251,7 @@ export class PurchasesService {
           select: { id: true },
         }))
       ) {
-        throw new NotFoundException('المستخدم غير نشط أو خارج المنشأة.');
+        throw new NotFoundException('المستخدم غير نشط أو خارج المؤسسة.');
       }
 
       const supplier = await tx.supplier.findFirst({
@@ -305,7 +305,7 @@ export class PurchasesService {
           });
           if (!acc) {
             throw new BadRequestException(
-              'حساب البند غير صالح أو خارج المنشأة.',
+              'حساب البند غير صالح أو خارج المؤسسة.',
             );
           }
         }
@@ -351,7 +351,7 @@ export class PurchasesService {
           select: { id: true },
         }))
       ) {
-        throw new NotFoundException('المستخدم غير نشط أو خارج المنشأة.');
+        throw new NotFoundException('المستخدم غير نشط أو خارج المؤسسة.');
       }
 
       await tx.$queryRaw`SELECT id FROM "PurchaseInvoice" WHERE id=${purchaseInvoiceId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
@@ -390,14 +390,14 @@ export class PurchasesService {
           select: { id: true },
         }))
       ) {
-        throw new BadRequestException('المورد غير نشط أو خارج المنشأة.');
+        throw new BadRequestException('المورد غير نشط أو خارج المؤسسة.');
       }
 
       const warehouses = await tx.$queryRaw<
         { id: number }[]
       >`SELECT id FROM "Warehouse" WHERE id=${inv.warehouseId} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
       if (warehouses.length !== 1) {
-        throw new BadRequestException('المخزن غير نشط أو خارج المنشأة.');
+        throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة.');
       }
 
       if (
@@ -794,7 +794,7 @@ export class PurchasesService {
           select: { id: true },
         }))
       ) {
-        throw new NotFoundException('المستخدم غير نشط أو خارج المنشأة.');
+        throw new NotFoundException('المستخدم غير نشط أو خارج المؤسسة.');
       }
 
       await tx.$queryRaw`SELECT id FROM "PurchaseInvoice" WHERE id=${purchaseInvoiceId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
@@ -894,7 +894,7 @@ export class PurchasesService {
           });
           if (!acc) {
             throw new BadRequestException(
-              'حساب البند غير صالح أو خارج المنشأة.',
+              'حساب البند غير صالح أو خارج المؤسسة.',
             );
           }
         }

@@ -41,7 +41,7 @@ export async function medicationContext(
     where: { id: encounterId, hospitalId, isDeleted: false },
     select: { patientId: true },
   });
-  if (!identity) throw new NotFoundException('الحالة غير موجودة ضمن المنشأة');
+  if (!identity) throw new NotFoundException('الحالة غير موجودة ضمن المؤسسة');
   const patient = await tx.$queryRaw<
     { id: number }[]
   >`SELECT id FROM "Patient" WHERE id=${identity.patientId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
@@ -53,7 +53,7 @@ export async function medicationContext(
     { id: number }[]
   >`SELECT p.id FROM "Prescription" p JOIN "PrescriptionItem" i ON i."prescriptionId"=p.id WHERE i.id=${itemId} AND p."hospitalId"=${hospitalId} AND p."encounterId"=${encounterId} FOR UPDATE OF p`;
   if (prescription.length !== 1)
-    throw new NotFoundException('البند لا يخص الحالة والمنشأة');
+    throw new NotFoundException('البند لا يخص الحالة والمؤسسة');
   await tx.$queryRaw`SELECT id FROM "PrescriptionItem" WHERE id=${itemId} FOR UPDATE`;
   await tx.$queryRaw`SELECT p.id FROM "Product" p JOIN "PrescriptionItem" i ON i."productId"=p.id WHERE i.id=${itemId} AND p."hospitalId"=${hospitalId} FOR SHARE OF p`;
   const encounter = await tx.encounter.findFirstOrThrow({
@@ -225,7 +225,7 @@ export async function administer(
       },
     },
   });
-  if (!actor) throw new NotFoundException('المستخدم غير نشط ضمن المنشأة');
+  if (!actor) throw new NotFoundException('المستخدم غير نشط ضمن المؤسسة');
   const roles = actor.userRoles.map((r) => r.role.name);
   const permissions = new Set(
     actor.userRoles.flatMap((r) =>

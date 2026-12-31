@@ -873,7 +873,7 @@ export class BillingService {
     if (!payment || !payment.invoice)
       throw new NotFoundException('لم يتم العثور على هذه الدفعة.');
     if (payment.invoice.hospitalId !== hospitalId)
-      throw new NotFoundException('الدفعة لا تتبع هذه المنشأة.');
+      throw new NotFoundException('الدفعة لا تتبع هذه المؤسسة.');
     const invoice = payment.invoice;
     const encounter = invoice.encounter;
     const fixedAmount = Money.toFixed(Money.fromPrisma(payment.amount), 3);

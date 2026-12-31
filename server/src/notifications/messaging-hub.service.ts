@@ -738,7 +738,7 @@ export class MessagingHubService {
       where: { id: logId, hospitalId },
     });
     if (!log) {
-      throw new NotFoundException('سجل الرسالة غير موجود لهذه المنشأة');
+      throw new NotFoundException('سجل الرسالة غير موجود لهذه المؤسسة');
     }
 
     const config = await this.prisma.notificationChannelConfig.findUnique({

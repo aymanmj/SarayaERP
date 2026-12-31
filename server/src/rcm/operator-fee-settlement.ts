@@ -43,7 +43,7 @@ export async function lockBatch(
     select: { id: true },
   });
   if (!batch || !actor)
-    throw new NotFoundException('الدفعة أو المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('الدفعة أو المستخدم غير متاح ضمن المؤسسة');
 }
 
 export async function requireOutstanding(

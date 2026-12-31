@@ -554,7 +554,7 @@ export class NphiesClaimService {
           where: { id: patientIdInt, hospitalId },
         });
         if (!localPatient) {
-          throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+          throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
         }
       }
     }
@@ -717,7 +717,7 @@ export class NphiesClaimService {
 
     if (!claim) {
       throw new NotFoundException(
-        'المطالبة غير موجودة أو لا تنتمي لهذه المنشأة',
+        'المطالبة غير موجودة أو لا تنتمي لهذه المؤسسة',
       );
     }
 

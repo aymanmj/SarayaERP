@@ -116,7 +116,7 @@ export async function calculateCoverageExact(
     include: { category: true },
   });
 
-  // --- الحالة 0: مريض نقدي (لا يوجد تأمين أو البوليصة غير نشطة/منتهية/خارج المنشأة) ---
+  // --- الحالة 0: مريض نقدي (لا يوجد تأمين أو البوليصة غير نشطة/منتهية/خارج المؤسسة) ---
   const policy = patient?.insurancePolicy;
   const now = new Date();
   const isNotStartedYet =

@@ -89,7 +89,7 @@ export class BudgetsCashFlowService {
         select: { id: true, status: true },
       });
       if (!fy) {
-        throw new NotFoundException('السنة المالية غير موجودة في هذه المنشأة.');
+        throw new NotFoundException('السنة المالية غير موجودة في هذه المؤسسة.');
       }
       if (fy.status !== 'OPEN') {
         throw new ConflictException('لا يمكن تعديل الموازنة لسنة مالية مغلقة.');
@@ -109,7 +109,7 @@ export class BudgetsCashFlowService {
           select: { id: true },
         });
         if (!cc) {
-          throw new NotFoundException('مركز التكلفة غير موجود في المنشأة.');
+          throw new NotFoundException('مركز التكلفة غير موجود في المؤسسة.');
         }
       }
 
@@ -181,7 +181,7 @@ export class BudgetsCashFlowService {
       include: { periods: { orderBy: { periodIndex: 'asc' } } },
     });
     if (!fy) {
-      throw new NotFoundException('السنة المالية غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('السنة المالية غير موجودة في هذه المؤسسة.');
     }
 
     const lines = await this.prisma.budgetLine.findMany({

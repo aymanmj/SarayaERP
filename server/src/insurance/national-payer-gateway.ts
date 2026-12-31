@@ -430,7 +430,7 @@ export async function reviewPayerPreAuth(
           select: { id: true },
         });
         if (!activeUser) {
-          throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+          throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
         }
 
         const preScope = await tx.preAuthorization.findFirst({

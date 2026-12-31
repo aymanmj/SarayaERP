@@ -1453,7 +1453,7 @@ export class AppointmentsService {
 //       where: { id: patientId, hospitalId, isDeleted: false },
 //     });
 //     if (!patient) {
-//       throw new BadRequestException('المريض غير موجود في هذه المنشأة.');
+//       throw new BadRequestException('المريض غير موجود في هذه المؤسسة.');
 //     }
 
 //     // ✅ منطق الحد الأقصى للمواعيد اليومية للطبيب

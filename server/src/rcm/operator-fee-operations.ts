@@ -69,7 +69,7 @@ async function requireOffsetGroup(
   });
   if (notes.length !== memberIds.length || !memberIds.includes(note.id))
     throw new ConflictException(
-      'تعذر العثور على جميع الإشعارات غير المصرفية المتاحة ضمن المنشأة',
+      'تعذر العثور على جميع الإشعارات غير المصرفية المتاحة ضمن المؤسسة',
     );
   const totals = new Map<number, OperatorFeeNote[]>();
   for (const member of notes) {
@@ -399,7 +399,7 @@ export async function approveOperatorOperation(
         },
       });
       if (!operation)
-        throw new NotFoundException('الإجراء غير متاح ضمن المنشأة');
+        throw new NotFoundException('الإجراء غير متاح ضمن المؤسسة');
       const memberIds = operation.members.map((member) => member.noteId);
       if (operation.approvedAt) {
         if (

@@ -88,7 +88,7 @@ export async function postInsuranceSettlement(
       select: { id: true },
     }))
   )
-    throw new BadRequestException('المستخدم غير متاح ضمن المنشأة');
+    throw new BadRequestException('المستخدم غير متاح ضمن المؤسسة');
 
   const previous = await tx.insuranceSettlement.findUnique({
     where: { hospitalId_bankReference: { hospitalId, bankReference } },
@@ -125,7 +125,7 @@ export async function postInsuranceSettlement(
       select: { id: true },
     }))
   )
-    throw new BadRequestException('شركة التأمين غير نشطة ضمن المنشأة');
+    throw new BadRequestException('شركة التأمين غير نشطة ضمن المؤسسة');
 
   const entryDate = new Date();
   const { financialYear, period } = await financialPeriod(

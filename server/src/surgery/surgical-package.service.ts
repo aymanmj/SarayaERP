@@ -179,7 +179,7 @@ export class SurgicalPackageService {
         select: { id: true },
       });
       if (!enc) {
-        throw new NotFoundException('الزيارة غير موجودة في هذه المنشأة.');
+        throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
       }
 
       const pkg = await tx.surgicalPackage.findFirst({
@@ -251,7 +251,7 @@ export class SurgicalPackageService {
       },
     });
     if (!enrollment) {
-      throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المنشأة.');
+      throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المؤسسة.');
     }
 
     const charges = await tx.encounterCharge.findMany({
@@ -323,7 +323,7 @@ export class SurgicalPackageService {
       >`SELECT "id", "hospitalId", "status" FROM "EncounterPackageEnrollment" WHERE "id" = ${enrollmentId} FOR UPDATE`;
 
       if (!locked.length || locked[0].hospitalId !== hospitalId) {
-        throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المنشأة.');
+        throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المؤسسة.');
       }
       if (locked[0].status !== 'ACTIVE') {
         throw new ConflictException(
@@ -473,7 +473,7 @@ export class SurgicalPackageService {
       >`SELECT "id", "hospitalId", "status", "invoiceId" FROM "EncounterPackageEnrollment" WHERE "id" = ${enrollmentId} FOR UPDATE`;
 
       if (!locked.length || locked[0].hospitalId !== hospitalId) {
-        throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المنشأة.');
+        throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المؤسسة.');
       }
       if (locked[0].status !== 'SETTLED') {
         throw new ConflictException(
@@ -535,7 +535,7 @@ export class SurgicalPackageService {
           select: { id: true, name: true, accountId: true },
         });
         if (!provider) {
-          throw new NotFoundException('جهة التأمين غير موجودة ضمن المنشأة.');
+          throw new NotFoundException('جهة التأمين غير موجودة ضمن المؤسسة.');
         }
         if (insuranceCoveragePercent === undefined) {
           if (activePolicy) {
@@ -852,7 +852,7 @@ export class SurgicalPackageService {
       where: { id: enrollmentId, hospitalId },
     });
     if (!e) {
-      throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المنشأة.');
+      throw new NotFoundException('تسجيل الحزمة غير موجود في هذه المؤسسة.');
     }
     if (!e.signatureHash || !e.settledById) {
       return { valid: false, status: e.status, reason: 'UNSETTLED' };

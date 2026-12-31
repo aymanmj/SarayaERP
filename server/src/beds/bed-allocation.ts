@@ -26,7 +26,7 @@ export async function lockBedEncounter(
     where: { id: encounterId, hospitalId, isDeleted: false },
   });
   if (!identity)
-    throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+    throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
   await tx.$queryRaw`SELECT "id" FROM "Patient" WHERE "id" = ${identity.patientId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   await tx.$queryRaw`SELECT "id" FROM "Encounter" WHERE "id" = ${encounterId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   const encounter = await tx.encounter.findFirst({
@@ -61,7 +61,7 @@ export async function lockActiveAdmission(
   const identity = await tx.admission.findFirst({
     where: { id: admissionId, hospitalId },
   });
-  if (!identity) throw new NotFoundException('الدخول غير موجود في هذه المنشأة');
+  if (!identity) throw new NotFoundException('الدخول غير موجود في هذه المؤسسة');
   const encounter = await lockBedEncounter(
     tx,
     hospitalId,
@@ -125,7 +125,7 @@ export async function bedLocation(
     where: { id: bedId, hospitalId, isActive: true },
     include: { room: true, ward: true },
   });
-  if (!bed) throw new NotFoundException('السرير غير موجود في هذه المنشأة');
+  if (!bed) throw new NotFoundException('السرير غير موجود في هذه المؤسسة');
   if (
     !bed.room.isActive ||
     !bed.ward.isActive ||

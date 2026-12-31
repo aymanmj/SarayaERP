@@ -275,7 +275,7 @@ export class InvoiceRefundsService {
     });
     if (!refund) {
       throw new NotFoundException(
-        'سند الاسترداد غير موجود ضمن الفاتورة والمنشأة',
+        'سند الاسترداد غير موجود ضمن الفاتورة والمؤسسة',
       );
     }
 

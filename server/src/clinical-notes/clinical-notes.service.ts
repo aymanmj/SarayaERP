@@ -159,7 +159,7 @@ export class ClinicalNotesService {
         select: { id: true, patientId: true, hospitalId: true },
       });
       if (!encounterRecord) {
-        throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
       }
 
       if (isAddendum && dto.parentNoteId) {
@@ -252,7 +252,7 @@ export class ClinicalNotesService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
 
     return this.prisma.clinicalNote.findMany({

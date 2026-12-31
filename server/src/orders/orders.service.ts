@@ -33,7 +33,7 @@ export class OrdersService {
     });
 
     if (!enc) {
-      throw new NotFoundException('Encounter غير موجود في هذه المنشأة');
+      throw new NotFoundException('Encounter غير موجود في هذه المؤسسة');
     }
 
     if (enc.status !== 'OPEN') {
@@ -98,7 +98,7 @@ export class OrdersService {
     });
 
     if (!enc) {
-      throw new NotFoundException('Encounter غير موجود في هذه المنشأة');
+      throw new NotFoundException('Encounter غير موجود في هذه المؤسسة');
     }
 
     return this.prisma.order.findMany({

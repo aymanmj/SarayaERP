@@ -76,7 +76,7 @@ export class ConsumptionOperationsService {
           where: { id: dto.warehouseId, hospitalId, isActive: true },
         }))
       )
-        throw new BadRequestException('المخزن غير نشط أو خارج المنشأة');
+        throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة');
       const old = await tx.consumptionWarehousePolicy.findUnique({
         where: { hospitalId },
       });

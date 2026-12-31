@@ -119,7 +119,7 @@ export class NphiesEligibilityService {
           where: { id: patientIdInt, hospitalId },
         });
         if (!localPatient) {
-          throw new NotFoundException('المريض غير موجود في هذه المنشأة');
+          throw new NotFoundException('المريض غير موجود في هذه المؤسسة');
         }
       }
     }

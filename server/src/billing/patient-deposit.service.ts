@@ -70,7 +70,7 @@ export class PatientDepositService {
       { id: number }[]
     >`SELECT id FROM "Patient" WHERE id=${patientId} AND "hospitalId"=${hospitalId} AND "isDeleted"=false FOR UPDATE`;
     if (rows.length !== 1)
-      throw new NotFoundException('المريض غير موجود ضمن المنشأة');
+      throw new NotFoundException('المريض غير موجود ضمن المؤسسة');
     if (
       userId &&
       !(await tx.user.findFirst({
@@ -85,7 +85,7 @@ export class PatientDepositService {
           where: { id: encounterId, hospitalId, patientId, isDeleted: false },
         }))
       )
-        throw new NotFoundException('الحالة لا تخص المريض والمنشأة');
+        throw new NotFoundException('الحالة لا تخص المريض والمؤسسة');
     }
   }
   async getPatientDepositBalance(

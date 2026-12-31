@@ -185,7 +185,7 @@ async function legacyRoomCharge(
     where: { id: admission.bed.ward.serviceItemId, hospitalId, isActive: true },
   });
   if (!service)
-    throw new BadRequestException('خدمة الإقامة غير مهيأة لهذه المنشأة');
+    throw new BadRequestException('خدمة الإقامة غير مهيأة لهذه المؤسسة');
   const charged = await tx.encounterCharge.aggregate({
     where: {
       hospitalId,

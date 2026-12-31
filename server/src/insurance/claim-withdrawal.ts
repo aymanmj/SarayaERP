@@ -66,7 +66,7 @@ export async function recordClaimWithdrawal(
       select: { id: true },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   await tx.$queryRaw`SELECT id FROM "Claim" WHERE "hospitalId" = ${hospitalId} AND "invoiceId" = ${invoiceId} ORDER BY id FOR UPDATE`;
   const claims = await tx.claim.findMany({ where: { hospitalId, invoiceId } });
   const claim = claims[0];

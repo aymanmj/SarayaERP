@@ -290,7 +290,7 @@ export class PaymentGatewayService {
       });
       if (!bankAccount) {
         throw new BadRequestException(
-          'حساب البنك المحدد للتسوية غير موجود أو غير نشط في هذه المنشأة',
+          'حساب البنك المحدد للتسوية غير موجود أو غير نشط في هذه المؤسسة',
         );
       }
     }
@@ -468,7 +468,7 @@ export class PaymentGatewayService {
         },
       });
       if (!invoice) {
-        throw new NotFoundException('الفاتورة غير موجودة في هذه المنشأة');
+        throw new NotFoundException('الفاتورة غير موجودة في هذه المؤسسة');
       }
       const { balance } = await adjustmentBalance(
         this.prisma,
@@ -504,7 +504,7 @@ export class PaymentGatewayService {
       select: { id: true },
     });
     if (!invoice) {
-      throw new NotFoundException('الفاتورة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الفاتورة غير موجودة في هذه المؤسسة');
     }
 
     const rows = await this.prisma.paymentTransaction.findMany({
@@ -624,7 +624,7 @@ export class PaymentGatewayService {
     });
     if (!config || !config.isActive) {
       throw new BadRequestException(
-        `بوابة الدفع ${provider} غير مفعّلة لهذه المنشأة`,
+        `بوابة الدفع ${provider} غير مفعّلة لهذه المؤسسة`,
       );
     }
     if (
@@ -1090,7 +1090,7 @@ export class PaymentGatewayService {
     });
     if (!config || !config.isActive) {
       throw new NotFoundException(
-        'إعدادات بوابة الدفع غير مفعّلة لهذه المنشأة',
+        'إعدادات بوابة الدفع غير مفعّلة لهذه المؤسسة',
       );
     }
 

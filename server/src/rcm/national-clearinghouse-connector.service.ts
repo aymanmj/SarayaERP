@@ -530,7 +530,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     });
 
     if (!batch) {
-      throw new NotFoundException('دفعة المطالبات غير موجودة ضمن المنشأة');
+      throw new NotFoundException('دفعة المطالبات غير موجودة ضمن المؤسسة');
     }
 
     const hospitalCode = batch.hospital.code || `HOSP-${batch.hospital.id}`;
@@ -1305,7 +1305,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       },
     });
     if (!preAuth) {
-      throw new NotFoundException('طلب الموافقة المسبقة غير موجود ضمن المنشأة');
+      throw new NotFoundException('طلب الموافقة المسبقة غير موجود ضمن المؤسسة');
     }
     if (preAuth.status !== 'PENDING') {
       throw new BadRequestException(
@@ -1472,7 +1472,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
       attachmentRecords.length !== requestedAttachmentIds.length
     ) {
       throw new BadRequestException(
-        'أحد المرفقات المحددة غير موجود أو محذوف أو لا ينتمي لهذا الطلب ضمن المنشأة',
+        'أحد المرفقات المحددة غير موجود أو محذوف أو لا ينتمي لهذا الطلب ضمن المؤسسة',
       );
     }
     const attachmentRefs = attachmentRecords.map((att) => ({
@@ -2123,7 +2123,7 @@ export class NationalClearinghouseConnectorService implements OnModuleDestroy {
     });
     if (!batch) {
       throw new NotFoundException(
-        `الدفعة (${payload.externalBatchId}) غير موجودة ضمن المنشأة`,
+        `الدفعة (${payload.externalBatchId}) غير موجودة ضمن المؤسسة`,
       );
     }
 

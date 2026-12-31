@@ -51,7 +51,7 @@ export class SurgicalSafetyService {
       select: { id: true, fullName: true },
     });
     if (!user) {
-      throw new NotFoundException(`${label} غير متاح أو غير نشط ضمن المنشأة.`);
+      throw new NotFoundException(`${label} غير متاح أو غير نشط ضمن المؤسسة.`);
     }
     return user;
   }
@@ -89,7 +89,7 @@ export class SurgicalSafetyService {
       },
     });
     if (!surgeryCase) {
-      throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+      throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
     }
 
     const completedPhases = new Set(
@@ -140,7 +140,7 @@ export class SurgicalSafetyService {
         },
       });
       if (!surgeryCase) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       const existingPhases = new Set(
@@ -288,7 +288,7 @@ export class SurgicalSafetyService {
         select: { id: true, status: true },
       });
       if (!surgeryCase) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
       if (
         surgeryCase.status === 'COMPLETED' ||
@@ -347,7 +347,7 @@ export class SurgicalSafetyService {
         where: { id: countItemId, hospitalId },
       });
       if (!item) {
-        throw new NotFoundException('بند العدّ الجراحي غير موجود ضمن المنشأة.');
+        throw new NotFoundException('بند العدّ الجراحي غير موجود ضمن المؤسسة.');
       }
       if (item.status !== 'OPEN') {
         throw new ConflictException(
@@ -392,7 +392,7 @@ export class SurgicalSafetyService {
         where: { id: countItemId, hospitalId },
       });
       if (!item) {
-        throw new NotFoundException('بند العدّ الجراحي غير موجود ضمن المنشأة.');
+        throw new NotFoundException('بند العدّ الجراحي غير موجود ضمن المؤسسة.');
       }
       if (item.status !== 'OPEN' && item.status !== 'DISCREPANCY') {
         throw new ConflictException('تم إنهاء وإقفال هذا البند مسبقًا.');
@@ -475,7 +475,7 @@ export class SurgicalSafetyService {
         });
         if (!item) {
           throw new NotFoundException(
-            'بند العدّ الجراحي غير موجود ضمن المنشأة.',
+            'بند العدّ الجراحي غير موجود ضمن المؤسسة.',
           );
         }
         if (item.status !== 'DISCREPANCY') {
@@ -569,7 +569,7 @@ export class SurgicalSafetyService {
         select: { id: true },
       });
       if (!surgeryCase) {
-        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المنشأة.');
+        throw new NotFoundException('العملية الجراحية غير موجودة ضمن المؤسسة.');
       }
 
       const existing = await tx.anesthesiaRecord.findUnique({
@@ -712,7 +712,7 @@ export class SurgicalSafetyService {
           },
         });
         if (!existing) {
-          throw new NotFoundException('ملف الولادة غير موجود ضمن المنشأة.');
+          throw new NotFoundException('ملف الولادة غير موجود ضمن المؤسسة.');
         }
         if (existing.deliverySignedAt) {
           throw new ConflictException('تم توقيع وتأمين ملف الولادة مسبقًا.');

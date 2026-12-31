@@ -43,7 +43,7 @@ export class ProcurementService {
         select: { id: true },
       });
       if (!user) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       if (data.departmentId !== undefined && data.departmentId !== null) {
@@ -58,7 +58,7 @@ export class ProcurementService {
         });
         if (!dept) {
           throw new BadRequestException(
-            'القسم غير موجود أو غير نشط في المنشأة',
+            'القسم غير موجود أو غير نشط في المؤسسة',
           );
         }
       }
@@ -73,7 +73,7 @@ export class ProcurementService {
         },
       });
       if (products.length !== uniqueProductIds.length) {
-        throw new BadRequestException('بعض المنتجات غير صالحة أو خارج المنشأة');
+        throw new BadRequestException('بعض المنتجات غير صالحة أو خارج المؤسسة');
       }
       const productMap = new Map(products.map((p) => [p.id, p]));
 
@@ -87,7 +87,7 @@ export class ProcurementService {
       });
       if (uoms.length !== uniqueUomIds.length) {
         throw new BadRequestException(
-          'بعض وحدات القياس غير صالحة أو غير نشطة في المنشأة',
+          'بعض وحدات القياس غير صالحة أو غير نشطة في المؤسسة',
         );
       }
 
@@ -186,7 +186,7 @@ export class ProcurementService {
         select: { id: true },
       });
       if (!user) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       const supplier = await tx.supplier.findFirst({
@@ -194,7 +194,7 @@ export class ProcurementService {
         select: { id: true },
       });
       if (!supplier) {
-        throw new BadRequestException('المورد غير موجود أو غير نشط في المنشأة');
+        throw new BadRequestException('المورد غير موجود أو غير نشط في المؤسسة');
       }
 
       const pr = await tx.purchaseRequest.findFirst({
@@ -310,7 +310,7 @@ export class ProcurementService {
         select: { id: true },
       });
       if (!user) {
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       }
 
       const supplier = await tx.supplier.findFirst({
@@ -322,7 +322,7 @@ export class ProcurementService {
         select: { id: true },
       });
       if (!supplier) {
-        throw new BadRequestException('المورد غير موجود أو غير نشط في المنشأة');
+        throw new BadRequestException('المورد غير موجود أو غير نشط في المؤسسة');
       }
 
       const uniqueProductIds = [...new Set(data.items.map((i) => i.productId))];
@@ -349,7 +349,7 @@ export class ProcurementService {
       });
       if (uoms.length !== uniqueUomIds.length) {
         throw new BadRequestException(
-          'بعض وحدات القياس غير صالحة أو غير نشطة في المنشأة',
+          'بعض وحدات القياس غير صالحة أو غير نشطة في المؤسسة',
         );
       }
 
@@ -506,7 +506,7 @@ export class ProcurementService {
           where: { id: userId, hospitalId, isActive: true, isDeleted: false },
         }))
       )
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       const po = await tx.purchaseOrder.findFirst({
         where: { id, hospitalId },
       });

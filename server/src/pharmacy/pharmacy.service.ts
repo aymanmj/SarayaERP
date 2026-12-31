@@ -83,7 +83,7 @@ export class PharmacyService {
     >`SELECT e.id FROM "Encounter" e JOIN "Prescription" r ON r."encounterId"=e.id WHERE r.id=${prescriptionId} AND r."hospitalId"=${hospitalId} AND e."hospitalId"=${hospitalId} AND e."patientId"=r."patientId" AND e."isDeleted"=false FOR UPDATE OF e`;
     if (patients.length !== 1 || encounters.length !== 1)
       throw new NotFoundException(
-        'الوصفة أو المريض أو الحالة غير متاحين ضمن المنشأة',
+        'الوصفة أو المريض أو الحالة غير متاحين ضمن المؤسسة',
       );
     await tx.$queryRaw`SELECT id FROM "Prescription" WHERE id=${prescriptionId} AND "hospitalId"=${hospitalId} FOR UPDATE`;
     const lines = await tx.prescriptionItem.findMany({
@@ -103,7 +103,7 @@ export class PharmacyService {
         { id: number }[]
       >`SELECT id FROM "Product" WHERE id=${id} AND "hospitalId"=${hospitalId} AND "isActive"=true AND "isDeleted"=false AND type='DRUG' FOR UPDATE`;
       if (rows.length !== 1)
-        throw new BadRequestException('الصنف خارج المنشأة أو غير متاح');
+        throw new BadRequestException('الصنف خارج المؤسسة أو غير متاح');
     }
   }
   private validateDispenseItems(
@@ -208,12 +208,12 @@ export class PharmacyService {
           where: { id: userId, hospitalId, isActive: true, isDeleted: false },
         }))
       )
-        throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+        throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
       const warehouses = await tx.$queryRaw<
         { id: number }[]
       >`SELECT id FROM "Warehouse" WHERE id=${dto.warehouseId} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
       if (warehouses.length !== 1)
-        throw new BadRequestException('المخزن غير نشط أو خارج المنشأة');
+        throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة');
       const previous = await tx.pharmacyWarehousePolicy.findUnique({
         where: { hospitalId },
       });
@@ -261,7 +261,7 @@ export class PharmacyService {
     >`SELECT id FROM "Warehouse" WHERE id=${policy.warehouseId} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
     if (warehouses.length !== 1)
       throw new BadRequestException(
-        'مخزن الصيدلية غير نشط أو خارج المنشأة؛راجع إعداد المصدر',
+        'مخزن الصيدلية غير نشط أو خارج المؤسسة؛راجع إعداد المصدر',
       );
     return policy.warehouseId;
   }
@@ -1277,7 +1277,7 @@ export class PharmacyService {
         prescription.hospitalId !== hospitalId ||
         prescription.encounter.status !== 'OPEN'
       )
-        throw new BadRequestException('الوصفة خارج المنشأة أو الحالة مغلقة');
+        throw new BadRequestException('الوصفة خارج المؤسسة أو الحالة مغلقة');
       if (finalPartial && prescription.encounter.type !== 'OPD')
         throw new BadRequestException(
           'إقفال الصرف الجزئي متاح لوصفات العيادات الخارجية',
@@ -1705,7 +1705,7 @@ export class PharmacyService {
         prescription.hospitalId !== hospitalId ||
         prescription.encounter.status !== 'OPEN'
       )
-        throw new BadRequestException('الوصفة خارج المنشأة أو الحالة مغلقة');
+        throw new BadRequestException('الوصفة خارج المؤسسة أو الحالة مغلقة');
       if (prescription.prepaidInvoiceId != null)
         throw new BadRequestException(
           'هذه الوصفة مرتبطة بفاتورة خزينة؛ استخدم الصرف دون تحصيل جديد',

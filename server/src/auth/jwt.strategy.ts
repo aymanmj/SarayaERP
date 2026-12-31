@@ -146,7 +146,7 @@ export class JwtStrategy
     });
     if (!user)
       throw new UnauthorizedException(
-        'الحساب أو المنشأة غير نشط أو تغير نطاق الحساب؛ يلزم تسجيل الدخول',
+        'الحساب أو المؤسسة غير نشط أو تغير نطاق الحساب؛ يلزم تسجيل الدخول',
       );
     if (
       !Number.isSafeInteger(payload.authVersion ?? 0) ||
@@ -161,7 +161,7 @@ export class JwtStrategy
         ? !user.hospital.isActive
         : user.accessibleHospitals.length === 0
     )
-      throw new UnauthorizedException('المنشأة غير نشطة أو ألغي تصريح الفرع');
+      throw new UnauthorizedException('المؤسسة غير نشطة أو ألغي تصريح الفرع');
     const session = await this.prisma.staffSession.findFirst({
       where: staffSessionFilter(
         payload.sid,

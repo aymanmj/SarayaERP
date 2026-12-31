@@ -19,7 +19,7 @@ export async function captureConsumptionMaterials(
       row.quantity.decimalPlaces() > 3
     )
       throw new BadRequestException(
-        'تعريف مواد الخدمة غير صالح أو خارج المنشأة',
+        'تعريف مواد الخدمة غير صالح أو خارج المؤسسة',
       );
   return rows.map((row) => ({
     productId: row.productId,

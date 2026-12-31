@@ -60,7 +60,7 @@ export async function validateAdmissionReferences(
     });
     if (users !== staff.length)
       throw new NotFoundException(
-        'أحد أفراد الفريق غير نشط أو غير موجود في هذه المنشأة',
+        'أحد أفراد الفريق غير نشط أو غير موجود في هذه المؤسسة',
       );
   }
   if (
@@ -69,7 +69,7 @@ export async function validateAdmissionReferences(
       where: { id: data.departmentId, hospitalId, isActive: true },
     }))
   ) {
-    throw new NotFoundException('القسم غير موجود أو غير نشط في هذه المنشأة');
+    throw new NotFoundException('القسم غير موجود أو غير نشط في هذه المؤسسة');
   }
   const bed =
     data.bedId !== undefined
@@ -97,7 +97,7 @@ export async function validateAdmissionReferences(
         })
       : null;
   if (data.roomId !== undefined && !room)
-    throw new NotFoundException('الغرفة غير موجودة في هذه المنشأة');
+    throw new NotFoundException('الغرفة غير موجودة في هذه المؤسسة');
   if (
     room &&
     (room.ward.hospitalId !== hospitalId ||
@@ -112,6 +112,6 @@ export async function validateAdmissionReferences(
       where: { id: wardId, hospitalId, isActive: true },
     }))
   )
-    throw new NotFoundException('العنبر غير موجود في هذه المنشأة');
+    throw new NotFoundException('العنبر غير موجود في هذه المؤسسة');
   return { bed: null, roomId: room?.id, wardId };
 }

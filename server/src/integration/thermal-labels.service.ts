@@ -116,7 +116,7 @@ export class ThermalLabelsService {
     });
 
     if (!specimen) {
-      throw new NotFoundException('العينة المخبرية غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('العينة المخبرية غير موجودة في هذه المؤسسة.');
     }
 
     const hospitalName =
@@ -175,7 +175,7 @@ export class ThermalLabelsService {
     });
 
     if (!patient) {
-      throw new NotFoundException('المريض غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
     }
 
     const hospitalName =
@@ -243,7 +243,7 @@ export class ThermalLabelsService {
 
     if (!item) {
       throw new NotFoundException(
-        'بند الوصفة الطبية غير موجود في هذه المنشأة.',
+        'بند الوصفة الطبية غير موجود في هذه المؤسسة.',
       );
     }
 

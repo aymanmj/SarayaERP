@@ -162,7 +162,7 @@ export async function requestClaimWriteOff(
       select: { id: true },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
 
   const invoice = await lockFinancialInvoice(tx, hospitalId, invoiceId);
   if (
@@ -335,7 +335,7 @@ export async function reviewClaimWriteOff(
       select: { id: true },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
 
   const invoice = await lockFinancialInvoice(tx, hospitalId, invoiceId);
   const writeOff = await tx.insuranceClaimWriteOff.findFirst({

@@ -224,7 +224,7 @@ export async function pricePrescription(
     const price = byId.get(item.drugItemId);
     if (price == null || Money.decimal(price).lt(0))
       throw new BadRequestException(
-        'الدواء غير متاح ضمن المنشأة أو سعره غير صالح',
+        'الدواء غير متاح ضمن المؤسسة أو سعره غير صالح',
       );
     const unitPrice = Money.toDbString(price);
     return { unitPrice, amount: Money.decimal(unitPrice).times(item.quantity) };

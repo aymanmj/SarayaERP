@@ -44,7 +44,7 @@ export async function lockRadiologyExecution(
 ) {
   const order = await lockRadiologyOrder(tx, hospitalId, radiologyOrderId);
   if (!order || order.isDeleted)
-    throw new NotFoundException('طلب الأشعة غير موجود في المنشأة');
+    throw new NotFoundException('طلب الأشعة غير موجود في المؤسسة');
   if (
     order.orderStatus === OrderStatus.CANCELLED ||
     order.radiologyStatus === RadiologyStatus.CANCELLED

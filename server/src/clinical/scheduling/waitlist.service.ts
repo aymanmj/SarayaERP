@@ -55,7 +55,7 @@ export class WaitlistService {
         where: { id: patientId, ...eligiblePatient(hospitalId) },
         select: { id: true },
       });
-      if (!patient) throw new NotFoundException('المريض غير متاح في المنشأة');
+      if (!patient) throw new NotFoundException('المريض غير متاح في المؤسسة');
 
       const resource =
         resourceId == null
@@ -65,7 +65,7 @@ export class WaitlistService {
               select: { departmentId: true },
             });
       if (resourceId != null && !resource)
-        throw new NotFoundException('المورد غير متاح في المنشأة');
+        throw new NotFoundException('المورد غير متاح في المؤسسة');
       const effectiveDepartmentId = resource?.departmentId ?? departmentId;
       for (const id of new Set([departmentId, effectiveDepartmentId])) {
         if (
@@ -75,7 +75,7 @@ export class WaitlistService {
             select: { id: true },
           }))
         )
-          throw new NotFoundException('القسم غير متاح في المنشأة');
+          throw new NotFoundException('القسم غير متاح في المؤسسة');
       }
       if (
         resource?.departmentId != null &&
@@ -97,7 +97,7 @@ export class WaitlistService {
           select: { id: true },
         }))
       )
-        throw new NotFoundException('الطبيب غير متاح في المنشأة');
+        throw new NotFoundException('الطبيب غير متاح في المؤسسة');
 
       return tx.waitlist.create({
         data: {
@@ -205,7 +205,7 @@ export class WaitlistService {
         select: { id: true, status: true },
       });
       if (!existing)
-        throw new NotFoundException('طلب الانتظار غير متاح في المنشأة');
+        throw new NotFoundException('طلب الانتظار غير متاح في المؤسسة');
       const updated = await tx.waitlist.updateMany({
         where: {
           ...localReferences(hospitalId),

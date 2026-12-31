@@ -303,7 +303,7 @@ export class StaffCredentialingService {
         select: { id: true },
       });
       if (!staff) {
-        throw new NotFoundException('الموظف غير موجود ضمن هذه المنشأة');
+        throw new NotFoundException('الموظف غير موجود ضمن هذه المؤسسة');
       }
 
       const record = await tx.staffCredential.create({
@@ -792,7 +792,7 @@ export class StaffCredentialingService {
           where: { id: credentialId, hospitalId },
         });
         if (!existing) {
-          throw new NotFoundException('الوثيقة غير موجودة ضمن هذه المنشأة');
+          throw new NotFoundException('الوثيقة غير موجودة ضمن هذه المؤسسة');
         }
         if (existing.status === 'REVOKED') {
           throw new ConflictException(
@@ -861,7 +861,7 @@ export class StaffCredentialingService {
     });
     if (!cred || !cred.documentRef?.startsWith('enc-v1:')) {
       throw new NotFoundException(
-        'لا توجد وثيقة مرفقة صالحة لهذا السجل ضمن المنشأة',
+        'لا توجد وثيقة مرفقة صالحة لهذا السجل ضمن المؤسسة',
       );
     }
 

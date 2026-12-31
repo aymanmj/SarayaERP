@@ -191,7 +191,7 @@ export async function prepareSettlementAllocations(
   });
   if (candidates.length !== invoiceIds.length)
     throw new BadRequestException(
-      'كل الفواتير المؤهلة يجب أن تخص المنشأة وشركة التأمين المختارة',
+      'كل الفواتير المؤهلة يجب أن تخص المؤسسة وشركة التأمين المختارة',
     );
   const invoices: Invoice[] = [];
   for (const { id } of candidates) {

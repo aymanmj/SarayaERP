@@ -38,7 +38,7 @@ export class InventoryCountService {
         where: { id: userId, hospitalId, isActive: true, isDeleted: false },
       }))
     )
-      throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+      throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   }
   private async lock(
     tx: Prisma.TransactionClient,
@@ -58,7 +58,7 @@ export class InventoryCountService {
       { id: number }[]
     >`SELECT id FROM "Warehouse" WHERE id=${id} AND "hospitalId"=${hospitalId} AND "isActive"=true FOR SHARE`;
     if (rows.length !== 1)
-      throw new BadRequestException('المخزن غير نشط أو خارج المنشأة');
+      throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة');
   }
   async createDraftCount(params: {
     hospitalId: number;
@@ -209,7 +209,7 @@ export class InventoryCountService {
         accountingEntry: { select: { id: true, postingKey: true } },
       },
     });
-    if (!count) throw new NotFoundException('الجرد غير موجود ضمن المنشأة');
+    if (!count) throw new NotFoundException('الجرد غير موجود ضمن المؤسسة');
     return count;
   }
   async updateLine(
@@ -537,7 +537,7 @@ export class InventoryCountService {
         select: { id: true },
       });
       if (!wh) {
-        throw new NotFoundException('المخزن غير موجود ضمن هذه المنشأة');
+        throw new NotFoundException('المخزن غير موجود ضمن هذه المؤسسة');
       }
     }
 

@@ -60,7 +60,7 @@ export async function captureRoomRate(
   });
   const candidate = encounter.patient.insurancePolicy;
   if (candidate && candidate.provider.hospitalId !== hospitalId)
-    throw new BadRequestException('بوليصة المريض لا تنتمي إلى هذه المنشأة');
+    throw new BadRequestException('بوليصة المريض لا تنتمي إلى هذه المؤسسة');
   const policy =
     candidate?.isActive &&
     (!candidate.startDate || candidate.startDate <= at) &&
@@ -89,7 +89,7 @@ export async function captureRoomRate(
   });
   if (!service)
     throw new BadRequestException(
-      'خدمة الإقامة غير صالحة أو غير مهيأة لهذه المنشأة',
+      'خدمة الإقامة غير صالحة أو غير مهيأة لهذه المؤسسة',
     );
   const list = policy?.priceListId
     ? await tx.priceList.findFirst({
@@ -102,7 +102,7 @@ export async function captureRoomRate(
         })
       : null;
   if (policy?.priceListId && !list)
-    throw new BadRequestException('قائمة أسعار التأمين غير صالحة لهذه المنشأة');
+    throw new BadRequestException('قائمة أسعار التأمين غير صالحة لهذه المؤسسة');
   const custom = list
     ? await tx.priceListItem.findUnique({
         where: {

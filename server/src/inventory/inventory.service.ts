@@ -79,7 +79,7 @@ export class InventoryService {
         select: { id: true },
       });
       if (!wh) {
-        throw new NotFoundException('المخزن غير موجود ضمن هذه المنشأة');
+        throw new NotFoundException('المخزن غير موجود ضمن هذه المؤسسة');
       }
     }
 
@@ -697,7 +697,7 @@ export class InventoryService {
           where: { id: fromDepartmentId, hospitalId },
         }))
       )
-        throw new BadRequestException('القسم خارج المنشأة');
+        throw new BadRequestException('القسم خارج المؤسسة');
       const reqNumber = await this.getNextSequence(tx, hospitalId, 'MR');
 
       return tx.materialRequest.create({
@@ -939,7 +939,7 @@ export class InventoryService {
           where: { id: serviceItemId, hospitalId },
         }))
       )
-        throw new BadRequestException('الخدمة خارج المنشأة');
+        throw new BadRequestException('الخدمة خارج المؤسسة');
       if (
         !(await tx.warehouse.findFirst({
           where: { id: warehouseId, hospitalId, isActive: true },
@@ -996,7 +996,7 @@ export class InventoryService {
           include: { category: true },
         });
         if (!product)
-          throw new BadRequestException('الصنف خارج المنشأة أو غير نشط');
+          throw new BadRequestException('الصنف خارج المؤسسة أو غير نشط');
         if (!product.costPrice.isFinite() || product.costPrice.lt(0))
           throw new ConsumptionFailure('COST_INVALID');
         const inventoryAccountId = product.category?.inventoryAccountId || null;
@@ -1174,7 +1174,7 @@ export class InventoryService {
         where: { id: productId, hospitalId, isDeleted: false },
       });
       if (!product) {
-        throw new NotFoundException('الصنف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الصنف غير موجود في هذه المؤسسة.');
       }
 
       const uom = await tx.unitOfMeasure.findFirst({
@@ -1182,7 +1182,7 @@ export class InventoryService {
       });
       if (!uom) {
         throw new BadRequestException(
-          'وحدة القياس غير موجودة أو غير نشطة في هذه المنشأة.',
+          'وحدة القياس غير موجودة أو غير نشطة في هذه المؤسسة.',
         );
       }
 
@@ -1261,7 +1261,7 @@ export class InventoryService {
         where: { id: productId, hospitalId, isDeleted: false },
       });
       if (!product) {
-        throw new NotFoundException('الصنف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('الصنف غير موجود في هذه المؤسسة.');
       }
 
       const existing = await tx.productUOM.findUnique({
@@ -1334,7 +1334,7 @@ export class InventoryService {
       });
       if (existing) {
         throw new ConflictException(
-          'فئة بهذا الاسم موجودة مسبقاً في هذه المنشأة.',
+          'فئة بهذا الاسم موجودة مسبقاً في هذه المؤسسة.',
         );
       }
 
@@ -1353,7 +1353,7 @@ export class InventoryService {
         });
         if (!parent) {
           throw new BadRequestException(
-            'الفئة الأب غير موجودة أو غير نشطة في هذه المنشأة.',
+            'الفئة الأب غير موجودة أو غير نشطة في هذه المؤسسة.',
           );
         }
       }
@@ -1378,7 +1378,7 @@ export class InventoryService {
         });
         if (!invAccount) {
           throw new BadRequestException(
-            'حساب المخزون يجب أن يكون حساب أصول (ASSET) نشطاً ضمن نفس المنشأة.',
+            'حساب المخزون يجب أن يكون حساب أصول (ASSET) نشطاً ضمن نفس المؤسسة.',
           );
         }
       }
@@ -1403,7 +1403,7 @@ export class InventoryService {
         });
         if (!expAccount) {
           throw new BadRequestException(
-            'حساب التكلفة/المصروف يجب أن يكون حساب مصروفات (EXPENSE) نشطاً ضمن نفس المنشأة.',
+            'حساب التكلفة/المصروف يجب أن يكون حساب مصروفات (EXPENSE) نشطاً ضمن نفس المؤسسة.',
           );
         }
       }
@@ -1497,7 +1497,7 @@ export class InventoryService {
         where: { hospitalId_code: { hospitalId, code } },
       });
       if (existing) {
-        throw new ConflictException('كود الصنف مستخدم مسبقاً في هذه المنشأة.');
+        throw new ConflictException('كود الصنف مستخدم مسبقاً في هذه المؤسسة.');
       }
 
       const categoryId =
@@ -1515,7 +1515,7 @@ export class InventoryService {
         });
         if (!category) {
           throw new BadRequestException(
-            'فئة الصنف غير موجودة أو غير نشطة في هذه المنشأة.',
+            'فئة الصنف غير موجودة أو غير نشطة في هذه المؤسسة.',
           );
         }
       }
@@ -1535,7 +1535,7 @@ export class InventoryService {
         });
         if (!uom) {
           throw new BadRequestException(
-            'الوحدة الأساسية غير موجودة أو غير نشطة في هذه المنشأة.',
+            'الوحدة الأساسية غير موجودة أو غير نشطة في هذه المؤسسة.',
           );
         }
       }
@@ -1560,7 +1560,7 @@ export class InventoryService {
         });
         if (!expAccount) {
           throw new BadRequestException(
-            'حساب المصروف للصنف يجب أن يكون حساب مصروفات (EXPENSE) نشطاً ضمن نفس المنشأة.',
+            'حساب المصروف للصنف يجب أن يكون حساب مصروفات (EXPENSE) نشطاً ضمن نفس المؤسسة.',
           );
         }
       }
@@ -1603,7 +1603,7 @@ export class InventoryService {
     });
     if (existing) {
       throw new ConflictException(
-        'رمز وحدة القياس موجود مسبقاً في هذه المنشأة.',
+        'رمز وحدة القياس موجود مسبقاً في هذه المؤسسة.',
       );
     }
 
@@ -1630,7 +1630,7 @@ export class InventoryService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('وحدة القياس غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('وحدة القياس غير موجودة في هذه المؤسسة.');
     }
 
     const code =
@@ -1649,7 +1649,7 @@ export class InventoryService {
       });
       if (dup && dup.id !== id) {
         throw new ConflictException(
-          'رمز وحدة القياس موجود مسبقاً في هذه المنشأة.',
+          'رمز وحدة القياس موجود مسبقاً في هذه المؤسسة.',
         );
       }
     }
@@ -1725,7 +1725,7 @@ export class InventoryService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('وحدة القياس غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('وحدة القياس غير موجودة في هذه المؤسسة.');
     }
 
     const [

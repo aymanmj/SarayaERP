@@ -470,7 +470,7 @@ class ControlPlaneStore {
     const hospitalName = String(input.hospitalName || '').trim();
     const machineId = String(input.machineId || '').trim();
     if (!code || !hospitalName || !machineId) {
-      throw new Error('كود المنشأة واسم المستشفى ومعرّف الجهاز مطلوبة.');
+      throw new Error('كود المؤسسة واسم المستشفى ومعرّف الجهاز مطلوبة.');
     }
 
     const plan = resolveEditionPlan(input.edition);
@@ -555,7 +555,7 @@ class ControlPlaneStore {
 
   updateTenantPackage(id, input, actor = 'vendor-admin') {
     const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
-    if (!existing) throw new Error('المنشأة غير موجودة.');
+    if (!existing) throw new Error('المؤسسة غير موجودة.');
 
     const plan = resolveEditionPlan(input.edition || existing.edition);
     const hospitalName = String(input.hospitalName || existing.hospital_name).trim();
@@ -645,7 +645,7 @@ class ControlPlaneStore {
 
   renewTenant(id, { expiryDate, addDays } = {}, actor = 'vendor-admin') {
     const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
-    if (!existing) throw new Error('المنشأة غير موجودة.');
+    if (!existing) throw new Error('المؤسسة غير موجودة.');
 
     let nextExpiry = existing.expiry_date;
     if (expiryDate && /^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) {
@@ -707,14 +707,14 @@ class ControlPlaneStore {
       throw new Error(`Invalid enforcement mode: ${enforcementMode}`);
     }
     const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
-    if (!existing) throw new Error('المنشأة غير موجودة.');
+    if (!existing) throw new Error('المؤسسة غير موجودة.');
 
     const cleanReason = String(reason || '').trim();
     if ((state === 'SUSPENDED' || state === 'REVOKED') && !cleanReason) {
       throw new Error('يجب إدخال سبب واضح لتعليق أو إلغاء الاشتراك.');
     }
     if (state === 'REVOKED' && String(confirmCode || '').trim().toUpperCase() !== existing.code) {
-      throw new Error('كود تأكيد الإلغاء النهائي غير مطابق لكود المنشأة.');
+      throw new Error('كود تأكيد الإلغاء النهائي غير مطابق لكود المؤسسة.');
     }
 
     const nextRev = Number(existing.revocation_version) + 1;
@@ -935,7 +935,7 @@ class ControlPlaneStore {
     actor = 'vendor-admin',
   ) {
     const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
-    if (!existing) throw new Error('المنشأة غير موجودة.');
+    if (!existing) throw new Error('المؤسسة غير موجودة.');
 
     const cleanPolicy = upgradePolicy
       ? String(upgradePolicy).trim().toUpperCase()
@@ -997,7 +997,7 @@ class ControlPlaneStore {
       }
       if (compareSemver(release.version, existing.last_seen_version) === 0) {
         nextStatus = 'SUCCEEDED';
-        nextMessage = 'المنشأة تعمل بالفعل على الإصدار المستهدف';
+        nextMessage = 'المؤسسة تعمل بالفعل على الإصدار المستهدف';
       }
     }
 
@@ -1124,7 +1124,7 @@ class ControlPlaneStore {
 
   rotateFleetAuthToken(id, actor = 'vendor-admin') {
     const existing = this.db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
-    if (!existing) throw new Error('المنشأة غير موجودة.');
+    if (!existing) throw new Error('المؤسسة غير موجودة.');
 
     const nextToken = crypto.randomBytes(32).toString('hex');
     const now = new Date().toISOString();

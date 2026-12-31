@@ -17,7 +17,7 @@ export async function enqueueConsumptionIntent(
       where: { id: data.serviceItemId, hospitalId: data.hospitalId },
     }))
   )
-    throw new BadRequestException('خدمة الاستهلاك خارج المنشأة');
+    throw new BadRequestException('خدمة الاستهلاك خارج المؤسسة');
   const { userId, ...identity } = data;
   const existing = await tx.serviceMaterialConsumption.findUnique({
     where: { hospitalId_serviceItemId_referenceType_referenceId: identity },

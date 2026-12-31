@@ -248,7 +248,7 @@ export class NursingService {
         { id: number }[]
       >`SELECT e.id FROM "Encounter" e JOIN "Patient" p ON p.id=e."patientId" WHERE e.id=${params.encounterId} AND e."hospitalId"=${params.hospitalId} AND p."hospitalId"=${params.hospitalId} AND e."isDeleted"=false FOR SHARE OF e,p`;
       if (rows.length !== 1)
-        throw new NotFoundException('الحالة لا تخص المنشأة');
+        throw new NotFoundException('الحالة لا تخص المؤسسة');
       const note = await tx.nursingNote.create({
         data: {
           hospitalId: params.hospitalId,
@@ -292,7 +292,7 @@ export class NursingService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('الحالة غير موجودة في هذه المنشأة');
+      throw new NotFoundException('الحالة غير موجودة في هذه المؤسسة');
     }
 
     return this.prisma.careTask.findMany({
@@ -318,7 +318,7 @@ export class NursingService {
       select: { id: true, enrollment: { select: { encounterId: true } } },
     });
     if (!existingTask) {
-      throw new NotFoundException('المهمة السريرية غير موجودة في هذه المنشأة');
+      throw new NotFoundException('المهمة السريرية غير موجودة في هذه المؤسسة');
     }
 
     const encounter = await this.prisma.encounter.findFirst({
@@ -330,7 +330,7 @@ export class NursingService {
       select: { id: true },
     });
     if (!encounter) {
-      throw new NotFoundException('المهمة السريرية غير موجودة في هذه المنشأة');
+      throw new NotFoundException('المهمة السريرية غير موجودة في هذه المؤسسة');
     }
 
     const data: {

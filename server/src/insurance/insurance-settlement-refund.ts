@@ -132,7 +132,7 @@ async function lockSettlement(
       select: { id: true },
     }))
   )
-    throw new NotFoundException('المستخدم غير متاح ضمن المنشأة');
+    throw new NotFoundException('المستخدم غير متاح ضمن المؤسسة');
   await tx.$queryRaw`SELECT id FROM "InsuranceSettlement" WHERE id = ${settlementId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   return readSettlement(tx, hospitalId, settlementId);
 }

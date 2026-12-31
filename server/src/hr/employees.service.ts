@@ -439,7 +439,7 @@ export class EmployeesService {
       },
     });
     if (!employee) {
-      throw new NotFoundException('ملف الموظف غير موجود في هذه المنشأة.');
+      throw new NotFoundException('ملف الموظف غير موجود في هذه المؤسسة.');
     }
     return employee;
   }
@@ -465,7 +465,7 @@ export class EmployeesService {
       });
       if (!dept) {
         throw new NotFoundException(
-          'القسم أو الإدارة غير موجودة في هذه المنشأة.',
+          'القسم أو الإدارة غير موجودة في هذه المؤسسة.',
         );
       }
     }
@@ -479,7 +479,7 @@ export class EmployeesService {
         select: { id: true },
       });
       if (!dept2) {
-        throw new NotFoundException('القسم الإضافي غير موجود في هذه المنشأة.');
+        throw new NotFoundException('القسم الإضافي غير موجود في هذه المؤسسة.');
       }
     }
     if (refs.sectionId) {
@@ -489,7 +489,7 @@ export class EmployeesService {
       });
       if (!section) {
         throw new NotFoundException(
-          'الشعبة المحددة غير موجودة في هذه المنشأة.',
+          'الشعبة المحددة غير موجودة في هذه المؤسسة.',
         );
       }
       if (refs.departmentId && section.departmentId !== refs.departmentId) {
@@ -504,7 +504,7 @@ export class EmployeesService {
         select: { id: true },
       });
       if (!jt) {
-        throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المنشأة.');
+        throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المؤسسة.');
       }
     }
     if (refs.secondaryJobTitleId) {
@@ -514,7 +514,7 @@ export class EmployeesService {
       });
       if (!jt2) {
         throw new NotFoundException(
-          'المسمى الوظيفي الإضافي غير موجود في هذه المنشأة.',
+          'المسمى الوظيفي الإضافي غير موجود في هذه المؤسسة.',
         );
       }
     }
@@ -527,7 +527,7 @@ export class EmployeesService {
         select: { id: true },
       });
       if (!mgr) {
-        throw new NotFoundException('المدير المباشر غير موجود في هذه المنشأة.');
+        throw new NotFoundException('المدير المباشر غير موجود في هذه المؤسسة.');
       }
     }
     if (refs.specialtyId) {
@@ -867,7 +867,7 @@ export class EmployeesService {
         where: { id, hospitalId, deletedAt: null },
       });
       if (!existing) {
-        throw new NotFoundException('ملف الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('ملف الموظف غير موجود في هذه المؤسسة.');
       }
 
       const nextTaxExempt = dto.isTaxExempt ?? existing.isTaxExempt;
@@ -1292,7 +1292,7 @@ export class EmployeesService {
         select: { id: true, employeeNo: true, fullName: true },
       });
       if (!existing) {
-        throw new NotFoundException('ملف الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('ملف الموظف غير موجود في هذه المؤسسة.');
       }
 
       await tx.employee.update({
@@ -1349,7 +1349,7 @@ export class EmployeesService {
         where: { id: employeeId, hospitalId, deletedAt: null },
       });
       if (!emp) {
-        throw new NotFoundException('ملف الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('ملف الموظف غير موجود في هذه المؤسسة.');
       }
       if (emp.userId) {
         throw new ConflictException(
@@ -1364,7 +1364,7 @@ export class EmployeesService {
           select: { id: true },
         });
         if (!targetUser) {
-          throw new NotFoundException('المستخدم غير موجود في هذه المنشأة.');
+          throw new NotFoundException('المستخدم غير موجود في هذه المؤسسة.');
         }
         const alreadyLinked = await tx.employee.findFirst({
           where: { userId: targetUser.id, id: { not: emp.id } },
@@ -1484,7 +1484,7 @@ export class EmployeesService {
         select: { id: true, employeeNo: true, userId: true },
       });
       if (!emp) {
-        throw new NotFoundException('ملف الموظف غير موجود في هذه المنشأة.');
+        throw new NotFoundException('ملف الموظف غير موجود في هذه المؤسسة.');
       }
       if (!emp.userId) {
         throw new BadRequestException('الموظف غير مرتبط بحساب مستخدم.');
@@ -2104,7 +2104,7 @@ export class EmployeesService {
       where: { id: docId, employeeId, hospitalId },
     });
     if (!doc) {
-      throw new NotFoundException('الوثيقة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الوثيقة غير موجودة في هذه المؤسسة.');
     }
     if (
       !doc.storagePath ||
@@ -2173,7 +2173,7 @@ export class EmployeesService {
       where: { id: docId, employeeId, hospitalId },
     });
     if (!doc) {
-      throw new NotFoundException('الوثيقة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الوثيقة غير موجودة في هذه المؤسسة.');
     }
 
     const audit = await this.prisma.$transaction(async (tx) => {
@@ -2232,7 +2232,7 @@ export class EmployeesService {
     });
     if (!dept) {
       throw new NotFoundException(
-        'القسم أو الإدارة غير موجودة في هذه المنشأة.',
+        'القسم أو الإدارة غير موجودة في هذه المؤسسة.',
       );
     }
     return this.prisma.section.create({
@@ -2252,7 +2252,7 @@ export class EmployeesService {
       where: { id, hospitalId },
     });
     if (!existing) {
-      throw new NotFoundException('الشعبة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الشعبة غير موجودة في هذه المؤسسة.');
     }
     if (dto.departmentId) {
       const dept = await this.prisma.department.findFirst({
@@ -2260,7 +2260,7 @@ export class EmployeesService {
         select: { id: true },
       });
       if (!dept) {
-        throw new NotFoundException('الإدارة غير موجودة في هذه المنشأة.');
+        throw new NotFoundException('الإدارة غير موجودة في هذه المؤسسة.');
       }
     }
     return this.prisma.section.update({
@@ -2287,7 +2287,7 @@ export class EmployeesService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('الشعبة غير موجودة في هذه المنشأة.');
+      throw new NotFoundException('الشعبة غير موجودة في هذه المؤسسة.');
     }
     return this.prisma.section.update({
       where: { id: existing.id },
@@ -2321,7 +2321,7 @@ export class EmployeesService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المؤسسة.');
     }
     return this.prisma.jobTitle.update({
       where: { id: existing.id },
@@ -2345,7 +2345,7 @@ export class EmployeesService {
       select: { id: true },
     });
     if (!existing) {
-      throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المنشأة.');
+      throw new NotFoundException('المسمى الوظيفي غير موجود في هذه المؤسسة.');
     }
     return this.prisma.jobTitle.update({
       where: { id: existing.id },

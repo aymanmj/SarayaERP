@@ -67,7 +67,7 @@ export async function changeBatchRestriction(
     where: { hospitalId, id: stockId },
     select: { productId: true, batchNumber: true },
   });
-  if (!stock) throw new NotFoundException('التشغيلة غير موجودة في المنشأة');
+  if (!stock) throw new NotFoundException('التشغيلة غير موجودة في المؤسسة');
   const batchNumber = stock.batchNumber?.trim();
   if (!batchNumber || batchNumber.length > 200 || batchNumber === 'GENERAL')
     throw new BadRequestException('يلزم رقم تشغيلة قابل للتتبع');
@@ -76,7 +76,7 @@ export async function changeBatchRestriction(
     { id: number }[]
   >`SELECT id FROM "Product" WHERE id = ${stock.productId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
   if (rows.length !== 1)
-    throw new NotFoundException('الصنف غير موجود في المنشأة');
+    throw new NotFoundException('الصنف غير موجود في المؤسسة');
   const identity = { hospitalId, productId: stock.productId, batchNumber };
   const where = { hospitalId_productId_batchNumber: identity };
   const current = await tx.inventoryBatchRestriction.findUnique({ where });

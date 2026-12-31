@@ -59,7 +59,7 @@ export class ControlledConsignmentService {
       select: { id: true, fullName: true },
     });
     if (!user) {
-      throw new NotFoundException(`${label} غير متاح أو غير نشط ضمن المنشأة.`);
+      throw new NotFoundException(`${label} غير متاح أو غير نشط ضمن المؤسسة.`);
     }
     return user;
   }
@@ -160,10 +160,10 @@ export class ControlledConsignmentService {
         }),
       ]);
       if (!warehouse) {
-        throw new NotFoundException('المخزن غير متاح ضمن المنشأة.');
+        throw new NotFoundException('المخزن غير متاح ضمن المؤسسة.');
       }
       if (!product) {
-        throw new NotFoundException('الصنف الدوائي غير موجود ضمن المنشأة.');
+        throw new NotFoundException('الصنف الدوائي غير موجود ضمن المؤسسة.');
       }
       if (!product.isControlled) {
         throw new BadRequestException(
@@ -177,7 +177,7 @@ export class ControlledConsignmentService {
           select: { id: true },
         });
         if (!patient) {
-          throw new NotFoundException('ملف المريض غير موجود ضمن المنشأة.');
+          throw new NotFoundException('ملف المريض غير موجود ضمن المؤسسة.');
         }
       }
       if (dto.encounterId) {
@@ -186,7 +186,7 @@ export class ControlledConsignmentService {
           select: { id: true },
         });
         if (!enc) {
-          throw new NotFoundException('الزيارة غير موجودة ضمن المنشأة.');
+          throw new NotFoundException('الزيارة غير موجودة ضمن المؤسسة.');
         }
       }
 
@@ -449,13 +449,13 @@ export class ControlledConsignmentService {
         }),
       ]);
       if (!supplier) {
-        throw new NotFoundException('المورد غير موجود أو غير نشط ضمن المنشأة.');
+        throw new NotFoundException('المورد غير موجود أو غير نشط ضمن المؤسسة.');
       }
       if (!warehouse) {
-        throw new NotFoundException('المخزن غير موجود ضمن المنشأة.');
+        throw new NotFoundException('المخزن غير موجود ضمن المؤسسة.');
       }
       if (!product) {
-        throw new NotFoundException('الصنف غير موجود ضمن المنشأة.');
+        throw new NotFoundException('الصنف غير موجود ضمن المؤسسة.');
       }
 
       const qtyStr = Money.toDbString(
@@ -522,7 +522,7 @@ export class ControlledConsignmentService {
         });
         if (!existing) {
           throw new NotFoundException(
-            'إيصال البضاعة برسم البيع غير موجود ضمن المنشأة.',
+            'إيصال البضاعة برسم البيع غير موجود ضمن المؤسسة.',
           );
         }
         if (
@@ -539,7 +539,7 @@ export class ControlledConsignmentService {
           select: { id: true, patientId: true, status: true },
         });
         if (!encounter) {
-          throw new NotFoundException('الزيارة غير موجودة ضمن المنشأة.');
+          throw new NotFoundException('الزيارة غير موجودة ضمن المؤسسة.');
         }
 
         if (dto.witnessedById) {
@@ -651,7 +651,7 @@ export class ControlledConsignmentService {
       });
       if (!existing) {
         throw new NotFoundException(
-          'إيصال البضاعة برسم البيع غير موجود ضمن المنشأة.',
+          'إيصال البضاعة برسم البيع غير موجود ضمن المؤسسة.',
         );
       }
 
@@ -791,10 +791,10 @@ export class ControlledConsignmentService {
         }),
       ]);
       if (!warehouse) {
-        throw new NotFoundException('المخزن غير موجود ضمن المنشأة.');
+        throw new NotFoundException('المخزن غير موجود ضمن المؤسسة.');
       }
       if (!product) {
-        throw new NotFoundException('الصنف غير موجود ضمن المنشأة.');
+        throw new NotFoundException('الصنف غير موجود ضمن المؤسسة.');
       }
       if (dto.wardId) {
         const ward = await tx.ward.findFirst({
@@ -802,7 +802,7 @@ export class ControlledConsignmentService {
           select: { id: true },
         });
         if (!ward) {
-          throw new NotFoundException('العنبر غير موجود ضمن المنشأة.');
+          throw new NotFoundException('العنبر غير موجود ضمن المؤسسة.');
         }
       }
 
@@ -866,7 +866,7 @@ export class ControlledConsignmentService {
         },
       });
       if (!existing) {
-        throw new NotFoundException('طلب مرتجع العنبر غير موجود ضمن المنشأة.');
+        throw new NotFoundException('طلب مرتجع العنبر غير موجود ضمن المؤسسة.');
       }
       if (existing.status !== 'PENDING_PHARMACIST') {
         throw new ConflictException('تم البتّ في طلب مرتجع العنبر مسبقًا.');
@@ -1126,7 +1126,7 @@ export class ControlledConsignmentService {
         });
         if (!supplier) {
           throw new NotFoundException(
-            'المورد غير موجود أو غير نشط ضمن المنشأة.',
+            'المورد غير موجود أو غير نشط ضمن المؤسسة.',
           );
         }
 

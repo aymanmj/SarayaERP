@@ -955,7 +955,7 @@ export function WarehouseManagementPage() {
         <SarayaKpiCard
           label="إجمالي المستودعات"
           value={summary.total}
-          subtext="جميع المستودعات المعرفة بالمنشأة"
+          subtext="جميع المستودعات المعرفة بالمؤسسة"
           accent="sky"
           icon={<WarehouseLucideIcon className="w-5 h-5" />}
           loading={warehousesQuery.isLoading}

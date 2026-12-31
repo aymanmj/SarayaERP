@@ -111,7 +111,7 @@ export function allocateRefundDebit(
         }))
       )
         throw new NotFoundException(
-          'حركة الخصم أو المستخدم غير متاح ضمن المنشأة',
+          'حركة الخصم أو المستخدم غير متاح ضمن المؤسسة',
         );
       const result = {
         lineId,
@@ -166,7 +166,7 @@ export function allocateRefundDebit(
         orderBy: { id: 'asc' },
       });
       if (refunds.length !== ids.length)
-        throw new NotFoundException('طلب رد غير متاح ضمن المنشأة');
+        throw new NotFoundException('طلب رد غير متاح ضمن المؤسسة');
       if (refunds.some((f) => f.requestedById === userId))
         throw new ForbiddenException('لا يمكن اعتماد طلب رد أنشأته بنفسك');
       const providerId = refunds[0].receipt.claim.batch?.providerId;

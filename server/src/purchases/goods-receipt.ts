@@ -91,7 +91,7 @@ export async function receiveGoods(
       },
     }))
   )
-    throw new NotFoundException('المستخدم غير نشط أو خارج المنشأة');
+    throw new NotFoundException('المستخدم غير نشط أو خارج المؤسسة');
   const existing = await tx.goodsReceipt.findUnique({ where: { requestKey } });
   if (existing) {
     if (existing.requestFingerprint !== fingerprint)
@@ -103,7 +103,7 @@ export async function receiveGoods(
     where: { id: data.poId, hospitalId: data.hospitalId },
     include: { items: true },
   });
-  if (!po) throw new NotFoundException('أمر الشراء غير موجود ضمن المنشأة');
+  if (!po) throw new NotFoundException('أمر الشراء غير موجود ضمن المؤسسة');
   if (!['SENT', 'PARTIALLY_RECEIVED'].includes(po.status))
     throw new BadRequestException('حالة أمر الشراء لا تسمح بالاستلام');
   if (
@@ -111,12 +111,12 @@ export async function receiveGoods(
       where: { id: po.supplierId, hospitalId: data.hospitalId, isActive: true },
     }))
   )
-    throw new BadRequestException('مورد أمر الشراء غير نشط أو خارج المنشأة');
+    throw new BadRequestException('مورد أمر الشراء غير نشط أو خارج المؤسسة');
   const warehouses = await tx.$queryRaw<
     { id: number }[]
   >`SELECT id FROM "Warehouse" WHERE id=${data.warehouseId} AND "hospitalId"=${data.hospitalId} AND "isActive"=true FOR SHARE`;
   if (warehouses.length !== 1)
-    throw new BadRequestException('المخزن غير نشط أو خارج المنشأة');
+    throw new BadRequestException('المخزن غير نشط أو خارج المؤسسة');
   const prior = await tx.goodsReceiptItem.findMany({
     where: {
       goodsReceipt: {
@@ -181,7 +181,7 @@ export async function receiveGoods(
         where: { id: item.uomId, hospitalId: data.hospitalId, isActive: true },
       }))
     )
-      throw new BadRequestException('وحدة طلب غير نشطة أو خارج المنشأة');
+      throw new BadRequestException('وحدة طلب غير نشطة أو خارج المؤسسة');
     const quantity = new Prisma.Decimal(item.quantity);
     if (
       order.quantity.lte(0) ||
