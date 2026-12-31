@@ -1993,69 +1993,12 @@ export class AccountingService {
     date: Date,
     tx?: Prisma.TransactionClient,
   ) {
-    const db = this.db(tx);
-    // 1) نجيب السنة المالية الحالية المفتوحة
-    const fy = await db.financialYear.findFirst({
-      where: {
-        hospitalId,
-        deletedAt: null,
-        status: FinancialYearStatus.OPEN,
-        isCurrent: true,
-        startDate: { lte: date },
-        endDate: { gte: date },
-      },
-    });
-
-    if (!fy) {
-      throw new BadRequestException(
-        'لا توجد سنة مالية حالية مفتوحة تشمل هذا التاريخ.',
-      );
-    }
-
-    // 2) نجيب كل الفترات المفتوحة لهذه السنة
-    const periods = await db.financialPeriod.findMany({
-      where: {
-        financialYearId: fy.id,
-        deletedAt: null,
-        isOpen: true, // نترك شرط الفتح، فقط نغيّر منطق التاريخ
-      },
-      orderBy: { periodIndex: 'asc' },
-    });
-
-    if (!periods.length) {
-      throw new BadRequestException(
-        'لا توجد فترات (أشهر) مفتوحة في هذه السنة المالية.',
-      );
-    }
-
-    // 3) نطبع التاريخ إلى "تاريخ فقط" بدون وقت
-    const target = new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
+    const { financialYear, period } = await this.ensureOpenFinancialPeriod(
+      hospitalId,
+      date,
+      tx,
     );
-
-    // 4) نبحث يدويًا عن الفترة التي يغطيها هذا التاريخ
-    let match = periods.find((p) => {
-      const start = new Date(
-        p.monthStartDate.getFullYear(),
-        p.monthStartDate.getMonth(),
-        p.monthStartDate.getDate(),
-      );
-      const end = new Date(
-        p.monthEndDate.getFullYear(),
-        p.monthEndDate.getMonth(),
-        p.monthEndDate.getDate(),
-      );
-      return target >= start && target <= end;
-    });
-
-    // 5) لو لأي سبب ما لقيناش فترة، نختار آخر فترة كحل احتياطي
-    if (!match) {
-      match = periods[periods.length - 1];
-    }
-
-    return { fy, period: match };
+    return { fy: financialYear, period };
   }
 
   // ✅ الدالة الجديدة: تسجيل قيد تكلفة البضاعة المباعة (COGS)
@@ -5107,6 +5050,7 @@ export class AccountingService {
     const { fy, period } = await this.getOpenPeriodForDate(
       hospitalId,
       entryDate,
+      prisma,
     );
 
     // 2. تحديد الحسابات (نفس حسابات الفاتورة لكن بعكس الإشارات)
@@ -5599,16 +5543,41 @@ export class AccountingService {
 
     // سنستخدم تاريخ اليوم
     const entryDate = new Date();
+    const targetDate = startOfDayUtc(entryDate);
 
     // محاولة جلب السنة والفترة المفتوحة
-    const fy = await db.financialYear.findFirst({
+    let fy = await db.financialYear.findFirst({
       where: {
         hospitalId,
+        deletedAt: null,
         status: FinancialYearStatus.OPEN,
-        startDate: { lte: entryDate },
-        endDate: { gte: entryDate },
+        startDate: { lte: targetDate },
+        endDate: { gte: targetDate },
       },
     });
+
+    if (!fy && this.isShadowLedgerEnabled()) {
+      if (prismaTx) {
+        await ensureShadowCalendarYearAndPeriods(
+          prismaTx,
+          hospitalId,
+          targetDate,
+        );
+      } else {
+        await this.prisma.$transaction((trx) =>
+          ensureShadowCalendarYearAndPeriods(trx, hospitalId, targetDate),
+        );
+      }
+      fy = await db.financialYear.findFirst({
+        where: {
+          hospitalId,
+          deletedAt: null,
+          status: FinancialYearStatus.OPEN,
+          startDate: { lte: targetDate },
+          endDate: { gte: targetDate },
+        },
+      });
+    }
 
     if (!fy)
       throw new BadRequestException('لا توجد سنة مالية مفتوحة لهذا التاريخ.');
@@ -5616,9 +5585,10 @@ export class AccountingService {
     const period = await db.financialPeriod.findFirst({
       where: {
         financialYearId: fy.id,
+        deletedAt: null,
         isOpen: true,
-        monthStartDate: { lte: entryDate },
-        monthEndDate: { gte: entryDate },
+        monthStartDate: { lte: targetDate },
+        monthEndDate: { gte: targetDate },
       },
     });
 
@@ -5679,6 +5649,7 @@ export class AccountingService {
     const { fy, period } = await this.getOpenPeriodForDate(
       hospitalId,
       entryDate,
+      prisma,
     );
 
     const valDec = Money.decimal(voucher.amount);

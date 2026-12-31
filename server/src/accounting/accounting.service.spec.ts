@@ -777,4 +777,200 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
     });
     expect(result).toEqual(mockUsers);
   });
+
+  it('normalizes Dec 31 afternoon UTC timestamps to start-of-day UTC in getOpenPeriodForDate', async () => {
+    const yearEndMidnight = new Date('2026-12-31T00:00:00.000Z');
+    const dec31Afternoon = new Date('2026-12-31T14:45:00.000Z');
+
+    const fyFindFirst = jest
+      .fn()
+      .mockImplementation(
+        ({
+          where,
+        }: {
+          where: { startDate: { lte: Date }; endDate: { gte: Date } };
+        }) => {
+          const start = new Date('2026-01-01T00:00:00.000Z');
+          if (
+            where.startDate.lte >= start &&
+            where.endDate.gte <= yearEndMidnight
+          ) {
+            return Promise.resolve({
+              id: 2026,
+              status: 'OPEN',
+              isCurrent: true,
+            });
+          }
+          return Promise.resolve(null);
+        },
+      );
+    const periodFindFirst = jest
+      .fn()
+      .mockImplementation(
+        ({
+          where,
+        }: {
+          where: { monthStartDate: { lte: Date }; monthEndDate: { gte: Date } };
+        }) => {
+          const monthStart = new Date('2026-12-01T00:00:00.000Z');
+          if (
+            where.monthStartDate.lte >= monthStart &&
+            where.monthEndDate.gte <= yearEndMidnight
+          ) {
+            return Promise.resolve({ id: 12, periodIndex: 12, isOpen: true });
+          }
+          return Promise.resolve(null);
+        },
+      );
+
+    const service = new AccountingService({
+      financialYear: { findFirst: fyFindFirst },
+      financialPeriod: { findFirst: periodFindFirst },
+    } as unknown as PrismaService);
+
+    const result = await service.getOpenPeriodForDate(1, dec31Afternoon);
+
+    expect(fyFindFirst).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        deletedAt: null,
+        status: 'OPEN',
+        isCurrent: true,
+        startDate: { lte: yearEndMidnight },
+        endDate: { gte: yearEndMidnight },
+      },
+    });
+    expect(periodFindFirst).toHaveBeenCalledWith({
+      where: {
+        financialYearId: 2026,
+        deletedAt: null,
+        isOpen: true,
+        monthStartDate: { lte: yearEndMidnight },
+        monthEndDate: { gte: yearEndMidnight },
+      },
+      orderBy: { periodIndex: 'asc' },
+    });
+    expect(result).toEqual({
+      fy: { id: 2026, status: 'OPEN', isCurrent: true },
+      period: { id: 12, periodIndex: 12, isOpen: true },
+    });
+  });
+
+  it('normalizes Dec 31 afternoon UTC system time when looking up period in reverseEntry while preserving entryDate', async () => {
+    const yearEndMidnight = new Date('2026-12-31T00:00:00.000Z');
+    const dec31Afternoon = new Date('2026-12-31T15:30:00.000Z');
+
+    const fyFindFirst = jest
+      .fn()
+      .mockImplementation(
+        ({
+          where,
+        }: {
+          where: { startDate: { lte: Date }; endDate: { gte: Date } };
+        }) => {
+          const start = new Date('2026-01-01T00:00:00.000Z');
+          if (
+            where.startDate.lte >= start &&
+            where.endDate.gte <= yearEndMidnight
+          ) {
+            return Promise.resolve({ id: 2026, status: 'OPEN' });
+          }
+          return Promise.resolve(null);
+        },
+      );
+    const periodFindFirst = jest
+      .fn()
+      .mockImplementation(
+        ({
+          where,
+        }: {
+          where: { monthStartDate: { lte: Date }; monthEndDate: { gte: Date } };
+        }) => {
+          const monthStart = new Date('2026-12-01T00:00:00.000Z');
+          if (
+            where.monthStartDate.lte >= monthStart &&
+            where.monthEndDate.gte <= yearEndMidnight
+          ) {
+            return Promise.resolve({ id: 12, isOpen: true });
+          }
+          return Promise.resolve(null);
+        },
+      );
+    const entryCreate = jest.fn().mockResolvedValue({ id: 902 });
+
+    const service = new AccountingService({
+      accountingEntry: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 901,
+            hospitalId: 1,
+            description: 'Manual entry',
+            postingKey: null,
+            sourceModule: 'MANUAL',
+            sourceId: null,
+            lines: [
+              {
+                accountId: 101,
+                costCenterId: null,
+                debit: new Prisma.Decimal('50.000'),
+                credit: new Prisma.Decimal('0.000'),
+              },
+              {
+                accountId: 401,
+                costCenterId: null,
+                debit: new Prisma.Decimal('0.000'),
+                credit: new Prisma.Decimal('50.000'),
+              },
+            ],
+          })
+          .mockResolvedValueOnce(null),
+        create: entryCreate,
+      },
+      financialYear: { findFirst: fyFindFirst },
+      financialPeriod: { findFirst: periodFindFirst },
+    } as unknown as PrismaService);
+
+    jest.useFakeTimers();
+    jest.setSystemTime(dec31Afternoon);
+    try {
+      const result = await service.reverseEntry(1, 901, 7, 'تصحيح قيد');
+      expect(result).toEqual({ id: 902 });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(fyFindFirst).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        deletedAt: null,
+        status: 'OPEN',
+        startDate: { lte: yearEndMidnight },
+        endDate: { gte: yearEndMidnight },
+      },
+    });
+    expect(periodFindFirst).toHaveBeenCalledWith({
+      where: {
+        financialYearId: 2026,
+        deletedAt: null,
+        isOpen: true,
+        monthStartDate: { lte: yearEndMidnight },
+        monthEndDate: { gte: yearEndMidnight },
+      },
+    });
+    const createdCalls = entryCreate.mock.calls as [
+      {
+        data: {
+          entryDate: Date;
+          financialYearId: number;
+          financialPeriodId: number;
+        };
+      },
+    ][];
+    expect(createdCalls[0]?.[0]?.data).toMatchObject({
+      entryDate: dec31Afternoon,
+      financialYearId: 2026,
+      financialPeriodId: 12,
+    });
+  });
 });
