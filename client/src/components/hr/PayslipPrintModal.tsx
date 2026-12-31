@@ -167,7 +167,7 @@ export function PayslipPrintModal({
                     {slip.payrollRun.hospital?.name || "نظام السرايا الطبي"}
                   </h2>
                   <p className="text-xs text-slate-600 mt-1">
-                    إدارة الموارد البشرية والشؤون المالية — قسيمة راتب شهرية رسمية
+                    قسيمة راتب شهرية رسمية
                   </p>
                 </div>
                 <div className="text-left">
@@ -357,7 +357,7 @@ export function PayslipPrintModal({
 
               <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 flex flex-wrap justify-between gap-2">
                 <span>
-                  مساهمة جهة العمل (المستشفى) في الضمان الاجتماعي (لا تُخصم من صافي الموظف):{" "}
+                  مساهمة جهة العمل (المؤسسة) في الضمان الاجتماعي (لا تُخصم من صافي الموظف):{" "}
                   <strong className="font-mono" dir="ltr">
                     {formatMoney(slip.employerSocialSecurity ?? 0, false)} {currency}
                   </strong>
@@ -365,6 +365,27 @@ export function PayslipPrintModal({
                 <span className="text-emerald-700 font-semibold">
                   متوافق مع التشريع الليبي ما بعد 2025 (ضريبة الجهاد: 0%)
                 </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-200 text-xs">
+                <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-5">
+                  <div className="font-bold text-slate-800">
+                    إعداد واحتساب: إدارة الموارد البشرية
+                  </div>
+                  <div className="flex justify-between text-[11px] text-slate-500 border-t border-dashed border-slate-300 pt-2">
+                    <span>التوقيع والختم:</span>
+                    <span>التاريخ: ____ / ____ / ______</span>
+                  </div>
+                </div>
+                <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 space-y-5">
+                  <div className="font-bold text-slate-800">
+                    مراجعة واعتماد وصرف: الإدارة المالية
+                  </div>
+                  <div className="flex justify-between text-[11px] text-slate-500 border-t border-dashed border-slate-300 pt-2">
+                    <span>التوقيع والختم:</span>
+                    <span>التاريخ: ____ / ____ / ______</span>
+                  </div>
+                </div>
               </div>
             </>
           )}

@@ -4022,6 +4022,11 @@ model PayrollRun {
   createdAt                   DateTime            @default(now())
   updatedAt                   DateTime            @updatedAt
   createdById                 Int?
+  submittedById               Int?
+  submittedAt                 DateTime?
+  returnedById                Int?
+  returnedAt                  DateTime?
+  returnReason                String?             @db.VarChar(500)
   approvedById                Int?
   accountingEntryId           Int?                @unique
   paidById                    Int?
@@ -5067,6 +5072,8 @@ enum PurchaseReturnStatus {
 
 enum PayrollStatus {
   DRAFT
+  PENDING_FINANCE_REVIEW
+  RETURNED_TO_HR
   APPROVED
   PAID
   REVERSED

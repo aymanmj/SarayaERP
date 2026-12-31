@@ -1,5 +1,30 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-31 — الفصل المؤسسي الصارم بين الموارد البشرية والإدارة المالية في دورة الرواتب (`HR ↔ Finance SoD`) + إصلاح انحدار `CI` للالتزام `90433d5e`.**
+
+- **1. إصلاح فشل `CI` (`Static Checks, Unit Tests & Build` على الالتزام `90433d5e`):**
+  - [HrFinancialModal.tsx](../client/src/components/hr/HrFinancialModal.tsx): تصحيح `formatEmpOptionLabel` لإزالة الرمز `@` (`(${emp.username})` بدل `(@${emp.username})`) بما يطابق اختبار `HrFinancialModal.test.tsx:65`.
+- **2. مخطط قاعدة البيانات والترحيل `#116` والصلاحيات الدقيقة (`116` ترحيلًا إجمالًا):**
+  - [schema.prisma](../server/prisma/schema.prisma) والترحيل [20261231210000_payroll_hr_finance_sod_workflow](../server/prisma/migrations/20261231210000_payroll_hr_finance_sod_workflow/migration.sql): إضافة حالتَي `PENDING_FINANCE_REVIEW` و`RETURNED_TO_HR` إلى `PayrollStatus`، وحقول `submittedById`، `submittedAt`، `returnedById`، `returnedAt`، `returnReason` إلى `PayrollRun`. *(دون فهرس جزئي يشير إلى القيم الجديدة التزامًا بقيد PostgreSQL `55P04`.)*
+  - مزامنة `11/11` مصدر إصدار ورأس الترحيل **`20261231210000_payroll_hr_finance_sod_workflow`** عند `v2.0.0` في [release-manifest.json](../release-manifest.json) و[version.ts](../server/src/common/version.ts).
+  - [seed.ts](../server/prisma/seed.ts): إضافة صلاحيات **`payroll:prepare`** و**`payroll:approve`** و**`payroll:disburse`** و**`payroll:reverse`**؛ **سحب `payroll:manage` من دور `HR`** ومنحه `payroll:prepare` فقط، ومنح دور `ACCOUNTANT` صلاحيات `payroll:approve` و`payroll:disburse` و`payroll:reverse` دون `payroll:prepare`.
+- **3. دورة العمل والفصل في الخادم (`server`):**
+  - [payroll.service.ts](../server/src/payroll/payroll.service.ts) و[payroll.controller.ts](../server/src/payroll/payroll.controller.ts): مسار **`DRAFT → PENDING_FINANCE_REVIEW → (RETURNED_TO_HR | APPROVED) → PAID / REVERSED`** عبر مسارَي `POST /payroll/:id/submit` (للموارد البشرية) و`POST /payroll/:id/return` (للإدارة المالية مع سبب إلزامي `≥ 5` أحرف) مع تدقيق متسلسل `@AuditInTransaction()`، ومنع إعادة التوليد أو الحذف أثناء المراجعة المالية، ومنع الاعتماد قبل الإحالة (`400`)، وفرض رقابة 4 عيون على كلٍّ من `createdById` و`submittedById` (`403`).
+- **4. الفصل المؤسسي في الواجهة (`client`):**
+  - [PayslipPrintModal.tsx](../client/src/components/hr/PayslipPrintModal.tsx) و[PayslipPrintModal.test.tsx](../client/src/components/hr/PayslipPrintModal.test.tsx): إزالة العنوان المدمج الخاطئ (`إدارة الموارد البشرية والشؤون المالية`) واستبداله بـ `قسيمة راتب شهرية رسمية` مع خانتَي توقيع وختم مستقلتين (**`إعداد واحتساب: إدارة الموارد البشرية`** و**`مراجعة واعتماد وصرف: الإدارة المالية`**)، وتحديث مصطلح `المؤسسة`.
+  - [PayrollPage.tsx](../client/src/pages/PayrollPage.tsx): ربط الأزرار واللوحات بصلاحيات `useAuthStore` (`canPrepare` / `canApprove` / `canDisburse` / `canReverse`)، إظهار الحالات الست كاملةً، شريط ملاحظة الإرجاع، أزرار الإحالة للمالية والتصديق والإرجاع بنافذة سبب الإرجاع، وقصر إعداد السياسة الليبية 2025 على المالية.
+  - [MainLayout.tsx](../client/src/layout/MainLayout.tsx) و[ar.json](../client/src/locales/ar.json) و[en.json](../client/src/locales/en.json): إضافة رابط **`مراجعة واعتماد المرتبات`** (`/payroll`) ضمن قسم **`المحاسبة العامة`** محكومًا بـ `payroll:approve`.
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - الحوكمة والعقود: `check-version-sync.cjs` (**`PASS` — `11/11` + `#116`**)، `verify-tenant-isolation.js` (**`PASS` — `120` متحكمًا**)، `check-i18n.js` (**`PASS` — `7,885` + `40` متوازنة**).
+  - العميل (`client`): `vitest run` (`HrFinancialModal` + `PayslipPrintModal` + `MainLayout.obgynMenu` — **`PASS` — `3/3` ملفات، `5/5` اختبارات**)، `eslint` (**`0` أخطاء**)، `tsc -b && vite build` (**`PASS` — `14.99s`**).
+  - الخادم (`server`): `prisma generate` (**`v6.19.3`**)، `tsc --noEmit` (**`0` أخطاء**)، `lint:ci` (**`PASS` — `ESLint: 852 files, 0 existing errors, 214 warnings`** بعد `prettier`)، `nest build` (**`PASS`**).
+  - التكامل المعزول (`scripts/test-isolated-repair.ps1` — تطبيق الترحيل `#116` على PostgreSQL وتشغيل `4` حزم بالتتابع):
+    - `test/e2e/hr-payroll-wave1-enterprise.e2e-spec.ts`: **`PASS` — `1/1` (`17.993s`)** *(إثبات `403` المتبادل بين HR والمالية، `400` قبل الإحالة، `400` إعادة توليد أثناء المراجعة، إرجاع بسبب `RETURNED_TO_HR`، إعادة إحالة، اعتماد، عكس، إعادة إصدار، وصرف مختلط `PAID`)*.
+    - `test/e2e/hr-payroll-integrity.e2e-spec.ts`: **`PASS` — `3/3` (`13.764s`)**.
+    - `test/e2e/hr-loans-eos-payroll-cap11.e2e-spec.ts`: **`PASS` — `1/1` (`11.794s`)**.
+    - `test/e2e/hr-employees-rostering-batch45.e2e-spec.ts`: **`PASS` — `2/2` (`16.159s`)**.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2026-12-31 — إطلاق الموجة الأولى من الموارد البشرية والمرتبات العالمية (`Enterprise HR & Payroll 2.0 — HR-Wave 1`) + توحيد مصطلح «المؤسسة».** *(عقب دفع الالتزام **`5ae71b7e`** وبناء GitHub Actions بنجاح.)*
 
 - **1. Schema والترحيلان `#114` و`#115` (`115` ترحيلًا إجمالًا):**

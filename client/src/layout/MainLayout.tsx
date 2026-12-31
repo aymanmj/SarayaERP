@@ -488,6 +488,7 @@ export function MainLayout() {
         { label: "قائمة الدخل", path: "/accounting/income-statement", access: "acc:reports:view", translationKey: "incomeStatement" },
         { label: "مراكز التكلفة", path: "/accounting/cost-centers", access: "acc:cost_centers:manage", translationKey: "costCenters" },
         { label: "أذونات الصرف والقبض", path: "/accounting/vouchers", access: "acc:entries:create", translationKey: "vouchers" },
+        { label: "مراجعة واعتماد المرتبات", path: "/payroll", access: "payroll:approve", requiredModule: "HR", translationKey: "payrollFinanceReview" },
         { label: "الميزانية العمومية", path: "/accounting/balance-sheet", access: "acc:reports:view", translationKey: "balanceSheet" },
         { label: "إقفال السنة", path: "/accounting/year-closing", access: "acc:year:close", translationKey: "closing" },
       ],

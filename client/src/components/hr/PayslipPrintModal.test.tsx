@@ -72,5 +72,15 @@ describe("PayslipPrintModal", () => {
     expect(screen.getByText(/ضريبة الجهاد \(ملغاة بحكم 5\/64ق 2025\)/)).toBeInTheDocument();
     expect(screen.getByText(/225\.750/)).toBeInTheDocument();
     expect(screen.getByText(/فقط وقدره:/)).toBeInTheDocument();
+    expect(screen.getByText("قسيمة راتب شهرية رسمية")).toBeInTheDocument();
+    expect(
+      screen.queryByText(/إدارة الموارد البشرية والشؤون المالية/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("إعداد واحتساب: إدارة الموارد البشرية"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("مراجعة واعتماد وصرف: الإدارة المالية"),
+    ).toBeInTheDocument();
   });
 });

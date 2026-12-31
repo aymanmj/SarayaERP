@@ -154,7 +154,7 @@ export function HrFinancialModal({ onClose }: { onClose: () => void }) {
 
   const formatEmpOptionLabel = (emp: EmployeeCompRow) =>
     emp.username
-      ? `${emp.fullName} (@${emp.username})`
+      ? `${emp.fullName} (${emp.username})`
       : `${emp.fullName} (${emp.employeeNo || "بدون حساب"})`;
 
   const handleSaveCompensation = async () => {

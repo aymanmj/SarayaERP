@@ -266,6 +266,11 @@ describe('CAP11 HR Loans/Advances, Recurring Deductions, Overtime, Payroll Atomi
     const payrollRunId = (genRes.body as { id: number }).id;
 
     await request(app.getHttpServer())
+      .post(`/payroll/${payrollRunId}/submit`)
+      .auth(hrCreator.accessToken, { type: 'bearer' })
+      .expect(201);
+
+    await request(app.getHttpServer())
       .post(`/payroll/${payrollRunId}/approve`)
       .auth(hrDirector.accessToken, { type: 'bearer' })
       .expect(201);
@@ -484,6 +489,11 @@ describe('CAP11 HR Loans/Advances, Recurring Deductions, Overtime, Payroll Atomi
       .send({ month: 12, year: 2026 })
       .expect(201);
     const decRunId = (decGen.body as { id: number }).id;
+
+    await request(app.getHttpServer())
+      .post(`/payroll/${decRunId}/submit`)
+      .auth(hrCreator.accessToken, { type: 'bearer' })
+      .expect(201);
 
     await request(app.getHttpServer())
       .post(`/payroll/${decRunId}/approve`)

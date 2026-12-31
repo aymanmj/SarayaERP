@@ -21,9 +21,12 @@ import {
   FileSpreadsheet,
   Printer,
   RotateCcw,
+  Send,
   ShieldCheck,
+  Undo2,
   Wallet,
 } from "lucide-react";
+import { useAuthStore } from "../stores/authStore";
 import { HrFinancialModal } from "../components/hr/HrFinancialModal";
 import { PayslipPrintModal } from "../components/hr/PayslipPrintModal";
 import {
@@ -93,14 +96,28 @@ interface BankExportJson {
 export default function PayrollPage() {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
+  const user = useAuthStore((s) => s.user);
+  const isAdmin = Boolean(user?.roles?.includes("ADMIN"));
+  const hasPerm = (perm: string) =>
+    isAdmin || Boolean(user?.permissions?.includes(perm));
+  const canPrepare = hasPerm("payroll:prepare") || hasPerm("payroll:manage");
+  const canApprove = hasPerm("payroll:approve") || hasPerm("payroll:manage");
+  const canDisburse = hasPerm("payroll:disburse") || hasPerm("payroll:manage");
+  const canReverse = hasPerm("payroll:reverse") || hasPerm("payroll:manage");
+
   const [runs, setRuns] = useState<any[]>([]);
   const [selectedRun, setSelectedRun] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [approving, setApproving] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [month, setMonth] = useState(new Date().getMonth() + 1);
   const [year, setYear] = useState(new Date().getFullYear());
   const [showHrFinancialModal, setShowHrFinancialModal] = useState(false);
   const [printSlipId, setPrintSlipId] = useState<number | null>(null);
+
+  // Return to HR modal
+  const [showReturnModal, setShowReturnModal] = useState(false);
+  const [returnReason, setReturnReason] = useState("");
 
   // Statutory policy modal
   const [showPolicyModal, setShowPolicyModal] = useState(false);
@@ -122,8 +139,10 @@ export default function PayrollPage() {
   const getStatusLabel = (s: string) => {
     if (s === "PAID") return t("hr.payroll.statusPaid", "مصروف");
     if (s === "APPROVED") return t("hr.payroll.statusApproved", "معتمد");
+    if (s === "PENDING_FINANCE_REVIEW") return "بانتظار مراجعة الإدارة المالية";
+    if (s === "RETURNED_TO_HR") return "مُرجع للموارد البشرية";
     if (s === "REVERSED") return t("hr.payroll.statusReversed", "معكوس");
-    if (s === "DRAFT") return t("hr.payroll.statusDraft", "مسودة");
+    if (s === "DRAFT") return t("hr.payroll.statusDraft", "مسودة (الموارد البشرية)");
     return s;
   };
 
@@ -132,6 +151,10 @@ export default function PayrollPage() {
       return "bg-sky-500/15 text-sky-300 border-sky-500/40";
     if (s === "APPROVED")
       return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
+    if (s === "PENDING_FINANCE_REVIEW")
+      return "bg-indigo-500/15 text-indigo-300 border-indigo-500/40";
+    if (s === "RETURNED_TO_HR")
+      return "bg-orange-500/15 text-orange-300 border-orange-500/40";
     if (s === "REVERSED")
       return "bg-rose-500/15 text-rose-400 border-rose-500/30";
     return "bg-amber-500/15 text-amber-400 border-amber-500/30";
@@ -198,6 +221,49 @@ export default function PayrollPage() {
         e.response?.data?.message ||
           t("hr.payroll.createFailed", "فشل الإنشاء"),
       );
+    }
+  };
+
+  const handleSubmitForReview = async () => {
+    if (!selectedRun) return;
+    if (
+      !confirm(
+        "هل أنت متأكد من إحالة كشف المرتبات إلى الإدارة المالية للمراجعة والتصديق؟",
+      )
+    )
+      return;
+    setSubmitting(true);
+    try {
+      await apiClient.post(`/payroll/${selectedRun.id}/submit`);
+      toast.success("تمت إحالة كشف المرتبات إلى الإدارة المالية بنجاح");
+      await loadRuns();
+      await handleViewDetails(selectedRun.id);
+    } catch (e: any) {
+      toast.error(
+        e?.response?.data?.message || "تعذّرت إحالة كشف المرتبات للمالية",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReturnToHr = async () => {
+    if (!selectedRun) return;
+    if (returnReason.trim().length < 5) {
+      toast.error("أدخل سبب الإرجاع للموارد البشرية (5 أحرف على الأقل)");
+      return;
+    }
+    try {
+      await apiClient.post(`/payroll/${selectedRun.id}/return`, {
+        reason: returnReason.trim(),
+      });
+      toast.success("تم إرجاع كشف المرتبات إلى إدارة الموارد البشرية للتعديل");
+      setShowReturnModal(false);
+      setReturnReason("");
+      await loadRuns();
+      await handleViewDetails(selectedRun.id);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.message || "تعذّر إرجاع كشف المرتبات");
     }
   };
 
@@ -383,17 +449,19 @@ export default function PayrollPage() {
         icon={<Banknote className="w-6 h-6" />}
         actions={
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => setShowPolicyModal(true)}
-              data-testid="payroll-open-statutory-modal"
-              className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <ShieldCheck className="w-4 h-4" />
-              {activePolicyExists
-                ? "الضمان والضرائب الليبية 2025 ✓"
-                : "إعداد الضمان والضرائب الليبية 2025"}
-            </button>
+            {canApprove && (
+              <button
+                type="button"
+                onClick={() => setShowPolicyModal(true)}
+                data-testid="payroll-open-statutory-modal"
+                className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                {activePolicyExists
+                  ? "الضمان والضرائب الليبية 2025 ✓"
+                  : "إعداد الضمان والضرائب الليبية 2025"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowHrFinancialModal(true)}
@@ -437,8 +505,15 @@ export default function PayrollPage() {
           icon={<CheckBadgeIcon className="w-5 h-5" />}
         />
         <SarayaKpiCard
-          label="مسودات قيد المراجعة"
-          value={runs.filter((r) => r.status === "DRAFT").length}
+          label="قيد الإعداد / المراجعة المالية"
+          value={
+            runs.filter(
+              (r) =>
+                r.status === "DRAFT" ||
+                r.status === "PENDING_FINANCE_REVIEW" ||
+                r.status === "RETURNED_TO_HR",
+            ).length
+          }
           accent="amber"
           ltrValue
           icon={<CalculatorIcon className="w-5 h-5" />}
@@ -448,38 +523,40 @@ export default function PayrollPage() {
       <div className="flex-1 flex flex-col lg:flex-row gap-4 overflow-hidden">
         {/* Sidebar */}
         <div className="w-full lg:w-72 flex flex-col gap-3 shrink-0">
-          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm">
-            <h3 className="text-xs font-bold flex items-center gap-2 text-slate-200">
-              <CalculatorIcon className="w-4 h-4 text-sky-400" />{" "}
-              {t("hr.payroll.newPayrollTitle", "كشف مرتبات جديد")}
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={month}
-                onChange={(e) => setMonth(+e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-xs font-mono"
+          {canPrepare && (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3 shadow-sm">
+              <h3 className="text-xs font-bold flex items-center gap-2 text-slate-200">
+                <CalculatorIcon className="w-4 h-4 text-sky-400" />{" "}
+                {t("hr.payroll.newPayrollTitle", "إعداد مسودة مرتبات جديدة")}
+              </h3>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={month}
+                  onChange={(e) => setMonth(+e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-xs font-mono"
+                >
+                  {Array.from({ length: 12 }).map((_, i) => (
+                    <option key={i} value={i + 1}>
+                      {i + 1}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  value={year}
+                  onChange={(e) => setYear(+e.target.value)}
+                  className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-xs text-center font-mono"
+                />
+              </div>
+              <button
+                onClick={handleGenerate}
+                disabled={loading}
+                className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
               >
-                {Array.from({ length: 12 }).map((_, i) => (
-                  <option key={i} value={i + 1}>
-                    {i + 1}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="number"
-                value={year}
-                onChange={(e) => setYear(+e.target.value)}
-                className="bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-xs text-center font-mono"
-              />
+                {t("hr.payroll.generateBtn", "بدء التوليد")}
+              </button>
             </div>
-            <button
-              onClick={handleGenerate}
-              disabled={loading}
-              className="w-full py-2.5 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-            >
-              {t("hr.payroll.generateBtn", "بدء التوليد")}
-            </button>
-          </div>
+          )}
 
           <div className="flex-1 bg-slate-900/80 border border-slate-800 rounded-xl p-4 overflow-y-auto custom-scrollbar shadow-sm">
             <h3 className="text-xs font-bold text-slate-400 mb-3">
@@ -558,67 +635,99 @@ export default function PayrollPage() {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {selectedRun.status === "DRAFT" && (
-                    <>
-                      <button
-                        onClick={() => handleDelete(selectedRun.id)}
-                        className="p-2 bg-rose-500/15 text-rose-400 border border-rose-500/30 rounded-xl hover:bg-rose-500/25 cursor-pointer"
-                      >
-                        <TrashIcon className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={handleApprove}
-                        disabled={approving}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        {t("hr.payroll.approveBtn", "اعتماد وترحيل مالي")}
-                      </button>
-                    </>
-                  )}
+                  {(selectedRun.status === "DRAFT" ||
+                    selectedRun.status === "RETURNED_TO_HR") &&
+                    canPrepare && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(selectedRun.id)}
+                          title="حذف المسودة"
+                          className="p-2 bg-rose-500/15 text-rose-400 border border-rose-500/30 rounded-xl hover:bg-rose-500/25 cursor-pointer"
+                        >
+                          <TrashIcon className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSubmitForReview}
+                          disabled={submitting}
+                          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          إحالة للإدارة المالية
+                        </button>
+                      </>
+                    )}
+                  {selectedRun.status === "PENDING_FINANCE_REVIEW" &&
+                    canApprove && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setShowReturnModal(true)}
+                          className="px-3.5 py-2 bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/40 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                          إرجاع للموارد البشرية
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApprove}
+                          disabled={approving}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-extrabold shadow-sm flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          تصديق واعتماد مالي
+                        </button>
+                      </>
+                    )}
                   {(selectedRun.status === "APPROVED" ||
-                    selectedRun.status === "PAID") && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleExportCsv}
-                        className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        CSV للمصرف
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleExportXlsx}
-                        className="px-3 py-2 bg-emerald-700/80 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <FileSpreadsheet className="w-3.5 h-3.5" />
-                        Excel IBAN
-                      </button>
-                    </>
-                  )}
+                    selectedRun.status === "PAID") &&
+                    (canDisburse || canApprove) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleExportCsv}
+                          className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          CSV للمصرف
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExportXlsx}
+                          className="px-3 py-2 bg-emerald-700/80 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          Excel IBAN
+                        </button>
+                      </>
+                    )}
                   {selectedRun.status === "APPROVED" && (
                     <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBankAmount(String(selectedRun.totalNet));
-                          setCashAmount("0.000");
-                          setShowDisburseModal(true);
-                        }}
-                        className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Wallet className="w-3.5 h-3.5" />
-                        صرف المرتبات
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowReverseModal(true)}
-                        className="px-3 py-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        عكس المسير
-                      </button>
+                      {canDisburse && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBankAmount(String(selectedRun.totalNet));
+                            setCashAmount("0.000");
+                            setShowDisburseModal(true);
+                          }}
+                          className="px-3.5 py-2 bg-sky-600 hover:bg-sky-500 text-white rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Wallet className="w-3.5 h-3.5" />
+                          صرف المرتبات
+                        </button>
+                      )}
+                      {canReverse && (
+                        <button
+                          type="button"
+                          onClick={() => setShowReverseModal(true)}
+                          className="px-3 py-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          عكس المسير
+                        </button>
+                      )}
                     </>
                   )}
                   {selectedRun.status === "PAID" && (
@@ -629,6 +738,16 @@ export default function PayrollPage() {
                   )}
                 </div>
               </div>
+
+              {selectedRun.status === "RETURNED_TO_HR" &&
+                selectedRun.returnReason && (
+                  <div className="mx-5 mt-3 p-3 rounded-xl bg-orange-500/10 border border-orange-500/40 text-orange-200 text-xs">
+                    <strong className="block mb-0.5">
+                      ملاحظة الإرجاع من الإدارة المالية:
+                    </strong>
+                    {selectedRun.returnReason}
+                  </div>
+                )}
 
               <div className="flex-1 overflow-y-auto custom-scrollbar">
                 <table className="w-full text-sm text-right">
@@ -1010,6 +1129,47 @@ export default function PayrollPage() {
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold cursor-pointer"
               >
                 تأكيد العكس
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Return to HR Modal */}
+      {showReturnModal && selectedRun && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md p-6 space-y-4">
+            <h3 className="text-base font-extrabold text-orange-300">
+              إرجاع كشف المرتبات {selectedRun.month}/{selectedRun.year} للموارد البشرية
+            </h3>
+            <p className="text-xs text-slate-400">
+              أدخل ملاحظات المراجعة المالية لتمكين إدارة الموارد البشرية من تصحيح المسودة وإعادة إحالتها.
+            </p>
+            <textarea
+              placeholder="سبب الإرجاع (إلزامي، 5 أحرف على الأقل)..."
+              value={returnReason}
+              onChange={(e) => setReturnReason(e.target.value)}
+              rows={3}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowReturnModal(false)}
+                className="px-4 py-2 bg-slate-800 rounded-xl text-xs cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                onClick={handleReturnToHr}
+                className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold cursor-pointer"
+              >
+                تأكيد الإرجاع
               </button>
             </div>
           </div>

@@ -46,7 +46,7 @@ export class PayrollController {
 
   @Put('statutory-policy')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:approve', 'payroll:manage')
   upsertStatutoryPolicy(
     @Req() req: AuthedReq,
     @Body() body: StatutoryPolicyUpsertInput,
@@ -60,7 +60,7 @@ export class PayrollController {
 
   @Post('statutory-policy/seed-libya-2025')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:approve', 'payroll:manage')
   seedLibya2025(@Req() req: AuthedReq) {
     return this.payrollService.seedLibya2025StatutoryPolicy(
       req.user.hospitalId,
@@ -70,7 +70,7 @@ export class PayrollController {
 
   @Post('generate')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:prepare', 'payroll:manage')
   async generate(
     @Req() req: AuthedReq,
     @Body()
@@ -96,7 +96,12 @@ export class PayrollController {
   }
 
   @Get(':id/bank-export')
-  @Permissions('payroll:view')
+  @Permissions(
+    'payroll:disburse',
+    'payroll:approve',
+    'payroll:view',
+    'payroll:manage',
+  )
   async exportBankFile(
     @Req() req: AuthedReq,
     @Param('id', ParseIntPipe) id: number,
@@ -141,9 +146,39 @@ export class PayrollController {
     return this.payrollService.findOne(req.user.hospitalId, id);
   }
 
+  @Post(':id/submit')
+  @AuditInTransaction()
+  @Permissions('payroll:prepare', 'payroll:manage')
+  async submitForFinanceReview(
+    @Req() req: AuthedReq,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.payrollService.submitPayrollForFinanceReview(
+      req.user.hospitalId,
+      id,
+      req.user.sub,
+    );
+  }
+
+  @Post(':id/return')
+  @AuditInTransaction()
+  @Permissions('payroll:approve', 'payroll:manage')
+  async returnToHr(
+    @Req() req: AuthedReq,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() body: { reason: string },
+  ) {
+    return this.payrollService.returnPayrollToHr(
+      req.user.hospitalId,
+      id,
+      req.user.sub,
+      body?.reason ?? '',
+    );
+  }
+
   @Post(':id/approve')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:approve', 'payroll:manage')
   async approve(@Req() req: AuthedReq, @Param('id', ParseIntPipe) id: number) {
     return this.payrollService.approvePayroll(
       req.user.hospitalId,
@@ -154,7 +189,7 @@ export class PayrollController {
 
   @Post(':id/disburse')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:disburse', 'payroll:manage')
   async disburse(
     @Req() req: AuthedReq,
     @Param('id', ParseIntPipe) id: number,
@@ -170,7 +205,7 @@ export class PayrollController {
 
   @Post(':id/reverse')
   @AuditInTransaction()
-  @Permissions('payroll:manage')
+  @Permissions('payroll:reverse', 'payroll:manage')
   async reverse(
     @Req() req: AuthedReq,
     @Param('id', ParseIntPipe) id: number,
@@ -185,7 +220,7 @@ export class PayrollController {
   }
 
   @Delete(':id')
-  @Permissions('payroll:manage')
+  @Permissions('payroll:prepare', 'payroll:manage')
   async remove(@Req() req: AuthedReq, @Param('id', ParseIntPipe) id: number) {
     return this.payrollService.deletePayroll(req.user.hospitalId, id);
   }

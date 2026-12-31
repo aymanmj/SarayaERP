@@ -320,11 +320,20 @@ export class PayrollService {
           });
 
           if (existing) {
-            if (existing.status === PayrollStatus.DRAFT) {
+            if (
+              existing.status === PayrollStatus.DRAFT ||
+              existing.status === PayrollStatus.RETURNED_TO_HR
+            ) {
               await tx.payrollSlip.deleteMany({
                 where: { payrollRunId: existing.id },
               });
               await tx.payrollRun.delete({ where: { id: existing.id } });
+            } else if (
+              existing.status === PayrollStatus.PENDING_FINANCE_REVIEW
+            ) {
+              throw new BadRequestException(
+                `كشف رواتب شهر ${month}/${year} محال حاليًا للمراجعة المالية ولا يمكن إعادة توليده قبل إرجاعه من الإدارة المالية.`,
+              );
             } else {
               throw new BadRequestException(
                 `يوجد كشف رواتب معتمد لشهر ${month}/${year}.`,
@@ -1130,6 +1139,152 @@ export class PayrollService {
   }
 
   // =========================================================================
+  // 1.b SUBMIT TO FINANCE REVIEW (HR: DRAFT | RETURNED_TO_HR -> PENDING_FINANCE_REVIEW)
+  // =========================================================================
+
+  async submitPayrollForFinanceReview(
+    hospitalId: number,
+    id: number,
+    userId: number,
+  ) {
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${id} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+
+      const run = await tx.payrollRun.findUnique({
+        where: { id },
+        include: { slips: true },
+      });
+      if (!run || run.hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+      if (
+        run.status !== PayrollStatus.DRAFT &&
+        run.status !== PayrollStatus.RETURNED_TO_HR
+      ) {
+        throw new BadRequestException(
+          'يمكن إحالة مسودة الرواتب أو الكشف المُرجع من المالية فقط إلى الإدارة المالية.',
+        );
+      }
+      if (!run.slips.length || !Money.isPositive(run.totalNet)) {
+        throw new BadRequestException(
+          'لا يمكن إحالة كشف رواتب فارغ أو بصافي صفري/سالب للإدارة المالية.',
+        );
+      }
+      if (run.slips.some((s) => Money.decimal(s.netSalary).lt(0))) {
+        throw new BadRequestException(
+          'لا يمكن إحالة كشف يحتوي على قسيمة بصافي سالب؛ راجع السلف والخصومات أولاً.',
+        );
+      }
+
+      const updated = await tx.payrollRun.update({
+        where: { id: run.id },
+        data: {
+          status: PayrollStatus.PENDING_FINANCE_REVIEW,
+          submittedById: userId,
+          submittedAt: new Date(),
+        },
+      });
+
+      const auditFields = {
+        hospitalId,
+        userId,
+        action: 'SUBMIT_PAYROLL_FOR_FINANCE_REVIEW',
+        entity: 'PayrollRun',
+        entityId: run.id,
+        details: {
+          month: run.month,
+          year: run.year,
+          previousStatus: run.status,
+          slipsCount: run.slips.length,
+          totalNet: Money.toDbString(run.totalNet),
+        },
+      };
+      await appendChainedAuditInTransaction(tx, auditFields);
+      committedAudit = auditFields;
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
+  // 1.c RETURN TO HR (Finance: PENDING_FINANCE_REVIEW -> RETURNED_TO_HR)
+  // =========================================================================
+
+  async returnPayrollToHr(
+    hospitalId: number,
+    id: number,
+    userId: number,
+    reason: string,
+  ) {
+    const cleanReason = reason?.trim() || '';
+    if (cleanReason.length < 5) {
+      throw new BadRequestException(
+        'سبب إرجاع كشف المرتبات للموارد البشرية يجب ألا يقل عن 5 أحرف.',
+      );
+    }
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const result = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
+
+      const lockedRuns = await tx.$queryRaw<
+        Array<{ id: number; hospitalId: number; status: string }>
+      >`SELECT "id", "hospitalId", "status" FROM "PayrollRun" WHERE "id" = ${id} FOR UPDATE`;
+      if (!lockedRuns.length || lockedRuns[0].hospitalId !== hospitalId) {
+        throw new NotFoundException('كشف الرواتب غير موجود.');
+      }
+
+      const run = await tx.payrollRun.findUniqueOrThrow({ where: { id } });
+      if (run.status !== PayrollStatus.PENDING_FINANCE_REVIEW) {
+        throw new BadRequestException(
+          'يمكن إرجاع كشف المرتبات المحال للمراجعة المالية فقط.',
+        );
+      }
+
+      const updated = await tx.payrollRun.update({
+        where: { id: run.id },
+        data: {
+          status: PayrollStatus.RETURNED_TO_HR,
+          returnedById: userId,
+          returnedAt: new Date(),
+          returnReason: cleanReason,
+        },
+      });
+
+      const auditFields = {
+        hospitalId,
+        userId,
+        action: 'RETURN_PAYROLL_TO_HR',
+        entity: 'PayrollRun',
+        entityId: run.id,
+        details: {
+          month: run.month,
+          year: run.year,
+          reason: cleanReason,
+        },
+      };
+      await appendChainedAuditInTransaction(tx, auditFields);
+      committedAudit = auditFields;
+
+      return updated;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return result;
+  }
+
+  // =========================================================================
   // 2. APPROVE PAYROLL (4-EYES + COST CENTER GL + SPLIT STATUTORY ACCOUNTS)
   // =========================================================================
 
@@ -1154,19 +1309,32 @@ export class PayrollService {
 
       if (!run || run.hospitalId !== hospitalId)
         throw new NotFoundException('كشف الرواتب غير موجود.');
-      if (run.status !== PayrollStatus.DRAFT)
-        throw new BadRequestException('الكشف معتمد مسبقاً.');
+      if (
+        run.status === PayrollStatus.DRAFT ||
+        run.status === PayrollStatus.RETURNED_TO_HR
+      ) {
+        throw new BadRequestException(
+          'يجب إحالة كشف المرتبات من إدارة الموارد البشرية للمراجعة المالية أولاً قبل التصديق والاعتماد.',
+        );
+      }
+      if (run.status !== PayrollStatus.PENDING_FINANCE_REVIEW) {
+        throw new BadRequestException('الكشف معتمد أو مصروف أو معكوس مسبقاً.');
+      }
 
-      // 4-Eyes Segregation of Duties
+      // 4-Eyes Segregation of Duties (HR creator/submitter != Finance approver)
       const policy = await tx.payrollStatutoryPolicy.findFirst({
         where: { hospitalId, isActive: true },
         orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
         select: { enforceFourEyesApproval: true },
       });
       const enforceFourEyes = policy ? policy.enforceFourEyesApproval : true;
-      if (enforceFourEyes && run.createdById && run.createdById === userId) {
+      if (
+        enforceFourEyes &&
+        ((run.createdById && run.createdById === userId) ||
+          (run.submittedById && run.submittedById === userId))
+      ) {
         throw new ForbiddenException(
-          'رقابة 4 عيون: لا يجوز لمنشئ كشف المرتبات اعتماده بنفسه.',
+          'رقابة 4 عيون: لا يجوز لمن أعدّ أو أحال كشف المرتبات اعتماده مالياً بنفسه.',
         );
       }
 
@@ -2101,7 +2269,7 @@ export class PayrollService {
     };
   }
 
-  // ❌ حذف الكشف (مسموح فقط للـ DRAFT)
+  // ❌ حذف الكشف (مسموح فقط للـ DRAFT أو RETURNED_TO_HR)
   async deletePayroll(hospitalId: number, id: number) {
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(27006, ${hospitalId}::int)`;
@@ -2114,9 +2282,12 @@ export class PayrollService {
         throw new NotFoundException('كشف الرواتب غير موجود.');
       }
 
-      if (lockedRuns[0].status !== PayrollStatus.DRAFT) {
+      if (
+        lockedRuns[0].status !== PayrollStatus.DRAFT &&
+        lockedRuns[0].status !== PayrollStatus.RETURNED_TO_HR
+      ) {
         throw new BadRequestException(
-          'لا يمكن حذف كشف رواتب معتمد أو مصروف أو معكوس. يرجى مراجعة المحاسب.',
+          'لا يمكن حذف كشف رواتب محال للمالية أو معتمد أو مصروف أو معكوس.',
         );
       }
 

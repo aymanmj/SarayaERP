@@ -41,24 +41,33 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
   beforeEach(async () => {
     await resetDatabase(db);
     auth = new AuthHelper(db, app.get(JwtService));
-    const perms = [
+    const hrPerms = [
       'hr:view',
       'hr:manage',
       'hr:employees:view',
       'hr:employees:manage',
       'attendance:manage',
       'payroll:view',
-      'payroll:manage',
+      'payroll:prepare',
+    ];
+    const financePerms = [
+      'hr:view',
+      'hr:manage',
+      'hr:employees:view',
+      'payroll:view',
+      'payroll:approve',
+      'payroll:disburse',
+      'payroll:reverse',
     ];
     const creator = await auth.createTestUser('hr-w1-creator', 'synthetic', {
-      permissions: perms,
+      permissions: hrPerms,
     });
     hospitalId = creator.user.hospitalId;
     creatorToken = creator.accessToken;
 
     const approver = await auth.createTestUser('hr-w1-approver', 'synthetic', {
       hospitalId,
-      permissions: perms,
+      permissions: financePerms,
     });
     approverToken = approver.accessToken;
 
@@ -201,10 +210,15 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
   });
 
   it('executes full Employee-centric Wave 1 lifecycle: standalone staff, Libyan Post-2025 0% Jihad tax, allowances, CostCenter GL, 4-eyes, reversal, split disbursement, CSV/JSON export & payslip', async () => {
-    // 1. Seed Libyan Post-2025 Statutory Policy (3.75% emp SS, 10.5% employer SS, 1% solidarity, Law 7/2010 tax, 0% Jihad)
-    const policyRes = await request(app.getHttpServer())
+    // 1. Seed Libyan Post-2025 Statutory Policy (Finance owns statutory policy; HR blocked)
+    await request(app.getHttpServer())
       .post('/payroll/statutory-policy/seed-libya-2025')
       .auth(creatorToken, { type: 'bearer' })
+      .expect(403);
+
+    const policyRes = await request(app.getHttpServer())
+      .post('/payroll/statutory-policy/seed-libya-2025')
+      .auth(approverToken, { type: 'bearer' })
       .expect(201);
     expect((policyRes.body as { jihadTaxStatus: string }).jihadTaxStatus).toBe(
       'ABOLISHED_CONSTITUTIONAL_RULING_5_64Q_2025',
@@ -374,11 +388,58 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
     expect(midSlip.prorationFactor.toFixed(6)).toBe('0.500000');
     expect(Money.toDbString(midSlip.basicSalary)).toBe('500.000');
 
-    // 7. 4-eyes approval: creator blocked (403), approver succeeds (201)
+    // 7. Strict HR <-> Finance Segregation of Duties workflow:
+    // 7a. Finance cannot generate payroll (403)
+    await request(app.getHttpServer())
+      .post('/payroll/generate')
+      .auth(approverToken, { type: 'bearer' })
+      .send({ month: 11, year: 2026 })
+      .expect(403);
+
+    // 7b. Finance cannot approve DRAFT before HR submits (400)
+    await request(app.getHttpServer())
+      .post(`/payroll/${runId}/approve`)
+      .auth(approverToken, { type: 'bearer' })
+      .expect(400);
+
+    // 7c. HR submits DRAFT -> PENDING_FINANCE_REVIEW
+    const submitRes = await request(app.getHttpServer())
+      .post(`/payroll/${runId}/submit`)
+      .auth(creatorToken, { type: 'bearer' })
+      .expect(201);
+    expect((submitRes.body as { status: string }).status).toBe(
+      'PENDING_FINANCE_REVIEW',
+    );
+
+    // 7d. HR cannot approve, disburse, reverse, or overwrite while PENDING_FINANCE_REVIEW
     await request(app.getHttpServer())
       .post(`/payroll/${runId}/approve`)
       .auth(creatorToken, { type: 'bearer' })
       .expect(403);
+    await request(app.getHttpServer())
+      .post('/payroll/generate')
+      .auth(creatorToken, { type: 'bearer' })
+      .send({ month: 11, year: 2026 })
+      .expect(400);
+
+    // 7e. Finance returns run to HR with mandatory reason -> RETURNED_TO_HR
+    const returnRes = await request(app.getHttpServer())
+      .post(`/payroll/${runId}/return`)
+      .auth(approverToken, { type: 'bearer' })
+      .send({ reason: 'مراجعة بدلات السهر والاستدعاء قبل الاعتماد' })
+      .expect(201);
+    expect((returnRes.body as { status: string }).status).toBe(
+      'RETURNED_TO_HR',
+    );
+    expect((returnRes.body as { returnReason: string }).returnReason).toContain(
+      'مراجعة بدلات السهر',
+    );
+
+    // 7f. HR re-submits RETURNED_TO_HR -> PENDING_FINANCE_REVIEW, then Finance approves -> APPROVED
+    await request(app.getHttpServer())
+      .post(`/payroll/${runId}/submit`)
+      .auth(creatorToken, { type: 'bearer' })
+      .expect(201);
 
     await request(app.getHttpServer())
       .post(`/payroll/${runId}/approve`)
@@ -429,13 +490,17 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
     });
     expect(Money.toDbString(advRestored.remainingAmount)).toBe('600.000');
 
-    // Re-generate & re-approve replacement REGULAR run for 11/2026
+    // Re-generate & re-submit by HR, then Finance approves replacement REGULAR run for 11/2026
     const gen2 = await request(app.getHttpServer())
       .post('/payroll/generate')
       .auth(creatorToken, { type: 'bearer' })
       .send({ month: 11, year: 2026 })
       .expect(201);
     const run2Id = (gen2.body as { id: number }).id;
+    await request(app.getHttpServer())
+      .post(`/payroll/${run2Id}/submit`)
+      .auth(creatorToken, { type: 'bearer' })
+      .expect(201);
     await request(app.getHttpServer())
       .post(`/payroll/${run2Id}/approve`)
       .auth(approverToken, { type: 'bearer' })

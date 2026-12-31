@@ -662,7 +662,19 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
       .expect(201);
     const runId = responseBody<TestResponse>(genRes).id;
 
-    // 0. 4-eyes segregation of duties: creator cannot self-approve
+    // 0a. Approving DRAFT before HR submits to Finance is blocked (400)
+    await request(app.getHttpServer())
+      .post(`/payroll/${runId}/approve`)
+      .set('Authorization', `Bearer ${approverToken}`)
+      .expect(400);
+
+    // 0b. HR submits DRAFT to Finance review
+    await request(app.getHttpServer())
+      .post(`/payroll/${runId}/submit`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(201);
+
+    // 0c. 4-eyes segregation of duties: creator/submitter cannot self-approve
     await request(app.getHttpServer())
       .post(`/payroll/${runId}/approve`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -696,7 +708,7 @@ describe('HR, Leave Balance, Roster Tenant Isolation & Payroll Accounting Integr
     const runAfterFailedApprove = await db.payrollRun.findUniqueOrThrow({
       where: { id: runId },
     });
-    expect(runAfterFailedApprove.status).toBe('DRAFT');
+    expect(runAfterFailedApprove.status).toBe('PENDING_FINANCE_REVIEW');
     expect(runAfterFailedApprove.accountingEntryId).toBeNull();
 
     const entriesAfterFail = await db.accountingEntry.count({
