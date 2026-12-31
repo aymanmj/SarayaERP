@@ -1,5 +1,19 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2026-12-31 — إغلاق بقية عيوب حد نهاية السنة المالية `year.endDate` (`endOfDayUtcIfMidnight`) التي سبّبت فشل `CI E2E Shard 4/4` (`review-remediation.e2e-spec.ts` ← `FIN02 & FLOW04`) للالتزام `40cf7640`.**
+
+- **السبب الجذري (عيب إنتاجي حقيقي عند إقفال السنة المالية يوم `31 ديسمبر` بعد `00:00:00.000Z`):** تُخزَّن `FinancialYear.endDate` عند منتصف الليل `UTC` (`YYYY-12-31T00:00:00.000Z`). أربع مواضع في [accounting.service.ts](../server/src/accounting/accounting.service.ts) كانت تقارن طوابع زمنية كاملة بـ `year.endDate` الخام دون توسيعها إلى `23:59:59.999Z`:
+  1. **`validateYearClosingPrerequisites`:** فواتير المبيعات/المشتريات المسودة وورديات الكاشير المفتوحة يوم `31 ديسمبر` بعد منتصف الليل كانت تُتجاوز (ما سمح بإقفال السنة بـ `200` بدل `400`).
+  2. **`getPendingDocumentsForClosing`:** نفس القيد الزمني كان يُخفي مستندات وورديات `31 ديسمبر` المعلقة.
+  3. **`closeFinancialYear`:** تجميع قيود قائمة الدخل (`lineAgg`) كان يستثني قيود `31 ديسمبر` بعد منتصف الليل من قيد الإقفال.
+  4. **`saveOpeningBalances`:** كان يقارن `rawEntryDate > year.endDate` قبل تطبيعه بـ `startOfDayUtc`.
+- **الإصلاح:** إضافة `endOfDayUtcIfMidnight(d)` وتطبيقها على `year.endDate` في الدوال الثلاث الأولى، وتقديم `startOfDayUtc` قبل فحص النطاق في `saveOpeningBalances`؛ مع إضافة اختبار انحدار في [accounting.service.spec.ts](../server/src/accounting/accounting.service.spec.ts).
+- **التحقق المنفّذ بعد آخر تعديل:**
+  - `scripts/test-isolated-repair.ps1 -TestPath test/e2e/review-remediation.e2e-spec.ts`: **`PASS` — `39/39` (`58.59s`)** متضمنًا `FIN02 & FLOW04`.
+  - `jest src/accounting/ --runInBand`: **`PASS` — `5/5` مجموعات، `21/21` اختبارًا**.
+  - `tsc --noEmit`: **`0` أخطاء** | `npm run lint:ci`: **`PASS` — `ESLint: 849 files, 0 existing errors, 214 warnings`** | `nest build`: **`PASS`** | **`0`** إضافات `eslint-disable`.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي.
+
 **2026-12-31 — إصلاح خلل حد نهاية السنة المالية / منتصف الليل UTC (`Dec 31 Boundary`) في `AccountingService` (السبب الجذري لفشل `CI E2E Shard 1/4` للالتزام `3dda96b7`).**
 
 - **الخلل المكتشف (عيب إنتاجي حقيقي في يوم `31 ديسمبر` ونهاية كل شهر بعد `00:00:00.000Z`):** تُخزَّن حقول `FinancialYear.endDate` و`FinancialPeriod.monthEndDate` عند منتصف الليل UTC (`YYYY-12-31T00:00:00.000Z`). كانت دالتان داخل [accounting.service.ts](../server/src/accounting/accounting.service.ts) تقارنان الطابع الزمني الخام (مثل `2026-12-31T12:47:00Z`) مباشرةً بـ `endDate`/`monthEndDate` بدل تطبيعه إلى `startOfDayUtc`:

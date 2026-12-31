@@ -973,4 +973,183 @@ describe('AccountingService FIN02 & FLOW04 Money precision & year closing', () =
       financialPeriodId: 12,
     });
   });
+
+  it('expands midnight Dec 31 year.endDate to 23:59:59.999Z in closing prerequisites, pending documents, and closeFinancialYear', async () => {
+    const yearStart = new Date('2026-01-01T00:00:00.000Z');
+    const yearEndMidnight = new Date('2026-12-31T00:00:00.000Z');
+    const yearEndInclusive = new Date('2026-12-31T23:59:59.999Z');
+    const dec31Afternoon = new Date('2026-12-31T15:22:00.000Z');
+
+    const invoiceCount = jest.fn().mockResolvedValue(0);
+    const purchaseCount = jest.fn().mockResolvedValue(0);
+    const sessionCount = jest.fn().mockResolvedValue(0);
+    const invoiceFindMany = jest.fn().mockResolvedValue([
+      {
+        id: 10,
+        totalAmount: new Prisma.Decimal('100.000'),
+        createdAt: dec31Afternoon,
+        patient: { fullName: 'مريض نهاية العام' },
+      },
+    ]);
+    const purchaseFindMany = jest.fn().mockResolvedValue([]);
+    const sessionFindMany = jest.fn().mockResolvedValue([
+      {
+        id: 20,
+        openingAmount: new Prisma.Decimal('50.000'),
+        openedAt: dec31Afternoon,
+        createdAt: dec31Afternoon,
+        cashier: { fullName: 'أمين صندوق' },
+      },
+    ]);
+    const groupByMock = jest.fn().mockResolvedValue([
+      {
+        accountId: 401,
+        costCenterId: null,
+        _sum: {
+          debit: new Prisma.Decimal('0.000'),
+          credit: new Prisma.Decimal('200.000'),
+        },
+      },
+      {
+        accountId: 501,
+        costCenterId: null,
+        _sum: {
+          debit: new Prisma.Decimal('200.000'),
+          credit: new Prisma.Decimal('0.000'),
+        },
+      },
+    ]);
+
+    const prismaMock = {
+      $transaction: jest.fn(
+        async <T>(cb: (tx: unknown) => Promise<T>): Promise<T> =>
+          cb(prismaMock),
+      ),
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 2026 }]),
+      financialYear: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 2026,
+          hospitalId: 1,
+          name: 'FY 2026',
+          status: FinancialYearStatus.OPEN,
+          startDate: yearStart,
+          endDate: yearEndMidnight,
+        }),
+        update: jest.fn().mockResolvedValue({ id: 2026 }),
+      },
+      financialPeriod: { count: jest.fn().mockResolvedValue(0) },
+      invoice: { count: invoiceCount, findMany: invoiceFindMany },
+      purchaseInvoice: { count: purchaseCount, findMany: purchaseFindMany },
+      cashierSession: { count: sessionCount, findMany: sessionFindMany },
+      account: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 302,
+          code: '300200',
+          name: 'أرباح مرحّلة',
+          type: AccountType.EQUITY,
+        }),
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 401,
+            code: '400100',
+            name: 'إيرادات',
+            type: AccountType.REVENUE,
+          },
+          {
+            id: 501,
+            code: '500100',
+            name: 'مصروفات',
+            type: AccountType.EXPENSE,
+          },
+        ]),
+      },
+      accountingEntryLine: { groupBy: groupByMock },
+      accountingEntry: { create: jest.fn().mockResolvedValue({ id: 5001 }) },
+    };
+
+    const service = new AccountingService(
+      prismaMock as unknown as PrismaService,
+    );
+
+    const pending = await service.getPendingDocumentsForClosing(1, 2026);
+    expect(pending).toHaveLength(2);
+    expect(invoiceFindMany).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'DRAFT',
+        createdAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+      select: {
+        id: true,
+        totalAmount: true,
+        createdAt: true,
+        patient: { select: { fullName: true } },
+      },
+    });
+    expect(purchaseFindMany).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'DRAFT',
+        createdAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+      select: {
+        id: true,
+        invoiceNumber: true,
+        totalAmount: true,
+        createdAt: true,
+        supplier: { select: { name: true } },
+      },
+    });
+    expect(sessionFindMany).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'OPEN',
+        openedAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+      select: {
+        id: true,
+        openingAmount: true,
+        openedAt: true,
+        createdAt: true,
+        cashier: { select: { fullName: true } },
+      },
+    });
+
+    await service.closeFinancialYear(1, 9, 2026, {
+      retainedEarningsAccountId: 302,
+    });
+    expect(invoiceCount).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'DRAFT',
+        createdAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+    });
+    expect(purchaseCount).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'DRAFT',
+        createdAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+    });
+    expect(sessionCount).toHaveBeenCalledWith({
+      where: {
+        hospitalId: 1,
+        status: 'OPEN',
+        openedAt: { gte: yearStart, lte: yearEndInclusive },
+      },
+    });
+    expect(groupByMock).toHaveBeenCalledWith({
+      by: ['accountId', 'costCenterId'],
+      where: {
+        entry: {
+          hospitalId: 1,
+          financialYearId: 2026,
+          sourceModule: { not: 'CLOSING' },
+          entryDate: { gte: yearStart, lte: yearEndInclusive },
+        },
+      },
+      _sum: { debit: true, credit: true },
+    });
+  });
 });

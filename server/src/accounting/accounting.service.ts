@@ -458,6 +458,28 @@ function startOfDayUtc(d: Date): Date {
   );
 }
 
+function endOfDayUtcIfMidnight(d: Date): Date {
+  if (
+    d.getUTCHours() === 0 &&
+    d.getUTCMinutes() === 0 &&
+    d.getUTCSeconds() === 0 &&
+    d.getUTCMilliseconds() === 0
+  ) {
+    return new Date(
+      Date.UTC(
+        d.getUTCFullYear(),
+        d.getUTCMonth(),
+        d.getUTCDate(),
+        23,
+        59,
+        59,
+        999,
+      ),
+    );
+  }
+  return d;
+}
+
 function addDaysUtc(d: Date, days: number): Date {
   const copy = new Date(d.getTime());
   copy.setUTCDate(copy.getUTCDate() + days);
@@ -1671,14 +1693,15 @@ export class AccountingService {
     if (Number.isNaN(rawEntryDate.getTime())) {
       throw new BadRequestException('تاريخ القيد الافتتاحي غير صالح.');
     }
-    if (rawEntryDate < year.startDate || rawEntryDate > year.endDate) {
+    const entryDateObj = startOfDayUtc(rawEntryDate);
+    if (
+      entryDateObj < startOfDayUtc(year.startDate) ||
+      entryDateObj > startOfDayUtc(year.endDate)
+    ) {
       throw new BadRequestException(
         'تاريخ الأرصدة الافتتاحية يجب أن يكون داخل حدود السنة المالية.',
       );
     }
-
-    // 2) التاريخ: إما من الطلب أو startDate للسنة
-    const entryDateObj = startOfDayUtc(rawEntryDate);
 
     // 3) التحقق من الحسابات
     const accountIds = [...new Set(lines.map((l) => l.accountId))];
@@ -2683,6 +2706,7 @@ export class AccountingService {
       where: { id: financialYearId, hospitalId },
     });
     if (!year) throw new NotFoundException('السنة المالية غير موجودة.');
+    const yearEnd = endOfDayUtcIfMidnight(year.endDate);
 
     // البحث عن فواتير مسودة في الفترة
     const draftInvoices = await this.prisma.invoice.count({
@@ -2691,7 +2715,7 @@ export class AccountingService {
         status: InvoiceStatus.DRAFT,
         createdAt: {
           gte: year.startDate,
-          lte: year.endDate,
+          lte: yearEnd,
         },
       },
     });
@@ -2703,7 +2727,7 @@ export class AccountingService {
         status: 'DRAFT', // Assuming InvoiceStatus enum or string matches
         createdAt: {
           gte: year.startDate,
-          lte: year.endDate,
+          lte: yearEnd,
         },
       },
     });
@@ -2718,7 +2742,7 @@ export class AccountingService {
             status: 'OPEN',
             openedAt: {
               gte: year.startDate,
-              lte: year.endDate,
+              lte: yearEnd,
             },
           },
         })
@@ -2749,6 +2773,7 @@ export class AccountingService {
       where: { id: financialYearId, hospitalId },
     });
     if (!year) throw new NotFoundException('السنة المالية غير موجودة.');
+    const yearEnd = endOfDayUtcIfMidnight(year.endDate);
 
     // 1) فواتير مبيعات مسودة
     const draftInvoices = await this.prisma.invoice.findMany({
@@ -2757,7 +2782,7 @@ export class AccountingService {
         status: InvoiceStatus.DRAFT,
         createdAt: {
           gte: year.startDate,
-          lte: year.endDate,
+          lte: yearEnd,
         },
       },
       select: {
@@ -2776,7 +2801,7 @@ export class AccountingService {
         status: 'DRAFT', // or relevant enum
         createdAt: {
           gte: year.startDate,
-          lte: year.endDate,
+          lte: yearEnd,
         },
       },
       select: {
@@ -2795,7 +2820,7 @@ export class AccountingService {
             status: 'OPEN',
             openedAt: {
               gte: year.startDate,
-              lte: year.endDate,
+              lte: yearEnd,
             },
           },
           select: {
@@ -2911,6 +2936,7 @@ export class AccountingService {
       }
 
       // 5) تجميع حركات السنة لحسابات الإيراد والمصروف مع مركز التكلفة
+      const yearEnd = endOfDayUtcIfMidnight(year.endDate);
       const lineAgg = await tx.accountingEntryLine.groupBy({
         by: ['accountId', 'costCenterId'],
         where: {
@@ -2920,7 +2946,7 @@ export class AccountingService {
             sourceModule: { not: AccountingSourceModule.CLOSING },
             entryDate: {
               gte: year.startDate,
-              lte: year.endDate,
+              lte: yearEnd,
             },
           },
         },
