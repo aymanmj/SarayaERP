@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-06",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
-  "schemaMigrationHead": "20270101160000_obgyn_wave2_stork_clinical_suite",
+  "schemaMigrationHead": "20270101190000_obgyn_wave3_meditex_ivf_cryo_witness",
   "images": {
     "backend": "ghcr.io/aymanmj/saraya-backend",
     "frontend": "ghcr.io/aymanmj/saraya-frontend"

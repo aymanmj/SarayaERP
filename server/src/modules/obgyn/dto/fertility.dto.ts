@@ -6,6 +6,9 @@ import {
   IsDateString,
   IsNumber,
   IsBoolean,
+  Min,
+  Max,
+  MinLength,
 } from 'class-validator';
 
 // ==========================================
@@ -196,6 +199,37 @@ export class UpdateIVFCycleDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(60)
+  stimulationDays?: number;
+
+  @IsString()
+  @IsOptional()
+  triggerDrug?: string;
+
+  @IsDateString()
+  @IsOptional()
+  triggerDate?: string;
+
+  @IsString()
+  @IsOptional()
+  ohssRiskLevel?: string;
+
+  @IsOptional()
+  follicleMonitoringJson?: Record<string, unknown>;
+
+  @IsBoolean()
+  @IsOptional()
+  clinicalPregnancyConfirmed?: boolean;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(10)
+  fetalHeartbeatCount?: number;
 }
 
 // ==========================================
@@ -215,6 +249,22 @@ export class CreateEmbryoDto {
   @IsString()
   @IsOptional()
   grade?: string;
+
+  @IsString()
+  @IsOptional()
+  gardnerGrade?: string;
+
+  @IsString()
+  @IsOptional()
+  pgtResult?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  biopsyDone?: boolean;
+
+  @IsInt()
+  @IsOptional()
+  cryoItemId?: number;
 
   @IsString()
   @IsOptional()
@@ -695,12 +745,46 @@ export class CreateCryoItemDto {
   @IsInt()
   @IsOptional()
   ivfCycleId?: number;
+
+  @IsInt()
+  witnessUserId: number;
+
+  @IsDateString()
+  @IsOptional()
+  storageExpiresAt?: string;
+
+  @IsString()
+  @IsOptional()
+  consentReference?: string;
 }
 
 export class ThawCryoItemDto {
   @IsDateString()
   @IsOptional()
   thawDate?: string;
+
+  @IsInt()
+  witnessUserId: number;
+}
+
+export class DiscardCryoItemDto {
+  @IsInt()
+  witnessUserId: number;
+
+  @IsString()
+  @MinLength(5)
+  discardReason: string;
+}
+
+export class RenewCryoStorageDto {
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  renewalYears: number;
+
+  @IsString()
+  @IsOptional()
+  consentReference?: string;
 }
 
 // ==========================================

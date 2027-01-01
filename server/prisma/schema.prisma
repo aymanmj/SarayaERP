@@ -659,6 +659,13 @@ model User {
   deliveriesSigned                DeliveryAdmission[]             @relation("DeliverySignedBy")
   partogramEntriesRecorded        PartogramEntry[]                @relation("PartogramRecordedBy")
   postnatalVisitsRecorded         PostnatalVisit[]                @relation("PostnatalRecordedBy")
+  cryoItemsFrozen                 CryoItem[]                      @relation("CryoFrozenBy")
+  cryoItemsFreezeWitnessed        CryoItem[]                      @relation("CryoFreezeWitness")
+  cryoItemsThawed                 CryoItem[]                      @relation("CryoThawedBy")
+  cryoItemsThawWitnessed          CryoItem[]                      @relation("CryoThawWitness")
+  cryoItemsDiscarded              CryoItem[]                      @relation("CryoDiscardedBy")
+  cryoItemsDiscardWitnessed       CryoItem[]                      @relation("CryoDiscardWitness")
+  cryoItemsLastRenewed            CryoItem[]                      @relation("CryoLastRenewedBy")
   radiologyOrdersReported         RadiologyOrder[]                @relation("RadiologyOrderReportedBy")
   radiologyOrdersSigned           RadiologyOrder[]                @relation("RadiologyOrderSignedBy")
   radiologyReportAddenda          RadiologyReportAddendum[]       @relation("RadiologyAddendumAuthor")
@@ -2593,9 +2600,34 @@ model CryoItem {
 
   ivfCycleId Int?
 
-  canister CryoCanister @relation(fields: [canisterId], references: [id])
-  patient  Patient      @relation(fields: [patientId], references: [id])
-  ivfCycle IVFCycle?    @relation(fields: [ivfCycleId], references: [id])
+  // Dual-Witness (4-Eyes) CryoBank governance & annual storage expiry (OB-Wave 3)
+  frozenById           Int?
+  freezeWitnessId      Int?
+  thawedById           Int?
+  thawWitnessId        Int?
+  discardedById        Int?
+  discardWitnessId     Int?
+  discardedAt          DateTime?
+  discardReason        String?   @db.VarChar(500)
+  witnessSignatureHash String?   @db.VarChar(64)
+  storageExpiresAt     DateTime?
+  renewalCount         Int       @default(0)
+  lastRenewedAt        DateTime?
+  lastRenewedById      Int?
+  consentReference     String?   @db.VarChar(120)
+
+  canister        CryoCanister @relation(fields: [canisterId], references: [id])
+  patient         Patient      @relation(fields: [patientId], references: [id])
+  ivfCycle        IVFCycle?    @relation(fields: [ivfCycleId], references: [id])
+  frozenBy        User?        @relation("CryoFrozenBy", fields: [frozenById], references: [id])
+  freezeWitness   User?        @relation("CryoFreezeWitness", fields: [freezeWitnessId], references: [id])
+  thawedBy        User?        @relation("CryoThawedBy", fields: [thawedById], references: [id])
+  thawWitness     User?        @relation("CryoThawWitness", fields: [thawWitnessId], references: [id])
+  discardedBy     User?        @relation("CryoDiscardedBy", fields: [discardedById], references: [id])
+  discardWitness  User?        @relation("CryoDiscardWitness", fields: [discardWitnessId], references: [id])
+  lastRenewedBy   User?        @relation("CryoLastRenewedBy", fields: [lastRenewedById], references: [id])
+
+  @@index([status, storageExpiresAt])
 }
 
 enum CryoItemType {
@@ -2652,6 +2684,13 @@ model IVFCycle {
   cycleType       CycleType @default(ICSI)
   protocol        String?
   startDate       DateTime?
+  stimulationDays Int?
+  triggerDrug     String?   @db.VarChar(120)
+  triggerDate     DateTime?
+  ohssRiskLevel   String?   @db.VarChar(16)
+  follicleMonitoringJson Json?
+  clinicalPregnancyConfirmed Boolean @default(false)
+  fetalHeartbeatCount        Int?
 
   eggRetrievalDate DateTime?
   eggsRetrieved    Int?
@@ -2708,6 +2747,10 @@ model EmbryoRecord {
   embryoNumber  Int
   day           Int
   grade         String?
+  gardnerGrade  String?      @db.VarChar(16)
+  pgtResult     String?      @db.VarChar(24)
+  biopsyDone    Boolean      @default(false)
+  cryoItemId    Int?
   fragmentation String?
   status        EmbryoStatus @default(DEVELOPING)
   notes         String?

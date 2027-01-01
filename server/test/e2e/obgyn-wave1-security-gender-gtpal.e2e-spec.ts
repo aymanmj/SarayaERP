@@ -18,6 +18,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
   let hospitalA: number;
   let tokenA: string;
   let doctorAId: number;
+  let witnessAId: number;
 
   let hospitalB: number;
   let tokenB: string;
@@ -62,6 +63,12 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
     hospitalA = userA.user.hospitalId;
     doctorAId = userA.user.id;
     tokenA = userA.accessToken;
+
+    const witnessA = await auth.createTestUser('ob-witness-a', 'synthetic', {
+      hospitalId: hospitalA,
+      permissions: perms,
+    });
+    witnessAId = witnessA.user.id;
 
     const hospB = await db.hospital.create({
       data: { code: 'OB-HOSP-B', name: 'مستشفى ب الاختباري' },
@@ -303,6 +310,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
         canisterId: canAId,
         patientId: femaleBId,
         itemType: 'EMBRYO_D5',
+        witnessUserId: witnessAId,
       })
       .expect(404);
     await request(app.getHttpServer())
@@ -324,7 +332,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
       })
       .expect(404);
 
-    // 4. CryoBank freeze -> thaw -> discard + chained AuditLog
+    // 4. CryoBank freeze -> thaw -> discard (4-eyes Dual Witness) + chained AuditLog
     const cryoRes = await request(app.getHttpServer())
       .post('/obgyn/fertility/cryo/items')
       .auth(tokenA, { type: 'bearer' })
@@ -334,6 +342,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
         itemType: 'EMBRYO_D5',
         ivfCycleId: cycleAId,
         strawCount: 2,
+        witnessUserId: witnessAId,
       })
       .expect(201);
     const cryoId = (cryoRes.body as { id: number }).id;
@@ -341,15 +350,23 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
     await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/thaw`)
       .auth(tokenA, { type: 'bearer' })
-      .send({})
+      .send({ witnessUserId: witnessAId })
       .expect(200);
     await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/discard`)
       .auth(tokenA, { type: 'bearer' })
+      .send({
+        witnessUserId: witnessAId,
+        discardReason: 'موافقة موثّقة من الزوجين للإتلاف',
+      })
       .expect(200);
     await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/discard`)
       .auth(tokenA, { type: 'bearer' })
+      .send({
+        witnessUserId: witnessAId,
+        discardReason: 'محاولة إتلاف مزدوج',
+      })
       .expect(400);
 
     // 5. Twin live birth GTPAL (G1 P1 T1 P0 A0 L2, NOT P2!) + mismatch guard + AuditLog

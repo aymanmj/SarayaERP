@@ -8,7 +8,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useTranslation } from 'react-i18next';
-import { Dna } from 'lucide-react';
+import { Dna, Printer, Settings2, Snowflake } from 'lucide-react';
+import {
+  IvfCycleWorkspaceModal,
+  type IvfWorkspaceCycle,
+} from './components/IvfCycleWorkspaceModal';
+import { IvfCyclePrintModal } from './components/IvfCyclePrintModal';
+import { CryoBankPanel } from './components/CryoBankPanel';
 
 // ============ Types ============
 
@@ -28,6 +34,7 @@ interface FertilityCase {
   createdAt: string;
   femalePatient?: { id: number; fullName: string; mrn: string; dateOfBirth?: string };
   malePatient?: { id: number; fullName: string; mrn: string; dateOfBirth?: string };
+  hospital?: { displayNameAr?: string | null; nameAr?: string | null; nameEn?: string | null };
   cycles: IVFCycle[];
    
   semenAnalyses?: any[];
@@ -36,7 +43,7 @@ interface FertilityCase {
   _count?: { cycles: number; semenAnalyses?: number };
 }
 
-interface IVFCycle {
+interface IVFCycle extends IvfWorkspaceCycle {
   id: number;
   cycleNumber: number;
   cycleType: string;
@@ -125,6 +132,9 @@ export default function FertilityDashboardPage() {
   const [showNewCaseForm, setShowNewCaseForm] = useState(false);
   const [showNewCycleForm, setShowNewCycleForm] = useState(false);
   const [selectedCycle, setSelectedCycle] = useState<IVFCycle | null>(null);
+  const [workspaceCycle, setWorkspaceCycle] = useState<IVFCycle | null>(null);
+  const [printCycle, setPrintCycle] = useState<IVFCycle | null>(null);
+  const [activeTab, setActiveTab] = useState<'CASES' | 'CRYO'>('CASES');
 
   // Case Form
   const [selectedFemaleId, setSelectedFemaleId] = useState<number | ''>('');
@@ -410,9 +420,38 @@ export default function FertilityDashboardPage() {
                         <span className="bg-violet-600 text-white text-xs px-2 py-1 rounded-full font-bold">#{cycle.cycleNumber}</span>
                         <span className="text-white font-bold">{cycleTypeLabels[cycle.cycleType] || cycle.cycleType}</span>
                         {cycle.protocol && <span className="text-slate-400 text-xs">({cycle.protocol})</span>}
+                        {cycle.ohssRiskLevel === 'HIGH' && (
+                          <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold">
+                            OHSS مرتفع
+                          </span>
+                        )}
                       </div>
-                      <div className={`px-3 py-1 rounded-full text-xs font-bold border ${resultColors[cycle.pregnancyResult]}`}>
-                        {resultLabels[cycle.pregnancyResult]}
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setWorkspaceCycle(cycle);
+                          }}
+                          className="h-7 px-2.5 bg-violet-700 hover:bg-violet-600 text-white text-[11px]"
+                        >
+                          <Settings2 className="w-3 h-3 ml-1" /> إدارة الدورة ومختبر الأجنة
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPrintCycle(cycle);
+                          }}
+                          className="h-7 px-2.5 bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px]"
+                        >
+                          <Printer className="w-3 h-3 ml-1" /> طباعة التقرير
+                        </Button>
+                        <div className={`px-3 py-1 rounded-full text-xs font-bold border ${resultColors[cycle.pregnancyResult]}`}>
+                          {resultLabels[cycle.pregnancyResult]}
+                        </div>
                       </div>
                     </div>
                     
@@ -454,7 +493,7 @@ export default function FertilityDashboardPage() {
                                   e.status === 'TRANSFERRED' ? 'border-pink-500/40 bg-pink-900/20 text-pink-400' :
                                   'border-slate-600 bg-slate-800 text-slate-300'
                                 }`}>
-                                  #{e.embryoNumber} — D{e.day} {e.grade || ''} ({embryoStatusLabels[e.status] || e.status})
+                                  #{e.embryoNumber} — D{e.day} {e.gardnerGrade || e.grade || ''} {e.pgtResult && e.pgtResult !== 'PENDING' ? `[PGT:${e.pgtResult}]` : ''} ({embryoStatusLabels[e.status] || e.status})
                                 </span>
                               ))}
                             </div>
@@ -484,6 +523,32 @@ export default function FertilityDashboardPage() {
             )}
           </CardContent>
         </Card>
+        {workspaceCycle && (
+          <IvfCycleWorkspaceModal
+            cycle={workspaceCycle}
+            onUpdated={async () => {
+              await loadCase(fertCase.id);
+              setWorkspaceCycle(null);
+            }}
+            onClose={() => setWorkspaceCycle(null)}
+          />
+        )}
+        {printCycle && (
+          <IvfCyclePrintModal
+            cycle={printCycle}
+            hospitalName={
+              fertCase.hospital?.displayNameAr ||
+              fertCase.hospital?.nameAr ||
+              fertCase.hospital?.nameEn ||
+              'المؤسسة الطبية'
+            }
+            femaleName={fertCase.femalePatient?.fullName}
+            femaleMrn={fertCase.femalePatient?.mrn}
+            maleName={fertCase.malePatient?.fullName}
+            maleMrn={fertCase.malePatient?.mrn}
+            onClose={() => setPrintCycle(null)}
+          />
+        )}
       </div>
     );
   }
@@ -491,18 +556,39 @@ export default function FertilityDashboardPage() {
   // === Cases List View ===
   return (
     <div className="container mx-auto p-6 space-y-6" dir={isRtl ? "rtl" : "ltr"}>
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
           <Dna className="w-6 h-6 text-violet-400" strokeWidth={1.75} />
           <span>{t('obgyn.fertility.list.title', 'الحقن المجهري وعلاج العقم')}</span>
         </h1>
-        <div className="flex gap-2">
-          <Button onClick={() => setShowNewCaseForm(!showNewCaseForm)} className="bg-violet-600 hover:bg-violet-500 text-white">
-            {showNewCaseForm ? t('common.cancel', 'إلغاء') : t('obgyn.fertility.btn.openNewCase', '+ فتح ملف جديد')}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            onClick={() => setActiveTab('CASES')}
+            className={activeTab === 'CASES' ? 'bg-violet-600 text-white text-xs' : 'bg-slate-800 text-slate-300 text-xs'}
+          >
+            <Dna className="w-3.5 h-3.5 ml-1" /> ملفات العقم والحقن المجهري
           </Button>
-          <Button variant="secondary" onClick={() => navigate(patientId ? `/obgyn/fertility?patientId=${patientId}` : '/obgyn/fertility', { replace: true })} className="bg-slate-800 text-slate-200 hover:bg-slate-700">{t('obgyn.fertility.btn.back', 'رجوع')}</Button>
+          <Button
+            type="button"
+            onClick={() => setActiveTab('CRYO')}
+            className={activeTab === 'CRYO' ? 'bg-cyan-600 text-white text-xs' : 'bg-slate-800 text-slate-300 text-xs'}
+          >
+            <Snowflake className="w-3.5 h-3.5 ml-1" /> بنك التجميد بنظام الشاهدين (CryoBank)
+          </Button>
+          {activeTab === 'CASES' && (
+            <Button onClick={() => setShowNewCaseForm(!showNewCaseForm)} className="bg-violet-600 hover:bg-violet-500 text-white text-xs">
+              {showNewCaseForm ? t('common.cancel', 'إلغاء') : t('obgyn.fertility.btn.openNewCase', '+ فتح ملف جديد')}
+            </Button>
+          )}
+          <Button variant="secondary" onClick={() => navigate(patientId ? `/obgyn/fertility?patientId=${patientId}` : '/obgyn/fertility', { replace: true })} className="bg-slate-800 text-slate-200 hover:bg-slate-700 text-xs">{t('obgyn.fertility.btn.back', 'رجوع')}</Button>
         </div>
       </div>
+
+      {activeTab === 'CRYO' ? (
+        <CryoBankPanel />
+      ) : (
+      <>
 
       {showNewCaseForm && (
         <Card className="bg-transparent border border-violet-500/30 text-slate-100">
@@ -644,6 +730,8 @@ export default function FertilityDashboardPage() {
           <Button onClick={() => setShowNewCaseForm(true)} className="bg-violet-600 hover:bg-violet-500 text-white">{t('obgyn.fertility.btn.openNewCaseSimple', 'فتح ملف عقم جديد')}</Button>
         </div>
       ) : null}
+      </>
+      )}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   Body,
   Param,
   ParseIntPipe,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { FertilityService } from '../services/fertility.service';
@@ -21,6 +22,8 @@ import {
   CreateCryoCanisterDto,
   CreateCryoItemDto,
   ThawCryoItemDto,
+  DiscardCryoItemDto,
+  RenewCryoStorageDto,
   CreateHormoneTestDto,
   CreateAndrologySurgeryDto,
   CreateAndrologyMedicationDto,
@@ -132,7 +135,12 @@ export class FertilityController {
     @Body() dto: UpdateIVFCycleDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.updateCycle(user.hospitalId, id, dto);
+    return this.fertilityService.updateCycle(
+      user.hospitalId,
+      id,
+      dto,
+      user.sub,
+    );
   }
 
   // ===================== Embryos =====================
@@ -365,9 +373,52 @@ export class FertilityController {
   @Permissions('obgyn:manage')
   async discardCryoItem(
     @Param('id', ParseIntPipe) id: number,
+    @Body() dto: DiscardCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.discardCryoItem(user.hospitalId, id, user.sub);
+    return this.fertilityService.discardCryoItem(
+      user.hospitalId,
+      id,
+      dto,
+      user.sub,
+    );
+  }
+
+  @AuditInTransaction()
+  @Patch('cryo/items/:id/renew')
+  @Permissions('obgyn:manage')
+  async renewCryoStorage(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RenewCryoStorageDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.fertilityService.renewCryoStorage(
+      user.hospitalId,
+      id,
+      dto,
+      user.sub,
+    );
+  }
+
+  @Get('cryo/expiring')
+  @Permissions('obgyn:view')
+  async getExpiringCryoItems(
+    @CurrentUser() user: JwtPayload,
+    @Query('withinDays') withinDays?: string,
+  ) {
+    const parsed = withinDays ? Number(withinDays) : 60;
+    const days =
+      Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 365) : 60;
+    return this.fertilityService.getExpiringCryoItems(user.hospitalId, days);
+  }
+
+  @Get('staff/witnesses')
+  @Permissions('obgyn:view')
+  async listWitnesses(@CurrentUser() user: JwtPayload) {
+    return this.fertilityService.listDistinctWitnessCandidates(
+      user.hospitalId,
+      user.sub,
+    );
   }
 
   @Get('cryo/patient/:patientId')

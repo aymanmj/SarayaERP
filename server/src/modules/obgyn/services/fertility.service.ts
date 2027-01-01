@@ -15,8 +15,15 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { NotificationsService } from '../../../notifications/notifications.service';
 import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
+import {
+  computeCryoWitnessHash,
+  computeIvfCycleKpis,
+  evaluateCryoExpiryStatus,
+  evaluateOhssRisk,
+} from '../utils/fertility-ivf.util';
 import {
   CreateFertilityCaseDto,
   CreateIVFCycleDto,
@@ -29,6 +36,8 @@ import {
   CreateCryoCanisterDto,
   CreateCryoItemDto,
   ThawCryoItemDto,
+  DiscardCryoItemDto,
+  RenewCryoStorageDto,
   CreateHormoneTestDto,
   CreateAndrologySurgeryDto,
   CreateAndrologyMedicationDto,
@@ -39,7 +48,54 @@ import {
 export class FertilityService {
   private readonly logger = new Logger(FertilityService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private notifications: NotificationsService,
+  ) {}
+
+  private async assertDistinctWitness(
+    hospitalId: number,
+    performerUserId: number,
+    witnessUserId: number,
+  ) {
+    if (witnessUserId === performerUserId) {
+      throw new BadRequestException(
+        'يجب أن يكون الشاهد الثاني موظفًا مختلفًا عن المنفّذ (رقابة 4 عيون).',
+      );
+    }
+    const witness = await this.prisma.user.findFirst({
+      where: {
+        id: witnessUserId,
+        hospitalId,
+        isActive: true,
+        isDeleted: false,
+      },
+      select: { id: true, fullName: true },
+    });
+    if (!witness) {
+      throw new NotFoundException(
+        'الشاهد الثاني غير موجود أو غير نشط في هذه المؤسسة.',
+      );
+    }
+    return witness;
+  }
+
+  async listDistinctWitnessCandidates(
+    hospitalId: number,
+    excludeUserId: number,
+  ) {
+    return this.prisma.user.findMany({
+      where: {
+        hospitalId,
+        isActive: true,
+        isDeleted: false,
+        id: { not: excludeUserId },
+      },
+      select: { id: true, fullName: true, username: true },
+      orderBy: { fullName: 'asc' },
+      take: 200,
+    });
+  }
 
   private async assertHospitalPatientGender(
     hospitalId: number,
@@ -180,6 +236,16 @@ export class FertilityService {
     const fc = await this.prisma.fertilityCase.findUnique({
       where: { id },
       include: {
+        hospital: {
+          select: {
+            displayNameAr: true,
+            nameAr: true,
+            nameEn: true,
+            addressLine1Ar: true,
+            city: true,
+            phone: true,
+          },
+        },
         femalePatient: {
           select: {
             id: true,
@@ -200,8 +266,9 @@ export class FertilityService {
         },
         cycles: {
           include: {
-            embryos: true,
-            medications: true,
+            embryos: { orderBy: { embryoNumber: 'asc' } },
+            medications: { orderBy: { startDate: 'asc' } },
+            cryoItems: true,
           },
           orderBy: { cycleNumber: 'desc' },
         },
@@ -212,7 +279,19 @@ export class FertilityService {
     if (!fc || fc.hospitalId !== hospitalId) {
       throw new NotFoundException('ملف العقم غير موجود.');
     }
-    return fc;
+    return {
+      ...fc,
+      cycles: fc.cycles.map((c) => ({
+        ...c,
+        kpis: computeIvfCycleKpis({
+          eggsRetrieved: c.eggsRetrieved,
+          eggsMatureMII: c.eggsMatureMII,
+          eggsInjected: c.eggsInjected,
+          eggsFertilized2PN: c.eggsFertilized2PN,
+          embryosDay5: c.embryosDay5,
+        }),
+      })),
+    };
   }
 
   async findActiveCases(hospitalId: number) {
@@ -302,10 +381,15 @@ export class FertilityService {
     hospitalId: number,
     cycleId: number,
     dto: UpdateIVFCycleDto,
+    userId?: number,
   ) {
     const cycle = await this.prisma.iVFCycle.findUnique({
       where: { id: cycleId },
-      include: { fertilityCase: true },
+      include: {
+        fertilityCase: {
+          include: { femalePatient: { select: { fullName: true, mrn: true } } },
+        },
+      },
     });
     if (!cycle || cycle.fertilityCase.hospitalId !== hospitalId) {
       throw new NotFoundException('الدورة غير موجودة.');
@@ -316,25 +400,97 @@ export class FertilityService {
       eggRetrievalDate,
       transferDate,
       betaHCGDate,
+      triggerDate,
+      follicleMonitoringJson,
+      ohssRiskLevel,
       ...rest
     } = dto;
+
+    const effectiveEggs = dto.eggsRetrieved ?? cycle.eggsRetrieved;
+    const peakE2Raw = (
+      follicleMonitoringJson as { peakE2PgMl?: unknown } | undefined
+    )?.peakE2PgMl;
+    const peakE2 =
+      typeof peakE2Raw === 'number' && Number.isFinite(peakE2Raw)
+        ? peakE2Raw
+        : null;
+    const ohssEval = evaluateOhssRisk({
+      eggsRetrieved: effectiveEggs,
+      peakE2PgMl: peakE2,
+    });
+    const effectiveOhssRisk = ohssRiskLevel ?? ohssEval.riskLevel;
+
     const data: Prisma.IVFCycleUpdateInput = {
       ...rest,
+      ohssRiskLevel: effectiveOhssRisk,
+      ...(follicleMonitoringJson !== undefined
+        ? {
+            follicleMonitoringJson:
+              follicleMonitoringJson as Prisma.InputJsonValue,
+          }
+        : {}),
       ...(pregnancyResult !== undefined
         ? { pregnancyResult: pregnancyResult as PregnancyResult }
         : {}),
       ...(eggRetrievalDate
         ? { eggRetrievalDate: new Date(eggRetrievalDate) }
         : {}),
+      ...(triggerDate ? { triggerDate: new Date(triggerDate) } : {}),
       ...(transferDate ? { transferDate: new Date(transferDate) } : {}),
       ...(betaHCGDate ? { betaHCGDate: new Date(betaHCGDate) } : {}),
     };
 
-    return this.prisma.iVFCycle.update({
-      where: { id: cycleId },
-      data,
-      include: { embryos: true, medications: true },
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.iVFCycle.update({
+        where: { id: cycleId },
+        data,
+        include: {
+          embryos: { orderBy: { embryoNumber: 'asc' } },
+          medications: { orderBy: { startDate: 'asc' } },
+          cryoItems: true,
+        },
+      });
+      if (effectiveOhssRisk === 'HIGH') {
+        committedAudit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId: userId ?? null,
+          action: 'IVF_HIGH_OHSS_RISK_ALERT',
+          entity: 'IVFCycle',
+          entityId: cycleId,
+          details: {
+            fertilityCaseId: cycle.fertilityCaseId,
+            eggsRetrieved: effectiveEggs ?? null,
+            peakE2PgMl: peakE2,
+            ohssRiskLevel: effectiveOhssRisk,
+          },
+        });
+      }
+      return row;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+
+    if (effectiveOhssRisk === 'HIGH') {
+      await this.notifications.notifyRoles(
+        hospitalId,
+        ['DOCTOR'],
+        '🚨 تنبيه فرط تنشيط المبيض (OHSS مرتفع)',
+        `المريضة ${cycle.fertilityCase.femalePatient?.fullName ?? ''} (دورة #${cycle.cycleNumber}): ${ohssEval.recommendationAr}`,
+        `/obgyn/fertility?caseId=${cycle.fertilityCaseId}`,
+      );
+    }
+
+    return {
+      ...updated,
+      kpis: computeIvfCycleKpis({
+        eggsRetrieved: updated.eggsRetrieved,
+        eggsMatureMII: updated.eggsMatureMII,
+        eggsInjected: updated.eggsInjected,
+        eggsFertilized2PN: updated.eggsFertilized2PN,
+        embryosDay5: updated.embryosDay5,
+      }),
+      ohssEvaluation: ohssEval,
+    };
   }
 
   async getCycle(hospitalId: number, cycleId: number) {
@@ -343,6 +499,16 @@ export class FertilityService {
       include: {
         fertilityCase: {
           include: {
+            hospital: {
+              select: {
+                displayNameAr: true,
+                nameAr: true,
+                nameEn: true,
+                addressLine1Ar: true,
+                city: true,
+                phone: true,
+              },
+            },
             femalePatient: { select: { fullName: true, mrn: true } },
             malePatient: { select: { fullName: true, mrn: true } },
           },
@@ -355,7 +521,16 @@ export class FertilityService {
     if (!cycle || cycle.fertilityCase.hospitalId !== hospitalId) {
       throw new NotFoundException('الدورة غير موجودة.');
     }
-    return cycle;
+    return {
+      ...cycle,
+      kpis: computeIvfCycleKpis({
+        eggsRetrieved: cycle.eggsRetrieved,
+        eggsMatureMII: cycle.eggsMatureMII,
+        eggsInjected: cycle.eggsInjected,
+        eggsFertilized2PN: cycle.eggsFertilized2PN,
+        embryosDay5: cycle.embryosDay5,
+      }),
+    };
   }
 
   // ===================== Embryos =====================
@@ -375,6 +550,10 @@ export class FertilityService {
         embryoNumber: dto.embryoNumber,
         day: dto.day,
         grade: dto.grade,
+        gardnerGrade: dto.gardnerGrade,
+        pgtResult: dto.pgtResult,
+        biopsyDone: dto.biopsyDone ?? false,
+        cryoItemId: dto.cryoItemId,
         fragmentation: dto.fragmentation,
         status: (dto.status as EmbryoStatus) ?? EmbryoStatus.DEVELOPING,
         notes: dto.notes,
@@ -816,14 +995,40 @@ export class FertilityService {
   }
 
   async getCryoTanks(hospitalId: number) {
-    return this.prisma.cryoTank.findMany({
+    const tanks = await this.prisma.cryoTank.findMany({
       where: { hospitalId },
       include: {
         canisters: {
-          include: { _count: { select: { items: true } } },
+          include: {
+            _count: { select: { items: true } },
+            items: {
+              include: {
+                patient: { select: { id: true, fullName: true, mrn: true } },
+                frozenBy: { select: { id: true, fullName: true } },
+                freezeWitness: { select: { id: true, fullName: true } },
+                thawWitness: { select: { id: true, fullName: true } },
+                discardWitness: { select: { id: true, fullName: true } },
+              },
+              orderBy: { freezeDate: 'desc' },
+            },
+          },
+          orderBy: { code: 'asc' },
         },
       },
+      orderBy: { code: 'asc' },
     });
+
+    const now = new Date();
+    return tanks.map((tank) => ({
+      ...tank,
+      canisters: tank.canisters.map((can) => ({
+        ...can,
+        items: can.items.map((item) => ({
+          ...item,
+          expiryInfo: evaluateCryoExpiryStatus(item.storageExpiresAt, now),
+        })),
+      })),
+    }));
   }
 
   async addCryoCanister(hospitalId: number, dto: CreateCryoCanisterDto) {
@@ -841,7 +1046,7 @@ export class FertilityService {
   async addCryoItem(
     hospitalId: number,
     dto: CreateCryoItemDto,
-    userId?: number,
+    userId: number,
   ) {
     const canister = await this.prisma.cryoCanister.findUnique({
       where: { id: dto.canisterId },
@@ -861,6 +1066,15 @@ export class FertilityService {
     await this.assertHospitalLinks(hospitalId, {
       ivfCycleId: dto.ivfCycleId,
     });
+    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
+
+    const freezeDate = dto.freezeDate ? new Date(dto.freezeDate) : new Date();
+    const defaultExpiry = new Date(freezeDate);
+    defaultExpiry.setUTCFullYear(defaultExpiry.getUTCFullYear() + 1);
+    const storageExpiresAt = dto.storageExpiresAt
+      ? new Date(dto.storageExpiresAt)
+      : defaultExpiry;
+    const timestampIso = new Date().toISOString();
 
     let committedAudit: Record<string, unknown> | null = null;
     const item = await this.prisma.$transaction(async (tx) => {
@@ -869,24 +1083,50 @@ export class FertilityService {
           canisterId: dto.canisterId,
           patientId: dto.patientId,
           itemType: dto.itemType as CryoItemType,
-          freezeDate: dto.freezeDate ? new Date(dto.freezeDate) : new Date(),
+          freezeDate,
+          storageExpiresAt,
           caneCode: dto.caneCode,
           gobletColor: dto.gobletColor,
           visotubeColor: dto.visotubeColor,
           strawCount: dto.strawCount ?? 1,
           description: dto.description,
           ivfCycleId: dto.ivfCycleId,
+          frozenById: userId,
+          freezeWitnessId: dto.witnessUserId,
+          consentReference: dto.consentReference,
         },
         include: {
           patient: { select: { id: true, fullName: true, mrn: true } },
           canister: {
             include: { tank: { select: { code: true, name: true } } },
           },
+          freezeWitness: { select: { id: true, fullName: true } },
+        },
+      });
+      const witnessSignatureHash = computeCryoWitnessHash({
+        hospitalId,
+        itemId: created.id,
+        action: 'FREEZE',
+        patientId: dto.patientId,
+        canisterId: dto.canisterId,
+        performerUserId: userId,
+        witnessUserId: dto.witnessUserId,
+        timestampIso,
+      });
+      const signed = await tx.cryoItem.update({
+        where: { id: created.id },
+        data: { witnessSignatureHash },
+        include: {
+          patient: { select: { id: true, fullName: true, mrn: true } },
+          canister: {
+            include: { tank: { select: { code: true, name: true } } },
+          },
+          freezeWitness: { select: { id: true, fullName: true } },
         },
       });
       committedAudit = await appendChainedAuditInTransaction(tx, {
         hospitalId,
-        userId: userId ?? null,
+        userId,
         action: 'CRYO_FREEZE_ITEM',
         entity: 'CryoItem',
         entityId: created.id,
@@ -897,9 +1137,12 @@ export class FertilityService {
           itemType: dto.itemType,
           strawCount: dto.strawCount ?? 1,
           ivfCycleId: dto.ivfCycleId ?? null,
+          witnessUserId: dto.witnessUserId,
+          witnessSignatureHash,
+          storageExpiresAt: storageExpiresAt.toISOString(),
         },
       });
-      return created;
+      return signed;
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
     return item;
@@ -909,7 +1152,7 @@ export class FertilityService {
     hospitalId: number,
     itemId: number,
     dto: ThawCryoItemDto,
-    userId?: number,
+    userId: number,
   ) {
     const item = await this.prisma.cryoItem.findUnique({
       where: { id: itemId },
@@ -921,18 +1164,34 @@ export class FertilityService {
     if (item.status !== 'FROZEN') {
       throw new BadRequestException('هذا العنصر ليس مجمداً حالياً.');
     }
+    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
+    const thawDate = dto.thawDate ? new Date(dto.thawDate) : new Date();
+    const witnessSignatureHash = computeCryoWitnessHash({
+      hospitalId,
+      itemId,
+      action: 'THAW',
+      patientId: item.patientId,
+      canisterId: item.canisterId,
+      performerUserId: userId,
+      witnessUserId: dto.witnessUserId,
+      timestampIso: thawDate.toISOString(),
+    });
+
     let committedAudit: Record<string, unknown> | null = null;
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.cryoItem.update({
         where: { id: itemId },
         data: {
           status: 'THAWED',
-          thawDate: dto.thawDate ? new Date(dto.thawDate) : new Date(),
+          thawDate,
+          thawedById: userId,
+          thawWitnessId: dto.witnessUserId,
+          witnessSignatureHash,
         },
       });
       committedAudit = await appendChainedAuditInTransaction(tx, {
         hospitalId,
-        userId: userId ?? null,
+        userId,
         action: 'CRYO_THAW_ITEM',
         entity: 'CryoItem',
         entityId: itemId,
@@ -940,6 +1199,8 @@ export class FertilityService {
           patientId: item.patientId,
           itemType: item.itemType,
           thawDate: row.thawDate?.toISOString() ?? null,
+          witnessUserId: dto.witnessUserId,
+          witnessSignatureHash,
         },
       });
       return row;
@@ -956,19 +1217,32 @@ export class FertilityService {
     if (!patient) {
       throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
     }
-    return this.prisma.cryoItem.findMany({
+    const items = await this.prisma.cryoItem.findMany({
       where: {
         patientId,
         canister: { tank: { hospitalId } },
       },
       include: {
         canister: { include: { tank: { select: { code: true, name: true } } } },
+        freezeWitness: { select: { id: true, fullName: true } },
+        thawWitness: { select: { id: true, fullName: true } },
+        discardWitness: { select: { id: true, fullName: true } },
       },
       orderBy: { freezeDate: 'desc' },
     });
+    const now = new Date();
+    return items.map((item) => ({
+      ...item,
+      expiryInfo: evaluateCryoExpiryStatus(item.storageExpiresAt, now),
+    }));
   }
 
-  async discardCryoItem(hospitalId: number, itemId: number, userId?: number) {
+  async discardCryoItem(
+    hospitalId: number,
+    itemId: number,
+    dto: DiscardCryoItemDto,
+    userId: number,
+  ) {
     const item = await this.prisma.cryoItem.findUnique({
       where: { id: itemId },
       include: { canister: { include: { tank: true } } },
@@ -979,15 +1253,35 @@ export class FertilityService {
     if (item.status === 'DISCARDED') {
       throw new BadRequestException('تم إتلاف هذا العنصر مسبقًا.');
     }
+    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
+    const discardedAt = new Date();
+    const witnessSignatureHash = computeCryoWitnessHash({
+      hospitalId,
+      itemId,
+      action: 'DISCARD',
+      patientId: item.patientId,
+      canisterId: item.canisterId,
+      performerUserId: userId,
+      witnessUserId: dto.witnessUserId,
+      timestampIso: discardedAt.toISOString(),
+    });
+
     let committedAudit: Record<string, unknown> | null = null;
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.cryoItem.update({
         where: { id: itemId },
-        data: { status: 'DISCARDED' },
+        data: {
+          status: 'DISCARDED',
+          discardedById: userId,
+          discardWitnessId: dto.witnessUserId,
+          discardedAt,
+          discardReason: dto.discardReason.trim(),
+          witnessSignatureHash,
+        },
       });
       committedAudit = await appendChainedAuditInTransaction(tx, {
         hospitalId,
-        userId: userId ?? null,
+        userId,
         action: 'CRYO_DISCARD_ITEM',
         entity: 'CryoItem',
         entityId: itemId,
@@ -995,11 +1289,101 @@ export class FertilityService {
           patientId: item.patientId,
           itemType: item.itemType,
           previousStatus: item.status,
+          witnessUserId: dto.witnessUserId,
+          discardReason: dto.discardReason.trim(),
+          witnessSignatureHash,
         },
       });
       return row;
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
     return updated;
+  }
+
+  async renewCryoStorage(
+    hospitalId: number,
+    itemId: number,
+    dto: RenewCryoStorageDto,
+    userId: number,
+  ) {
+    const item = await this.prisma.cryoItem.findUnique({
+      where: { id: itemId },
+      include: { canister: { include: { tank: true } } },
+    });
+    if (!item || item.canister.tank.hospitalId !== hospitalId) {
+      throw new NotFoundException('العنصر المجمد غير موجود.');
+    }
+    if (item.status !== 'FROZEN') {
+      throw new BadRequestException(
+        'يمكن تجديد مدة التخزين للعناصر المجمّدة حاليًا فقط.',
+      );
+    }
+
+    const now = new Date();
+    const baseDate =
+      item.storageExpiresAt && item.storageExpiresAt > now
+        ? new Date(item.storageExpiresAt)
+        : new Date(now);
+    const nextExpiry = new Date(baseDate);
+    nextExpiry.setUTCFullYear(nextExpiry.getUTCFullYear() + dto.renewalYears);
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.cryoItem.update({
+        where: { id: itemId },
+        data: {
+          storageExpiresAt: nextExpiry,
+          renewalCount: { increment: 1 },
+          lastRenewedAt: now,
+          lastRenewedById: userId,
+          ...(dto.consentReference
+            ? { consentReference: dto.consentReference }
+            : {}),
+        },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'CRYO_STORAGE_RENEWED',
+        entity: 'CryoItem',
+        entityId: itemId,
+        details: {
+          patientId: item.patientId,
+          renewalYears: dto.renewalYears,
+          previousExpiresAt: item.storageExpiresAt?.toISOString() ?? null,
+          newExpiresAt: nextExpiry.toISOString(),
+          renewalCount: row.renewalCount,
+        },
+      });
+      return row;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return {
+      ...updated,
+      expiryInfo: evaluateCryoExpiryStatus(updated.storageExpiresAt, now),
+    };
+  }
+
+  async getExpiringCryoItems(hospitalId: number, withinDays = 60) {
+    const now = new Date();
+    const horizon = new Date(now.getTime() + withinDays * 86_400_000);
+    const items = await this.prisma.cryoItem.findMany({
+      where: {
+        status: 'FROZEN',
+        storageExpiresAt: { lte: horizon },
+        canister: { tank: { hospitalId } },
+      },
+      include: {
+        patient: { select: { id: true, fullName: true, mrn: true } },
+        canister: { include: { tank: { select: { code: true, name: true } } } },
+        freezeWitness: { select: { id: true, fullName: true } },
+      },
+      orderBy: { storageExpiresAt: 'asc' },
+    });
+
+    return items.map((item) => ({
+      ...item,
+      expiryInfo: evaluateCryoExpiryStatus(item.storageExpiresAt, now),
+    }));
   }
 }
