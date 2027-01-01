@@ -5,6 +5,12 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { format } from 'date-fns';
+import { HeartPulse, Printer, ShieldCheck, Tag } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { toast } from 'sonner';
+import { BirthNoticePrintModal, type BirthNoticeData } from './components/BirthNoticePrintModal';
+import { PostnatalCarePanel } from './components/PostnatalCarePanel';
+import { ThermalLabelModal } from '@/components/print/ThermalLabelModal';
 
 interface Baby {
     id: number;
@@ -13,10 +19,13 @@ interface Baby {
     birthTime: string;
     apgarScore1?: number;
     apgarScore5?: number;
+    status?: string;
+    nicuEncounterId?: number | null;
+    generatedPatient?: { id: number; mrn: string; fullName: string } | null;
     notes?: string;
 }
 
-interface Delivery {
+interface Delivery extends BirthNoticeData {
     id: number;
     encounterId: number;
     deliveryMethod: string;
@@ -31,6 +40,8 @@ interface Delivery {
     encounter: {
         admissionDate: string;
         hospitalId: number;
+        hospital?: BirthNoticeData['encounter'] extends { hospital?: infer H } ? H : never;
+        patient?: BirthNoticeData['encounter'] extends { patient?: infer P } ? P : never;
         admission?: {
             actualAdmissionDate: string;
         };
@@ -46,6 +57,25 @@ export function DeliveryHistoryList({ patientId }: Props) {
     const isRtl = i18n.language === 'ar';
     const [deliveries, setDeliveries] = useState<Delivery[]>([]);
     const [loading, setLoading] = useState(false);
+    const [selectedNotice, setSelectedNotice] = useState<Delivery | null>(null);
+    const [selectedPnc, setSelectedPnc] = useState<Delivery | null>(null);
+    const [wristbandPatientId, setWristbandPatientId] = useState<number | null>(null);
+
+    const handleSignSafety = async (deliveryId: number) => {
+        try {
+            const res = await apiClient.post(`/obgyn/deliveries/${deliveryId}/safety-sign`, {
+                notes: 'توقيع السلامة من سجل الولادات',
+            });
+            if (res.data?.incident?.incidentNumber) {
+                toast.warning(`تم فتح بلاغ سلامة تلقائيًا: ${res.data.incident.incidentNumber}`);
+            } else {
+                toast.success('تم توقيع سلامة الولادة إلكترونيًا');
+            }
+            await loadDeliveries();
+        } catch {
+            toast.error('تعذر توقيع سلامة الولادة');
+        }
+    };
 
     useEffect(() => {
         if (patientId) {
@@ -95,6 +125,7 @@ export function DeliveryHistoryList({ patientId }: Props) {
                                 <TableHead className="text-slate-400 text-center">{t('obgyn.deliveryList.table.babyCount')}</TableHead>
                                 <TableHead className={`text-slate-400 ${isRtl ? 'text-right' : 'text-left'}`}>{t('obgyn.deliveryList.table.babyDetails')}</TableHead>
                                 <TableHead className={`text-slate-400 ${isRtl ? 'text-right' : 'text-left'}`}>{t('obgyn.deliveryList.table.notes')}</TableHead>
+                                <TableHead className="text-slate-400 text-center">إجراءات</TableHead>
                             </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -142,6 +173,16 @@ export function DeliveryHistoryList({ patientId }: Props) {
                                     </TableCell>
                                     <TableCell>
                                         <div className="text-sm space-y-1">
+                                            {delivery.pphAlertTriggered && (
+                                                <span className="inline-block px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold">
+                                                    إنذار PPH
+                                                </span>
+                                            )}
+                                            {delivery.deliverySignedAt && (
+                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                                                    <ShieldCheck className="w-3 h-3" /> موقّع
+                                                </span>
+                                            )}
                                             {delivery.perinealTear !== 'NONE' && (
                                                 <span className="block text-amber-400 text-xs">Tear: {delivery.perinealTear}</span>
                                             )}
@@ -153,9 +194,51 @@ export function DeliveryHistoryList({ patientId }: Props) {
                                                     {delivery.notes}
                                                 </span>
                                             )}
-                                            {!delivery.notes && delivery.perinealTear === 'NONE' && !delivery.bloodLoss && (
+                                            {!delivery.notes && delivery.perinealTear === 'NONE' && !delivery.bloodLoss && !delivery.pphAlertTriggered && (
                                                 <span className="text-slate-600">-</span>
                                             )}
+                                        </div>
+                                    </TableCell>
+                                    <TableCell>
+                                        <div className="flex flex-wrap items-center justify-center gap-1">
+                                            {!delivery.deliverySignedAt && (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    onClick={() => handleSignSafety(delivery.id)}
+                                                    className="h-7 px-2 bg-rose-700 hover:bg-rose-600 text-white text-[10px]"
+                                                    title="توقيع السلامة وتأكيد PPH"
+                                                >
+                                                    <ShieldCheck className="w-3 h-3 ml-1" /> توقيع
+                                                </Button>
+                                            )}
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => setSelectedNotice(delivery)}
+                                                className="h-7 px-2 bg-sky-700 hover:bg-sky-600 text-white text-[10px]"
+                                                title="طباعة إخطار الولادة"
+                                            >
+                                                <Printer className="w-3 h-3 ml-1" /> إخطار
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => setSelectedPnc(delivery)}
+                                                className="h-7 px-2 bg-pink-700 hover:bg-pink-600 text-white text-[10px]"
+                                                title="متابعة النفاس (PNC)"
+                                            >
+                                                <HeartPulse className="w-3 h-3 ml-1" /> النفاس
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={() => setWristbandPatientId(patientId)}
+                                                className="h-7 px-2 bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px]"
+                                                title="سوار الأم (ZPL)"
+                                            >
+                                                <Tag className="w-3 h-3 ml-1" /> سوار
+                                            </Button>
                                         </div>
                                     </TableCell>
                                 </TableRow>
@@ -164,6 +247,26 @@ export function DeliveryHistoryList({ patientId }: Props) {
                     </Table>
                 </div>
             </CardContent>
+            {selectedNotice && (
+                <BirthNoticePrintModal
+                    delivery={selectedNotice}
+                    onClose={() => setSelectedNotice(null)}
+                />
+            )}
+            {selectedPnc && (
+                <PostnatalCarePanel
+                    deliveryId={selectedPnc.id}
+                    motherName={selectedPnc.encounter?.patient?.fullName ?? undefined}
+                    onClose={() => setSelectedPnc(null)}
+                />
+            )}
+            {wristbandPatientId && (
+                <ThermalLabelModal
+                    kind="WRISTBAND"
+                    entityId={wristbandPatientId}
+                    onClose={() => setWristbandPatientId(null)}
+                />
+            )}
         </Card>
     );
 }

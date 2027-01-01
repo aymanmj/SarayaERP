@@ -13,6 +13,8 @@ import {
   CreateAntenatalCareDto,
   CreateAntenatalVisitDto,
 } from '../dto/antenatal-care.dto';
+import { Prisma } from '@prisma/client';
+import { evaluateAntenatalVisitCdss } from '../utils/maternal-fetal-cdss.util';
 
 interface AntenatalCareWithPatient {
   id: number;
@@ -259,9 +261,13 @@ export class AntenatalCareService {
   }
 
   /**
-   * إضافة زيارة متابعة حمل + تنبيه Anti-D عند الأسبوع 28
+   * إضافة زيارة متابعة حمل + محرك الإنذار المبكر للأم والجنين + تنبيه Anti-D عند الأسبوع 28
    */
-  async addVisit(hospitalId: number, dto: CreateAntenatalVisitDto) {
+  async addVisit(
+    hospitalId: number,
+    dto: CreateAntenatalVisitDto,
+    userId?: number,
+  ) {
     const care = await this.prisma.antenatalCare.findUnique({
       where: { id: dto.antenatalCareId },
       include: { patient: { select: { fullName: true } } },
@@ -282,26 +288,121 @@ export class AntenatalCareService {
       gestationalWeek = Math.floor(diffMs / (1000 * 60 * 60 * 24 * 7));
     }
 
-    const visit = await this.prisma.antenatalVisit.create({
-      data: {
-        antenatalCareId: dto.antenatalCareId,
-        gestationalWeek,
-        weight: dto.weight,
-        bloodPressureSys: dto.bloodPressureSys,
-        bloodPressureDia: dto.bloodPressureDia,
-        fundalHeight: dto.fundalHeight,
-        fetalHeartRate: dto.fetalHeartRate,
-        fetalMovement: dto.fetalMovement,
-        presentation: dto.presentation,
-        edema: dto.edema ?? false,
-        urineProtein: dto.urineProtein,
-        urineGlucose: dto.urineGlucose,
-        hemoglobin: dto.hemoglobin,
-        complaints: dto.complaints,
-        notes: dto.notes,
-        nextVisitDate: dto.nextVisitDate ? new Date(dto.nextVisitDate) : null,
-      },
+    // === محرك الإنذار المبكر للأم والجنين (Hadlock IV + Preeclampsia + GDM + Anemia + FHR + AFI + Previa) ===
+    const cdssEvaluation = evaluateAntenatalVisitCdss({
+      gestationalWeek,
+      bloodPressureSys: dto.bloodPressureSys,
+      bloodPressureDia: dto.bloodPressureDia,
+      urineProtein: dto.urineProtein,
+      urineGlucose: dto.urineGlucose,
+      hemoglobin: dto.hemoglobin,
+      fetalHeartRate: dto.fetalHeartRate,
+      fetalMovement: dto.fetalMovement,
+      bpdMm: dto.bpdMm,
+      hcMm: dto.hcMm,
+      acMm: dto.acMm,
+      flMm: dto.flMm,
+      efwGrams: dto.efwGrams,
+      afiCm: dto.afiCm,
+      placentaPosition: dto.placentaPosition,
+      fastingGlucoseMgDl: dto.fastingGlucoseMgDl,
+      ogtt2hMgDl: dto.ogtt2hMgDl,
     });
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const visit = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.antenatalVisit.create({
+        data: {
+          antenatalCareId: dto.antenatalCareId,
+          gestationalWeek,
+          weight: dto.weight,
+          bloodPressureSys: dto.bloodPressureSys,
+          bloodPressureDia: dto.bloodPressureDia,
+          fundalHeight: dto.fundalHeight,
+          fetalHeartRate: dto.fetalHeartRate,
+          fetalMovement: dto.fetalMovement,
+          presentation: dto.presentation,
+          edema: dto.edema ?? false,
+          urineProtein: dto.urineProtein,
+          urineGlucose: dto.urineGlucose,
+          hemoglobin: dto.hemoglobin,
+          bpdMm: dto.bpdMm,
+          hcMm: dto.hcMm,
+          acMm: dto.acMm,
+          flMm: dto.flMm,
+          efwGrams: cdssEvaluation.efwGrams,
+          afiCm: dto.afiCm,
+          placentaPosition: dto.placentaPosition,
+          fastingGlucoseMgDl: dto.fastingGlucoseMgDl,
+          ogtt2hMgDl: dto.ogtt2hMgDl,
+          cdssAlertsJson:
+            cdssEvaluation.alerts as unknown as Prisma.InputJsonValue,
+          complaints: dto.complaints,
+          notes: dto.notes,
+          nextVisitDate: dto.nextVisitDate ? new Date(dto.nextVisitDate) : null,
+        },
+      });
+
+      if (
+        cdssEvaluation.shouldEscalateRiskToHigh &&
+        care.riskLevel !== PregnancyRisk.HIGH
+      ) {
+        await tx.antenatalCare.update({
+          where: { id: care.id },
+          data: { riskLevel: PregnancyRisk.HIGH },
+        });
+      }
+
+      if (cdssEvaluation.highestSeverity === 'CRITICAL') {
+        committedAudit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId: userId ?? care.doctorId ?? null,
+          action: 'ANTENATAL_CRITICAL_CDSS_ALERT',
+          entity: 'AntenatalVisit',
+          entityId: created.id,
+          details: {
+            antenatalCareId: care.id,
+            patientId: care.patientId,
+            gestationalWeek,
+            efwGrams: cdssEvaluation.efwGrams,
+            alertCodes: cdssEvaluation.alerts.map((a) => a.code),
+            highestSeverity: cdssEvaluation.highestSeverity,
+          },
+        });
+      }
+
+      return created;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+
+    const patientName = care.patient?.fullName || 'مريضة';
+
+    // === تنبيهات الإنذار المبكر السريري ===
+    if (cdssEvaluation.alerts.length > 0) {
+      const topSummary = cdssEvaluation.alerts
+        .map((a) => `${a.titleAr}`)
+        .join('، ');
+      if (care.doctorId) {
+        await this.notifications.create(
+          hospitalId,
+          care.doctorId,
+          cdssEvaluation.highestSeverity === 'CRITICAL'
+            ? '🚨 إنذار حرج في متابعة الحمل'
+            : '⚠️ تنبيه سريري في متابعة الحمل',
+          `المريضة ${patientName} (الأسبوع ${gestationalWeek}): ${topSummary}.`,
+          `/obgyn/anc?careId=${care.id}`,
+        );
+      }
+      if (cdssEvaluation.highestSeverity === 'CRITICAL') {
+        await this.notifications.notifyRoles(
+          hospitalId,
+          ['DOCTOR'],
+          '🚨 إنذار حمل حرج (CDSS)',
+          `المريضة ${patientName} (الأسبوع ${gestationalWeek}): ${topSummary}.`,
+          `/obgyn/anc?careId=${care.id}`,
+        );
+      }
+    }
 
     // === تنبيه Anti-D في الأسبوع 26-28 ===
     if (
@@ -311,7 +412,6 @@ export class AntenatalCareService {
       gestationalWeek <= 30
     ) {
       if (care.doctorId) {
-        const patientName = care.patient?.fullName || 'مريضة';
         await this.notifications.create(
           hospitalId,
           care.doctorId,
@@ -323,7 +423,7 @@ export class AntenatalCareService {
       }
     }
 
-    return visit;
+    return { ...visit, cdssEvaluation };
   }
 
   /**
@@ -348,7 +448,27 @@ export class AntenatalCareService {
     const care = await this.prisma.antenatalCare.findUnique({
       where: { id },
       include: {
-        patient: { select: { fullName: true, mrn: true, dateOfBirth: true } },
+        hospital: {
+          select: {
+            nameAr: true,
+            nameEn: true,
+            displayNameAr: true,
+            displayNameEn: true,
+            addressLine1Ar: true,
+            city: true,
+            phone: true,
+            logoUrl: true,
+          },
+        },
+        patient: {
+          select: {
+            fullName: true,
+            mrn: true,
+            dateOfBirth: true,
+            nationalId: true,
+            phone: true,
+          },
+        },
         doctor: { select: { fullName: true } },
         visits: { orderBy: { visitDate: 'asc' } },
       },

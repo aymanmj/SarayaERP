@@ -1,6 +1,6 @@
 export const DEFAULT_APP_VERSION = '2.0.0';
 export const DEFAULT_SCHEMA_MIGRATION_HEAD =
-  '20270101010000_obgyn_wave1_gtpal_and_cryo_tenant_isolation';
+  '20270101160000_obgyn_wave2_stork_clinical_suite';
 
 export const APP_VERSION: string =
   (process.env.APP_VERSION || process.env.npm_package_version || '').trim() ||

@@ -1,14 +1,14 @@
 # ABAC & Tenant Isolation Coverage Report
 
-**Generated:** 2026-12-31
+**Generated:** 2027-01-01
 
 | Metric | Count | Percentage |
 |--------|-------|------------|
-| Total Controllers | 120 | — |
-| ABAC Guarded | 120 | 100% |
-| Tenant Isolated | 119 | 99% |
+| Total Controllers | 122 | — |
+| ABAC Guarded | 122 | 100% |
+| Tenant Isolated | 122 | 100% |
 | Exempt (Auth/Health/FHIR) | 14 | — |
-| **Effective ABAC Coverage** | **106/106** | **100%** |
+| **Effective ABAC Coverage** | **108/108** | **100%** |
 
 ## Compliant Controllers
 
@@ -46,6 +46,7 @@
 | DeveloperController | ✅ | ✅ |
 | DiagnosisController | ✅ | ✅ |
 | DischargeSummaryController | ✅ | ✅ |
+| DoctorSettlementController | ✅ | ✅ |
 | EmployeesController | ✅ | ✅ |
 | EncountersController | ✅ | ✅ |
 | FertilityController | ✅ | ✅ |
@@ -66,11 +67,12 @@
 | LabSpecimenController | ✅ | ✅ |
 | MessagingHubController | ✅ | ✅ |
 | MpiController | ✅ | ✅ |
+| MyHrController | ✅ | ✅ |
 | NoteTemplatesController | ✅ | ✅ |
 | NotificationsController | ✅ | ✅ |
 | NphiesController | ✅ | ✅ |
 | NursingController | ✅ | ✅ |
-| ObstetricHistoryController | ⚠️ | ✅ |
+| ObstetricHistoryController | ✅ | ✅ |
 | OrdersController | ✅ | ✅ |
 | OrderSetsController | ✅ | ✅ |
 | PatientGovernanceController | ✅ | ✅ |

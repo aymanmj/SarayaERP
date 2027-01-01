@@ -6,16 +6,28 @@ import { toast } from "sonner";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Baby,
   ChevronLeft,
   ChevronRight,
+  HeartPulse,
   Loader2,
+  Printer,
   Search,
+  ShieldCheck,
   Stethoscope,
+  Tag,
 } from "lucide-react";
 import { ObstetricHistoryCard } from "./ObstetricHistoryCard";
+import { LaborPartogramPanel } from "./components/LaborPartogramPanel";
+import {
+  BirthNoticePrintModal,
+  type BirthNoticeData,
+} from "./components/BirthNoticePrintModal";
+import { PostnatalCarePanel } from "./components/PostnatalCarePanel";
+import { ThermalLabelModal } from "@/components/print/ThermalLabelModal";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -80,7 +92,20 @@ export default function DeliveryRegistrationPage() {
   const [episiotomy, setEpisiotomy] = useState(false);
   const [perinealTear, setPerinealTear] = useState("NONE");
   const [bloodLoss, setBloodLoss] = useState<number | "">("");
+  const [isPreterm, setIsPreterm] = useState(false);
   const [notes, setNotes] = useState("");
+  const [savedDelivery, setSavedDelivery] = useState<BirthNoticeData | null>(null);
+  const [signingSafety, setSigningSafety] = useState(false);
+  const [safetyIncidentMsg, setSafetyIncidentMsg] = useState<string | null>(null);
+  const [showBirthNotice, setShowBirthNotice] = useState(false);
+  const [showPostnatal, setShowPostnatal] = useState(false);
+  const [wristbandPatientId, setWristbandPatientId] = useState<number | null>(null);
+
+  const isCsMethod =
+    deliveryMethod === "CS_ELECTIVE" || deliveryMethod === "CS_EMERGENCY";
+  const pphThreshold = isCsMethod ? 1000 : 500;
+  const pphLiveWarning =
+    bloodLoss !== "" && Number(bloodLoss) >= pphThreshold;
 
   useEffect(() => {
     if (encounterId) {
@@ -153,10 +178,11 @@ export default function DeliveryRegistrationPage() {
         encounterId: Number(encounterId),
         deliveryMethod,
         babyCount,
+        isPreterm,
         placentaDelivery,
         episiotomy,
         perinealTear,
-        bloodLoss: bloodLoss ? Number(bloodLoss) : undefined,
+        bloodLoss: bloodLoss !== "" ? Number(bloodLoss) : undefined,
         notes,
         babies: babies.map((b) => ({
           ...b,
@@ -170,9 +196,15 @@ export default function DeliveryRegistrationPage() {
         })),
       };
 
-      await apiClient.post("/obgyn/deliveries", payload);
+      const res = await apiClient.post("/obgyn/deliveries", payload);
+      const createdId = res.data?.id as number | undefined;
+      if (createdId) {
+        const detailRes = await apiClient.get<BirthNoticeData>(
+          `/obgyn/deliveries/${createdId}`,
+        );
+        setSavedDelivery(detailRes.data);
+      }
       toast.success(t("obgyn.delivery.toast.success", "تم تسجيل الولادة بنجاح"));
-      navigate(`/encounters/${encounterId}`);
     } catch (err: any) {
       toast.error(
         err.response?.data?.message ||
@@ -328,6 +360,184 @@ export default function DeliveryRegistrationPage() {
     );
   }
 
+  const handleSignSafety = async () => {
+    if (!savedDelivery) return;
+    try {
+      setSigningSafety(true);
+      const res = await apiClient.post(
+        `/obgyn/deliveries/${savedDelivery.id}/safety-sign`,
+        { notes: "توقيع السلامة من واجهة تسجيل الولادة" },
+      );
+      if (res.data?.incident?.incidentNumber) {
+        setSafetyIncidentMsg(
+          `تم فتح بلاغ سلامة سريرية تلقائيًا: ${res.data.incident.incidentNumber}`,
+        );
+      }
+      const detailRes = await apiClient.get<BirthNoticeData>(
+        `/obgyn/deliveries/${savedDelivery.id}`,
+      );
+      setSavedDelivery(detailRes.data);
+      toast.success("تم توقيع سلامة الولادة إلكترونيًا بنجاح");
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر توقيع سلامة الولادة";
+      toast.error(msg);
+    } finally {
+      setSigningSafety(false);
+    }
+  };
+
+  if (savedDelivery) {
+    return (
+      <div className="container mx-auto p-4 md:p-6 space-y-5" dir={isRtl ? "rtl" : "ltr"}>
+        <Card className="bg-slate-900/80 border border-emerald-500/40 text-slate-100 rounded-2xl">
+          <CardHeader>
+            <CardTitle className="text-emerald-400 flex items-center gap-2">
+              <Baby className="w-5 h-5" />
+              تم تسجيل الولادة بنجاح — مركز إجراءات ما بعد الولادة (OB-{savedDelivery.id})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {savedDelivery.pphAlertTriggered && (
+              <div className="rounded-xl p-3 bg-rose-950/50 border border-rose-500/60 text-rose-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                تم تفعيل إنذار نزيف ما بعد الولادة (PPH) — فقدان الدم: {savedDelivery.bloodLoss} مل. يُرجى تنفيذ توقيع السلامة فورًا.
+              </div>
+            )}
+            {safetyIncidentMsg && (
+              <div className="rounded-xl p-3 bg-amber-950/50 border border-amber-500/50 text-amber-200 text-xs">
+                {safetyIncidentMsg}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-300">المواليد المسجّلون:</div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {savedDelivery.babies.map((b, idx) => (
+                  <div
+                    key={b.id}
+                    className="rounded-xl border border-slate-700 bg-slate-950/70 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-100">
+                        مولود #{idx + 1} ({b.gender === "MALE" ? "ذكر" : "أنثى"})
+                      </div>
+                      <div className="text-slate-400 font-mono">
+                        MRN: {b.generatedPatient?.mrn || "—"}
+                      </div>
+                      {b.nicuEncounterId && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/encounters/${b.nicuEncounterId}`)}
+                          className="mt-1 px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold cursor-pointer"
+                        >
+                          زيارة NICU التلقائية #{b.nicuEncounterId}
+                        </button>
+                      )}
+                    </div>
+                    {b.generatedPatient?.id && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => setWristbandPatientId(b.generatedPatient!.id)}
+                        className="bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs"
+                      >
+                        <Tag className="w-3.5 h-3.5 ml-1" />
+                        سوار المولود
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {savedDelivery.deliverySignatureHash && (
+              <div className="rounded-xl p-3 bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <div>
+                  <div className="font-bold">تم التوقيع الإلكتروني لسلامة الولادة</div>
+                  <div className="font-mono text-[10px]" dir="ltr">
+                    SHA-256: {savedDelivery.deliverySignatureHash}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2.5 pt-2 border-t border-slate-800">
+              {!savedDelivery.deliverySignedAt && (
+                <Button
+                  type="button"
+                  disabled={signingSafety}
+                  onClick={handleSignSafety}
+                  className="bg-rose-600 hover:bg-rose-500 text-white text-xs"
+                >
+                  <ShieldCheck className="w-4 h-4 ml-1" />
+                  {signingSafety ? "جاري التوقيع..." : "توقيع السلامة وتأكيد PPH"}
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={() => setShowBirthNotice(true)}
+                className="bg-sky-600 hover:bg-sky-500 text-white text-xs"
+              >
+                <Printer className="w-4 h-4 ml-1" />
+                طباعة إخطار الولادة
+              </Button>
+              {savedDelivery.encounter?.patient && (
+                <Button
+                  type="button"
+                  onClick={() => setWristbandPatientId(encounter?.patientId ?? null)}
+                  className="bg-slate-800 hover:bg-slate-700 text-sky-300 text-xs"
+                >
+                  <Tag className="w-4 h-4 ml-1" />
+                  سوار الأم (ZPL)
+                </Button>
+              )}
+              <Button
+                type="button"
+                onClick={() => setShowPostnatal(true)}
+                className="bg-pink-600 hover:bg-pink-500 text-white text-xs"
+              >
+                <HeartPulse className="w-4 h-4 ml-1" />
+                متابعة النفاس (PNC)
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => navigate(`/encounters/${encounterId}`)}
+                className="bg-slate-700 hover:bg-slate-600 text-white text-xs"
+              >
+                الانتقال لملف الزيارة
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {showBirthNotice && (
+          <BirthNoticePrintModal
+            delivery={savedDelivery}
+            onClose={() => setShowBirthNotice(false)}
+          />
+        )}
+        {showPostnatal && (
+          <PostnatalCarePanel
+            deliveryId={savedDelivery.id}
+            motherName={savedDelivery.encounter?.patient?.fullName ?? undefined}
+            onClose={() => setShowPostnatal(false)}
+          />
+        )}
+        {wristbandPatientId && (
+          <ThermalLabelModal
+            kind="WRISTBAND"
+            entityId={wristbandPatientId}
+            onClose={() => setWristbandPatientId(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="container mx-auto p-4 md:p-6 space-y-5" dir={isRtl ? "rtl" : "ltr"}>
       <SarayaPageHeader
@@ -373,8 +583,11 @@ export default function DeliveryRegistrationPage() {
           )}
         </div>
 
-        {/* Delivery Form */}
-        <div className="lg:col-span-2">
+        {/* Delivery Form & WHO Partogram */}
+        <div className="lg:col-span-2 space-y-5">
+          {encounterId && (
+            <LaborPartogramPanel encounterId={Number(encounterId)} />
+          )}
           <Card className="saraya-card bg-slate-900/60 border border-slate-800 text-slate-100 rounded-2xl">
             <CardHeader>
               <CardTitle className="text-slate-100">
@@ -492,6 +705,25 @@ export default function DeliveryRegistrationPage() {
                       className="bg-slate-900 border-slate-700 text-slate-100 tabular-nums"
                     />
                   </div>
+                </div>
+
+                {/* Live PPH Alert & Preterm Checkbox (OB-Wave 2) */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isPreterm}
+                      onChange={(e) => setIsPreterm(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600"
+                    />
+                    ولادة مبكرة (Preterm — قبل الأسبوع 37)
+                  </label>
+                  {pphLiveWarning && (
+                    <div className="rounded-lg px-3 py-1.5 bg-rose-950/60 border border-rose-500/60 text-rose-200 text-xs flex items-center gap-1.5 font-bold">
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      تنبيه PPH: فقدان الدم ≥ {pphThreshold} مل ({isCsMethod ? "قيصرية" : "طبيعية"})
+                    </div>
+                  )}
                 </div>
 
                 {/* Babies Section */}

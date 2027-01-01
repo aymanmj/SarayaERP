@@ -52,7 +52,13 @@ export class ThermalLabelsController {
   }
 
   @Get('wristband/:patientId')
-  @Permissions('patients:view', 'patients:manage', 'adt:admissions:create')
+  @Permissions(
+    'patients:view',
+    'patients:manage',
+    'adt:admissions:create',
+    'obgyn:view',
+    'obgyn:manage',
+  )
   getPatientWristband(
     @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
@@ -76,6 +82,7 @@ export class ThermalLabelsController {
     'pharmacy:manage',
     'adt:admissions:create',
     'patients:manage',
+    'obgyn:manage',
   )
   sendRawZpl(@CurrentUser() user: JwtPayload, @Body() dto: SendRawZplDto) {
     return this.labels.sendRawZplToNetworkPrinter(user.hospitalId, dto);

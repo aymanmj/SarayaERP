@@ -47,7 +47,7 @@ export class AntenatalCareController {
     @Body() dto: CreateAntenatalVisitDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.ancService.addVisit(user.hospitalId, dto);
+    return this.ancService.addVisit(user.hospitalId, dto, user.sub);
   }
 
   /** تحديث Rh الزوج */

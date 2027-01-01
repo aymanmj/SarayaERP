@@ -8,7 +8,13 @@ import {
   ParseIntPipe,
 } from '@nestjs/common';
 import { DeliveryService } from '../services/delivery.service';
-import { CreateDeliveryDto } from '../dto/create-delivery.dto';
+import {
+  CreateDeliveryDto,
+  CreatePartogramEntryDto,
+  CreatePostnatalVisitDto,
+  SignObDeliverySafetyDto,
+} from '../dto/create-delivery.dto';
+import { SurgicalSafetyService } from '../../../surgery/surgical-safety.service';
 import { JwtAuthGuard } from '../../../auth/jwt-auth.guard';
 import type { JwtPayload } from '../../../auth/jwt-payload.type';
 import { PermissionsGuard } from '../../../auth/permissions.guard';
@@ -22,7 +28,10 @@ import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 @RequireFeature(SystemFeature.OBGYN)
 @Controller('obgyn/deliveries')
 export class DeliveryController {
-  constructor(private readonly deliveryService: DeliveryService) {}
+  constructor(
+    private readonly deliveryService: DeliveryService,
+    private readonly surgicalSafetyService: SurgicalSafetyService,
+  ) {}
 
   @AuditInTransaction()
   @Permissions('obgyn:manage')
@@ -41,5 +50,80 @@ export class DeliveryController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.deliveryService.findAllByPatient(user.hospitalId, patientId);
+  }
+
+  @Permissions('obgyn:view')
+  @Get('partogram/:encounterId')
+  async getPartogram(
+    @Param('encounterId', ParseIntPipe) encounterId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.getPartogram(user.hospitalId, encounterId);
+  }
+
+  @AuditInTransaction()
+  @Permissions('obgyn:manage')
+  @Post('partogram/:encounterId')
+  async addPartogramEntry(
+    @Param('encounterId', ParseIntPipe) encounterId: number,
+    @Body() dto: CreatePartogramEntryDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.addPartogramEntry(
+      user.hospitalId,
+      encounterId,
+      dto,
+      user.sub,
+    );
+  }
+
+  @Permissions('obgyn:view')
+  @Get(':deliveryId/postnatal')
+  async getPostnatalVisits(
+    @Param('deliveryId', ParseIntPipe) deliveryId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.getPostnatalVisits(user.hospitalId, deliveryId);
+  }
+
+  @AuditInTransaction()
+  @Permissions('obgyn:manage')
+  @Post(':deliveryId/postnatal')
+  async addPostnatalVisit(
+    @Param('deliveryId', ParseIntPipe) deliveryId: number,
+    @Body() dto: CreatePostnatalVisitDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.addPostnatalVisit(
+      user.hospitalId,
+      deliveryId,
+      dto,
+      user.sub,
+    );
+  }
+
+  @AuditInTransaction()
+  @Permissions('obgyn:manage')
+  @Post(':deliveryId/safety-sign')
+  async signDeliverySafety(
+    @Param('deliveryId', ParseIntPipe) deliveryId: number,
+    @Body() dto: SignObDeliverySafetyDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.surgicalSafetyService.signDeliverySafety(
+      user.hospitalId,
+      deliveryId,
+      user.sub,
+      dto,
+    );
+  }
+
+  @Permissions('obgyn:view')
+  @Get(':deliveryId')
+  async getById(
+    @Param('deliveryId', ParseIntPipe) deliveryId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.findById(user.hospitalId, deliveryId);
   }
 }

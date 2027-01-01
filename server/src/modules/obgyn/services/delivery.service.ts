@@ -8,6 +8,8 @@ import { PrismaService } from '../../../prisma/prisma.service';
 import {
   BabyStatus,
   CreateDeliveryDto,
+  CreatePartogramEntryDto,
+  CreatePostnatalVisitDto,
   DeliveryMethod,
 } from '../dto/create-delivery.dto';
 import { ObstetricHistoryService } from './obstetric-history.service';
@@ -19,10 +21,16 @@ import {
   EncounterType,
   DeliveryMethod as PrismaDeliveryMethod,
   Gender,
+  Prisma,
 } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
 import { Money } from '../../../common/utils/money.util';
+import { evaluateDeliverySafety } from '../../../surgery/surgical-safety.util';
+import {
+  evaluatePartogramStatus,
+  evaluatePostnatalVisitCdss,
+} from '../utils/maternal-fetal-cdss.util';
 
 interface DeliveryChargeContext {
   encounterId: number;
@@ -78,15 +86,28 @@ export class DeliveryService {
       encounter.patientId,
     );
 
-    // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records + GTPAL + chained audit
+    // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records + Auto-NICU + PPH flag + GTPAL + chained audit
     let committedAudit: Record<string, unknown> | null = null;
     const isCS = Utils.isCesarean(dto.deliveryMethod);
     const liveBabiesCount = dto.babies.filter(
       (b) => (b.status ?? BabyStatus.ALIVE) !== BabyStatus.STILLBORN,
     ).length;
 
+    const safetyEval = evaluateDeliverySafety({
+      deliveryMethod: dto.deliveryMethod as PrismaDeliveryMethod,
+      bloodLossMl: dto.bloodLoss ?? null,
+      babies: dto.babies.map((b) => ({
+        apgarScore1: b.apgarScore1 ?? null,
+        apgarScore5: b.apgarScore5 ?? null,
+        status: b.status ?? BabyStatus.ALIVE,
+      })),
+    });
+
+    const nicuEncounterIds: number[] = [];
+
     const delivery = await this.prisma.$transaction(async (tx) => {
       committedAudit = null;
+      nicuEncounterIds.length = 0;
       const existingDelivery = await tx.deliveryAdmission.findUnique({
         where: { encounterId: dto.encounterId },
       });
@@ -127,6 +148,7 @@ export class DeliveryService {
           bloodLoss: dto.bloodLoss,
           babyCount: dto.babyCount,
           notes: dto.notes,
+          pphAlertTriggered: safetyEval.pphTriggered,
           babies: {
             create: dto.babies.map((baby) => ({
               gender: baby.gender,
@@ -147,7 +169,25 @@ export class DeliveryService {
         include: { babies: true },
       });
 
-      // Create Patient Records for Babies (atomically inside transaction)
+      // Locate NICU / ICU department once if any newborn requires NICU
+      const needsNicu = createdDelivery.babies.some((b) => b.status === 'NICU');
+      const nicuDept = needsNicu
+        ? await tx.department.findFirst({
+            where: {
+              hospitalId: encounter.hospitalId,
+              isActive: true,
+              OR: [
+                { name: { contains: 'NICU', mode: 'insensitive' } },
+                { name: { contains: 'حديثي الولادة', mode: 'insensitive' } },
+                { name: { contains: 'ICU', mode: 'insensitive' } },
+                { name: { contains: 'العناية', mode: 'insensitive' } },
+              ],
+            },
+            select: { id: true },
+          })
+        : null;
+
+      // Create Patient Records for Babies (and auto-NICU ICU encounters when status === 'NICU')
       const generatedBabyPatientIds: number[] = [];
       for (let i = 0; i < createdDelivery.babies.length; i++) {
         const babyProfile = createdDelivery.babies[i];
@@ -181,9 +221,31 @@ export class DeliveryService {
         });
         generatedBabyPatientIds.push(newPatient.id);
 
+        let nicuEncounterId: number | null = null;
+        if (babyProfile.status === 'NICU') {
+          const nicuEnc = await tx.encounter.create({
+            data: {
+              hospitalId: encounter.hospitalId,
+              patientId: newPatient.id,
+              type: EncounterType.ICU,
+              status: EncounterStatus.OPEN,
+              admissionDate: now,
+              departmentId: nicuDept?.id ?? encounter.departmentId ?? undefined,
+              chiefComplaint:
+                'قبول عناية مركزة لحديثي الولادة (NICU) — تحويل تلقائي من غرفة الولادة',
+            },
+            select: { id: true },
+          });
+          nicuEncounterId = nicuEnc.id;
+          nicuEncounterIds.push(nicuEnc.id);
+        }
+
         await tx.babyProfile.update({
           where: { id: babyProfile.id },
-          data: { generatedPatientId: newPatient.id },
+          data: {
+            generatedPatientId: newPatient.id,
+            ...(nicuEncounterId ? { nicuEncounterId } : {}),
+          },
         });
       }
 
@@ -244,7 +306,9 @@ export class DeliveryService {
           liveBabiesCount,
           isPreterm: Boolean(dto.isPreterm),
           bloodLoss: dto.bloodLoss ?? null,
+          pphAlertTriggered: safetyEval.pphTriggered,
           generatedBabyPatientIds,
+          nicuEncounterIds,
           gtpal: {
             gravida: newGravida,
             para: newPara,
@@ -258,7 +322,15 @@ export class DeliveryService {
 
       return tx.deliveryAdmission.findUniqueOrThrow({
         where: { id: createdDelivery.id },
-        include: { babies: true },
+        include: {
+          babies: {
+            include: {
+              generatedPatient: {
+                select: { id: true, mrn: true, fullName: true },
+              },
+            },
+          },
+        },
       });
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
@@ -278,7 +350,37 @@ export class DeliveryService {
       userId,
     );
 
-    return delivery;
+    // 6. === تنبيهات السلامة العاجلة: PPH و NICU ===
+    if (safetyEval.pphTriggered) {
+      await this.notifications.notifyRoles(
+        encounter.hospitalId,
+        ['DOCTOR', 'NURSE'],
+        '🚨 تنبيه نزيف ما بعد الولادة (PPH)',
+        `الأم ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}) — فقدان دم ${dto.bloodLoss} مل (${dto.deliveryMethod}). تفعيل بروتوكول PPH والتوقيع الأمني مطلوب فورًا.`,
+        `/obgyn/deliveries/new?encounterId=${dto.encounterId}`,
+      );
+    }
+
+    if (safetyEval.neonatalAlertTriggered || nicuEncounterIds.length > 0) {
+      const nicuNote =
+        nicuEncounterIds.length > 0
+          ? ` — تم فتح ${nicuEncounterIds.length} زيارة عناية مركزة (NICU: #${nicuEncounterIds.join(', #')}).`
+          : '';
+      await this.notifications.notifyRoles(
+        encounter.hospitalId,
+        ['DOCTOR', 'NURSE'],
+        '👶 تحويل طارئ إلى العناية المركزة لحديثي الولادة (NICU)',
+        `ولادة المريضة ${encounter.patient.fullName}: ${safetyEval.alerts.join(' | ')}${nicuNote}`,
+        nicuEncounterIds.length > 0
+          ? `/encounters/${nicuEncounterIds[0]}`
+          : `/obgyn/deliveries/new?encounterId=${dto.encounterId}`,
+      );
+    }
+
+    return {
+      ...delivery,
+      safetyEvaluation: safetyEval,
+    };
   }
 
   private async applyDeliveryCharges(
@@ -382,6 +484,59 @@ export class DeliveryService {
     // TODO: Add Epidural charge if applicable (need to add field to DTO first)
   }
 
+  async findById(hospitalId: number, deliveryId: number) {
+    const delivery = await this.prisma.deliveryAdmission.findFirst({
+      where: {
+        id: deliveryId,
+        encounter: { hospitalId, isDeleted: false },
+      },
+      include: {
+        babies: {
+          include: {
+            generatedPatient: {
+              select: { id: true, mrn: true, fullName: true },
+            },
+          },
+        },
+        deliverySignedBy: { select: { id: true, fullName: true } },
+        postnatalVisits: { orderBy: { visitDate: 'desc' } },
+        encounter: {
+          select: {
+            id: true,
+            admissionDate: true,
+            hospitalId: true,
+            hospital: {
+              select: {
+                nameAr: true,
+                nameEn: true,
+                displayNameAr: true,
+                displayNameEn: true,
+                addressLine1Ar: true,
+                city: true,
+                phone: true,
+                logoUrl: true,
+              },
+            },
+            patient: {
+              select: {
+                id: true,
+                fullName: true,
+                mrn: true,
+                nationalId: true,
+                dateOfBirth: true,
+              },
+            },
+            admission: { select: { actualAdmissionDate: true } },
+          },
+        },
+      },
+    });
+    if (!delivery) {
+      throw new NotFoundException('ملف الولادة غير موجود في هذه المؤسسة.');
+    }
+    return delivery;
+  }
+
   async findAllByPatient(hospitalId: number, patientId: number) {
     return this.prisma.deliveryAdmission.findMany({
       where: {
@@ -392,11 +547,41 @@ export class DeliveryService {
         },
       },
       include: {
-        babies: true,
+        babies: {
+          include: {
+            generatedPatient: {
+              select: { id: true, mrn: true, fullName: true },
+            },
+          },
+        },
+        deliverySignedBy: { select: { id: true, fullName: true } },
+        postnatalVisits: { orderBy: { visitDate: 'desc' } },
         encounter: {
           select: {
+            id: true,
             admissionDate: true,
             hospitalId: true,
+            hospital: {
+              select: {
+                nameAr: true,
+                nameEn: true,
+                displayNameAr: true,
+                displayNameEn: true,
+                addressLine1Ar: true,
+                city: true,
+                phone: true,
+                logoUrl: true,
+              },
+            },
+            patient: {
+              select: {
+                id: true,
+                fullName: true,
+                mrn: true,
+                nationalId: true,
+                dateOfBirth: true,
+              },
+            },
             admission: {
               select: {
                 actualAdmissionDate: true,
@@ -411,6 +596,288 @@ export class DeliveryService {
         },
       },
     });
+  }
+
+  // ==========================================
+  // WHO Labor Partogram (مخطط المخاض)
+  // ==========================================
+
+  async getPartogram(hospitalId: number, encounterId: number) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      include: {
+        patient: { select: { id: true, fullName: true, gender: true } },
+      },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
+    }
+    const entries = await this.prisma.partogramEntry.findMany({
+      where: { hospitalId, encounterId },
+      include: { recordedBy: { select: { id: true, fullName: true } } },
+      orderBy: { recordedAt: 'asc' },
+    });
+    return evaluatePartogramStatus(
+      entries.map((e) => ({
+        ...e,
+        cervicalDilationCm: Number(e.cervicalDilationCm),
+        maternalTempC: e.maternalTempC != null ? Number(e.maternalTempC) : null,
+        oxytocinMuPerMin:
+          e.oxytocinMuPerMin != null ? Number(e.oxytocinMuPerMin) : null,
+      })),
+    );
+  }
+
+  async addPartogramEntry(
+    hospitalId: number,
+    encounterId: number,
+    dto: CreatePartogramEntryDto,
+    userId: number,
+  ) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      include: {
+        patient: {
+          select: { id: true, fullName: true, mrn: true, gender: true },
+        },
+      },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
+    }
+    if (encounter.patient.gender !== Gender.FEMALE) {
+      throw new BadRequestException('مخطط المخاض مخصّص للمريضات الإناث فقط.');
+    }
+    if (
+      encounter.status === EncounterStatus.CLOSED ||
+      encounter.status === EncounterStatus.CANCELLED
+    ) {
+      throw new BadRequestException(
+        'لا يمكن إضافة قراءة لمخطط المخاض لزيارة مغلقة أو ملغاة.',
+      );
+    }
+
+    const recordedAt = dto.recordedAt ? new Date(dto.recordedAt) : new Date();
+    let committedAudit: Record<string, unknown> | null = null;
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.partogramEntry.create({
+        data: {
+          hospitalId,
+          encounterId,
+          recordedAt,
+          recordedById: userId,
+          cervicalDilationCm: dto.cervicalDilationCm,
+          fetalStation: dto.fetalStation,
+          fetalHeartRate: dto.fetalHeartRate,
+          contractionsPer10Min: dto.contractionsPer10Min,
+          contractionDurationSec: dto.contractionDurationSec,
+          amnioticFluid: dto.amnioticFluid,
+          molding: dto.molding,
+          maternalBpSys: dto.maternalBpSys,
+          maternalBpDia: dto.maternalBpDia,
+          maternalPulse: dto.maternalPulse,
+          maternalTempC: dto.maternalTempC,
+          oxytocinMuPerMin: dto.oxytocinMuPerMin,
+          notes: dto.notes,
+        },
+      });
+
+      const allEntries = await tx.partogramEntry.findMany({
+        where: { hospitalId, encounterId },
+        orderBy: { recordedAt: 'asc' },
+      });
+
+      const evaluation = evaluatePartogramStatus(
+        allEntries.map((e) => ({
+          ...e,
+          cervicalDilationCm: Number(e.cervicalDilationCm),
+          maternalTempC:
+            e.maternalTempC != null ? Number(e.maternalTempC) : null,
+          oxytocinMuPerMin:
+            e.oxytocinMuPerMin != null ? Number(e.oxytocinMuPerMin) : null,
+        })),
+      );
+
+      if (evaluation.highestSeverity === 'CRITICAL') {
+        committedAudit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId,
+          action: 'PARTOGRAM_CRITICAL_ALERT',
+          entity: 'PartogramEntry',
+          entityId: created.id,
+          details: {
+            encounterId,
+            patientId: encounter.patientId,
+            cervicalDilationCm: dto.cervicalDilationCm,
+            fetalHeartRate: dto.fetalHeartRate ?? null,
+            amnioticFluid: dto.amnioticFluid ?? null,
+            alertCodes: evaluation.alerts.map((a) => a.code),
+          },
+        });
+      }
+
+      return { entry: created, evaluation };
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+
+    if (
+      result.evaluation.highestSeverity === 'CRITICAL' ||
+      result.evaluation.highestSeverity === 'HIGH'
+    ) {
+      const alertSummary = result.evaluation.alerts
+        .map((a) => a.titleAr)
+        .join('، ');
+      await this.notifications.notifyRoles(
+        hospitalId,
+        ['DOCTOR', 'NURSE'],
+        result.evaluation.highestSeverity === 'CRITICAL'
+          ? '🚨 تنبيه حرج في مخطط المخاض (Partogram)'
+          : '⚠️ تنبيه في مخطط المخاض (Partogram)',
+        `المريضة ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}): ${alertSummary}.`,
+        `/obgyn/deliveries/new?encounterId=${encounterId}`,
+      );
+    }
+
+    return result;
+  }
+
+  // ==========================================
+  // Postnatal Care — متابعة النفاس (PNC)
+  // ==========================================
+
+  async getPostnatalVisits(hospitalId: number, deliveryId: number) {
+    const delivery = await this.prisma.deliveryAdmission.findFirst({
+      where: {
+        id: deliveryId,
+        encounter: { hospitalId, isDeleted: false },
+      },
+      select: { id: true },
+    });
+    if (!delivery) {
+      throw new NotFoundException('ملف الولادة غير موجود في هذه المؤسسة.');
+    }
+    return this.prisma.postnatalVisit.findMany({
+      where: { hospitalId, deliveryAdmissionId: deliveryId },
+      include: { recordedBy: { select: { id: true, fullName: true } } },
+      orderBy: { visitDate: 'desc' },
+    });
+  }
+
+  async addPostnatalVisit(
+    hospitalId: number,
+    deliveryId: number,
+    dto: CreatePostnatalVisitDto,
+    userId: number,
+  ) {
+    const delivery = await this.prisma.deliveryAdmission.findFirst({
+      where: {
+        id: deliveryId,
+        encounter: { hospitalId, isDeleted: false },
+      },
+      include: {
+        babies: { orderBy: { birthTime: 'asc' }, take: 1 },
+        encounter: {
+          include: {
+            patient: { select: { id: true, fullName: true, mrn: true } },
+          },
+        },
+      },
+    });
+    if (!delivery) {
+      throw new NotFoundException('ملف الولادة غير موجود في هذه المؤسسة.');
+    }
+
+    const visitDate = dto.visitDate ? new Date(dto.visitDate) : new Date();
+    const refBirthDate =
+      delivery.babies[0]?.birthTime ??
+      delivery.encounter.admissionDate ??
+      new Date();
+    const daysPostpartum = Math.max(
+      0,
+      Math.floor(
+        (visitDate.getTime() - new Date(refBirthDate).getTime()) /
+          (1000 * 60 * 60 * 24),
+      ),
+    );
+
+    const cdssEvaluation = evaluatePostnatalVisitCdss({
+      bloodPressureSys: dto.bloodPressureSys,
+      bloodPressureDia: dto.bloodPressureDia,
+      temperatureC: dto.temperatureC,
+      pulse: dto.pulse,
+      uterineInvolution: dto.uterineInvolution,
+      lochiaStatus: dto.lochiaStatus,
+      incisionStatus: dto.incisionStatus,
+      edinburghDepressionScore: dto.edinburghDepressionScore,
+    });
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const visit = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.postnatalVisit.create({
+        data: {
+          hospitalId,
+          deliveryAdmissionId: deliveryId,
+          visitDate,
+          daysPostpartum,
+          recordedById: userId,
+          bloodPressureSys: dto.bloodPressureSys,
+          bloodPressureDia: dto.bloodPressureDia,
+          temperatureC: dto.temperatureC,
+          pulse: dto.pulse,
+          uterineInvolution: dto.uterineInvolution,
+          lochiaStatus: dto.lochiaStatus,
+          incisionStatus: dto.incisionStatus,
+          breastfeedingStatus: dto.breastfeedingStatus,
+          edinburghDepressionScore: dto.edinburghDepressionScore,
+          hemorrhageAlert: cdssEvaluation.hemorrhageAlert,
+          sepsisAlert: cdssEvaluation.sepsisAlert,
+          cdssAlertsJson:
+            cdssEvaluation.alerts as unknown as Prisma.InputJsonValue,
+          notes: dto.notes,
+        },
+        include: { recordedBy: { select: { id: true, fullName: true } } },
+      });
+
+      if (cdssEvaluation.highestSeverity === 'CRITICAL') {
+        committedAudit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId,
+          action: 'POSTNATAL_CRITICAL_ALERT',
+          entity: 'PostnatalVisit',
+          entityId: created.id,
+          details: {
+            deliveryAdmissionId: deliveryId,
+            patientId: delivery.encounter.patientId,
+            daysPostpartum,
+            hemorrhageAlert: cdssEvaluation.hemorrhageAlert,
+            sepsisAlert: cdssEvaluation.sepsisAlert,
+            alertCodes: cdssEvaluation.alerts.map((a) => a.code),
+          },
+        });
+      }
+
+      return created;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+
+    if (
+      cdssEvaluation.highestSeverity === 'CRITICAL' ||
+      cdssEvaluation.highestSeverity === 'HIGH'
+    ) {
+      const summary = cdssEvaluation.alerts.map((a) => a.titleAr).join('، ');
+      await this.notifications.notifyRoles(
+        hospitalId,
+        ['DOCTOR', 'NURSE'],
+        cdssEvaluation.highestSeverity === 'CRITICAL'
+          ? '🚨 تنبيه حرج في متابعة النفاس (PNC)'
+          : '⚠️ تنبيه في متابعة النفاس (PNC)',
+        `الأم ${delivery.encounter.patient.fullName} (اليوم ${daysPostpartum} بعد الولادة): ${summary}.`,
+        `/encounters/${delivery.encounterId}`,
+      );
+    }
+
+    return { ...visit, cdssEvaluation };
   }
 
   /**

@@ -114,6 +114,58 @@ export class CreateAntenatalVisitDto {
   @IsOptional()
   hemoglobin?: number;
 
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(200)
+  bpdMm?: number;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(500)
+  hcMm?: number;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(500)
+  acMm?: number;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(150)
+  flMm?: number;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(8000)
+  efwGrams?: number;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(60)
+  afiCm?: number;
+
+  @IsString()
+  @IsOptional()
+  placentaPosition?: string;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(1000)
+  fastingGlucoseMgDl?: number;
+
+  @IsNumber()
+  @IsOptional()
+  @Min(0)
+  @Max(1000)
+  ogtt2hMgDl?: number;
+
   @IsString()
   @IsOptional()
   complaints?: string;

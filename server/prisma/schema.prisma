@@ -200,6 +200,8 @@ model Hospital {
   warehouses                Warehouse[]
   workShifts                WorkShift[]
   antenatalCares            AntenatalCare[]
+  partogramEntries          PartogramEntry[]
+  postnatalVisits           PostnatalVisit[]
   fertilityCases            FertilityCase[]
   cryoTanks                 CryoTank[]
   consentForms              ConsentForm[]
@@ -655,6 +657,8 @@ model User {
   anesthesiaRecordsLed            AnesthesiaRecord[]              @relation("AnesthesiaRecordLead")
   anesthesiaRecordsSigned         AnesthesiaRecord[]              @relation("AnesthesiaRecordSignedBy")
   deliveriesSigned                DeliveryAdmission[]             @relation("DeliverySignedBy")
+  partogramEntriesRecorded        PartogramEntry[]                @relation("PartogramRecordedBy")
+  postnatalVisitsRecorded         PostnatalVisit[]                @relation("PostnatalRecordedBy")
   radiologyOrdersReported         RadiologyOrder[]                @relation("RadiologyOrderReportedBy")
   radiologyOrdersSigned           RadiologyOrder[]                @relation("RadiologyOrderSignedBy")
   radiologyReportAddenda          RadiologyReportAddendum[]       @relation("RadiologyAddendumAuthor")
@@ -1331,6 +1335,7 @@ model Encounter {
   visits                    Visit[]
   vitalSigns                VitalSign[]
   deliveryAdmission         DeliveryAdmission?
+  partogramEntries          PartogramEntry[]
   andrologyVisit            AndrologyVisit?
   andrologySurgeries        AndrologySurgery[]
   consentForms              ConsentForm[]
@@ -2113,9 +2118,10 @@ model DeliveryAdmission {
   deliverySignedAt      DateTime?
   deliverySignatureHash String?          @db.VarChar(64)
 
-  encounter        Encounter     @relation(fields: [encounterId], references: [id])
-  deliverySignedBy User?         @relation("DeliverySignedBy", fields: [deliverySignedById], references: [id])
+  encounter        Encounter        @relation(fields: [encounterId], references: [id])
+  deliverySignedBy User?            @relation("DeliverySignedBy", fields: [deliverySignedById], references: [id])
   babies           BabyProfile[]
+  postnatalVisits  PostnatalVisit[]
 }
 
 model BabyProfile {
@@ -2133,12 +2139,68 @@ model BabyProfile {
   vitaminKGiven       Boolean    @default(false)
   bcgVaccineGiven     Boolean    @default(false)
   notes               String?
+  nicuEncounterId     Int?
 
   // Link to a real patient file if created
   generatedPatientId Int? @unique
 
   deliveryAdmission DeliveryAdmission @relation(fields: [deliveryAdmissionId], references: [id])
   generatedPatient  Patient?          @relation("BabyPatient", fields: [generatedPatientId], references: [id])
+}
+
+model PartogramEntry {
+  id                     Int      @id @default(autoincrement())
+  hospitalId             Int
+  encounterId            Int
+  recordedAt             DateTime @default(now())
+  recordedById           Int
+  cervicalDilationCm     Decimal  @db.Decimal(3, 1)
+  fetalStation           Int?
+  fetalHeartRate         Int?
+  contractionsPer10Min   Int?
+  contractionDurationSec Int?
+  amnioticFluid          String?  @db.VarChar(24)
+  molding                String?  @db.VarChar(16)
+  maternalBpSys          Int?
+  maternalBpDia          Int?
+  maternalPulse          Int?
+  maternalTempC          Decimal? @db.Decimal(4, 1)
+  oxytocinMuPerMin       Decimal? @db.Decimal(5, 1)
+  notes                  String?  @db.VarChar(500)
+
+  hospital   Hospital  @relation(fields: [hospitalId], references: [id])
+  encounter  Encounter @relation(fields: [encounterId], references: [id])
+  recordedBy User      @relation("PartogramRecordedBy", fields: [recordedById], references: [id])
+
+  @@index([hospitalId, encounterId, recordedAt])
+}
+
+model PostnatalVisit {
+  id                       Int      @id @default(autoincrement())
+  hospitalId               Int
+  deliveryAdmissionId      Int
+  visitDate                DateTime @default(now())
+  daysPostpartum           Int
+  recordedById             Int
+  bloodPressureSys         Int?
+  bloodPressureDia         Int?
+  temperatureC             Decimal? @db.Decimal(4, 1)
+  pulse                    Int?
+  uterineInvolution        String?  @db.VarChar(32)
+  lochiaStatus             String?  @db.VarChar(32)
+  incisionStatus           String?  @db.VarChar(32)
+  breastfeedingStatus      String?  @db.VarChar(32)
+  edinburghDepressionScore Int?
+  hemorrhageAlert          Boolean  @default(false)
+  sepsisAlert              Boolean  @default(false)
+  cdssAlertsJson           Json?
+  notes                    String?  @db.VarChar(1000)
+
+  hospital          Hospital          @relation(fields: [hospitalId], references: [id])
+  deliveryAdmission DeliveryAdmission @relation(fields: [deliveryAdmissionId], references: [id])
+  recordedBy        User              @relation("PostnatalRecordedBy", fields: [recordedById], references: [id])
+
+  @@index([hospitalId, deliveryAdmissionId, visitDate])
 }
 
 enum BabyStatus {
@@ -2222,8 +2284,18 @@ model AntenatalVisit {
   edema            Boolean   @default(false)
   urineProtein     String? // Nil, Trace, +, ++, +++
   urineGlucose     String? // Nil, Trace, +, ++, +++
-  hemoglobin       Decimal?  @db.Decimal(4, 1) // g/dL
-  complaints       String? // شكاوى المريضة
+  hemoglobin         Decimal?  @db.Decimal(4, 1) // g/dL
+  bpdMm              Decimal?  @db.Decimal(5, 1) // Ultrasound BPD (mm)
+  hcMm               Decimal?  @db.Decimal(5, 1) // Ultrasound HC (mm)
+  acMm               Decimal?  @db.Decimal(5, 1) // Ultrasound AC (mm)
+  flMm               Decimal?  @db.Decimal(5, 1) // Ultrasound FL (mm)
+  efwGrams           Int?      // Estimated Fetal Weight (Hadlock IV)
+  afiCm              Decimal?  @db.Decimal(4, 1) // Amniotic Fluid Index (cm)
+  placentaPosition   String?   @db.VarChar(48)
+  fastingGlucoseMgDl Decimal?  @db.Decimal(5, 1)
+  ogtt2hMgDl         Decimal?  @db.Decimal(5, 1)
+  cdssAlertsJson     Json?
+  complaints         String? // شكاوى المريضة
   notes            String? // ملاحظات الطبيب
   nextVisitDate    DateTime?
 

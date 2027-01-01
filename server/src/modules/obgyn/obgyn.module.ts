@@ -11,9 +11,16 @@ import { FertilityService } from './services/fertility.service';
 import { FertilityController } from './controllers/fertility.controller';
 import { BillingModule } from '../../billing/billing.module';
 import { NotificationsModule } from '../../notifications/notifications.module';
+import { SurgeryModule } from '../../surgery/surgery.module';
 
 @Module({
-  imports: [PrismaModule, PatientsModule, BillingModule, NotificationsModule],
+  imports: [
+    PrismaModule,
+    PatientsModule,
+    BillingModule,
+    NotificationsModule,
+    SurgeryModule,
+  ],
   controllers: [
     ObstetricHistoryController,
     DeliveryController,

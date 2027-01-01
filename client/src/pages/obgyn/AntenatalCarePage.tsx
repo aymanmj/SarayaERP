@@ -8,6 +8,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useTranslation } from 'react-i18next';
+import { Printer, AlertTriangle } from 'lucide-react';
+import { AntenatalCardPrintModal, type AncCardAlert, type AncCardData } from './components/AntenatalCardPrintModal';
 
 interface AntenatalCare {
   id: number;
@@ -27,7 +29,8 @@ interface AntenatalCare {
   status: string;
   currentGestationalWeek?: number;
   daysToEDD?: number;
-  patient?: { fullName: string; mrn: string; dateOfBirth?: string };
+  hospital?: AncCardData['hospital'];
+  patient?: { fullName: string; mrn: string; dateOfBirth?: string; nationalId?: string; phone?: string };
   doctor?: { fullName: string };
   visits: AntenatalVisit[];
   _count?: { visits: number };
@@ -48,6 +51,16 @@ interface AntenatalVisit {
   urineProtein?: string;
   urineGlucose?: string;
   hemoglobin?: number;
+  bpdMm?: number;
+  hcMm?: number;
+  acMm?: number;
+  flMm?: number;
+  efwGrams?: number;
+  afiCm?: number;
+  placentaPosition?: string;
+  fastingGlucoseMgDl?: number;
+  ogtt2hMgDl?: number;
+  cdssAlertsJson?: AncCardAlert[];
   complaints?: string;
   notes?: string;
   nextVisitDate?: string;
@@ -66,6 +79,7 @@ export default function AntenatalCarePage() {
   const [loading, setLoading] = useState(true);
   const [showNewCareForm, setShowNewCareForm] = useState(false);
   const [showVisitForm, setShowVisitForm] = useState(false);
+  const [showAncCardPrint, setShowAncCardPrint] = useState(false);
 
   // Patient selector when opened directly from sidebar (/obgyn/anc)
   const [selectedPatientId, setSelectedPatientId] = useState<number | ''>('');
@@ -99,6 +113,29 @@ export default function AntenatalCarePage() {
   const [complaints, setComplaints] = useState('');
   const [visitNotes, setVisitNotes] = useState('');
   const [nextVisitDate, setNextVisitDate] = useState('');
+  // Ultrasound Biometry & GDM screening (OB-Wave 2)
+  const [bpdMm, setBpdMm] = useState<number | ''>('');
+  const [hcMm, setHcMm] = useState<number | ''>('');
+  const [acMm, setAcMm] = useState<number | ''>('');
+  const [flMm, setFlMm] = useState<number | ''>('');
+  const [afiCm, setAfiCm] = useState<number | ''>('');
+  const [placentaPosition, setPlacentaPosition] = useState('');
+  const [fastingGlucoseMgDl, setFastingGlucoseMgDl] = useState<number | ''>('');
+  const [ogtt2hMgDl, setOgtt2hMgDl] = useState<number | ''>('');
+
+  const previewHadlockEfw = (() => {
+    if (bpdMm === '' || hcMm === '' || acMm === '' || flMm === '') return null;
+    if (bpdMm <= 0 || hcMm <= 0 || acMm <= 0 || flMm <= 0) return null;
+    const bpd = bpdMm / 10;
+    const hc = hcMm / 10;
+    const ac = acMm / 10;
+    const fl = flMm / 10;
+    const efw = Math.pow(
+      10,
+      1.3596 - 0.00386 * ac * fl + 0.0064 * hc + 0.00061 * bpd * ac + 0.0424 * ac + 0.174 * fl,
+    );
+    return Number.isFinite(efw) && efw > 0 ? Math.round(efw) : null;
+  })();
 
   useEffect(() => {
     if (careId) {
@@ -206,7 +243,7 @@ export default function AntenatalCarePage() {
   const handleAddVisit = async () => {
     if (!care) return;
     try {
-      await apiClient.post('/obgyn/anc/visits', {
+      const visitRes = await apiClient.post('/obgyn/anc/visits', {
         antenatalCareId: care.id,
         weight: visitWeight || undefined,
         bloodPressureSys: bpSys || undefined,
@@ -218,16 +255,31 @@ export default function AntenatalCarePage() {
         edema,
         urineProtein, urineGlucose,
         hemoglobin: hemoglobin || undefined,
+        bpdMm: bpdMm !== '' ? bpdMm : undefined,
+        hcMm: hcMm !== '' ? hcMm : undefined,
+        acMm: acMm !== '' ? acMm : undefined,
+        flMm: flMm !== '' ? flMm : undefined,
+        afiCm: afiCm !== '' ? afiCm : undefined,
+        placentaPosition: placentaPosition || undefined,
+        fastingGlucoseMgDl: fastingGlucoseMgDl !== '' ? fastingGlucoseMgDl : undefined,
+        ogtt2hMgDl: ogtt2hMgDl !== '' ? ogtt2hMgDl : undefined,
         complaints: complaints || undefined,
         notes: visitNotes || undefined,
         nextVisitDate: nextVisitDate ? new Date(nextVisitDate).toISOString() : undefined,
       });
-      toast.success(t('obgyn.anc.toast.addVisitSuccess', 'تم إضافة زيارة المتابعة'));
+      const alertCount = visitRes.data?.cdssEvaluation?.alerts?.length ?? 0;
+      if (alertCount > 0) {
+        toast.warning(`تم حفظ الزيارة مع رصد ${alertCount} إنذار سريري للأم/الجنين!`);
+      } else {
+        toast.success(t('obgyn.anc.toast.addVisitSuccess', 'تم إضافة زيارة المتابعة'));
+      }
       setShowVisitForm(false);
       loadCare(care.id);
       setVisitWeight(''); setBpSys(''); setBpDia(''); setFundalHeight('');
       setFhr(''); setFetalMovement(true); setPresentation(''); setEdema(false);
       setUrineProtein('Nil'); setUrineGlucose('Nil'); setHemoglobin('');
+      setBpdMm(''); setHcMm(''); setAcMm(''); setFlMm('');
+      setAfiCm(''); setPlacentaPosition(''); setFastingGlucoseMgDl(''); setOgtt2hMgDl('');
       setComplaints(''); setVisitNotes(''); setNextVisitDate('');
      
     } catch (err: any) {
@@ -285,14 +337,56 @@ export default function AntenatalCarePage() {
             <h1 className="text-2xl font-bold text-white">{t('obgyn.anc.title', 'متابعة الحمل')}</h1>
             <p className="text-slate-400">{care.patient?.fullName} — {t('obgyn.anc.mrn', ' — MRN: ')}{care.patient?.mrn}</p>
           </div>
-          <Button variant="secondary" onClick={() => {
-            if (patientId) {
-              navigate(`/obgyn/anc?patientId=${patientId}`, { replace: true });
-            } else {
-              navigate('/obgyn/anc', { replace: true });
-            }
-          }} className="bg-slate-800 text-slate-200 hover:bg-slate-700">{t('obgyn.anc.btn.back', 'رجوع')}</Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              onClick={() => setShowAncCardPrint(true)}
+              className="bg-sky-600 hover:bg-sky-500 text-white inline-flex items-center gap-1.5"
+            >
+              <Printer className="w-4 h-4" />
+              طباعة بطاقة متابعة الحمل
+            </Button>
+            <Button variant="secondary" onClick={() => {
+              if (patientId) {
+                navigate(`/obgyn/anc?patientId=${patientId}`, { replace: true });
+              } else {
+                navigate('/obgyn/anc', { replace: true });
+              }
+            }} className="bg-slate-800 text-slate-200 hover:bg-slate-700">{t('obgyn.anc.btn.back', 'رجوع')}</Button>
+          </div>
         </div>
+
+        {/* === Maternal-Fetal CDSS Risk Alert Banner (OB-Wave 2) === */}
+        {(() => {
+          const allAlerts = care.visits.flatMap((v) =>
+            Array.isArray(v.cdssAlertsJson) ? v.cdssAlertsJson : [],
+          );
+          if (allAlerts.length === 0) return null;
+          const hasCritical = allAlerts.some((a) => a.severity === 'CRITICAL');
+          return (
+            <div className={`rounded-xl p-4 border-2 ${hasCritical ? 'bg-rose-950/40 border-rose-500/60' : 'bg-amber-950/30 border-amber-500/50'}`}>
+              <div className="flex items-center gap-2 font-bold text-sm mb-2 text-rose-200">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                إنذارات السلامة السريرية للأم والجنين ({allAlerts.length})
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                {allAlerts.slice(-6).map((a, idx) => (
+                  <div
+                    key={`${a.code}-${idx}`}
+                    className={`rounded-lg px-3 py-2 border ${
+                      a.severity === 'CRITICAL'
+                        ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                        : 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                    }`}
+                  >
+                    <div className="font-bold">{a.titleAr}</div>
+                    <div className="opacity-90 mt-0.5">{a.messageAr}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* === Rh Warning Banner === */}
         {showRhWarning && (
@@ -497,6 +591,63 @@ export default function AntenatalCarePage() {
                     <Input type="date" value={nextVisitDate} onChange={e => setNextVisitDate(e.target.value)} className="bg-slate-955 border-slate-700 text-white" />
                   </div>
                 </div>
+                {/* Ultrasound Biometry & GDM Screening (OB-Wave 2) */}
+                <div className="border-t border-slate-700/70 pt-3 space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <h5 className="text-xs font-bold text-sky-400">
+                      قياسات السونار الجنيني (Biometry) وفحص سكري الحمل (GDM)
+                    </h5>
+                    {previewHadlockEfw !== null && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-bold">
+                        وزن الجنين التقديري (Hadlock IV): {previewHadlockEfw} جم
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">BPD (مم)</Label>
+                      <Input type="number" step="0.1" value={bpdMm} onChange={e => setBpdMm(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">HC (مم)</Label>
+                      <Input type="number" step="0.1" value={hcMm} onChange={e => setHcMm(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">AC (مم)</Label>
+                      <Input type="number" step="0.1" value={acMm} onChange={e => setAcMm(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">FL (مم)</Label>
+                      <Input type="number" step="0.1" value={flMm} onChange={e => setFlMm(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">مؤشر السائل AFI (سم)</Label>
+                      <Input type="number" step="0.1" value={afiCm} onChange={e => setAfiCm(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">موضع المشيمة</Label>
+                      <Select value={placentaPosition || 'none'} onValueChange={v => setPlacentaPosition(v === 'none' ? '' : v)}>
+                        <SelectTrigger className="bg-slate-950 border-slate-700 text-white"><SelectValue /></SelectTrigger>
+                        <SelectContent className="bg-slate-900 border-slate-700 text-white">
+                          <SelectItem value="none">—</SelectItem>
+                          <SelectItem value="FUNDAL">قمية (طبيعية)</SelectItem>
+                          <SelectItem value="ANTERIOR">أمامية</SelectItem>
+                          <SelectItem value="POSTERIOR">خلفية</SelectItem>
+                          <SelectItem value="LOW_LYING">منخفضة</SelectItem>
+                          <SelectItem value="PREVIA">متقدمة (Previa)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">سكر صائم (mg/dL)</Label>
+                      <Input type="number" step="0.1" value={fastingGlucoseMgDl} onChange={e => setFastingGlucoseMgDl(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-slate-400 text-xs">OGTT 2h (mg/dL)</Label>
+                      <Input type="number" step="0.1" value={ogtt2hMgDl} onChange={e => setOgtt2hMgDl(e.target.value ? Number(e.target.value) : '')} className="bg-slate-950 border-slate-700 text-white" />
+                    </div>
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="space-y-1">
                     <Label className="text-slate-400">{t('obgyn.anc.visits.complaints', 'شكاوى المريضة')}</Label>
@@ -525,6 +676,8 @@ export default function AntenatalCarePage() {
                       <th className="py-2 px-3 text-right">{t('obgyn.anc.table.fhr', 'نبض الجنين')}</th>
                       <th className="py-2 px-3 text-right">{t('obgyn.anc.table.movement', 'الحركة')}</th>
                       <th className="py-2 px-3 text-right">{t('obgyn.anc.table.hb', 'Hb')}</th>
+                      <th className="py-2 px-3 text-right">EFW / AFI</th>
+                      <th className="py-2 px-3 text-right">الإنذارات</th>
                       <th className="py-2 px-3 text-right">{t('obgyn.anc.table.notes', 'ملاحظات')}</th>
                     </tr>
                   </thead>
@@ -539,6 +692,19 @@ export default function AntenatalCarePage() {
                         <td className="py-2 px-3 text-white">{v.fetalHeartRate ? `${v.fetalHeartRate}${t('obgyn.anc.unit.bpm', ' bpm')}` : '—'}</td>
                         <td className="py-2 px-3">{v.fetalMovement === true ? <span className="text-green-400">✓</span> : v.fetalMovement === false ? <span className="text-red-400">✗</span> : '—'}</td>
                         <td className="py-2 px-3 text-white">{v.hemoglobin || '—'}</td>
+                        <td className="py-2 px-3 text-sky-300 text-xs">
+                          {v.efwGrams ? `${v.efwGrams}g` : '—'}
+                          {v.afiCm ? ` / ${v.afiCm}cm` : ''}
+                        </td>
+                        <td className="py-2 px-3 text-xs">
+                          {Array.isArray(v.cdssAlertsJson) && v.cdssAlertsJson.length > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">
+                              {v.cdssAlertsJson.length} تنبيه
+                            </span>
+                          ) : (
+                            <span className="text-emerald-400">طبيعي</span>
+                          )}
+                        </td>
                         <td className="py-2 px-3 text-slate-400 max-w-[200px] truncate">{v.notes || v.complaints || '—'}</td>
                       </tr>
                     ))}
@@ -550,6 +716,12 @@ export default function AntenatalCarePage() {
             )}
           </CardContent>
         </Card>
+        {showAncCardPrint && (
+          <AntenatalCardPrintModal
+            care={care}
+            onClose={() => setShowAncCardPrint(false)}
+          />
+        )}
       </div>
     );
   }
