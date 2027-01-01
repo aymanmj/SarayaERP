@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
-import { PregnancyRisk } from '@prisma/client';
+import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
+import { Gender, PregnancyRisk } from '@prisma/client';
 import {
   CreateAntenatalCareDto,
   CreateAntenatalVisitDto,
@@ -31,13 +33,20 @@ export class AntenatalCareService {
   /**
    * تسجيل حمل جديد — حساب EDD تلقائي + بروتوكول Rh الذكي
    */
-  async createCare(hospitalId: number, dto: CreateAntenatalCareDto) {
+  async createCare(
+    hospitalId: number,
+    dto: CreateAntenatalCareDto,
+    userId?: number,
+  ) {
     const patient = await this.prisma.patient.findUnique({
       where: { id: dto.patientId },
     });
 
     if (!patient || patient.hospitalId !== hospitalId) {
       throw new NotFoundException('المريضة غير موجودة.');
+    }
+    if (patient.gender !== Gender.FEMALE) {
+      throw new BadRequestException('متابعة الحمل مخصّصة للمريضات الإناث فقط.');
     }
 
     // التحقق من عدم وجود حمل نشط
@@ -66,28 +75,47 @@ export class AntenatalCareService {
       riskLevel = 'MEDIUM';
     }
 
-    const care = await this.prisma.antenatalCare.create({
-      data: {
+    let committedAudit: Record<string, unknown> | null = null;
+    const care = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.antenatalCare.create({
+        data: {
+          hospitalId,
+          patientId: dto.patientId,
+          doctorId: dto.doctorId,
+          lmpDate,
+          eddDate,
+          gravida: dto.gravida ?? 1,
+          para: dto.para ?? 0,
+          bloodGroup: dto.bloodGroup,
+          rhFactor: dto.rhFactor,
+          partnerRhFactor: dto.partnerRhFactor,
+          rhIncompatible,
+          riskLevel: riskLevel as PregnancyRisk,
+          riskFactors: dto.riskFactors,
+          notes: dto.notes,
+        },
+        include: {
+          patient: { select: { fullName: true, mrn: true } },
+          doctor: { select: { id: true, fullName: true } },
+        },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
         hospitalId,
-        patientId: dto.patientId,
-        doctorId: dto.doctorId,
-        lmpDate,
-        eddDate,
-        gravida: dto.gravida ?? 1,
-        para: dto.para ?? 0,
-        bloodGroup: dto.bloodGroup,
-        rhFactor: dto.rhFactor,
-        partnerRhFactor: dto.partnerRhFactor,
-        rhIncompatible,
-        riskLevel: riskLevel as PregnancyRisk,
-        riskFactors: dto.riskFactors,
-        notes: dto.notes,
-      },
-      include: {
-        patient: { select: { fullName: true, mrn: true } },
-        doctor: { select: { id: true, fullName: true } },
-      },
+        userId: userId ?? dto.doctorId ?? null,
+        action: 'CREATE_ANTENATAL_CARE',
+        entity: 'AntenatalCare',
+        entityId: created.id,
+        details: {
+          patientId: dto.patientId,
+          lmpDate: lmpDate.toISOString(),
+          eddDate: eddDate.toISOString(),
+          rhIncompatible,
+          riskLevel,
+        },
+      });
+      return created;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
 
     // === تنبيهات Rh ===
     if (isRhNegative && dto.doctorId) {
@@ -351,6 +379,7 @@ export class AntenatalCareService {
     hospitalId: number,
     id: number,
     status: 'DELIVERED' | 'MISCARRIAGE' | 'ECTOPIC' | 'CANCELLED',
+    userId?: number,
   ) {
     const care = await this.prisma.antenatalCare.findUnique({
       where: { id },
@@ -361,10 +390,23 @@ export class AntenatalCareService {
       throw new NotFoundException('سجل الحمل غير موجود.');
     }
 
-    const updated = await this.prisma.antenatalCare.update({
-      where: { id },
-      data: { status },
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.antenatalCare.update({
+        where: { id },
+        data: { status },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId: userId ?? care.doctorId ?? null,
+        action: 'UPDATE_ANTENATAL_STATUS',
+        entity: 'AntenatalCare',
+        entityId: id,
+        details: { previousStatus: care.status, newStatus: status },
+      });
+      return row;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
 
     // === تنبيه Anti-D عند الإجهاض لأم Rh- ===
     if (

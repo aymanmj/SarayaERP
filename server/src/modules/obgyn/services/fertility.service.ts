@@ -9,11 +9,14 @@ import {
   CycleType,
   EmbryoStatus,
   FertilityCaseStatus,
+  Gender,
   InfertilityType,
   PregnancyResult,
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
 import {
   CreateFertilityCaseDto,
   CreateIVFCycleDto,
@@ -38,25 +41,94 @@ export class FertilityService {
 
   constructor(private prisma: PrismaService) {}
 
+  private async assertHospitalPatientGender(
+    hospitalId: number,
+    patientId: number,
+    expectedGender: Gender,
+    notFoundMsg: string,
+    wrongGenderMsg: string,
+  ) {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: patientId, hospitalId, isDeleted: false },
+      select: { id: true, gender: true, fullName: true, mrn: true },
+    });
+    if (!patient) {
+      throw new NotFoundException(notFoundMsg);
+    }
+    if (patient.gender !== expectedGender) {
+      throw new BadRequestException(wrongGenderMsg);
+    }
+    return patient;
+  }
+
+  private async assertHospitalLinks(
+    hospitalId: number,
+    links: {
+      fertilityCaseId?: number | null;
+      encounterId?: number | null;
+      ivfCycleId?: number | null;
+    },
+  ) {
+    if (links.fertilityCaseId) {
+      const fc = await this.prisma.fertilityCase.findFirst({
+        where: { id: links.fertilityCaseId, hospitalId },
+        select: { id: true },
+      });
+      if (!fc) {
+        throw new NotFoundException('ملف العقم غير موجود في هذه المؤسسة.');
+      }
+    }
+    if (links.encounterId) {
+      const enc = await this.prisma.encounter.findFirst({
+        where: { id: links.encounterId, hospitalId, isDeleted: false },
+        select: { id: true },
+      });
+      if (!enc) {
+        throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
+      }
+    }
+    if (links.ivfCycleId) {
+      const cyc = await this.prisma.iVFCycle.findFirst({
+        where: {
+          id: links.ivfCycleId,
+          fertilityCase: { hospitalId },
+        },
+        select: { id: true },
+      });
+      if (!cyc) {
+        throw new NotFoundException(
+          'دورة الحقن المجهري غير موجودة في هذه المؤسسة.',
+        );
+      }
+    }
+  }
+
   // ===================== Fertility Case (Couple-Centric) =====================
 
   async createCase(hospitalId: number, dto: CreateFertilityCaseDto) {
-    // Validate female patient
-    const femalePatient = await this.prisma.patient.findUnique({
-      where: { id: dto.femalePatientId },
-    });
-    if (!femalePatient || femalePatient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريضة (الزوجة) غير موجودة.');
-    }
+    // Validate female patient (must exist in hospital and be FEMALE)
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.femalePatientId,
+      Gender.FEMALE,
+      'المريضة (الزوجة) غير موجودة.',
+      'حقل الزوجة في ملف العقم مخصّص للمريضات الإناث فقط.',
+    );
 
-    // Validate male patient if provided
+    // Validate male patient if provided (must exist in hospital, be MALE, and differ from wife)
     if (dto.malePatientId) {
-      const malePatient = await this.prisma.patient.findUnique({
-        where: { id: dto.malePatientId },
-      });
-      if (!malePatient || malePatient.hospitalId !== hospitalId) {
-        throw new NotFoundException('المريض (الزوج) غير موجود.');
+      if (dto.malePatientId === dto.femalePatientId) {
+        throw new BadRequestException(
+          'لا يمكن تسجيل نفس المريض كزوج وزوجة في ملف العقم.',
+        );
       }
+      await this.assertHospitalPatientGender(
+        hospitalId,
+        dto.malePatientId,
+        Gender.MALE,
+        'المريض (الزوج) غير موجود.',
+        'حقل الزوج في ملف العقم مخصّص للمرضى الذكور فقط.',
+      );
     }
 
     return this.prisma.fertilityCase.create({
@@ -82,9 +154,17 @@ export class FertilityService {
     });
   }
 
-  async findCasesByPatient(patientId: number) {
+  async findCasesByPatient(hospitalId: number, patientId: number) {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: patientId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!patient) {
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
+    }
     return this.prisma.fertilityCase.findMany({
       where: {
+        hospitalId,
         OR: [{ femalePatientId: patientId }, { malePatientId: patientId }],
       },
       include: {
@@ -169,12 +249,18 @@ export class FertilityService {
     if (!fc || fc.hospitalId !== hospitalId) {
       throw new NotFoundException('ملف العقم غير موجود.');
     }
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: malePatientId },
-    });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض (الزوج) غير موجود.');
+    if (malePatientId === fc.femalePatientId) {
+      throw new BadRequestException(
+        'لا يمكن تسجيل نفس المريض كزوج وزوجة في ملف العقم.',
+      );
     }
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      malePatientId,
+      Gender.MALE,
+      'المريض (الزوج) غير موجود.',
+      'حقل الزوج في ملف العقم مخصّص للمرضى الذكور فقط.',
+    );
     return this.prisma.fertilityCase.update({
       where: { id: caseId },
       data: { malePatientId },
@@ -300,6 +386,7 @@ export class FertilityService {
     hospitalId: number,
     embryoId: number,
     status: string,
+    userId?: number,
   ) {
     const embryo = await this.prisma.embryoRecord.findUnique({
       where: { id: embryoId },
@@ -309,10 +396,28 @@ export class FertilityService {
       throw new NotFoundException('سجل الجنين غير موجود.');
     }
 
-    return this.prisma.embryoRecord.update({
-      where: { id: embryoId },
-      data: { status: status as EmbryoStatus },
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.embryoRecord.update({
+        where: { id: embryoId },
+        data: { status: status as EmbryoStatus },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId: userId ?? null,
+        action: 'UPDATE_EMBRYO_STATUS',
+        entity: 'EmbryoRecord',
+        entityId: embryoId,
+        details: {
+          ivfCycleId: embryo.ivfCycleId,
+          previousStatus: embryo.status,
+          newStatus: status,
+        },
+      });
+      return row;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return updated;
   }
 
   // ===================== Medications =====================
@@ -370,12 +475,16 @@ export class FertilityService {
   }
 
   async createSemenAnalysis(hospitalId: number, dto: CreateSemenAnalysisDto) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'تحليل السائل المنوي مخصّص للمرضى الذكور فقط.',
+    );
+    await this.assertHospitalLinks(hospitalId, {
+      fertilityCaseId: dto.fertilityCaseId,
     });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
 
     const totalMotility =
       (dto.progressivePR || 0) + (dto.nonProgressiveNP || 0);
@@ -443,12 +552,17 @@ export class FertilityService {
   // ===================== Andrology Visit =====================
 
   async createAndrologyVisit(hospitalId: number, dto: CreateAndrologyVisitDto) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'زيارة أمراض الذكورة مخصّصة للمرضى الذكور فقط.',
+    );
+    await this.assertHospitalLinks(hospitalId, {
+      fertilityCaseId: dto.fertilityCaseId,
+      encounterId: dto.encounterId,
     });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
 
     return this.prisma.andrologyVisit.create({
       data: {
@@ -518,12 +632,13 @@ export class FertilityService {
   // ===================== Hormone Tests =====================
 
   async createHormoneTest(hospitalId: number, dto: CreateHormoneTestDto) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
-    });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'فحوصات هرمونات الذكورة مخصّصة للمرضى الذكور فقط.',
+    );
     return this.prisma.hormoneTest.create({
       data: {
         patientId: dto.patientId,
@@ -562,12 +677,16 @@ export class FertilityService {
     hospitalId: number,
     dto: CreateAndrologySurgeryDto,
   ) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'جراحات الذكورة مخصّصة للمرضى الذكور فقط.',
+    );
+    await this.assertHospitalLinks(hospitalId, {
+      encounterId: dto.encounterId,
     });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
     return this.prisma.andrologySurgery.create({
       data: {
         patientId: dto.patientId,
@@ -604,12 +723,13 @@ export class FertilityService {
     hospitalId: number,
     dto: CreateAndrologyMedicationDto,
   ) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
-    });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'أدوية أمراض الذكورة مخصّصة للمرضى الذكور فقط.',
+    );
     return this.prisma.andrologyMedication.create({
       data: {
         patientId: dto.patientId,
@@ -645,12 +765,13 @@ export class FertilityService {
     hospitalId: number,
     dto: CreateAndrologyInvestigationDto,
   ) {
-    const patient = await this.prisma.patient.findUnique({
-      where: { id: dto.patientId },
-    });
-    if (!patient || patient.hospitalId !== hospitalId) {
-      throw new NotFoundException('المريض غير موجود.');
-    }
+    await this.assertHospitalPatientGender(
+      hospitalId,
+      dto.patientId,
+      Gender.MALE,
+      'المريض غير موجود.',
+      'استقصاءات أمراض الذكورة مخصّصة للمرضى الذكور فقط.',
+    );
     return this.prisma.andrologyInvestigation.create({
       data: {
         patientId: dto.patientId,
@@ -717,7 +838,11 @@ export class FertilityService {
     });
   }
 
-  async addCryoItem(hospitalId: number, dto: CreateCryoItemDto) {
+  async addCryoItem(
+    hospitalId: number,
+    dto: CreateCryoItemDto,
+    userId?: number,
+  ) {
     const canister = await this.prisma.cryoCanister.findUnique({
       where: { id: dto.canisterId },
       include: { tank: true },
@@ -726,27 +851,66 @@ export class FertilityService {
       throw new NotFoundException('الحاوية غير موجودة.');
     }
 
-    return this.prisma.cryoItem.create({
-      data: {
-        canisterId: dto.canisterId,
-        patientId: dto.patientId,
-        itemType: dto.itemType as CryoItemType,
-        freezeDate: dto.freezeDate ? new Date(dto.freezeDate) : new Date(),
-        caneCode: dto.caneCode,
-        gobletColor: dto.gobletColor,
-        visotubeColor: dto.visotubeColor,
-        strawCount: dto.strawCount ?? 1,
-        description: dto.description,
-        ivfCycleId: dto.ivfCycleId,
-      },
-      include: {
-        patient: { select: { id: true, fullName: true, mrn: true } },
-        canister: { include: { tank: { select: { code: true, name: true } } } },
-      },
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: dto.patientId, hospitalId, isDeleted: false },
+      select: { id: true },
     });
+    if (!patient) {
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
+    }
+    await this.assertHospitalLinks(hospitalId, {
+      ivfCycleId: dto.ivfCycleId,
+    });
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const item = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.cryoItem.create({
+        data: {
+          canisterId: dto.canisterId,
+          patientId: dto.patientId,
+          itemType: dto.itemType as CryoItemType,
+          freezeDate: dto.freezeDate ? new Date(dto.freezeDate) : new Date(),
+          caneCode: dto.caneCode,
+          gobletColor: dto.gobletColor,
+          visotubeColor: dto.visotubeColor,
+          strawCount: dto.strawCount ?? 1,
+          description: dto.description,
+          ivfCycleId: dto.ivfCycleId,
+        },
+        include: {
+          patient: { select: { id: true, fullName: true, mrn: true } },
+          canister: {
+            include: { tank: { select: { code: true, name: true } } },
+          },
+        },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId: userId ?? null,
+        action: 'CRYO_FREEZE_ITEM',
+        entity: 'CryoItem',
+        entityId: created.id,
+        details: {
+          canisterId: dto.canisterId,
+          tankCode: created.canister.tank.code,
+          patientId: dto.patientId,
+          itemType: dto.itemType,
+          strawCount: dto.strawCount ?? 1,
+          ivfCycleId: dto.ivfCycleId ?? null,
+        },
+      });
+      return created;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return item;
   }
 
-  async thawCryoItem(hospitalId: number, itemId: number, dto: ThawCryoItemDto) {
+  async thawCryoItem(
+    hospitalId: number,
+    itemId: number,
+    dto: ThawCryoItemDto,
+    userId?: number,
+  ) {
     const item = await this.prisma.cryoItem.findUnique({
       where: { id: itemId },
       include: { canister: { include: { tank: true } } },
@@ -757,18 +921,46 @@ export class FertilityService {
     if (item.status !== 'FROZEN') {
       throw new BadRequestException('هذا العنصر ليس مجمداً حالياً.');
     }
-    return this.prisma.cryoItem.update({
-      where: { id: itemId },
-      data: {
-        status: 'THAWED',
-        thawDate: dto.thawDate ? new Date(dto.thawDate) : new Date(),
-      },
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.cryoItem.update({
+        where: { id: itemId },
+        data: {
+          status: 'THAWED',
+          thawDate: dto.thawDate ? new Date(dto.thawDate) : new Date(),
+        },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId: userId ?? null,
+        action: 'CRYO_THAW_ITEM',
+        entity: 'CryoItem',
+        entityId: itemId,
+        details: {
+          patientId: item.patientId,
+          itemType: item.itemType,
+          thawDate: row.thawDate?.toISOString() ?? null,
+        },
+      });
+      return row;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return updated;
   }
 
   async getCryoItemsByPatient(hospitalId: number, patientId: number) {
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: patientId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!patient) {
+      throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
+    }
     return this.prisma.cryoItem.findMany({
-      where: { patientId },
+      where: {
+        patientId,
+        canister: { tank: { hospitalId } },
+      },
       include: {
         canister: { include: { tank: { select: { code: true, name: true } } } },
       },
@@ -776,7 +968,7 @@ export class FertilityService {
     });
   }
 
-  async discardCryoItem(hospitalId: number, itemId: number) {
+  async discardCryoItem(hospitalId: number, itemId: number, userId?: number) {
     const item = await this.prisma.cryoItem.findUnique({
       where: { id: itemId },
       include: { canister: { include: { tank: true } } },
@@ -784,9 +976,30 @@ export class FertilityService {
     if (!item || item.canister.tank.hospitalId !== hospitalId) {
       throw new NotFoundException('العنصر المجمد غير موجود.');
     }
-    return this.prisma.cryoItem.update({
-      where: { id: itemId },
-      data: { status: 'DISCARDED' },
+    if (item.status === 'DISCARDED') {
+      throw new BadRequestException('تم إتلاف هذا العنصر مسبقًا.');
+    }
+    let committedAudit: Record<string, unknown> | null = null;
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.cryoItem.update({
+        where: { id: itemId },
+        data: { status: 'DISCARDED' },
+      });
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId: userId ?? null,
+        action: 'CRYO_DISCARD_ITEM',
+        entity: 'CryoItem',
+        entityId: itemId,
+        details: {
+          patientId: item.patientId,
+          itemType: item.itemType,
+          previousStatus: item.status,
+        },
+      });
+      return row;
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+    return updated;
   }
 }

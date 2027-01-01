@@ -31,6 +31,7 @@ import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
 import type { JwtPayload } from '../../../auth/jwt-payload.type';
+import { AuditInTransaction } from '../../../audit/audit.decorator';
 import { RequireFeature } from '../../../licensing/license.decorator';
 import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
@@ -42,6 +43,7 @@ export class FertilityController {
 
   // ===================== Fertility Cases (Couple-Centric) =====================
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post('cases')
   async createCase(
@@ -59,8 +61,11 @@ export class FertilityController {
 
   @Permissions('obgyn:view')
   @Get('cases/patient/:patientId')
-  async getByPatient(@Param('patientId', ParseIntPipe) patientId: number) {
-    return this.fertilityService.findCasesByPatient(patientId);
+  async getByPatient(
+    @Param('patientId', ParseIntPipe) patientId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.fertilityService.findCasesByPatient(user.hospitalId, patientId);
   }
 
   @Permissions('obgyn:view')
@@ -72,6 +77,7 @@ export class FertilityController {
     return this.fertilityService.findCase(user.hospitalId, id);
   }
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch('cases/:id/status')
   async updateCaseStatus(
@@ -82,6 +88,7 @@ export class FertilityController {
     return this.fertilityService.updateCaseStatus(user.hospitalId, id, status);
   }
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch('cases/:id/link-male')
   async linkMalePatient(
@@ -98,6 +105,7 @@ export class FertilityController {
 
   // ===================== IVF Cycles =====================
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post('cycles')
   async createCycle(
@@ -116,6 +124,7 @@ export class FertilityController {
     return this.fertilityService.getCycle(user.hospitalId, id);
   }
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch('cycles/:id')
   async updateCycle(
@@ -128,6 +137,7 @@ export class FertilityController {
 
   // ===================== Embryos =====================
 
+  @AuditInTransaction()
   @Post('embryos')
   @Permissions('obgyn:manage')
   async addEmbryo(
@@ -137,6 +147,7 @@ export class FertilityController {
     return this.fertilityService.addEmbryo(user.hospitalId, dto);
   }
 
+  @AuditInTransaction()
   @Patch('embryos/:id/status')
   @Permissions('obgyn:manage')
   async updateEmbryoStatus(
@@ -148,6 +159,7 @@ export class FertilityController {
       user.hospitalId,
       id,
       status,
+      user.sub,
     );
   }
 
@@ -296,6 +308,7 @@ export class FertilityController {
 
   // ===================== Cryo Bank =====================
 
+  @AuditInTransaction()
   @Post('cryo/tanks')
   @Permissions('obgyn:manage')
   async createCryoTank(
@@ -311,6 +324,7 @@ export class FertilityController {
     return this.fertilityService.getCryoTanks(user.hospitalId);
   }
 
+  @AuditInTransaction()
   @Post('cryo/canisters')
   @Permissions('obgyn:manage')
   async addCryoCanister(
@@ -320,15 +334,17 @@ export class FertilityController {
     return this.fertilityService.addCryoCanister(user.hospitalId, dto);
   }
 
+  @AuditInTransaction()
   @Post('cryo/items')
   @Permissions('obgyn:manage')
   async addCryoItem(
     @Body() dto: CreateCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.addCryoItem(user.hospitalId, dto);
+    return this.fertilityService.addCryoItem(user.hospitalId, dto, user.sub);
   }
 
+  @AuditInTransaction()
   @Patch('cryo/items/:id/thaw')
   @Permissions('obgyn:manage')
   async thawCryoItem(
@@ -336,16 +352,22 @@ export class FertilityController {
     @Body() dto: ThawCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.thawCryoItem(user.hospitalId, id, dto);
+    return this.fertilityService.thawCryoItem(
+      user.hospitalId,
+      id,
+      dto,
+      user.sub,
+    );
   }
 
+  @AuditInTransaction()
   @Patch('cryo/items/:id/discard')
   @Permissions('obgyn:manage')
   async discardCryoItem(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.discardCryoItem(user.hospitalId, id);
+    return this.fertilityService.discardCryoItem(user.hospitalId, id, user.sub);
   }
 
   @Get('cryo/patient/:patientId')

@@ -105,7 +105,7 @@ export default function AndrologyPage() {
     setSearching(true);
     try {
       const res = await apiClient.get("/patients", {
-        params: { search: searchMrn.trim(), limit: 10 },
+        params: { search: searchMrn.trim(), limit: 10, gender: "MALE" },
       });
       const items = res.data?.items || res.data?.data || [];
       if (items.length === 0) {

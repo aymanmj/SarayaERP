@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-06",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
-  "schemaMigrationHead": "20261231230000_rbac2_and_payroll_regulatory_holds",
+  "schemaMigrationHead": "20270101010000_obgyn_wave1_gtpal_and_cryo_tenant_isolation",
   "images": {
     "backend": "ghcr.io/aymanmj/saraya-backend",
     "frontend": "ghcr.io/aymanmj/saraya-frontend"

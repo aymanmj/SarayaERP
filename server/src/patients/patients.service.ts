@@ -293,8 +293,9 @@ export class PatientsService {
     page?: number;
     limit?: number;
     search?: string;
+    gender?: Gender;
   }) {
-    const { hospitalId, page = 1, limit = 20, search } = params;
+    const { hospitalId, page = 1, limit = 20, search, gender } = params;
     const skip = (page - 1) * limit;
 
     // 1. تنظيف وتجهيز مدخل البحث
@@ -312,6 +313,7 @@ export class PatientsService {
       isDeleted: false,
       isActive: true,
       mergedIntoPatientId: null,
+      ...(gender ? { gender } : {}),
     };
 
     if (cleanSearch) {

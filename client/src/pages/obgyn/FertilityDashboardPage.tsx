@@ -45,6 +45,8 @@ interface IVFCycle {
   stimulationDays?: number;
   eggRetrievalDate?: string;
   eggsRetrieved?: number;
+  eggsMatureMII?: number;
+  eggsFertilized2PN?: number;
   eggsMature?: number;
   eggsFertilized?: number;
   embryosDay3?: number;
@@ -90,7 +92,6 @@ export default function FertilityDashboardPage() {
     IUI: t('obgyn.fertility.cycleTypeLabels.iui', 'تلقيح صناعي (IUI)'),
     FET: t('obgyn.fertility.cycleTypeLabels.fet', 'نقل أجنة مجمدة (FET)'),
     EGG_FREEZING: t('obgyn.fertility.cycleTypeLabels.eggFreezing', 'تجميد بويضات'),
-    NATURAL: t('obgyn.fertility.cycleTypeLabels.natural', 'طبيعي'),
   };
 
   const resultLabels: Record<string, string> = {
@@ -188,7 +189,7 @@ export default function FertilityDashboardPage() {
       return;
     }
     try {
-      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8 } });
+      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8, gender: 'FEMALE' } });
       const items = res.data?.items || res.data?.data || [];
       setFemaleSearchResults(items);
       setShowFemaleResults(items.length > 0);
@@ -217,8 +218,8 @@ export default function FertilityDashboardPage() {
       return;
     }
     try {
-      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8 } });
-      const items = res.data?.items || [];
+      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8, gender: 'MALE' } });
+      const items = res.data?.items || res.data?.data || [];
       setMaleSearchResults(items);
       setShowMaleResults(items.length > 0);
     } catch { /* ignore */ }
@@ -418,7 +419,7 @@ export default function FertilityDashboardPage() {
                     <div className="flex gap-4 mt-2 text-xs text-slate-400">
                       <span>{t('obgyn.fertility.cycle.started', 'بدأت: ')}{new Date(cycle.startDate).toLocaleDateString(i18n.language)}</span>
                       {cycle.eggsRetrieved != null && <span>{t('obgyn.fertility.cycle.eggs', 'بويضات: ')}<b className="text-sky-400">{cycle.eggsRetrieved}</b></span>}
-                      {cycle.eggsFertilized != null && <span>{t('obgyn.fertility.cycle.fertilized', 'مخصبة: ')}<b className="text-green-400">{cycle.eggsFertilized}</b></span>}
+                      {(cycle.eggsFertilized2PN ?? cycle.eggsFertilized) != null && <span>{t('obgyn.fertility.cycle.fertilized', 'مخصبة: ')}<b className="text-green-400">{cycle.eggsFertilized2PN ?? cycle.eggsFertilized}</b></span>}
                       {cycle.embryosTransferred != null && <span>{t('obgyn.fertility.cycle.transferred', 'مرجعة: ')}<b className="text-pink-400">{cycle.embryosTransferred}</b></span>}
                       {cycle.embryosFrozen != null && <span>{t('obgyn.fertility.cycle.frozen', 'مجمدة: ')}<b className="text-cyan-400">{cycle.embryosFrozen}</b> ❄️</span>}
                     </div>
@@ -429,7 +430,7 @@ export default function FertilityDashboardPage() {
                         <div className="grid grid-cols-3 md:grid-cols-6 gap-3 text-center">
                           {[
                             { label: t('obgyn.fertility.cycle.stimulationDays', 'أيام التحفيز'), value: cycle.stimulationDays },
-                            { label: t('obgyn.fertility.cycle.matureEggs', 'بويضات ناضجة'), value: cycle.eggsMature },
+                            { label: t('obgyn.fertility.cycle.matureEggs', 'بويضات ناضجة'), value: cycle.eggsMatureMII ?? cycle.eggsMature },
                             { label: t('obgyn.fertility.cycle.embryosDay3', 'أجنة يوم 3'), value: cycle.embryosDay3 },
                             { label: t('obgyn.fertility.cycle.embryosDay5', 'أجنة يوم 5'), value: cycle.embryosDay5 },
                             { label: t('obgyn.fertility.cycle.endometrialThickness', 'سماكة البطانة'), value: cycle.endometrialThickness ? `${cycle.endometrialThickness}${t('obgyn.fertility.unit.mm', ' مم')}` : null },

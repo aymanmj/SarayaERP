@@ -14,6 +14,7 @@ import type { JwtPayload } from '../../../auth/jwt-payload.type';
 import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
+import { AuditInTransaction } from '../../../audit/audit.decorator';
 import { RequireFeature } from '../../../licensing/license.decorator';
 import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
@@ -23,6 +24,7 @@ import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 export class DeliveryController {
   constructor(private readonly deliveryService: DeliveryService) {}
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post()
   async create(

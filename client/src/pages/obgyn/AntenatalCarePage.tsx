@@ -157,7 +157,7 @@ export default function AntenatalCarePage() {
       return;
     }
     try {
-      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8 } });
+      const res = await apiClient.get('/patients', { params: { search: query.trim(), limit: 8, gender: 'FEMALE' } });
       const items = res.data?.items || res.data?.data || [];
       setPatientSearchResults(items);
       setShowPatientResults(items.length > 0);

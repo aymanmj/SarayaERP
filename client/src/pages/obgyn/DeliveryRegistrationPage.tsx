@@ -94,7 +94,9 @@ export default function DeliveryRegistrationPage() {
   const loadOpenEncounters = async () => {
     try {
       setLoadingEncounters(true);
-      const res = await apiClient.get("/encounters", { params: { status: "OPEN" } });
+      const res = await apiClient.get("/encounters", {
+        params: { status: "OPEN", patientGender: "FEMALE" },
+      });
       const items = Array.isArray(res.data)
         ? res.data
         : res.data?.items || res.data?.data || [];

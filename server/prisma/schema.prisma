@@ -2079,17 +2079,20 @@ model PurchaseOrderItem {
 // ==========================================
 
 model ObstetricHistory {
-  id               Int       @id @default(autoincrement())
-  patientId        Int       @unique
-  gravida          Int       @default(0) // Total pregnancies
-  para             Int       @default(0) // Viable births
-  abortion         Int       @default(0) // Miscarriages/Abortions
-  prevCSCount      Int       @default(0) // Previous C-Sections (Critical for pricing)
-  lastDeliveryDate DateTime?
-  bloodGroup       String? // e.g., "A+", "O-"
-  riskFactors      String? // Text description of risks
-  notes            String?
-  updatedAt        DateTime  @updatedAt
+  id                Int       @id @default(autoincrement())
+  patientId         Int       @unique
+  gravida           Int       @default(0) // Total pregnancies
+  para              Int       @default(0) // Viable births (delivery events)
+  termDeliveries    Int       @default(0) // Term deliveries (>= 37w)
+  pretermDeliveries Int       @default(0) // Preterm deliveries (20w..36w+6)
+  abortion          Int       @default(0) // Miscarriages/Abortions
+  livingChildren    Int       @default(0) // Living children count
+  prevCSCount       Int       @default(0) // Previous C-Sections (Critical for pricing)
+  lastDeliveryDate  DateTime?
+  bloodGroup        String? // e.g., "A+", "O-"
+  riskFactors       String? // Text description of risks
+  notes             String?
+  updatedAt         DateTime  @updatedAt
 
   patient Patient @relation(fields: [patientId], references: [id])
 }
@@ -2483,11 +2486,13 @@ model AndrologyInvestigation {
 model CryoTank {
   id         Int            @id @default(autoincrement())
   hospitalId Int
-  code       String         @unique
+  code       String
   name       String
   location   String?
   canisters  CryoCanister[]
   hospital   Hospital       @relation(fields: [hospitalId], references: [id])
+
+  @@unique([hospitalId, code])
 }
 
 model CryoCanister {

@@ -1,5 +1,9 @@
-import { Injectable } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Gender, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { CreateObstetricHistoryDto } from '../dto/create-obstetric-history.dto';
 import { UpdateObstetricHistoryDto } from '../dto/update-obstetric-history.dto';
@@ -8,7 +12,10 @@ interface ObstetricHistoryRawInput {
   patientId?: unknown;
   gravida?: unknown;
   para?: unknown;
+  termDeliveries?: unknown;
+  pretermDeliveries?: unknown;
   abortion?: unknown;
+  livingChildren?: unknown;
   prevCSCount?: unknown;
   lastDeliveryDate?: unknown;
   bloodGroup?: unknown;
@@ -41,25 +48,50 @@ function toOptionalIsoDate(value: unknown): string | null {
 export class ObstetricHistoryService {
   constructor(private prisma: PrismaService) {}
 
-  async create(dto: CreateObstetricHistoryDto) {
+  private async assertHospitalFemalePatient(
+    hospitalId: number,
+    patientId: number,
+    requireFemale: boolean,
+  ) {
+    if (!Number.isInteger(patientId) || patientId <= 0) {
+      throw new BadRequestException('معرّف المريضة غير صالح.');
+    }
+    const patient = await this.prisma.patient.findFirst({
+      where: { id: patientId, hospitalId, isDeleted: false },
+      select: { id: true, gender: true },
+    });
+    if (!patient) {
+      throw new NotFoundException('المريضة غير موجودة في هذه المؤسسة.');
+    }
+    if (requireFemale && patient.gender !== Gender.FEMALE) {
+      throw new BadRequestException(
+        'سجل التاريخ التوليدي مخصّص للمريضات الإناث فقط.',
+      );
+    }
+    return patient;
+  }
+
+  async create(hospitalId: number, dto: CreateObstetricHistoryDto) {
     const raw = dto as unknown as ObstetricHistoryRawInput;
     const patientId = Number(raw.patientId);
+    await this.assertHospitalFemalePatient(hospitalId, patientId, true);
 
-    // Check if history already exists for this patient
     const existing = await this.prisma.obstetricHistory.findUnique({
       where: { patientId },
     });
 
     if (existing) {
-      return this.updateByPatientId(patientId, dto);
+      return this.updateByPatientId(hospitalId, patientId, dto);
     }
 
-    // Sanitize input
     const data: Prisma.ObstetricHistoryUncheckedCreateInput = {
       patientId,
       gravida: Number(raw.gravida || 0),
       para: Number(raw.para || 0),
+      termDeliveries: Number(raw.termDeliveries || 0),
+      pretermDeliveries: Number(raw.pretermDeliveries || 0),
       abortion: Number(raw.abortion || 0),
+      livingChildren: Number(raw.livingChildren || 0),
       prevCSCount: Number(raw.prevCSCount || 0),
       lastDeliveryDate: toOptionalIsoDate(raw.lastDeliveryDate),
       bloodGroup: toOptionalString(raw.bloodGroup),
@@ -72,22 +104,39 @@ export class ObstetricHistoryService {
     });
   }
 
-  async findOneByPatientId(patientId: number) {
-    const history = await this.prisma.obstetricHistory.findUnique({
+  async findOneByPatientId(hospitalId: number, patientId: number) {
+    await this.assertHospitalFemalePatient(hospitalId, patientId, false);
+    return this.prisma.obstetricHistory.findUnique({
       where: { patientId },
-      include: { patient: true },
+      include: {
+        patient: {
+          select: { id: true, fullName: true, mrn: true, gender: true },
+        },
+      },
     });
-    return history;
   }
 
-  async updateByPatientId(patientId: number, dto: UpdateObstetricHistoryDto) {
+  async updateByPatientId(
+    hospitalId: number,
+    patientId: number,
+    dto: UpdateObstetricHistoryDto,
+  ) {
+    await this.assertHospitalFemalePatient(hospitalId, patientId, true);
+
     const raw = dto as unknown as ObstetricHistoryRawInput;
-    // Upsert logic: create if not exists
-    // Sanitize input for update as well
     const updateData: Prisma.ObstetricHistoryUncheckedUpdateInput = {};
     if (raw.gravida !== undefined) updateData.gravida = Number(raw.gravida);
     if (raw.para !== undefined) updateData.para = Number(raw.para);
+    if (raw.termDeliveries !== undefined) {
+      updateData.termDeliveries = Number(raw.termDeliveries);
+    }
+    if (raw.pretermDeliveries !== undefined) {
+      updateData.pretermDeliveries = Number(raw.pretermDeliveries);
+    }
     if (raw.abortion !== undefined) updateData.abortion = Number(raw.abortion);
+    if (raw.livingChildren !== undefined) {
+      updateData.livingChildren = Number(raw.livingChildren);
+    }
     if (raw.prevCSCount !== undefined) {
       updateData.prevCSCount = Number(raw.prevCSCount);
     }
@@ -111,7 +160,10 @@ export class ObstetricHistoryService {
         patientId,
         gravida: Number(raw.gravida || 0),
         para: Number(raw.para || 0),
+        termDeliveries: Number(raw.termDeliveries || 0),
+        pretermDeliveries: Number(raw.pretermDeliveries || 0),
         abortion: Number(raw.abortion || 0),
+        livingChildren: Number(raw.livingChildren || 0),
         prevCSCount: Number(raw.prevCSCount || 0),
         lastDeliveryDate: toOptionalIsoDate(raw.lastDeliveryDate),
         bloodGroup: toOptionalString(raw.bloodGroup),

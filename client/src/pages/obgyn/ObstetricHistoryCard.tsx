@@ -13,7 +13,10 @@ interface ObstetricHistory {
   patientId: number;
   gravida: number;
   para: number;
+  termDeliveries?: number;
+  pretermDeliveries?: number;
   abortion: number;
+  livingChildren?: number;
   prevCSCount: number;
   lastDeliveryDate?: string;
   bloodGroup?: string;
@@ -114,6 +117,33 @@ export function ObstetricHistoryCard({ patientId, editable = false }: Props) {
               />
             </div>
             <div className="space-y-2">
+              <Label className="text-slate-400">ولادة مكتملة (Term)</Label>
+              <Input
+                type="number"
+                value={formData.termDeliveries || 0}
+                onChange={(e) => setFormData({ ...formData, termDeliveries: +e.target.value })}
+                className="bg-slate-900 border-slate-700 text-white focus:border-sky-500"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-slate-400">ولادة مبكرة (Preterm)</Label>
+              <Input
+                type="number"
+                value={formData.pretermDeliveries || 0}
+                onChange={(e) => setFormData({ ...formData, pretermDeliveries: +e.target.value })}
+                className="bg-slate-900 border-slate-700 text-white focus:border-sky-500"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-slate-400">الأبناء الأحياء (Living)</Label>
+              <Input
+                type="number"
+                value={formData.livingChildren || 0}
+                onChange={(e) => setFormData({ ...formData, livingChildren: +e.target.value })}
+                className="bg-slate-900 border-slate-700 text-white focus:border-emerald-500"
+              />
+            </div>
+            <div className="space-y-2">
               <Label className="text-slate-400">{t('obgyn.history.labels.abortion')}</Label>
               <Input
                 type="number"
@@ -163,23 +193,30 @@ export function ObstetricHistoryCard({ patientId, editable = false }: Props) {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 py-4 text-center">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 py-4 text-center">
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm">
               <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Gravida</div>
               <div className="text-3xl font-bold text-sky-400">{history?.gravida || 0}</div>
               <div className="text-[10px] text-slate-600">{t('obgyn.history.labels.unitPregnancy')}</div>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm">
-              <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Para</div>
+              <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Para (T/P)</div>
               <div className="text-3xl font-bold text-emerald-400">{history?.para || 0}</div>
-              <div className="text-[10px] text-slate-600">{t('obgyn.history.labels.unitDelivery')}</div>
+              <div className="text-[10px] text-slate-500 font-mono" dir="ltr">
+                T:{history?.termDeliveries || 0} / P:{history?.pretermDeliveries || 0}
+              </div>
             </div>
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm">
               <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Abortion</div>
               <div className="text-3xl font-bold text-amber-400">{history?.abortion || 0}</div>
               <div className="text-[10px] text-slate-600">{t('obgyn.history.labels.unitAbortion')}</div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm relative overflow-hidden group">
+            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm">
+              <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Living</div>
+              <div className="text-3xl font-bold text-teal-400">{history?.livingChildren || 0}</div>
+              <div className="text-[10px] text-slate-600">أبناء أحياء</div>
+            </div>
+            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex flex-col items-center justify-center gap-1 shadow-sm relative overflow-hidden group md:col-span-2">
               <div className="absolute top-0 right-0 w-16 h-16 bg-rose-500/10 rounded-bl-full -mr-8 -mt-8 transition-all group-hover:bg-rose-500/20"></div>
               <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold">Prev CS</div>
               <div className={`text-3xl font-bold ${(history?.prevCSCount || 0) > 0 ? "text-rose-400" : "text-slate-400"}`}>

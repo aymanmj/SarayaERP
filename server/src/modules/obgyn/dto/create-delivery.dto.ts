@@ -127,6 +127,10 @@ export class CreateDeliveryDto {
   @Min(1)
   babyCount: number;
 
+  @IsBoolean()
+  @IsOptional()
+  isPreterm?: boolean;
+
   @IsOptional()
   notes?: string;
 

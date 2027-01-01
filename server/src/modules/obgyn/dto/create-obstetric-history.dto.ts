@@ -11,7 +11,16 @@ export class CreateObstetricHistoryDto {
   para: any;
 
   @IsOptional()
+  termDeliveries?: any;
+
+  @IsOptional()
+  pretermDeliveries?: any;
+
+  @IsOptional()
   abortion: any;
+
+  @IsOptional()
+  livingChildren?: any;
 
   @IsOptional()
   prevCSCount: any;

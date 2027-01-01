@@ -18,6 +18,7 @@ import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
 import { CurrentUser } from '../../../auth/current-user.decorator';
 import type { JwtPayload } from '../../../auth/jwt-payload.type';
+import { AuditInTransaction } from '../../../audit/audit.decorator';
 import { RequireFeature } from '../../../licensing/license.decorator';
 import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
@@ -28,16 +29,18 @@ export class AntenatalCareController {
   constructor(private readonly ancService: AntenatalCareService) {}
 
   /** تسجيل حمل جديد */
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post()
   async create(
     @Body() dto: CreateAntenatalCareDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.ancService.createCare(user.hospitalId, dto);
+    return this.ancService.createCare(user.hospitalId, dto, user.sub);
   }
 
   /** إضافة زيارة متابعة */
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post('visits')
   async addVisit(
@@ -48,6 +51,7 @@ export class AntenatalCareController {
   }
 
   /** تحديث Rh الزوج */
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch(':id/partner-rh')
   async updatePartnerRh(
@@ -64,6 +68,7 @@ export class AntenatalCareController {
   }
 
   /** تسجيل حقنة Anti-D */
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch(':id/anti-d')
   async recordAntiD(
@@ -102,6 +107,7 @@ export class AntenatalCareController {
   }
 
   /** تحديث حالة الحمل (ولادة / إجهاض / إلخ) */
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Patch(':id/status')
   async updateStatus(
@@ -110,6 +116,6 @@ export class AntenatalCareController {
     status: 'DELIVERED' | 'MISCARRIAGE' | 'ECTOPIC' | 'CANCELLED',
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.ancService.updateStatus(user.hospitalId, id, status);
+    return this.ancService.updateStatus(user.hospitalId, id, status, user.sub);
   }
 }

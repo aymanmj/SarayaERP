@@ -14,6 +14,9 @@ import { UpdateObstetricHistoryDto } from '../dto/update-obstetric-history.dto';
 import { JwtAuthGuard } from '../../../auth/jwt-auth.guard';
 import { PermissionsGuard } from '../../../auth/permissions.guard';
 import { Permissions } from '../../../auth/permissions.decorator';
+import { CurrentUser } from '../../../auth/current-user.decorator';
+import type { JwtPayload } from '../../../auth/jwt-payload.type';
+import { AuditInTransaction } from '../../../audit/audit.decorator';
 import { RequireFeature } from '../../../licensing/license.decorator';
 import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 
@@ -23,24 +26,37 @@ import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 export class ObstetricHistoryController {
   constructor(private readonly historyService: ObstetricHistoryService) {}
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post()
-  create(@Body() dto: CreateObstetricHistoryDto) {
-    return this.historyService.create(dto);
+  create(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateObstetricHistoryDto,
+  ) {
+    return this.historyService.create(user.hospitalId, dto);
   }
 
   @Permissions('obgyn:view')
   @Get(':patientId')
-  findOne(@Param('patientId', ParseIntPipe) patientId: number) {
-    return this.historyService.findOneByPatientId(patientId);
+  findOne(
+    @CurrentUser() user: JwtPayload,
+    @Param('patientId', ParseIntPipe) patientId: number,
+  ) {
+    return this.historyService.findOneByPatientId(user.hospitalId, patientId);
   }
 
+  @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Put('patient/:patientId')
   update(
+    @CurrentUser() user: JwtPayload,
     @Param('patientId', ParseIntPipe) patientId: number,
     @Body() dto: UpdateObstetricHistoryDto,
   ) {
-    return this.historyService.updateByPatientId(patientId, dto);
+    return this.historyService.updateByPatientId(
+      user.hospitalId,
+      patientId,
+      dto,
+    );
   }
 }

@@ -16,6 +16,7 @@ import {
   BedStatus,
   ChargeSource,
   InvoiceStatus,
+  Gender,
 } from '@prisma/client';
 
 import { SystemSettingsService } from '../system-settings/system-settings.service';
@@ -594,6 +595,7 @@ export class EncountersService {
     search?: string;
     page?: number;
     limit?: number;
+    patientGender?: Gender;
   }) {
     const {
       hospitalId,
@@ -603,29 +605,36 @@ export class EncountersService {
       search,
       page = 1,
       limit = 15,
+      patientGender,
     } = params;
     const skip = (page - 1) * limit;
 
     // 1. بناء شروط الفلترة
+    const andConditions: Prisma.EncounterWhereInput[] = [];
+    if (patientGender) {
+      andConditions.push({ patient: { gender: patientGender } });
+    }
+    if (search) {
+      andConditions.push({
+        OR: [
+          {
+            patient: {
+              fullName: { contains: search, mode: 'insensitive' },
+            },
+          },
+          { patient: { mrn: { contains: search, mode: 'insensitive' } } },
+          { id: isNaN(Number(search)) ? undefined : Number(search) },
+        ],
+      });
+    }
+
     const where: Prisma.EncounterWhereInput = {
       hospitalId,
       isDeleted: false,
       patientId: patientId ? Number(patientId) : undefined,
       type: type || undefined,
       status: status || undefined,
-      ...(search
-        ? {
-            OR: [
-              {
-                patient: {
-                  fullName: { contains: search, mode: 'insensitive' },
-                },
-              },
-              { patient: { mrn: { contains: search, mode: 'insensitive' } } },
-              { id: isNaN(Number(search)) ? undefined : Number(search) },
-            ],
-          }
-        : {}),
+      ...(andConditions.length > 0 ? { AND: andConditions } : {}),
     };
 
     // 2. الاستعلام مع جلب العلاقات (Include) 👈 هذا هو الجزء الناقص

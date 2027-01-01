@@ -5,7 +5,11 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { CreateDeliveryDto, DeliveryMethod } from '../dto/create-delivery.dto';
+import {
+  BabyStatus,
+  CreateDeliveryDto,
+  DeliveryMethod,
+} from '../dto/create-delivery.dto';
 import { ObstetricHistoryService } from './obstetric-history.service';
 import { BillingService } from '../../../billing/billing.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
@@ -14,7 +18,10 @@ import {
   ChargeSource,
   EncounterType,
   DeliveryMethod as PrismaDeliveryMethod,
+  Gender,
 } from '@prisma/client';
+import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
+import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
 import { Money } from '../../../common/utils/money.util';
 
 interface DeliveryChargeContext {
@@ -48,6 +55,9 @@ export class DeliveryService {
     if (!encounter) {
       throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة');
     }
+    if (encounter.patient.gender !== Gender.FEMALE) {
+      throw new BadRequestException('تسجيل الولادة مخصّص للمريضات الإناث فقط.');
+    }
     if (
       encounter.status === EncounterStatus.CLOSED ||
       encounter.status === EncounterStatus.CANCELLED
@@ -56,14 +66,27 @@ export class DeliveryService {
         'لا يمكن تسجيل ولادة لزيارة مغلقة أو ملغاة',
       );
     }
+    if (!Array.isArray(dto.babies) || dto.babies.length !== dto.babyCount) {
+      throw new BadRequestException(
+        'عدد بطاقات المواليد يجب أن يطابق عدد المواليد (babyCount).',
+      );
+    }
 
-    // 2. Get Obstetric History for Pricing Logic
+    // 2. Get Obstetric History for Pricing Logic & GTPAL
     const history = await this.historyService.findOneByPatientId(
+      hospitalId,
       encounter.patientId,
     );
 
-    // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records
+    // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records + GTPAL + chained audit
+    let committedAudit: Record<string, unknown> | null = null;
+    const isCS = Utils.isCesarean(dto.deliveryMethod);
+    const liveBabiesCount = dto.babies.filter(
+      (b) => (b.status ?? BabyStatus.ALIVE) !== BabyStatus.STILLBORN,
+    ).length;
+
     const delivery = await this.prisma.$transaction(async (tx) => {
+      committedAudit = null;
       const existingDelivery = await tx.deliveryAdmission.findUnique({
         where: { encounterId: dto.encounterId },
       });
@@ -125,6 +148,7 @@ export class DeliveryService {
       });
 
       // Create Patient Records for Babies (atomically inside transaction)
+      const generatedBabyPatientIds: number[] = [];
       for (let i = 0; i < createdDelivery.babies.length; i++) {
         const babyProfile = createdDelivery.babies[i];
         const babyIndex = createdDelivery.babyCount > 1 ? ` (${i + 1})` : '';
@@ -155,6 +179,7 @@ export class DeliveryService {
               : {}),
           },
         });
+        generatedBabyPatientIds.push(newPatient.id);
 
         await tx.babyProfile.update({
           where: { id: babyProfile.id },
@@ -162,11 +187,81 @@ export class DeliveryService {
         });
       }
 
+      // ACOG / GTPAL Atomic Upsert: Para counts delivery events (+1), Living counts live babies
+      const existingHistory = await tx.obstetricHistory.findUnique({
+        where: { patientId: encounter.patientId },
+      });
+      const newPara = (existingHistory?.para ?? 0) + 1;
+      const newTerm =
+        (existingHistory?.termDeliveries ?? 0) + (dto.isPreterm ? 0 : 1);
+      const newPreterm =
+        (existingHistory?.pretermDeliveries ?? 0) + (dto.isPreterm ? 1 : 0);
+      const newLiving =
+        (existingHistory?.livingChildren ?? 0) + liveBabiesCount;
+      const newAbortion = existingHistory?.abortion ?? 0;
+      const newGravida = Math.max(
+        existingHistory?.gravida ?? 0,
+        newPara + newAbortion,
+      );
+      const newPrevCS = (existingHistory?.prevCSCount ?? 0) + (isCS ? 1 : 0);
+      const lastDeliveryDate = new Date();
+
+      await tx.obstetricHistory.upsert({
+        where: { patientId: encounter.patientId },
+        update: {
+          gravida: newGravida,
+          para: newPara,
+          termDeliveries: newTerm,
+          pretermDeliveries: newPreterm,
+          livingChildren: newLiving,
+          prevCSCount: newPrevCS,
+          lastDeliveryDate,
+        },
+        create: {
+          patientId: encounter.patientId,
+          gravida: newGravida,
+          para: newPara,
+          termDeliveries: newTerm,
+          pretermDeliveries: newPreterm,
+          abortion: newAbortion,
+          livingChildren: newLiving,
+          prevCSCount: newPrevCS,
+          lastDeliveryDate,
+        },
+      });
+
+      committedAudit = await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'RECORD_DELIVERY_AND_NEWBORNS',
+        entity: 'DeliveryAdmission',
+        entityId: createdDelivery.id,
+        details: {
+          encounterId: dto.encounterId,
+          motherPatientId: encounter.patientId,
+          deliveryMethod: dto.deliveryMethod,
+          babyCount: dto.babyCount,
+          liveBabiesCount,
+          isPreterm: Boolean(dto.isPreterm),
+          bloodLoss: dto.bloodLoss ?? null,
+          generatedBabyPatientIds,
+          gtpal: {
+            gravida: newGravida,
+            para: newPara,
+            termDeliveries: newTerm,
+            pretermDeliveries: newPreterm,
+            abortion: newAbortion,
+            livingChildren: newLiving,
+          },
+        },
+      });
+
       return tx.deliveryAdmission.findUniqueOrThrow({
         where: { id: createdDelivery.id },
         include: { babies: true },
       });
     });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
 
     // 4. Apply Pricing / Charges
     await this.applyDeliveryCharges(
@@ -176,19 +271,7 @@ export class DeliveryService {
       userId,
     );
 
-    // 6. Update Obstetric History
-    if (history) {
-      const isCS = Utils.isCesarean(dto.deliveryMethod);
-      await this.historyService.updateByPatientId(encounter.patientId, {
-        para: (history.para || 0) + dto.babyCount,
-        prevCSCount: isCS
-          ? (history.prevCSCount || 0) + 1
-          : history.prevCSCount,
-        lastDeliveryDate: new Date().toISOString(),
-      });
-    }
-
-    // 7. === تنبيه Rh بعد الولادة ===
+    // 5. === تنبيه Rh بعد الولادة ===
     await this.checkPostDeliveryRhAlert(
       encounter.patientId,
       encounter.hospitalId,

@@ -19,7 +19,7 @@ import { Permissions } from '../auth/permissions.decorator';
 import { PermissionsGuard } from '../auth/permissions.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { JwtPayload } from '../auth/jwt-payload.type';
-import { EncounterType, EncounterStatus } from '@prisma/client';
+import { EncounterType, EncounterStatus, Gender } from '@prisma/client';
 import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
 
 class CreateEncounterDto {
@@ -177,7 +177,16 @@ export class EncountersController {
     @Query('status') status?: EncounterStatus,
     @Query('search') search?: string,
     @Query('page') page?: string,
+    @Query('patientGender') patientGender?: string,
   ) {
+    let parsedPatientGender: Gender | undefined;
+    if (patientGender !== undefined && patientGender !== '') {
+      const upper = patientGender.trim().toUpperCase();
+      if (upper !== Gender.MALE && upper !== Gender.FEMALE) {
+        throw new BadRequestException('قيمة الجنس غير صالحة (MALE أو FEMALE).');
+      }
+      parsedPatientGender = upper as Gender;
+    }
     return this.encountersService.findAll({
       hospitalId: user.hospitalId,
       patientId: patientId ? Number(patientId) : undefined,
@@ -185,6 +194,7 @@ export class EncountersController {
       status,
       search,
       page: page ? Number(page) : 1,
+      patientGender: parsedPatientGender,
     });
   }
 }

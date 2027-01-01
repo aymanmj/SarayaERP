@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -10,7 +11,7 @@ import {
   ParseIntPipe,
   Query,
 } from '@nestjs/common';
-import type { Gender, IdentityType, MaritalStatus } from '@prisma/client';
+import { Gender, type IdentityType, type MaritalStatus } from '@prisma/client';
 import { PatientsService } from './patients.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Permissions } from '../auth/permissions.decorator';
@@ -92,12 +93,22 @@ export class PatientsController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('search') search?: string,
+    @Query('gender') gender?: string,
   ) {
+    let parsedGender: Gender | undefined;
+    if (gender !== undefined && gender !== '') {
+      const upper = gender.trim().toUpperCase();
+      if (upper !== Gender.MALE && upper !== Gender.FEMALE) {
+        throw new BadRequestException('قيمة الجنس غير صالحة (MALE أو FEMALE).');
+      }
+      parsedGender = upper as Gender;
+    }
     return this.patientsService.findAll({
       hospitalId: user.hospitalId,
       page: page ? Number(page) : 1,
       limit: limit ? Number(limit) : 20,
       search: search || undefined,
+      gender: parsedGender,
     });
   }
 
@@ -126,14 +137,24 @@ export class PatientsController {
   async searchPatients(
     @CurrentUser() user: JwtPayload,
     @Query('query') query: string,
+    @Query('gender') gender?: string,
   ) {
     if (!query || query.trim() === '') return [];
+    let parsedGender: Gender | undefined;
+    if (gender !== undefined && gender !== '') {
+      const upper = gender.trim().toUpperCase();
+      if (upper !== Gender.MALE && upper !== Gender.FEMALE) {
+        throw new BadRequestException('قيمة الجنس غير صالحة (MALE أو FEMALE).');
+      }
+      parsedGender = upper as Gender;
+    }
 
     const result = await this.patientsService.findAll({
       hospitalId: user.hospitalId,
       page: 1,
       limit: 10,
       search: query,
+      gender: parsedGender,
     });
 
     return result.items;
