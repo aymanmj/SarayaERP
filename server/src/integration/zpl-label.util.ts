@@ -161,3 +161,48 @@ export function buildPharmacyLabelZpl(input: PharmacyLabelInput): string {
 
   return lines.join('\n');
 }
+
+export interface CryoStrawLabelInput {
+  hospitalName: string;
+  patientName: string;
+  mrn: string;
+  barcodeCode: string;
+  itemType: string;
+  tankCode: string;
+  canisterCode: string;
+  caneCode?: string | null;
+  gobletColor?: string | null;
+  freezeDate: string;
+}
+
+/**
+ * 40mm x 15mm cryogenic straw/cane label (320 x 120 dots @ 203 DPI)
+ */
+export function buildCryoStrawLabelZpl(input: CryoStrawLabelInput): string {
+  const hospital = sanitizeZplField(input.hospitalName, 26);
+  const patient = sanitizeZplField(input.patientName, 26);
+  const mrn = sanitizeZplField(input.mrn, 18);
+  const barcode = sanitizeZplField(input.barcodeCode, 30);
+  const itemType = sanitizeZplField(input.itemType, 18);
+  const loc = sanitizeZplField(
+    [input.tankCode, input.canisterCode, input.caneCode, input.gobletColor]
+      .filter(Boolean)
+      .join('/'),
+    28,
+  );
+  const freezeDate = sanitizeZplField(input.freezeDate, 12);
+
+  return [
+    '^XA',
+    '^CI28',
+    '^PW320',
+    '^LL120',
+    '^LH0,0',
+    `^FO8,6^A0N,14,14^FD${hospital} | ${freezeDate}^FS`,
+    `^FO8,22^A0N,16,16^FD${patient} (${mrn})^FS`,
+    `^FO8,40^A0N,14,14^FD${itemType} | ${loc}^FS`,
+    `^FO8,58^BY1,2,42^BCN,42,Y,N,N^FD${barcode}^FS`,
+    `^FO242,40^BQN,2,3^FDQA,${barcode}^FS`,
+    '^XZ',
+  ].join('\n');
+}

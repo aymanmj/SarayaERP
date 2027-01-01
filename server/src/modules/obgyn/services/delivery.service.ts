@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
   BabyStatus,
+  CreateCtgPointDto,
   CreateDeliveryDto,
   CreatePartogramEntryDto,
   CreatePostnatalVisitDto,
@@ -28,6 +29,7 @@ import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
 import { Money } from '../../../common/utils/money.util';
 import { evaluateDeliverySafety } from '../../../surgery/surgical-safety.util';
 import {
+  evaluateCtgCategory,
   evaluatePartogramStatus,
   evaluatePostnatalVisitCdss,
 } from '../utils/maternal-fetal-cdss.util';
@@ -36,6 +38,7 @@ interface DeliveryChargeContext {
   encounterId: number;
   deliveryMethod: PrismaDeliveryMethod;
   babyCount: number;
+  epiduralGiven?: boolean;
 }
 
 interface ObstetricHistorySummary {
@@ -78,6 +81,23 @@ export class DeliveryService {
       throw new BadRequestException(
         'عدد بطاقات المواليد يجب أن يطابق عدد المواليد (babyCount).',
       );
+    }
+
+    if (dto.consentFormId) {
+      const consent = await this.prisma.consentForm.findFirst({
+        where: {
+          id: dto.consentFormId,
+          hospitalId,
+          patientId: encounter.patientId,
+          isDeleted: false,
+        },
+        select: { id: true, status: true },
+      });
+      if (!consent || consent.status !== 'SIGNED') {
+        throw new BadRequestException(
+          'يجب أن تكون الموافقة المستنيرة المرتبطة بالولادة موقّعة (SIGNED) وضمن المؤسسة.',
+        );
+      }
     }
 
     // 2. Get Obstetric History for Pricing Logic & GTPAL
@@ -144,11 +164,13 @@ export class DeliveryService {
           inductionMethod: dto.inductionMethod,
           placentaDelivery: dto.placentaDelivery,
           episiotomy: dto.episiotomy,
+          epiduralGiven: dto.epiduralGiven ?? false,
           perinealTear: dto.perinealTear,
           bloodLoss: dto.bloodLoss,
           babyCount: dto.babyCount,
           notes: dto.notes,
           pphAlertTriggered: safetyEval.pphTriggered,
+          consentFormId: dto.consentFormId ?? null,
           babies: {
             create: dto.babies.map((baby) => ({
               gender: baby.gender,
@@ -462,6 +484,30 @@ export class DeliveryService {
       },
     });
 
+    // Optional Epidural anesthesia charge (exact Money precision)
+    if (delivery.epiduralGiven) {
+      const epiduralItem = await this.prisma.serviceItem.findFirst({
+        where: { code: 'EPIDURAL_PKG', hospitalId, isActive: true },
+      });
+      if (epiduralItem) {
+        const epiPrice = Money.roundDecimal(
+          Money.decimal(epiduralItem.defaultPrice),
+        );
+        await this.prisma.encounterCharge.create({
+          data: {
+            hospitalId,
+            encounterId: delivery.encounterId,
+            serviceItemId: epiduralItem.id,
+            quantity: 1,
+            sourceType: ChargeSource.OTHER,
+            unitPrice: Money.toUnitDbString(epiPrice),
+            totalAmount: Money.toDbString(epiPrice),
+            performerId: userId,
+          },
+        });
+      }
+    }
+
     // 5. Trigger Billing & Accounting
     // Automatically generate invoice and accounting entry
     try {
@@ -480,8 +526,6 @@ export class DeliveryService {
       );
       // We don't throw here to avoid rolling back the delivery record, but we log the error.
     }
-
-    // TODO: Add Epidural charge if applicable (need to add field to DTO first)
   }
 
   async findById(hospitalId: number, deliveryId: number) {
@@ -878,6 +922,105 @@ export class DeliveryService {
     }
 
     return { ...visit, cdssEvaluation };
+  }
+
+  // ==========================================
+  // CTG Telemetry (ACOG Category I/II/III)
+  // ==========================================
+
+  async getCtgTelemetry(hospitalId: number, encounterId: number) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      select: { id: true },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
+    }
+    return this.prisma.ctgTelemetryPoint.findMany({
+      where: { hospitalId, encounterId },
+      orderBy: { recordedAt: 'asc' },
+    });
+  }
+
+  async addCtgPoint(
+    hospitalId: number,
+    encounterId: number,
+    dto: CreateCtgPointDto,
+    userId: number,
+  ) {
+    const encounter = await this.prisma.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      include: {
+        patient: {
+          select: { id: true, fullName: true, mrn: true, gender: true },
+        },
+      },
+    });
+    if (!encounter) {
+      throw new NotFoundException('الزيارة غير موجودة في هذه المؤسسة.');
+    }
+    if (encounter.patient.gender !== Gender.FEMALE) {
+      throw new BadRequestException(
+        'تخطيط الجنين (CTG) مخصّص للمريضات الإناث فقط.',
+      );
+    }
+
+    const evaluation = evaluateCtgCategory({
+      baselineFhrBpm: dto.baselineFhrBpm,
+      variabilityBpm: dto.variabilityBpm,
+      decelerationType: dto.decelerationType,
+    });
+    const recordedAt = dto.recordedAt ? new Date(dto.recordedAt) : new Date();
+
+    let committedAudit: Record<string, unknown> | null = null;
+    const point = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.ctgTelemetryPoint.create({
+        data: {
+          hospitalId,
+          encounterId,
+          recordedAt,
+          baselineFhrBpm: dto.baselineFhrBpm,
+          variabilityBpm: dto.variabilityBpm,
+          accelerations: dto.accelerations,
+          decelerationType: dto.decelerationType ?? 'NONE',
+          uterineTocometry: dto.uterineTocometry,
+          deviceSource: dto.deviceSource ?? 'MANUAL',
+          category: evaluation.category,
+          recordedById: userId,
+        },
+      });
+      if (evaluation.category === 'CATEGORY_III') {
+        committedAudit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId,
+          action: 'CTG_CATEGORY_III_ALERT',
+          entity: 'CtgTelemetryPoint',
+          entityId: created.id,
+          details: {
+            encounterId,
+            patientId: encounter.patientId,
+            baselineFhrBpm: dto.baselineFhrBpm,
+            variabilityBpm: dto.variabilityBpm ?? null,
+            decelerationType: dto.decelerationType ?? 'NONE',
+            deviceSource: dto.deviceSource ?? 'MANUAL',
+          },
+        });
+      }
+      return created;
+    });
+    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+
+    if (evaluation.category === 'CATEGORY_III') {
+      await this.notifications.notifyRoles(
+        hospitalId,
+        ['DOCTOR', 'NURSE'],
+        '🚨 إنذار تخطيط جنين حرج (CTG Category III)',
+        `المريضة ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}): ${evaluation.summaryAr}`,
+        `/obgyn/deliveries/new?encounterId=${encounterId}`,
+      );
+    }
+
+    return { ...point, evaluation };
   }
 
   /**

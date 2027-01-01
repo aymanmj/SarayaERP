@@ -112,6 +112,10 @@ export class CreateIVFCycleDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @IsInt()
+  @IsOptional()
+  consentFormId?: number;
 }
 
 export class UpdateIVFCycleDto {
@@ -230,6 +234,10 @@ export class UpdateIVFCycleDto {
   @Min(0)
   @Max(10)
   fetalHeartbeatCount?: number;
+
+  @IsInt()
+  @IsOptional()
+  consentFormId?: number;
 }
 
 // ==========================================
@@ -756,6 +764,18 @@ export class CreateCryoItemDto {
   @IsString()
   @IsOptional()
   consentReference?: string;
+
+  @IsInt()
+  @IsOptional()
+  consentFormId?: number;
+
+  @IsString()
+  @IsOptional()
+  witnessVerificationMode?: string;
+
+  @IsString()
+  @IsOptional()
+  scannedBarcode?: string;
 }
 
 export class ThawCryoItemDto {
@@ -765,6 +785,14 @@ export class ThawCryoItemDto {
 
   @IsInt()
   witnessUserId: number;
+
+  @IsString()
+  @IsOptional()
+  witnessVerificationMode?: string;
+
+  @IsString()
+  @IsOptional()
+  scannedBarcode?: string;
 }
 
 export class DiscardCryoItemDto {
@@ -774,6 +802,18 @@ export class DiscardCryoItemDto {
   @IsString()
   @MinLength(5)
   discardReason: string;
+
+  @IsInt()
+  @IsOptional()
+  consentFormId?: number;
+
+  @IsString()
+  @IsOptional()
+  witnessVerificationMode?: string;
+
+  @IsString()
+  @IsOptional()
+  scannedBarcode?: string;
 }
 
 export class RenewCryoStorageDto {
@@ -785,6 +825,27 @@ export class RenewCryoStorageDto {
   @IsString()
   @IsOptional()
   consentReference?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  generateInvoice?: boolean;
+}
+
+export class VerifyCryoWitnessEventDto {
+  @IsString()
+  @MinLength(3)
+  scannedBarcode: string;
+
+  @IsInt()
+  witnessUserId: number;
+
+  @IsString()
+  @IsOptional()
+  verificationMode?: 'BARCODE_SCAN' | 'RFID_HARDWARE';
+
+  @IsString()
+  @IsOptional()
+  hardwareReaderId?: string;
 }
 
 // ==========================================

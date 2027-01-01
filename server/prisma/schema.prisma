@@ -202,6 +202,7 @@ model Hospital {
   antenatalCares            AntenatalCare[]
   partogramEntries          PartogramEntry[]
   postnatalVisits           PostnatalVisit[]
+  ctgTelemetryPoints        CtgTelemetryPoint[]
   fertilityCases            FertilityCase[]
   cryoTanks                 CryoTank[]
   consentForms              ConsentForm[]
@@ -659,6 +660,7 @@ model User {
   deliveriesSigned                DeliveryAdmission[]             @relation("DeliverySignedBy")
   partogramEntriesRecorded        PartogramEntry[]                @relation("PartogramRecordedBy")
   postnatalVisitsRecorded         PostnatalVisit[]                @relation("PostnatalRecordedBy")
+  ctgTelemetryRecorded            CtgTelemetryPoint[]             @relation("CtgRecordedBy")
   cryoItemsFrozen                 CryoItem[]                      @relation("CryoFrozenBy")
   cryoItemsFreezeWitnessed        CryoItem[]                      @relation("CryoFreezeWitness")
   cryoItemsThawed                 CryoItem[]                      @relation("CryoThawedBy")
@@ -1343,6 +1345,7 @@ model Encounter {
   vitalSigns                VitalSign[]
   deliveryAdmission         DeliveryAdmission?
   partogramEntries          PartogramEntry[]
+  ctgTelemetryPoints        CtgTelemetryPoint[]
   andrologyVisit            AndrologyVisit?
   andrologySurgeries        AndrologySurgery[]
   consentForms              ConsentForm[]
@@ -2116,11 +2119,13 @@ model DeliveryAdmission {
   inductionMethod       InductionMethod  @default(NONE)
   placentaDelivery      PlacentaDelivery @default(SPONTANEOUS)
   episiotomy            Boolean          @default(false)
+  epiduralGiven         Boolean          @default(false)
   perinealTear          PerinealTear     @default(NONE)
   bloodLoss             Int? // in ml
   babyCount             Int              @default(1)
   notes                 String?
   pphAlertTriggered     Boolean          @default(false)
+  consentFormId         Int?
   deliverySignedById    Int?
   deliverySignedAt      DateTime?
   deliverySignatureHash String?          @db.VarChar(64)
@@ -2208,6 +2213,27 @@ model PostnatalVisit {
   recordedBy        User              @relation("PostnatalRecordedBy", fields: [recordedById], references: [id])
 
   @@index([hospitalId, deliveryAdmissionId, visitDate])
+}
+
+model CtgTelemetryPoint {
+  id               Int      @id @default(autoincrement())
+  hospitalId       Int
+  encounterId      Int
+  recordedAt       DateTime @default(now())
+  baselineFhrBpm   Int
+  variabilityBpm   Int?
+  accelerations    Int?
+  decelerationType String?  @db.VarChar(24)
+  uterineTocometry Int?
+  deviceSource     String?  @db.VarChar(64)
+  category         String   @default("CATEGORY_I") @db.VarChar(16)
+  recordedById     Int?
+
+  hospital   Hospital  @relation(fields: [hospitalId], references: [id])
+  encounter  Encounter @relation(fields: [encounterId], references: [id])
+  recordedBy User?     @relation("CtgRecordedBy", fields: [recordedById], references: [id])
+
+  @@index([hospitalId, encounterId, recordedAt])
 }
 
 enum BabyStatus {
@@ -2615,6 +2641,11 @@ model CryoItem {
   lastRenewedAt        DateTime?
   lastRenewedById      Int?
   consentReference     String?   @db.VarChar(120)
+  barcodeCode          String?   @unique @db.VarChar(64)
+  witnessVerificationMode String @default("MANUAL_4_EYES") @db.VarChar(24)
+  consentFormId        Int?
+  lastRenewalInvoiceId Int?
+  lastRenewalAmount    Decimal?  @db.Decimal(18, 3)
 
   canister        CryoCanister @relation(fields: [canisterId], references: [id])
   patient         Patient      @relation(fields: [patientId], references: [id])
@@ -2691,6 +2722,7 @@ model IVFCycle {
   follicleMonitoringJson Json?
   clinicalPregnancyConfirmed Boolean @default(false)
   fetalHeartbeatCount        Int?
+  consentFormId              Int?
 
   eggRetrievalDate DateTime?
   eggsRetrieved    Int?

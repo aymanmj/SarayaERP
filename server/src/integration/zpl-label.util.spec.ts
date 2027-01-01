@@ -1,4 +1,5 @@
 import {
+  buildCryoStrawLabelZpl,
   buildPatientWristbandZpl,
   buildPharmacyLabelZpl,
   buildSpecimenLabelZpl,
@@ -77,5 +78,26 @@ describe('ZPL-II label builders & sanitization', () => {
     expect(zpl).toContain('Amoxicillin 500mg');
     expect(zpl).toContain('^BCN,56,Y,N,N^FDRX-12-44^FS');
     expect(zpl).toContain('After meals');
+  });
+
+  it('generates valid 40x15mm cryo straw label ZPL with barcode and QR', () => {
+    const zpl = buildCryoStrawLabelZpl({
+      hospitalName: 'Saraya IVF',
+      patientName: 'Layla Salem',
+      mrn: 'MRN-F-9',
+      barcodeCode: 'CRYO-1-42',
+      itemType: 'EMBRYO_D5',
+      tankCode: 'TANK-01',
+      canisterCode: 'CAN-A',
+      caneCode: 'C1',
+      gobletColor: 'Blue',
+      freezeDate: '2027-01-01',
+    });
+    expect(zpl.startsWith('^XA')).toBe(true);
+    expect(zpl.endsWith('^XZ')).toBe(true);
+    expect(zpl).toContain('^PW320');
+    expect(zpl).toContain('^FDCRYO-1-42^FS');
+    expect(zpl).toContain('^BQN,2,3^FDQA,CRYO-1-42^FS');
+    expect(zpl).toContain('TANK-01/CAN-A/C1/Blue');
   });
 });

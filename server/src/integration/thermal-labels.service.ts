@@ -9,13 +9,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { resolveHospitalDisplayName } from '../common/utils/hospital-identity.util';
 import { normalizeClientIp } from '../attendance/biometric-adms.util';
 import {
+  buildCryoStrawLabelZpl,
   buildPatientWristbandZpl,
   buildPharmacyLabelZpl,
   buildSpecimenLabelZpl,
 } from './zpl-label.util';
 
 export interface ThermalLabelResponse {
-  kind: 'SPECIMEN' | 'WRISTBAND' | 'PHARMACY';
+  kind: 'SPECIMEN' | 'WRISTBAND' | 'PHARMACY' | 'CRYO_STRAW';
   sizeMm: { width: number; height: number };
   title: string;
   zpl: string;
@@ -292,6 +293,76 @@ export class ThermalLabelsService {
         notes: item.notes,
         rxCode,
         issuedDate,
+      },
+    };
+  }
+
+  async getCryoStrawLabel(
+    hospitalId: number,
+    cryoItemId: number,
+  ): Promise<ThermalLabelResponse> {
+    const item = await this.prisma.cryoItem.findFirst({
+      where: {
+        id: cryoItemId,
+        canister: { tank: { hospitalId } },
+      },
+      include: {
+        patient: {
+          select: {
+            fullName: true,
+            mrn: true,
+            hospital: { select: HOSPITAL_SELECT },
+          },
+        },
+        canister: {
+          include: {
+            tank: { select: { code: true, name: true } },
+          },
+        },
+      },
+    });
+    if (!item) {
+      throw new NotFoundException('عيّنة التجميد غير موجودة في هذه المؤسسة.');
+    }
+
+    const hospitalName =
+      resolveHospitalDisplayName(item.patient.hospital, 'ar') ||
+      'مستشفى السرايا الطبي';
+    const barcodeCode = item.barcodeCode || `CRYO-${hospitalId}-${item.id}`;
+    const freezeDate = item.freezeDate.toISOString().slice(0, 10);
+
+    const zpl = buildCryoStrawLabelZpl({
+      hospitalName,
+      patientName: item.patient.fullName,
+      mrn: item.patient.mrn,
+      barcodeCode,
+      itemType: item.itemType,
+      tankCode: item.canister.tank.code,
+      canisterCode: item.canister.code,
+      caneCode: item.caneCode,
+      gobletColor: item.gobletColor,
+      freezeDate,
+    });
+    const qrDataUrl = await this.toQrDataUrl(barcodeCode);
+
+    return {
+      kind: 'CRYO_STRAW',
+      sizeMm: { width: 40, height: 15 },
+      title: `ملصق قصبة تجميد — ${barcodeCode}`,
+      zpl,
+      qrDataUrl,
+      barcodeValue: barcodeCode,
+      fields: {
+        hospitalName,
+        patientName: item.patient.fullName,
+        mrn: item.patient.mrn,
+        barcodeCode,
+        itemType: item.itemType,
+        tankCode: item.canister.tank.code,
+        canisterCode: item.canister.code,
+        caneCode: item.caneCode,
+        gobletColor: item.gobletColor,
+        freezeDate,
       },
     };
   }

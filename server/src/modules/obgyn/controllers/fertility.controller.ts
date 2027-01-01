@@ -24,6 +24,7 @@ import {
   ThawCryoItemDto,
   DiscardCryoItemDto,
   RenewCryoStorageDto,
+  VerifyCryoWitnessEventDto,
   CreateHormoneTestDto,
   CreateAndrologySurgeryDto,
   CreateAndrologyMedicationDto,
@@ -417,6 +418,40 @@ export class FertilityController {
   async listWitnesses(@CurrentUser() user: JwtPayload) {
     return this.fertilityService.listDistinctWitnessCandidates(
       user.hospitalId,
+      user.sub,
+    );
+  }
+
+  @Get('kpis/summary')
+  @Permissions('obgyn:view')
+  async getLabKpisSummary(@CurrentUser() user: JwtPayload) {
+    return this.fertilityService.getLabKpisSummary(user.hospitalId);
+  }
+
+  @Get('consents/patient/:patientId')
+  @Permissions('obgyn:view')
+  async getSignedConsents(
+    @Param('patientId', ParseIntPipe) patientId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.fertilityService.getSignedConsentsForPatient(
+      user.hospitalId,
+      patientId,
+    );
+  }
+
+  @AuditInTransaction()
+  @Post('cryo/items/:id/witness-verify')
+  @Permissions('obgyn:manage')
+  async verifyCryoWitnessScan(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: VerifyCryoWitnessEventDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.fertilityService.verifyCryoWitnessScan(
+      user.hospitalId,
+      id,
+      dto,
       user.sub,
     );
   }

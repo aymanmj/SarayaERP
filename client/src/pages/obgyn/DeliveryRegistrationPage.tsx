@@ -93,6 +93,24 @@ export default function DeliveryRegistrationPage() {
   const [perinealTear, setPerinealTear] = useState("NONE");
   const [bloodLoss, setBloodLoss] = useState<number | "">("");
   const [isPreterm, setIsPreterm] = useState(false);
+  const [epiduralGiven, setEpiduralGiven] = useState(false);
+  const [consentFormId, setConsentFormId] = useState<string>("");
+  const [signedConsents, setSignedConsents] = useState<
+    Array<{ id: number; formType: string; title: string }>
+  >([]);
+  const [ctgPoints, setCtgPoints] = useState<
+    Array<{
+      id: number;
+      recordedAt: string;
+      baselineFhrBpm: number;
+      variabilityBpm?: number | null;
+      decelerationType?: string | null;
+      category: string;
+    }>
+  >([]);
+  const [ctgFhr, setCtgFhr] = useState("");
+  const [ctgVar, setCtgVar] = useState("");
+  const [ctgDecel, setCtgDecel] = useState("NONE");
   const [notes, setNotes] = useState("");
   const [savedDelivery, setSavedDelivery] = useState<BirthNoticeData | null>(null);
   const [signingSafety, setSigningSafety] = useState(false);
@@ -135,10 +153,41 @@ export default function DeliveryRegistrationPage() {
 
   const loadEncounter = async (id: string) => {
     try {
-      const res = await apiClient.get(`/encounters/${id}`);
-      setEncounter(res.data);
+      const [encRes, ctgRes] = await Promise.all([
+        apiClient.get(`/encounters/${id}`),
+        apiClient.get(`/obgyn/deliveries/ctg/${id}`).catch(() => ({ data: [] })),
+      ]);
+      setEncounter(encRes.data);
+      setCtgPoints(Array.isArray(ctgRes.data) ? ctgRes.data : []);
+      if (encRes.data?.patientId) {
+        const consRes = await apiClient
+          .get(`/obgyn/fertility/consents/patient/${encRes.data.patientId}`)
+          .catch(() => ({ data: [] }));
+        setSignedConsents(Array.isArray(consRes.data) ? consRes.data : []);
+      }
     } catch {
       toast.error(t("obgyn.delivery.toast.loadEncounterError", "فشل تحميل بيانات الزيارة"));
+    }
+  };
+
+  const handleAddCtgPoint = async () => {
+    if (!encounterId || !ctgFhr) return;
+    try {
+      const res = await apiClient.post(`/obgyn/deliveries/ctg/${encounterId}`, {
+        baselineFhrBpm: Number(ctgFhr),
+        variabilityBpm: ctgVar !== "" ? Number(ctgVar) : undefined,
+        decelerationType: ctgDecel,
+      });
+      setCtgPoints((prev) => [...prev, res.data]);
+      setCtgFhr("");
+      setCtgVar("");
+      if (res.data?.evaluation?.category === "CATEGORY_III") {
+        toast.warning("إنذار حرج: تخطيط CTG من الفئة الثالثة (Category III)!");
+      } else {
+        toast.success("تم تسجيل قراءة CTG");
+      }
+    } catch {
+      toast.error("تعذر حفظ قراءة CTG");
     }
   };
 
@@ -179,6 +228,8 @@ export default function DeliveryRegistrationPage() {
         deliveryMethod,
         babyCount,
         isPreterm,
+        epiduralGiven,
+        consentFormId: consentFormId ? Number(consentFormId) : undefined,
         placentaDelivery,
         episiotomy,
         perinealTear,
@@ -586,7 +637,64 @@ export default function DeliveryRegistrationPage() {
         {/* Delivery Form & WHO Partogram */}
         <div className="lg:col-span-2 space-y-5">
           {encounterId && (
-            <LaborPartogramPanel encounterId={Number(encounterId)} />
+            <>
+              <LaborPartogramPanel encounterId={Number(encounterId)} />
+              <Card className="bg-slate-900/60 border border-slate-800 text-slate-100 rounded-2xl">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold text-emerald-400">
+                    تخطيط الجنين اللحظي (CTG Telemetry — تصنيف ACOG)
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-slate-400">النبض الأساسي (FHR)</Label>
+                      <Input type="number" value={ctgFhr} onChange={(e) => setCtgFhr(e.target.value)} placeholder="110–160" className="bg-slate-950 border-slate-700 h-8 w-24 text-xs" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-slate-400">التذبذب (bpm)</Label>
+                      <Input type="number" value={ctgVar} onChange={(e) => setCtgVar(e.target.value)} placeholder="6–25" className="bg-slate-950 border-slate-700 h-8 w-24 text-xs" />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[11px] text-slate-400">التباطؤات</Label>
+                      <Select value={ctgDecel} onValueChange={setCtgDecel}>
+                        <SelectTrigger className="bg-slate-950 border-slate-700 h-8 w-36 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                          <SelectItem value="NONE">لا يوجد</SelectItem>
+                          <SelectItem value="EARLY">مبكر (Early)</SelectItem>
+                          <SelectItem value="VARIABLE">متغيّر (Variable)</SelectItem>
+                          <SelectItem value="LATE">متأخر (Late)</SelectItem>
+                          <SelectItem value="PROLONGED">ممتد (Prolonged)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Button type="button" size="sm" onClick={handleAddCtgPoint} className="bg-emerald-600 hover:bg-emerald-500 text-white h-8 text-xs">
+                      + تسجيل CTG
+                    </Button>
+                  </div>
+                  {ctgPoints.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {ctgPoints.slice(-6).map((pt) => (
+                        <span
+                          key={pt.id}
+                          className={`px-2 py-1 rounded text-[10px] font-bold border ${
+                            pt.category === "CATEGORY_III"
+                              ? "bg-rose-950/60 border-rose-500/60 text-rose-200"
+                              : pt.category === "CATEGORY_II"
+                                ? "bg-amber-950/50 border-amber-500/50 text-amber-200"
+                                : "bg-emerald-950/40 border-emerald-500/40 text-emerald-200"
+                          }`}
+                        >
+                          {pt.baselineFhrBpm} bpm • {pt.category}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </>
           )}
           <Card className="saraya-card bg-slate-900/60 border border-slate-800 text-slate-100 rounded-2xl">
             <CardHeader>
@@ -707,21 +815,57 @@ export default function DeliveryRegistrationPage() {
                   </div>
                 </div>
 
-                {/* Live PPH Alert & Preterm Checkbox (OB-Wave 2) */}
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={isPreterm}
-                      onChange={(e) => setIsPreterm(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-600"
-                    />
-                    ولادة مبكرة (Preterm — قبل الأسبوع 37)
-                  </label>
-                  {pphLiveWarning && (
-                    <div className="rounded-lg px-3 py-1.5 bg-rose-950/60 border border-rose-500/60 text-rose-200 text-xs flex items-center gap-1.5 font-bold">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      تنبيه PPH: فقدان الدم ≥ {pphThreshold} مل ({isCsMethod ? "قيصرية" : "طبيعية"})
+                {/* Live PPH Alert, Preterm, Epidural & Signed Consent (OB-Wave 2 / 3B) */}
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap gap-4">
+                      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isPreterm}
+                          onChange={(e) => setIsPreterm(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600"
+                        />
+                        ولادة مبكرة (Preterm — قبل الأسبوع 37)
+                      </label>
+                      <label className="flex items-center gap-2 text-xs text-sky-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={epiduralGiven}
+                          onChange={(e) => setEpiduralGiven(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-600"
+                        />
+                        إبرة الظهر (Epidural — تُسعّر آليًا بـ EPIDURAL_PKG)
+                      </label>
+                    </div>
+                    {pphLiveWarning && (
+                      <div className="rounded-lg px-3 py-1.5 bg-rose-950/60 border border-rose-500/60 text-rose-200 text-xs flex items-center gap-1.5 font-bold">
+                        <AlertTriangle className="w-3.5 h-3.5" />
+                        تنبيه PPH: فقدان الدم ≥ {pphThreshold} مل ({isCsMethod ? "قيصرية" : "طبيعية"})
+                      </div>
+                    )}
+                  </div>
+                  {signedConsents.length > 0 && (
+                    <div className="space-y-1 max-w-md">
+                      <Label className="text-xs text-slate-400">
+                        الموافقة المستنيرة الموقّعة (ConsentForm)
+                      </Label>
+                      <Select
+                        value={consentFormId || "none"}
+                        onValueChange={(v) => setConsentFormId(v === "none" ? "" : v)}
+                      >
+                        <SelectTrigger className="bg-slate-900 border-slate-700 text-slate-100 h-9 text-xs">
+                          <SelectValue placeholder="اختر موافقة موقّعة" />
+                        </SelectTrigger>
+                        <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                          <SelectItem value="none">بدون ربط</SelectItem>
+                          {signedConsents.map((c) => (
+                            <SelectItem key={c.id} value={String(c.id)}>
+                              #{c.id} — {c.title} ({c.formType})
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
                     </div>
                   )}
                 </div>

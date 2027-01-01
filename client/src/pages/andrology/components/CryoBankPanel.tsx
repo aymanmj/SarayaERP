@@ -4,6 +4,9 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import { CryoTank, CryoCanister, CryoItem } from "../types";
+import { ThermalLabelModal } from "@/components/print/ThermalLabelModal";
+
+type WitnessOption = { id: number; fullName: string; username?: string };
 
 type Props = {
   patientId: number;
@@ -25,7 +28,19 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
 
   const [tanks, setTanks] = useState<CryoTank[]>([]);
   const [patientItems, setPatientItems] = useState<CryoItem[]>([]);
+  const [witnesses, setWitnesses] = useState<WitnessOption[]>([]);
   const [loading, setLoading] = useState(false);
+
+  // Dual-witness & barcode label states (OB-Wave 3B)
+  const [pendingAction, setPendingAction] = useState<{
+    kind: "THAW" | "DISCARD";
+    itemId: number;
+    expectedBarcode?: string;
+  } | null>(null);
+  const [actionWitnessId, setActionWitnessId] = useState<number>(0);
+  const [discardReason, setDiscardReason] = useState("");
+  const [actionBarcode, setActionBarcode] = useState("");
+  const [labelCryoId, setLabelCryoId] = useState<number | null>(null);
 
   // Form states
   const [showFreezeForm, setShowFreezeForm] = useState(false);
@@ -51,17 +66,20 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
     strawCount: 1,
     description: "",
     freezeDate: "",
+    witnessUserId: 0,
   });
 
   const loadData = async () => {
     setLoading(true);
     try {
-      const [tanksRes, itemsRes] = await Promise.all([
+      const [tanksRes, itemsRes, witnessRes] = await Promise.all([
         apiClient.get("/obgyn/fertility/cryo/tanks"),
         apiClient.get(`/obgyn/fertility/cryo/patient/${patientId}`),
+        apiClient.get("/obgyn/fertility/staff/witnesses"),
       ]);
       setTanks(tanksRes.data);
       setPatientItems(itemsRes.data);
+      setWitnesses(Array.isArray(witnessRes.data) ? witnessRes.data : []);
     } catch {
       // no data yet
     } finally {
@@ -122,41 +140,62 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
     }
   };
 
-  // --- Freeze Item ---
+  // --- Freeze Item (Dual Witness 4-Eyes) ---
   const handleFreeze = async () => {
     if (!freezeForm.canisterId) { toast.error(t("andrology.cryo.alerts.selectCanisterFirst", "اختر الحاوية أولاً.")); return; }
+    if (!freezeForm.witnessUserId) { toast.error("يجب اختيار الشاهد الثاني (رقابة 4 عيون)."); return; }
     try {
       await apiClient.post("/obgyn/fertility/cryo/items", { ...freezeForm, patientId });
-      toast.success(t("andrology.cryo.alerts.freezeSuccess", "تم تجميد العينة بنجاح! ❄️"));
+      toast.success(t("andrology.cryo.alerts.freezeSuccess", "تم تجميد العينة بشاهدين بنجاح! ❄️"));
       setShowFreezeForm(false);
-      setFreezeForm({ canisterId: 0, itemType: "SPERM", caneCode: "", gobletColor: "", visotubeColor: "", strawCount: 1, description: "", freezeDate: "" });
+      setFreezeForm({ canisterId: 0, itemType: "SPERM", caneCode: "", gobletColor: "", visotubeColor: "", strawCount: 1, description: "", freezeDate: "", witnessUserId: 0 });
       loadData();
     } catch (e: any) {
       toast.error(e?.response?.data?.message || t("andrology.cryo.alerts.freezeError", "فشل تجميد العينة."));
     }
   };
 
-  // --- Thaw Item ---
-  const handleThaw = async (itemId: number) => {
-    if (!confirm(t("andrology.cryo.alerts.thawConfirm", "هل أنت متأكد من إذابة هذه العينة؟"))) return;
+  // --- Renew Storage (+1 Year) ---
+  const handleRenew = async (itemId: number) => {
     try {
-      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/thaw`, {});
-      toast.success(t("andrology.cryo.alerts.thawSuccess", "تمت إذابة العينة بنجاح. 🌡️"));
+      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/renew`, { renewalYears: 1 });
+      toast.success("تم تجديد مدة التخزين سنة إضافية");
       loadData();
     } catch (e: any) {
-      toast.error(e?.response?.data?.message || t("andrology.cryo.alerts.thawError", "فشل إذابة العينة."));
+      toast.error(e?.response?.data?.message || "فشل تجديد التخزين.");
     }
   };
 
-  // --- Discard Item ---
-  const handleDiscard = async (itemId: number) => {
-    if (!confirm(t("andrology.cryo.alerts.discardConfirm", "⚠️ هل أنت متأكد من إتلاف هذه العينة؟ هذا الإجراء لا يمكن التراجع عنه."))) return;
+  // --- Confirm Dual-Witness Thaw or Discard ---
+  const handleConfirmPendingAction = async () => {
+    if (!pendingAction) return;
+    if (!actionWitnessId) { toast.error("يجب اختيار الشاهد الثاني."); return; }
+    if (pendingAction.kind === "DISCARD" && discardReason.trim().length < 5) {
+      toast.error("يجب إدخال سبب الإتلاف (5 أحرف على الأقل).");
+      return;
+    }
     try {
-      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/discard`, {});
-      toast.success(t("andrology.cryo.alerts.discardSuccess", "تم إتلاف العينة."));
+      if (pendingAction.kind === "THAW") {
+        await apiClient.patch(`/obgyn/fertility/cryo/items/${pendingAction.itemId}/thaw`, {
+          witnessUserId: actionWitnessId,
+          ...(actionBarcode.trim() ? { scannedBarcode: actionBarcode.trim(), witnessVerificationMode: "BARCODE_SCAN" } : {}),
+        });
+        toast.success(t("andrology.cryo.alerts.thawSuccess", "تمت إذابة العينة بتوقيع الشاهدين."));
+      } else {
+        await apiClient.patch(`/obgyn/fertility/cryo/items/${pendingAction.itemId}/discard`, {
+          witnessUserId: actionWitnessId,
+          discardReason: discardReason.trim(),
+          ...(actionBarcode.trim() ? { scannedBarcode: actionBarcode.trim(), witnessVerificationMode: "BARCODE_SCAN" } : {}),
+        });
+        toast.success(t("andrology.cryo.alerts.discardSuccess", "تم إتلاف العينة بتوقيع الشاهدين."));
+      }
+      setPendingAction(null);
+      setActionWitnessId(0);
+      setDiscardReason("");
+      setActionBarcode("");
       loadData();
     } catch (e: any) {
-      toast.error(e?.response?.data?.message || t("andrology.cryo.alerts.discardError", "فشل إتلاف العينة."));
+      toast.error(e?.response?.data?.message || "فشل تنفيذ العملية بشاهدين.");
     }
   };
 
@@ -258,16 +297,24 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
                   {item.description && <div className="mt-3 text-xs text-slate-400 bg-slate-950/50 p-2 rounded-lg border border-slate-800/50">{item.description}</div>}
 
                   {/* Action Buttons */}
-                  {isFrozen && (
-                    <div className="flex gap-2 mt-4 pt-3 border-t border-slate-800/50">
-                      <button onClick={() => handleThaw(item.id)} className="bg-amber-600/80 hover:bg-amber-500 text-white px-4 py-1.5 rounded-lg text-xs font-bold transition-all">
-                        {t("andrology.cryo.btn.thaw", "🌡️ إذابة")}
-                      </button>
-                      <button onClick={() => handleDiscard(item.id)} className="bg-red-900/50 hover:bg-red-800 text-red-300 hover:text-white px-4 py-1.5 rounded-lg text-xs font-bold transition-all border border-red-800/50">
-                        {t("andrology.cryo.btn.discard", "🗑️ إتلاف")}
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2 mt-4 pt-3 border-t border-slate-800/50">
+                    <button onClick={() => setLabelCryoId(item.id)} className="bg-slate-800 hover:bg-slate-700 text-sky-300 px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-700">
+                      🏷️ ملصق القصبة (ZPL)
+                    </button>
+                    {isFrozen && (
+                      <>
+                        <button onClick={() => handleRenew(item.id)} className="bg-emerald-700/80 hover:bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold">
+                          🔄 تجديد (+1 سنة)
+                        </button>
+                        <button onClick={() => setPendingAction({ kind: "THAW", itemId: item.id })} className="bg-amber-600/80 hover:bg-amber-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all">
+                          {t("andrology.cryo.btn.thaw", "🌡️ إذابة بشاهدين")}
+                        </button>
+                        <button onClick={() => setPendingAction({ kind: "DISCARD", itemId: item.id })} className="bg-red-900/50 hover:bg-red-800 text-red-300 hover:text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all border border-red-800/50">
+                          {t("andrology.cryo.btn.discard", "🗑️ إتلاف بشاهدين")}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               );
             })}
@@ -336,6 +383,13 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
                 <div><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.visotubeColor", "لون الأنبوب (Visotube Color)")}</label><input type="text" value={freezeForm.visotubeColor} onChange={e => setFreezeForm(p => ({ ...p, visotubeColor: e.target.value }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500" /></div>
                 <div><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.strawCount", "عدد الأنابيب (Straws)")}</label><input type="number" min={1} value={freezeForm.strawCount} onChange={e => setFreezeForm(p => ({ ...p, strawCount: Number(e.target.value) }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500" /></div>
                 <div><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.freezeDate", "تاريخ التجميد")}</label><input type="date" value={freezeForm.freezeDate} onChange={e => setFreezeForm(p => ({ ...p, freezeDate: e.target.value }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500" /></div>
+                <div>
+                  <label className="text-slate-400 text-xs mb-1 block">الشاهد الثاني (4-Eyes) *</label>
+                  <select value={freezeForm.witnessUserId} onChange={e => setFreezeForm(p => ({ ...p, witnessUserId: Number(e.target.value) }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500">
+                    <option value={0}>— اختر الشاهد الثاني —</option>
+                    {witnesses.map(w => <option key={w.id} value={w.id}>{w.fullName}{w.username ? ` (${w.username})` : ""}</option>)}
+                  </select>
+                </div>
                 <div className="md:col-span-2"><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.notes", "وصف / ملاحظات")}</label><textarea value={freezeForm.description} onChange={e => setFreezeForm(p => ({ ...p, description: e.target.value }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white outline-none h-[70px] focus:border-cyan-500" /></div>
               </div>
             </div>
@@ -386,6 +440,42 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Dual-Witness Thaw/Discard Modal */}
+      {pendingAction && (
+        <div className="fixed inset-0 bg-black/75 z-[60] flex items-center justify-center p-4" dir={isRtl ? "rtl" : "ltr"}>
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 w-full max-w-md space-y-4">
+            <h3 className="text-base font-bold text-amber-300">
+              {pendingAction.kind === "THAW" ? "إذابة العينة بتوثيق الشاهدين" : "إتلاف العينة بتوثيق الشاهدين"}
+            </h3>
+            <div>
+              <label className="text-slate-400 text-xs mb-1 block">الشاهد الثاني (4-Eyes) *</label>
+              <select value={actionWitnessId} onChange={e => setActionWitnessId(Number(e.target.value))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm">
+                <option value={0}>— اختر الشاهد الثاني —</option>
+                {witnesses.map(w => <option key={w.id} value={w.id}>{w.fullName}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-slate-400 text-xs mb-1 block">مسح باركود القصبة (اختياري لمنع الخلط)</label>
+              <input type="text" value={actionBarcode} onChange={e => setActionBarcode(e.target.value)} placeholder="CRYO-..." className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm font-mono" />
+            </div>
+            {pendingAction.kind === "DISCARD" && (
+              <div>
+                <label className="text-slate-400 text-xs mb-1 block">سبب الإتلاف *</label>
+                <input type="text" value={discardReason} onChange={e => setDiscardReason(e.target.value)} placeholder="سبب رسمي (5 أحرف على الأقل)" className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm" />
+              </div>
+            )}
+            <div className="flex justify-end gap-2">
+              <button onClick={() => { setPendingAction(null); setActionWitnessId(0); setDiscardReason(""); setActionBarcode(""); }} className="px-4 py-2 text-slate-400 text-sm">إلغاء</button>
+              <button onClick={handleConfirmPendingAction} className="bg-cyan-600 hover:bg-cyan-500 text-white px-5 py-2 rounded-xl font-bold text-sm">اعتماد بشاهدين</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {labelCryoId && (
+        <ThermalLabelModal kind="CRYO_STRAW" entityId={labelCryoId} onClose={() => setLabelCryoId(null)} />
       )}
     </div>
   );

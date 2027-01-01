@@ -75,6 +75,15 @@ export class ThermalLabelsController {
     return this.labels.getPharmacyLabel(user.hospitalId, prescriptionItemId);
   }
 
+  @Get('cryo-straw/:cryoItemId')
+  @Permissions('obgyn:view', 'obgyn:manage')
+  getCryoStrawLabel(
+    @CurrentUser() user: JwtPayload,
+    @Param('cryoItemId', ParseIntPipe) cryoItemId: number,
+  ) {
+    return this.labels.getCryoStrawLabel(user.hospitalId, cryoItemId);
+  }
+
   @Post('send-raw')
   @Permissions(
     'integration:manage',

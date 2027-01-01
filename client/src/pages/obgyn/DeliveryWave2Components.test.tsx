@@ -4,6 +4,7 @@ import { LaborPartogramPanel } from "./components/LaborPartogramPanel";
 import { BirthNoticePrintModal } from "./components/BirthNoticePrintModal";
 import { PostnatalCarePanel } from "./components/PostnatalCarePanel";
 import { AntenatalCardPrintModal } from "./components/AntenatalCardPrintModal";
+import { FetalGrowthChart } from "./components/FetalGrowthChart";
 
 const mockGet = vi.fn();
 const mockPost = vi.fn();
@@ -217,5 +218,19 @@ describe("OB-Wave 2 Epic Stork Components", () => {
     );
     expect(screen.getByText("اشتباه إنتان نفاسي!")).toBeInTheDocument();
     expect(screen.getByText("EPDS: 15/30")).toBeInTheDocument();
+  });
+
+  it("renders FetalGrowthChart SVG against Hadlock P10/P50/P90 curves", () => {
+    render(
+      <FetalGrowthChart
+        visits={[
+          { id: 1, gestationalWeek: 24, efwGrams: 670 },
+          { id: 2, gestationalWeek: 32, efwGrams: 1950 },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole("img", { name: /منحنى نمو الجنين/ }),
+    ).toBeInTheDocument();
   });
 });

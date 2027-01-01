@@ -181,5 +181,37 @@ describe("OB-Wave 3 MedITEX IVF & Dual-Witness CryoBank Components", () => {
         { renewalYears: 1 },
       ),
     );
+    expect(screen.getByRole("button", { name: /ملصق ZPL/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /تجميد عيّنة بشاهدين/ })).toBeInTheDocument();
+  });
+
+  it("renders daily follicle and E2 hormone monitoring tab in IvfCycleWorkspaceModal", () => {
+    render(
+      <IvfCycleWorkspaceModal
+        cycle={{
+          id: 12,
+          cycleNumber: 1,
+          cycleType: "ICSI",
+          pregnancyResult: "PENDING",
+          embryos: [],
+          medications: [],
+          follicleMonitoringJson: {
+            peakE2PgMl: 3600,
+            entries: [
+              { day: 5, e2PgMl: 1200, rightMaxMm: 14, leftMaxMm: 12 },
+              { day: 9, e2PgMl: 3600, rightMaxMm: 19, leftMaxMm: 18 },
+            ],
+          },
+        }}
+        onUpdated={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /الجريبات والهرمونات/ }));
+    expect(
+      screen.getByRole("img", { name: /منحنى متابعة الإستراديول E2/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("3600")).toBeInTheDocument();
   });
 });

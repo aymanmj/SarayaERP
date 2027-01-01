@@ -536,3 +536,61 @@ export function evaluatePostnatalVisitCdss(
     highestSeverity: computeHighestSeverity(alerts),
   };
 }
+
+export type CtgCategory = 'CATEGORY_I' | 'CATEGORY_II' | 'CATEGORY_III';
+
+export interface CtgEvaluationInput {
+  baselineFhrBpm: number;
+  variabilityBpm?: number | null;
+  decelerationType?: string | null;
+}
+
+export interface CtgEvaluationResult {
+  category: CtgCategory;
+  severity: ObCdssSeverity | null;
+  summaryAr: string;
+}
+
+/**
+ * ACOG 3-tier Fetal Heart Rate / CTG tracing interpretation.
+ */
+export function evaluateCtgCategory(
+  input: CtgEvaluationInput,
+): CtgEvaluationResult {
+  const fhr = input.baselineFhrBpm;
+  const varBpm = input.variabilityBpm ?? null;
+  const decel = (input.decelerationType || 'NONE').trim().toUpperCase();
+
+  const absentVariability = varBpm !== null && varBpm === 0;
+  const moderateVariability = varBpm === null || (varBpm >= 6 && varBpm <= 25);
+  const badDecel =
+    decel === 'LATE' || decel === 'VARIABLE' || decel === 'PROLONGED';
+
+  if (
+    fhr < 100 ||
+    decel === 'PROLONGED' ||
+    (absentVariability && (badDecel || fhr < 110))
+  ) {
+    return {
+      category: 'CATEGORY_III',
+      severity: 'CRITICAL',
+      summaryAr:
+        'تخطيط CTG من الفئة الثالثة (Category III — حرج): يستدعي تدخلًا فوريًا وتقييم الولادة القيصرية الطارئة.',
+    };
+  }
+
+  if (fhr >= 110 && fhr <= 160 && moderateVariability && !badDecel) {
+    return {
+      category: 'CATEGORY_I',
+      severity: null,
+      summaryAr: 'تخطيط CTG طبيعي (Category I — مطمئن).',
+    };
+  }
+
+  return {
+    category: 'CATEGORY_II',
+    severity: 'HIGH',
+    summaryAr:
+      'تخطيط CTG غير حاسم (Category II): يتطلب مراقبة لصيقة وإعادة تقييم متكررة.',
+  };
+}

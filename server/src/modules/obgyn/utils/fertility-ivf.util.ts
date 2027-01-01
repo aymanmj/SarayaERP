@@ -142,3 +142,146 @@ export function evaluateCryoExpiryStatus(
   }
   return { status: 'ACTIVE', daysRemaining };
 }
+
+export interface FollicleMonitoringEntry {
+  day?: number | null;
+  date?: string | null;
+  e2PgMl?: number | null;
+  lhIuL?: number | null;
+  p4NgMl?: number | null;
+  endometrialMm?: number | null;
+  rightFolliclesMm?: number[] | null;
+  leftFolliclesMm?: number[] | null;
+}
+
+/**
+ * Extracts peak E2 (pg/mL) from either `{ peakE2PgMl }` or daily `{ entries: [...] }`.
+ */
+export function extractPeakE2FromFollicleLog(
+  follicleMonitoringJson: unknown,
+): number | null {
+  if (!follicleMonitoringJson || typeof follicleMonitoringJson !== 'object') {
+    return null;
+  }
+  const obj = follicleMonitoringJson as {
+    peakE2PgMl?: unknown;
+    entries?: unknown;
+  };
+  let peak: number | null =
+    typeof obj.peakE2PgMl === 'number' && Number.isFinite(obj.peakE2PgMl)
+      ? obj.peakE2PgMl
+      : null;
+
+  if (Array.isArray(obj.entries)) {
+    for (const raw of obj.entries) {
+      if (raw && typeof raw === 'object') {
+        const e2 = (raw as { e2PgMl?: unknown }).e2PgMl;
+        if (typeof e2 === 'number' && Number.isFinite(e2)) {
+          peak = peak === null ? e2 : Math.max(peak, e2);
+        }
+      }
+    }
+  }
+  return peak;
+}
+
+export interface InstitutionalLabKpiSummary {
+  totalCycles: number;
+  avgMaturationRatePct: number | null;
+  avgFertilizationRatePct: number | null;
+  avgBlastulationRatePct: number | null;
+  clinicalPregnancyRatePct: number | null;
+  freezeAllRatePct: number | null;
+  highOhssCount: number;
+  benchmarks: {
+    maturationMet: boolean | null;
+    fertilizationMet: boolean | null;
+    blastulationMet: boolean | null;
+  };
+}
+
+/**
+ * Aggregates institutional ESHRE Vienna Consensus KPIs across all IVF cycles.
+ */
+export function aggregateLabKpis(
+  cycles: Array<{
+    eggsRetrieved?: number | null;
+    eggsMatureMII?: number | null;
+    eggsInjected?: number | null;
+    eggsFertilized2PN?: number | null;
+    embryosDay5?: number | null;
+    embryosTransferred?: number | null;
+    embryosFrozen?: number | null;
+    clinicalPregnancyConfirmed?: boolean | null;
+    ohssRiskLevel?: string | null;
+  }>,
+): InstitutionalLabKpiSummary {
+  let sumRet = 0;
+  let sumMat = 0;
+  let sumInj = 0;
+  let sumFert = 0;
+  let sumD5 = 0;
+  let transferCycles = 0;
+  let clinicalPreg = 0;
+  let freezeAllCount = 0;
+  let highOhssCount = 0;
+
+  for (const c of cycles) {
+    if (
+      c.eggsRetrieved != null &&
+      c.eggsRetrieved > 0 &&
+      c.eggsMatureMII != null
+    ) {
+      sumRet += c.eggsRetrieved;
+      sumMat += c.eggsMatureMII;
+    }
+    if (
+      c.eggsInjected != null &&
+      c.eggsInjected > 0 &&
+      c.eggsFertilized2PN != null
+    ) {
+      sumInj += c.eggsInjected;
+      sumFert += c.eggsFertilized2PN;
+    }
+    if (
+      c.eggsFertilized2PN != null &&
+      c.eggsFertilized2PN > 0 &&
+      c.embryosDay5 != null
+    ) {
+      sumD5 += c.embryosDay5;
+    }
+    if ((c.embryosTransferred ?? 0) > 0) {
+      transferCycles += 1;
+      if (c.clinicalPregnancyConfirmed) clinicalPreg += 1;
+    } else if ((c.embryosFrozen ?? 0) > 0) {
+      freezeAllCount += 1;
+    }
+    if (c.ohssRiskLevel === 'HIGH') {
+      highOhssCount += 1;
+    }
+  }
+
+  const avgMaturationRatePct = safePercent(sumMat, sumRet);
+  const avgFertilizationRatePct = safePercent(sumFert, sumInj);
+  const avgBlastulationRatePct = safePercent(sumD5, sumFert);
+  const clinicalPregnancyRatePct = safePercent(clinicalPreg, transferCycles);
+  const freezeAllRatePct = safePercent(freezeAllCount, cycles.length);
+
+  return {
+    totalCycles: cycles.length,
+    avgMaturationRatePct,
+    avgFertilizationRatePct,
+    avgBlastulationRatePct,
+    clinicalPregnancyRatePct,
+    freezeAllRatePct,
+    highOhssCount,
+    benchmarks: {
+      maturationMet:
+        avgMaturationRatePct !== null ? avgMaturationRatePct >= 75 : null,
+      fertilizationMet:
+        avgFertilizationRatePct !== null ? avgFertilizationRatePct >= 65 : null,
+      blastulationMet:
+        avgBlastulationRatePct !== null ? avgBlastulationRatePct >= 40 : null,
+    },
+  };
+}

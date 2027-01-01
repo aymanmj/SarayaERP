@@ -27,19 +27,34 @@ describe("FertilityDashboardPage sidebar entry", () => {
   });
 
   it("loads active fertility cases and enables opening a new case with female patient search", async () => {
-    vi.mocked(apiClient.get).mockResolvedValueOnce({
-      data: [
-        {
-          id: 5,
-          femalePatientId: 88,
-          infertilityType: "UNEXPLAINED",
-          status: "ACTIVE",
-          createdAt: "2026-11-20T00:00:00.000Z",
-          femalePatient: { id: 88, fullName: "سعاد علي", mrn: "H1-MRN-0088" },
-          cycles: [],
-          _count: { cycles: 1 },
-        },
-      ],
+    vi.mocked(apiClient.get).mockImplementation(async (url: string) => {
+      if (url === "/obgyn/fertility/kpis/summary") {
+        return {
+          data: {
+            totalCycles: 12,
+            avgMaturationRatePct: 80,
+            avgFertilizationRatePct: 75,
+            avgBlastulationRatePct: 55,
+            clinicalPregnancyRatePct: 42,
+            freezeAllRatePct: 25,
+            highOhssCount: 1,
+          },
+        };
+      }
+      return {
+        data: [
+          {
+            id: 5,
+            femalePatientId: 88,
+            infertilityType: "UNEXPLAINED",
+            status: "ACTIVE",
+            createdAt: "2026-11-20T00:00:00.000Z",
+            femalePatient: { id: 88, fullName: "سعاد علي", mrn: "H1-MRN-0088" },
+            cycles: [],
+            _count: { cycles: 1 },
+          },
+        ],
+      };
     });
 
     render(

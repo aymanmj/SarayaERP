@@ -135,6 +135,15 @@ export default function FertilityDashboardPage() {
   const [workspaceCycle, setWorkspaceCycle] = useState<IVFCycle | null>(null);
   const [printCycle, setPrintCycle] = useState<IVFCycle | null>(null);
   const [activeTab, setActiveTab] = useState<'CASES' | 'CRYO'>('CASES');
+  const [labKpis, setLabKpis] = useState<{
+    totalCycles: number;
+    avgMaturationRatePct: number | null;
+    avgFertilizationRatePct: number | null;
+    avgBlastulationRatePct: number | null;
+    clinicalPregnancyRatePct: number | null;
+    freezeAllRatePct: number | null;
+    highOhssCount: number;
+  } | null>(null);
 
   // Case Form
   const [selectedFemaleId, setSelectedFemaleId] = useState<number | ''>('');
@@ -186,8 +195,16 @@ export default function FertilityDashboardPage() {
   };
 
   const loadActiveCases = async () => {
-    try { setLoading(true); const res = await apiClient.get('/obgyn/fertility/cases'); setCases(res.data); } 
-    catch { toast.error(t('obgyn.fertility.toast.loadActiveCasesError', 'فشل تحميل الحالات')); } 
+    try {
+      setLoading(true);
+      const [casesRes, kpiRes] = await Promise.all([
+        apiClient.get('/obgyn/fertility/cases'),
+        apiClient.get('/obgyn/fertility/kpis/summary').catch(() => ({ data: null })),
+      ]);
+      setCases(casesRes.data);
+      setLabKpis(kpiRes.data);
+    }
+    catch { toast.error(t('obgyn.fertility.toast.loadActiveCasesError', 'فشل تحميل الحالات')); }
     finally { setLoading(false); }
   };
 
@@ -589,6 +606,34 @@ export default function FertilityDashboardPage() {
         <CryoBankPanel />
       ) : (
       <>
+      {labKpis && labKpis.totalCycles > 0 && (
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 text-center">
+          <div className="rounded-xl border border-slate-700 bg-slate-900/50 p-3">
+            <div className="text-lg font-bold text-white">{labKpis.totalCycles}</div>
+            <div className="text-[10px] text-slate-400">إجمالي الدورات</div>
+          </div>
+          <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-3">
+            <div className="text-lg font-bold text-sky-400">{labKpis.avgMaturationRatePct != null ? `${labKpis.avgMaturationRatePct}%` : '—'}</div>
+            <div className="text-[10px] text-slate-400">النضج (ESHRE ≥75%)</div>
+          </div>
+          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3">
+            <div className="text-lg font-bold text-emerald-400">{labKpis.avgFertilizationRatePct != null ? `${labKpis.avgFertilizationRatePct}%` : '—'}</div>
+            <div className="text-[10px] text-slate-400">الإخصاب (ESHRE ≥65%)</div>
+          </div>
+          <div className="rounded-xl border border-violet-500/30 bg-violet-950/20 p-3">
+            <div className="text-lg font-bold text-violet-400">{labKpis.avgBlastulationRatePct != null ? `${labKpis.avgBlastulationRatePct}%` : '—'}</div>
+            <div className="text-[10px] text-slate-400">التكيّس (ESHRE ≥40%)</div>
+          </div>
+          <div className="rounded-xl border border-pink-500/30 bg-pink-950/20 p-3">
+            <div className="text-lg font-bold text-pink-400">{labKpis.clinicalPregnancyRatePct != null ? `${labKpis.clinicalPregnancyRatePct}%` : '—'}</div>
+            <div className="text-[10px] text-slate-400">الحمل السريري</div>
+          </div>
+          <div className="rounded-xl border border-rose-500/30 bg-rose-950/20 p-3">
+            <div className="text-lg font-bold text-rose-400">{labKpis.highOhssCount}</div>
+            <div className="text-[10px] text-slate-400">حالات OHSS مرتفع</div>
+          </div>
+        </div>
+      )}
 
       {showNewCaseForm && (
         <Card className="bg-transparent border border-violet-500/30 text-slate-100">

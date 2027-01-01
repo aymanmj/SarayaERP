@@ -1,8 +1,10 @@
 import {
+  aggregateLabKpis,
   computeCryoWitnessHash,
   computeIvfCycleKpis,
   evaluateCryoExpiryStatus,
   evaluateOhssRisk,
+  extractPeakE2FromFollicleLog,
 } from './fertility-ivf.util';
 
 describe('fertility-ivf.util', () => {
@@ -80,5 +82,53 @@ describe('fertility-ivf.util', () => {
     expect(
       evaluateCryoExpiryStatus('2028-01-01T00:00:00.000Z', now).status,
     ).toBe('ACTIVE');
+  });
+
+  it('extracts peak E2 from daily follicle logs and aggregates ESHRE institutional lab KPIs', () => {
+    expect(
+      extractPeakE2FromFollicleLog({
+        entries: [
+          { day: 5, e2PgMl: 1200 },
+          { day: 9, e2PgMl: 3800 },
+          { day: 10, e2PgMl: 3600 },
+        ],
+      }),
+    ).toBe(3800);
+
+    const summary = aggregateLabKpis([
+      {
+        eggsRetrieved: 18,
+        eggsMatureMII: 15,
+        eggsInjected: 15,
+        eggsFertilized2PN: 12,
+        embryosDay5: 6,
+        embryosTransferred: 1,
+        clinicalPregnancyConfirmed: true,
+        ohssRiskLevel: 'HIGH',
+      },
+      {
+        eggsRetrieved: 10,
+        eggsMatureMII: 8,
+        eggsInjected: 8,
+        eggsFertilized2PN: 6,
+        embryosDay5: 3,
+        embryosTransferred: 0,
+        embryosFrozen: 3,
+        ohssRiskLevel: 'LOW',
+      },
+    ]);
+
+    expect(summary.totalCycles).toBe(2);
+    expect(summary.avgMaturationRatePct).toBe(82.1);
+    expect(summary.avgFertilizationRatePct).toBe(78.3);
+    expect(summary.avgBlastulationRatePct).toBe(50);
+    expect(summary.clinicalPregnancyRatePct).toBe(100);
+    expect(summary.freezeAllRatePct).toBe(50);
+    expect(summary.highOhssCount).toBe(1);
+    expect(summary.benchmarks).toEqual({
+      maturationMet: true,
+      fertilizationMet: true,
+      blastulationMet: true,
+    });
   });
 });

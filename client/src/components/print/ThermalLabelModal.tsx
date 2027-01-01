@@ -13,7 +13,11 @@ import {
 } from "lucide-react";
 import { apiClient } from "@/api/apiClient";
 
-export type ThermalLabelKind = "SPECIMEN" | "WRISTBAND" | "PHARMACY";
+export type ThermalLabelKind =
+  | "SPECIMEN"
+  | "WRISTBAND"
+  | "PHARMACY"
+  | "CRYO_STRAW";
 
 interface ThermalLabelResponse {
   kind: ThermalLabelKind;
@@ -35,6 +39,7 @@ const KIND_PATH: Record<ThermalLabelKind, string> = {
   SPECIMEN: "specimen",
   WRISTBAND: "wristband",
   PHARMACY: "pharmacy",
+  CRYO_STRAW: "cryo-straw",
 };
 
 export function ThermalLabelModal({
@@ -234,6 +239,22 @@ export function ThermalLabelModal({
                         {f.durationDays ? `${f.durationDays} أيام` : ""}{" "}
                         {f.quantity ? `• الكمية: ${f.quantity}` : ""}{" "}
                         {f.issuedDate ? `• ${f.issuedDate}` : ""}
+                      </div>
+                    </>
+                  )}
+
+                  {kind === "CRYO_STRAW" && (
+                    <>
+                      <div className="text-xs font-extrabold text-slate-950">
+                        {f.itemType}
+                      </div>
+                      <div className="text-[11px] font-bold text-slate-800">
+                        {[f.tankCode, f.canisterCode, f.caneCode, f.gobletColor]
+                          .filter(Boolean)
+                          .join(" / ")}
+                      </div>
+                      <div className="text-[10px] text-slate-700">
+                        تاريخ التجميد: {f.freezeDate}
                       </div>
                     </>
                   )}

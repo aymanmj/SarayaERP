@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { DeliveryService } from '../services/delivery.service';
 import {
+  CreateCtgPointDto,
   CreateDeliveryDto,
   CreatePartogramEntryDto,
   CreatePostnatalVisitDto,
@@ -115,6 +116,31 @@ export class DeliveryController {
       deliveryId,
       user.sub,
       dto,
+    );
+  }
+
+  @Permissions('obgyn:view')
+  @Get('ctg/:encounterId')
+  async getCtgTelemetry(
+    @Param('encounterId', ParseIntPipe) encounterId: number,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.getCtgTelemetry(user.hospitalId, encounterId);
+  }
+
+  @AuditInTransaction()
+  @Permissions('obgyn:manage')
+  @Post('ctg/:encounterId')
+  async addCtgPoint(
+    @Param('encounterId', ParseIntPipe) encounterId: number,
+    @Body() dto: CreateCtgPointDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.deliveryService.addCtgPoint(
+      user.hospitalId,
+      encounterId,
+      dto,
+      user.sub,
     );
   }
 

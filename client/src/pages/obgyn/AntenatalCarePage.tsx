@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useTranslation } from 'react-i18next';
 import { Printer, AlertTriangle } from 'lucide-react';
 import { AntenatalCardPrintModal, type AncCardAlert, type AncCardData } from './components/AntenatalCardPrintModal';
+import { FetalGrowthChart } from './components/FetalGrowthChart';
 
 interface AntenatalCare {
   id: number;
@@ -661,6 +662,9 @@ export default function AntenatalCarePage() {
                 <Button onClick={handleAddVisit} className="bg-pink-600 hover:bg-pink-500 text-white w-full">{t('obgyn.anc.btn.saveVisit', 'حفظ الزيارة')}</Button>
               </div>
             )}
+
+            {/* Fetal Growth Curve (Hadlock P10/P50/P90) */}
+            <FetalGrowthChart visits={care.visits || []} />
 
             {/* Visits Table */}
             {care.visits && care.visits.length > 0 ? (

@@ -117,6 +117,14 @@ export class CreateDeliveryDto {
   @IsOptional()
   episiotomy?: boolean;
 
+  @IsBoolean()
+  @IsOptional()
+  epiduralGiven?: boolean;
+
+  @IsInt()
+  @IsOptional()
+  consentFormId?: number;
+
   @IsEnum(PerinealTear)
   @IsOptional()
   perinealTear?: PerinealTear;
@@ -278,4 +286,41 @@ export class SignObDeliverySafetyDto {
   @IsString()
   @IsOptional()
   notes?: string;
+}
+
+export class CreateCtgPointDto {
+  @IsInt()
+  @Min(40)
+  @Max(240)
+  baselineFhrBpm: number;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(60)
+  variabilityBpm?: number;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(30)
+  accelerations?: number;
+
+  @IsString()
+  @IsOptional()
+  decelerationType?: string;
+
+  @IsInt()
+  @IsOptional()
+  @Min(0)
+  @Max(100)
+  uterineTocometry?: number;
+
+  @IsString()
+  @IsOptional()
+  deviceSource?: string;
+
+  @IsDateString()
+  @IsOptional()
+  recordedAt?: string;
 }

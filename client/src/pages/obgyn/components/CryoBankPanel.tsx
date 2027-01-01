@@ -3,11 +3,14 @@ import { apiClient } from "@/api/apiClient";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Snowflake,
+  Tag,
   Trash2,
 } from "lucide-react";
+import { ThermalLabelModal } from "@/components/print/ThermalLabelModal";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,6 +37,8 @@ export interface CryoItemRow {
   freezeDate: string;
   storageExpiresAt?: string | null;
   renewalCount?: number;
+  lastRenewalInvoiceId?: number | null;
+  barcodeCode?: string | null;
   witnessSignatureHash?: string | null;
   patient?: { id: number; fullName: string; mrn: string };
   canister?: { code: string; tank?: { code: string; name: string } };
@@ -63,6 +68,26 @@ export function CryoBankPanel() {
   const [tankCode, setTankCode] = useState("");
   const [tankName, setTankName] = useState("");
 
+  // Canister quick form (OB-Wave 3B)
+  const [canisterTankId, setCanisterTankId] = useState("");
+  const [canisterCode, setCanisterCode] = useState("");
+
+  // Dual-Witness Freeze form (OB-Wave 3B)
+  const [showFreezeForm, setShowFreezeForm] = useState(false);
+  const [freezePatientSearch, setFreezePatientSearch] = useState("");
+  const [freezePatients, setFreezePatients] = useState<
+    Array<{ id: number; fullName: string; mrn: string }>
+  >([]);
+  const [freezePatient, setFreezePatient] = useState<{
+    id: number;
+    fullName: string;
+    mrn: string;
+  } | null>(null);
+  const [freezeCanisterId, setFreezeCanisterId] = useState("");
+  const [freezeType, setFreezeType] = useState("EMBRYO_D5");
+  const [freezeStrawCount, setFreezeStrawCount] = useState(1);
+  const [freezeWitnessId, setFreezeWitnessId] = useState("");
+
   // Active Witness Action Modal state
   const [pendingAction, setPendingAction] = useState<{
     kind: "THAW" | "DISCARD";
@@ -70,6 +95,8 @@ export function CryoBankPanel() {
   } | null>(null);
   const [selectedWitnessId, setSelectedWitnessId] = useState<string>("");
   const [discardReason, setDiscardReason] = useState("");
+  const [scannedBarcode, setScannedBarcode] = useState("");
+  const [labelCryoId, setLabelCryoId] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadAll = async () => {
@@ -118,12 +145,83 @@ export function CryoBankPanel() {
     }
   };
 
+  const handleCreateCanister = async () => {
+    if (!canisterTankId || !canisterCode.trim()) {
+      toast.error("اختر الخزان وأدخل رمز الحاوية");
+      return;
+    }
+    try {
+      await apiClient.post("/obgyn/fertility/cryo/canisters", {
+        tankId: Number(canisterTankId),
+        code: canisterCode.trim(),
+      });
+      toast.success("تم إضافة الحاوية بنجاح");
+      setCanisterCode("");
+      await loadAll();
+    } catch {
+      toast.error("تعذر إضافة الحاوية");
+    }
+  };
+
+  const searchFreezePatient = async (q: string) => {
+    setFreezePatientSearch(q);
+    if (q.trim().length < 2) {
+      setFreezePatients([]);
+      return;
+    }
+    try {
+      const res = await apiClient.get("/patients", {
+        params: { search: q.trim(), limit: 6 },
+      });
+      const items = res.data?.items || res.data?.data || [];
+      setFreezePatients(Array.isArray(items) ? items : []);
+    } catch {
+      setFreezePatients([]);
+    }
+  };
+
+  const handleFreezeItem = async () => {
+    if (!freezePatient || !freezeCanisterId || !freezeWitnessId) {
+      toast.error("اختر المريض والحاوية والشاهد الثاني (4-Eyes)");
+      return;
+    }
+    try {
+      setSubmitting(true);
+      await apiClient.post("/obgyn/fertility/cryo/items", {
+        canisterId: Number(freezeCanisterId),
+        patientId: freezePatient.id,
+        itemType: freezeType,
+        strawCount: freezeStrawCount,
+        witnessUserId: Number(freezeWitnessId),
+      });
+      toast.success("تم تجميد العيّنة بشاهدين وإصدار باركود القصبة");
+      setShowFreezeForm(false);
+      setFreezePatient(null);
+      setFreezePatientSearch("");
+      setFreezeWitnessId("");
+      await loadAll();
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message || "تعذر تجميد العيّنة";
+      toast.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleRenew = async (itemId: number) => {
     try {
-      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/renew`, {
-        renewalYears: 1,
-      });
-      toast.success("تم تجديد مدة التخزين سنة إضافية");
+      const res = await apiClient.patch(
+        `/obgyn/fertility/cryo/items/${itemId}/renew`,
+        { renewalYears: 1 },
+      );
+      const invId = res.data?.renewalInvoiceId as number | null | undefined;
+      toast.success(
+        invId
+          ? `تم تجديد التخزين سنة إضافية وإصدار الفاتورة #${invId}`
+          : "تم تجديد مدة التخزين سنة إضافية",
+      );
       await loadAll();
     } catch {
       toast.error("تعذر تجديد التخزين");
@@ -142,10 +240,16 @@ export function CryoBankPanel() {
     }
     try {
       setSubmitting(true);
+      const barcodePayload = scannedBarcode.trim()
+        ? {
+            scannedBarcode: scannedBarcode.trim(),
+            witnessVerificationMode: "BARCODE_SCAN",
+          }
+        : {};
       if (pendingAction.kind === "THAW") {
         await apiClient.patch(
           `/obgyn/fertility/cryo/items/${pendingAction.item.id}/thaw`,
-          { witnessUserId: Number(selectedWitnessId) },
+          { witnessUserId: Number(selectedWitnessId), ...barcodePayload },
         );
         toast.success("تم إذابة العيّنة بتوقيع الشاهدين");
       } else {
@@ -154,6 +258,7 @@ export function CryoBankPanel() {
           {
             witnessUserId: Number(selectedWitnessId),
             discardReason: discardReason.trim(),
+            ...barcodePayload,
           },
         );
         toast.success("تم إتلاف العيّنة بتوقيع الشاهدين وتوثيق السبب");
@@ -161,6 +266,7 @@ export function CryoBankPanel() {
       setPendingAction(null);
       setSelectedWitnessId("");
       setDiscardReason("");
+      setScannedBarcode("");
       await loadAll();
     } catch (err: unknown) {
       const msg =
@@ -213,40 +319,206 @@ export function CryoBankPanel() {
         </div>
       )}
 
-      {/* Create Tank */}
+      {/* Create Tank, Canister & Freeze Controls */}
       <Card className="bg-slate-900/60 border border-slate-800 text-slate-100">
-        <CardHeader className="pb-2">
+        <CardHeader className="pb-2 flex flex-row items-center justify-between">
           <CardTitle className="text-sm font-bold text-cyan-400 flex items-center gap-2">
             <Snowflake className="w-4 h-4" />
             إدارة خزانات النيتروجين وبنك التجميد بنظام الشاهدين (4-Eyes)
           </CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-wrap gap-2 items-end">
-          <div className="space-y-1">
-            <Label className="text-xs text-slate-400">رمز الخزان</Label>
-            <Input
-              value={tankCode}
-              onChange={(e) => setTankCode(e.target.value)}
-              placeholder="TANK-01"
-              className="bg-slate-950 border-slate-700 h-9 w-36"
-            />
-          </div>
-          <div className="space-y-1 flex-1 min-w-[200px]">
-            <Label className="text-xs text-slate-400">اسم الخزان</Label>
-            <Input
-              value={tankName}
-              onChange={(e) => setTankName(e.target.value)}
-              placeholder="خزان الأجنة الرئيسي"
-              className="bg-slate-950 border-slate-700 h-9"
-            />
-          </div>
           <Button
             type="button"
-            onClick={handleCreateTank}
-            className="bg-cyan-600 hover:bg-cyan-500 text-white h-9 text-xs"
+            size="sm"
+            onClick={() => setShowFreezeForm((v) => !v)}
+            className="bg-cyan-600 hover:bg-cyan-500 text-white text-xs h-8"
           >
-            + إضافة خزان
+            <Plus className="w-3.5 h-3.5 ml-1" />
+            {showFreezeForm ? "إخفاء نموذج التجميد" : "تجميد عيّنة بشاهدين"}
           </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2 items-end">
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-400">رمز الخزان</Label>
+              <Input
+                value={tankCode}
+                onChange={(e) => setTankCode(e.target.value)}
+                placeholder="TANK-01"
+                className="bg-slate-950 border-slate-700 h-9 w-36"
+              />
+            </div>
+            <div className="space-y-1 flex-1 min-w-[180px]">
+              <Label className="text-xs text-slate-400">اسم الخزان</Label>
+              <Input
+                value={tankName}
+                onChange={(e) => setTankName(e.target.value)}
+                placeholder="خزان الأجنة الرئيسي"
+                className="bg-slate-950 border-slate-700 h-9"
+              />
+            </div>
+            <Button
+              type="button"
+              onClick={handleCreateTank}
+              className="bg-cyan-700 hover:bg-cyan-600 text-white h-9 text-xs"
+            >
+              + إضافة خزان
+            </Button>
+          </div>
+
+          {tanks.length > 0 && (
+            <div className="flex flex-wrap gap-2 items-end border-t border-slate-800 pt-3">
+              <div className="space-y-1">
+                <Label className="text-xs text-slate-400">الخزان</Label>
+                <Select value={canisterTankId} onValueChange={setCanisterTankId}>
+                  <SelectTrigger className="bg-slate-950 border-slate-700 h-9 w-48 text-xs">
+                    <SelectValue placeholder="اختر الخزان" />
+                  </SelectTrigger>
+                  <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                    {tanks.map((t) => (
+                      <SelectItem key={t.id} value={String(t.id)}>
+                        {t.name} ({t.code})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs text-slate-400">رمز الحاوية (Canister)</Label>
+                <Input
+                  value={canisterCode}
+                  onChange={(e) => setCanisterCode(e.target.value)}
+                  placeholder="CAN-A"
+                  className="bg-slate-950 border-slate-700 h-9 w-36"
+                />
+              </div>
+              <Button
+                type="button"
+                onClick={handleCreateCanister}
+                className="bg-slate-700 hover:bg-slate-600 text-white h-9 text-xs"
+              >
+                + إضافة حاوية
+              </Button>
+            </div>
+          )}
+
+          {showFreezeForm && (
+            <div className="border-t border-cyan-500/30 pt-3 bg-slate-950/60 p-3 rounded-xl space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <div className="space-y-1 relative md:col-span-2">
+                  <Label className="text-xs text-slate-400">المريض/ة *</Label>
+                  {freezePatient ? (
+                    <div className="flex items-center justify-between bg-slate-900 border border-cyan-500/40 rounded-lg px-3 py-1.5 text-xs">
+                      <span>
+                        {freezePatient.fullName} ({freezePatient.mrn})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFreezePatient(null)}
+                        className="text-rose-400 cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <Input
+                        value={freezePatientSearch}
+                        onChange={(e) => searchFreezePatient(e.target.value)}
+                        placeholder="ابحث بالاسم أو MRN..."
+                        className="bg-slate-900 border-slate-700 h-9 text-xs"
+                      />
+                      {freezePatients.length > 0 && (
+                        <div className="absolute z-40 left-0 right-0 mt-1 bg-slate-900 border border-slate-700 rounded-lg max-h-40 overflow-y-auto">
+                          {freezePatients.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => {
+                                setFreezePatient(p);
+                                setFreezePatients([]);
+                                setFreezePatientSearch("");
+                              }}
+                              className="w-full text-right px-3 py-1.5 text-xs hover:bg-slate-800 flex justify-between"
+                            >
+                              <span>{p.fullName}</span>
+                              <span className="font-mono text-slate-400">{p.mrn}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs text-slate-400">الحاوية *</Label>
+                  <Select value={freezeCanisterId} onValueChange={setFreezeCanisterId}>
+                    <SelectTrigger className="bg-slate-900 border-slate-700 h-9 text-xs">
+                      <SelectValue placeholder="اختر الحاوية" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                      {tanks.flatMap((t) =>
+                        t.canisters.map((c) => (
+                          <SelectItem key={c.id} value={String(c.id)}>
+                            {t.code} → {c.code}
+                          </SelectItem>
+                        )),
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs text-slate-400">نوع العيّنة *</Label>
+                  <Select value={freezeType} onValueChange={setFreezeType}>
+                    <SelectTrigger className="bg-slate-900 border-slate-700 h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                      <SelectItem value="EMBRYO_D5">أجنة يوم 5</SelectItem>
+                      <SelectItem value="EMBRYO_D3">أجنة يوم 3</SelectItem>
+                      <SelectItem value="OOCYTES">بويضات</SelectItem>
+                      <SelectItem value="SPERM">حيوانات منوية</SelectItem>
+                      <SelectItem value="TESTICULAR_TISSUE">نسيج خصية</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs text-slate-400">عدد القصبات</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={freezeStrawCount}
+                    onChange={(e) => setFreezeStrawCount(Number(e.target.value) || 1)}
+                    className="bg-slate-900 border-slate-700 h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1 md:col-span-2">
+                  <Label className="text-xs text-slate-400">الشاهد الثاني (4-Eyes) *</Label>
+                  <Select value={freezeWitnessId} onValueChange={setFreezeWitnessId}>
+                    <SelectTrigger className="bg-slate-900 border-slate-700 h-9 text-xs">
+                      <SelectValue placeholder="اختر الشاهد الثاني" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                      {witnesses.map((w) => (
+                        <SelectItem key={w.id} value={String(w.id)}>
+                          {w.fullName}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleFreezeItem}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white w-full h-9 text-xs"
+                  >
+                    {submitting ? "جاري التجميد..." : "اعتماد التجميد بشاهدين"}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -302,6 +574,16 @@ export function CryoBankPanel() {
                               </div>
                               <div className="text-[10px] text-slate-400 flex flex-wrap gap-3">
                                 <span>الحالة: {item.status}</span>
+                                {item.barcodeCode && (
+                                  <span className="font-mono text-cyan-300" dir="ltr">
+                                    {item.barcodeCode}
+                                  </span>
+                                )}
+                                {item.lastRenewalInvoiceId && (
+                                  <span className="text-sky-300">
+                                    فاتورة تجديد #{item.lastRenewalInvoiceId}
+                                  </span>
+                                )}
                                 {item.witnessSignatureHash && (
                                   <span className="text-emerald-400 inline-flex items-center gap-1">
                                     <ShieldCheck className="w-3 h-3" /> موثّق بشاهدين
@@ -316,6 +598,14 @@ export function CryoBankPanel() {
                               </div>
                             </div>
                             <div className="flex flex-wrap gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => setLabelCryoId(item.id)}
+                                className="bg-slate-800 hover:bg-slate-700 text-sky-300 h-7 px-2 text-[10px]"
+                              >
+                                <Tag className="w-3 h-3 ml-1" /> ملصق ZPL
+                              </Button>
                               {item.status === "FROZEN" && (
                                 <>
                                   <Button
@@ -402,6 +692,17 @@ export function CryoBankPanel() {
                 </SelectContent>
               </Select>
             </div>
+            <div className="space-y-1">
+              <Label className="text-xs text-slate-400">
+                مسح باركود القصبة / RFID (اختياري لمنع خلط العينات)
+              </Label>
+              <Input
+                value={scannedBarcode}
+                onChange={(e) => setScannedBarcode(e.target.value)}
+                placeholder={pendingAction.item.barcodeCode || "CRYO-..."}
+                className="bg-slate-950 border-slate-700 font-mono"
+              />
+            </div>
             {pendingAction.kind === "DISCARD" && (
               <div className="space-y-1">
                 <Label className="text-xs text-slate-400">سبب الإتلاف *</Label>
@@ -441,6 +742,14 @@ export function CryoBankPanel() {
             </div>
           </div>
         </div>
+      )}
+
+      {labelCryoId && (
+        <ThermalLabelModal
+          kind="CRYO_STRAW"
+          entityId={labelCryoId}
+          onClose={() => setLabelCryoId(null)}
+        />
       )}
     </div>
   );

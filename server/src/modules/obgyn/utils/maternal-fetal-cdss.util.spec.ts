@@ -1,6 +1,7 @@
 import {
   calculateHadlock4EfwGrams,
   evaluateAntenatalVisitCdss,
+  evaluateCtgCategory,
   evaluatePartogramStatus,
   evaluatePostnatalVisitCdss,
 } from './maternal-fetal-cdss.util';
@@ -142,5 +143,29 @@ describe('maternal-fetal-cdss.util', () => {
         'POSTPARTUM_DEPRESSION_RISK',
       ]),
     );
+  });
+
+  it('classifies ACOG 3-tier CTG fetal heart rate tracings accurately', () => {
+    expect(
+      evaluateCtgCategory({
+        baselineFhrBpm: 140,
+        variabilityBpm: 12,
+        decelerationType: 'NONE',
+      }).category,
+    ).toBe('CATEGORY_I');
+    expect(
+      evaluateCtgCategory({
+        baselineFhrBpm: 155,
+        variabilityBpm: 4,
+        decelerationType: 'EARLY',
+      }).category,
+    ).toBe('CATEGORY_II');
+    expect(
+      evaluateCtgCategory({
+        baselineFhrBpm: 95,
+        variabilityBpm: 0,
+        decelerationType: 'LATE',
+      }).category,
+    ).toBe('CATEGORY_III');
   });
 });
