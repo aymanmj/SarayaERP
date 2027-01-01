@@ -403,6 +403,7 @@ model ServiceBundleItem {
 }
 
 model Invoice {
+  billedDelivery DeliveryAdmission?
   insuranceClaimWriteOffs InsuranceClaimWriteOff[]
   insuranceSettlementAllocations InsuranceSettlementAllocation[]
   claimWithdrawal InsuranceClaimWithdrawal?
@@ -2115,6 +2116,13 @@ model ObstetricHistory {
 model DeliveryAdmission {
   consentException String?
   billingIssue String?
+  billingPlan Json?
+  billingInvoiceId Int? @unique
+  billingInvoice Invoice? @relation(fields:[billingInvoiceId],references:[id],onDelete:Restrict)
+  billingAttempts Int @default(0)
+  billingLastAttemptAt DateTime?
+  billingFailure String?
+  @@index([billingIssue, id])
   id                    Int              @id @default(autoincrement())
   encounterId           Int              @unique
   deliveryMethod        DeliveryMethod
@@ -10054,6 +10062,8 @@ model ObSafetyAlert {
   acknowledgedAt DateTime?
   acknowledgedBy Int?
   recipients Int[] @default([])
+  routingStatus String @default("PENDING")
+  @@index([hospitalId,routingStatus,acknowledgedAt])
   @@index([acknowledgedAt,nextAttempt])
   @@index([hospitalId, encounterId])
 }

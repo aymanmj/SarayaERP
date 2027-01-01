@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { ConsentFormType, Prisma } from '@prisma/client';
 
 // One signed form per procedure. The conditional write serializes use and revocation.
@@ -31,15 +31,20 @@ export async function checkConsent(
       },
     ],
   };
-  const form = await tx.consentForm.findFirst({ where });
+  const form = await tx.consentForm.findFirst({
+    where: { ...where, usedAt: undefined },
+  });
+  if (!form?.signature?.trim() || !form.signedByRef?.trim()) {
+    throw new BadRequestException('الموافقة غير صالحة لهذا المريض أو الإجراء');
+  }
   if (
-    !form?.signature?.trim() ||
-    !form.signedByRef?.trim() ||
+    form.usedAt ||
     (consume &&
       (await tx.consentForm.updateMany({ where, data: { usedAt: now } }))
         .count !== 1)
-  )
-    throw new BadRequestException(
-      'الموافقة غير صالحة لهذا المريض أو الإجراء أو سبق استخدامها',
+  ) {
+    throw new ConflictException(
+      'سبق استخدام الموافقة أو تغيرت حالتها أثناء التنفيذ',
     );
+  }
 }

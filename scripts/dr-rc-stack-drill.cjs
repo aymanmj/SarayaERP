@@ -407,6 +407,15 @@ async function runVaultDrill() {
   };
 }
 
+function combinedRecoveryMs(pg, orthanc, vault) {
+  const times = [pg.totalRecoveryMs, orthanc.rtoMs, vault.rtoMs];
+  if (pg.status !== 'PASSED' || !orthanc.passed || !vault.passed ||
+      times.some(value => !Number.isFinite(value) || value <= 0)) {
+    throw new Error('Incomplete recovery measurements');
+  }
+  return Number(times.reduce((sum, value) => sum + value, 0).toFixed(2));
+}
+
 async function main() {
   const { reportPath } = parseArgs(process.argv.slice(2));
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'saraya-rc-dr-'));
@@ -430,9 +439,7 @@ async function main() {
     // 3. HashiCorp Vault KV-v2
     const vaultReport = await runVaultDrill();
 
-    const combinedRtoMs = Number(
-      ((pgReport.measuredRecoveryMs || pgReport.rtoMs || 0) + orthancReport.rtoMs + vaultReport.rtoMs).toFixed(2),
-    );
+    const combinedRtoMs = combinedRecoveryMs(pgReport, orthancReport, vaultReport);
     const rtoTargetMs = 15 * 60 * 1000;
 
     const finalReport = {
@@ -445,7 +452,7 @@ async function main() {
       combinedRtoMs,
       combinedRtoSeconds: Number((combinedRtoMs / 1000).toFixed(2)),
       rtoTargetMinutes: 15,
-      withinRtoTarget: combinedRtoMs <= rtoTargetMs,
+      withinRtoTarget: combinedRtoMs < rtoTargetMs,
       remainingSiteLevelProofs: [
         'Independent physical/VPS host restore with continuous PostgreSQL WAL archival RPO measurement',
         'Live on-call Alertmanager receiver delivery confirmation (previously verified against mock webhook)',
@@ -458,6 +465,7 @@ async function main() {
       fs.writeFileSync(reportPath, outputJson + '\n', 'utf8');
     }
     console.log(outputJson);
+    if (!finalReport.withinRtoTarget) process.exitCode = 1;
   } finally {
     for (const id of CREATED_CONTAINERS) {
       removeContainer(id);
@@ -466,7 +474,8 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+module.exports = { combinedRecoveryMs };
+if (require.main === module) main().catch((err) => {
   console.error(err.stack || err.message || String(err));
   process.exitCode = 1;
 });

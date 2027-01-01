@@ -143,16 +143,7 @@ export function evaluateCryoExpiryStatus(
   return { status: 'ACTIVE', daysRemaining };
 }
 
-export interface FollicleMonitoringEntry {
-  day?: number | null;
-  date?: string | null;
-  e2PgMl?: number | null;
-  lhIuL?: number | null;
-  p4NgMl?: number | null;
-  endometrialMm?: number | null;
-  rightFolliclesMm?: number[] | null;
-  leftFolliclesMm?: number[] | null;
-}
+export type { FollicleMonitoringEntry } from '../dto/follicle-monitoring.dto';
 
 /**
  * Extracts peak E2 (pg/mL) from either `{ peakE2PgMl }` or daily `{ entries: [...] }`.

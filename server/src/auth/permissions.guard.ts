@@ -5,6 +5,7 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
+import { witnessAssignment } from './ob-witness';
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY } from './permissions.decorator';
 import { JwtPayload } from './jwt-payload.type';
@@ -34,6 +35,19 @@ export class PermissionsGuard implements CanActivate {
 
     if (!user) {
       return false;
+    }
+
+    if (requiredPermissions.includes('obgyn:witness')) {
+      return !!(await this.prisma.user.findFirst({
+        where: {
+          id: user.sub,
+          hospitalId: user.hospitalId,
+          isActive: true,
+          isDeleted: false,
+          userRoles: witnessAssignment,
+        },
+        select: { id: true },
+      }));
     }
 
     // ✅ ADMIN role has full access - bypass all permission checks

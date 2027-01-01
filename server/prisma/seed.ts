@@ -1,4 +1,5 @@
 // prisma/seed.ts
+import {obServices} from '../src/modules/obgyn/utils/ob-services';
 
 import {
   PrismaClient,
@@ -722,7 +723,7 @@ async function main() {
 
   const rolePermissionMapping: Record<string, string[]> = {
     // 1. المدير العام (Full Access)
-    ADMIN: permissionsList.map((p) => p.code),
+    ADMIN: permissionsList.filter((p) => p.code !== 'obgyn:witness').map((p) => p.code),
 
     // 2. الطبيب (Doctor)
     DOCTOR: [
@@ -2634,6 +2635,11 @@ async function main() {
     });
   }
 
+  for(const [key,name] of Object.entries(obServices)){
+    if(await prisma.serviceItem.findFirst({where:{hospitalId:hospital.id,code:key}})) continue;
+    const code=key+'_H'+hospital.id;
+    await prisma.serviceItem.createMany({data:[{hospitalId:hospital.id,code,name,type:'PROCEDURE',defaultPrice:'0.0000',isActive:false,isBillable:true}],skipDuplicates:true});
+  }
   console.log('🏥 ICU & OBGYN Service Items: Done.');
 
   console.log('✅ Base seeding completed.');

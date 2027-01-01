@@ -1,5 +1,6 @@
 import {
   Injectable,
+  ConflictException,
   BadRequestException,
   NotFoundException,
 } from '@nestjs/common';
@@ -109,7 +110,8 @@ export class ConsentFormsService {
     id: number,
     signDto: { signature: string; signedByRef: string },
   ) {
-    await this.findOne(hospitalId, id);
+    const before = await this.findOne(hospitalId, id);
+    if (before.usedAt) throw new ConflictException('الموافقة مستخدمة بالفعل');
 
     if (
       typeof signDto.signature !== 'string' ||
@@ -118,31 +120,48 @@ export class ConsentFormsService {
       !signDto.signedByRef.trim()
     )
       throw new BadRequestException('التوقيع وهوية الموقّع مطلوبان');
-    return this.prisma.consentForm.update({
-      where: {
-        id,
-        hospitalId,
-        isDeleted: false,
-        status: { in: ['DRAFT', 'PENDING_SIGNATURE'] },
-        OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
-      },
-      data: {
-        signature: signDto.signature,
-        signedByRef: signDto.signedByRef,
-        status: ConsentStatus.SIGNED,
-        signedAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.consentForm.updateMany({
+        where: {
+          id,
+          hospitalId,
+          isDeleted: false,
+          usedAt: null,
+          status: { in: ['DRAFT', 'PENDING_SIGNATURE'] },
+          OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+        },
+        data: {
+          signature: signDto.signature,
+          signedByRef: signDto.signedByRef,
+          status: ConsentStatus.SIGNED,
+          signedAt: new Date(),
+        },
+      });
+      if (!changed.count)
+        throw new BadRequestException(
+          'الموافقة غير متاحة للتوقيع أو منتهية الصلاحية',
+        );
+      return tx.consentForm.findUniqueOrThrow({ where: { hospitalId, id } });
     });
   }
 
   async revoke(hospitalId: number, id: number) {
     await this.findOne(hospitalId, id);
 
-    return this.prisma.consentForm.update({
-      where: { id, hospitalId, isDeleted: false },
-      data: {
-        status: ConsentStatus.REVOKED,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.consentForm.updateMany({
+        where: {
+          id,
+          hospitalId,
+          isDeleted: false,
+          usedAt: null,
+          status: { not: ConsentStatus.REVOKED },
+        },
+        data: { status: ConsentStatus.REVOKED },
+      });
+      if (!changed.count)
+        throw new ConflictException('الموافقة مستخدمة أو مسحوبة بالفعل');
+      return tx.consentForm.findUniqueOrThrow({ where: { hospitalId, id } });
     });
   }
 }

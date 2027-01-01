@@ -1,3 +1,4 @@
+import { ObBillingReview } from './obgyn/components/ObOperations';
 // src/pages/InvoicesListPage.tsx
 
 import { useEffect, useMemo, useState } from "react";
@@ -238,6 +239,7 @@ export default function InvoicesListPage() {
       className="flex flex-col h-full text-slate-100 p-4 md:p-6 space-y-5"
       dir={isRtl ? "rtl" : "ltr"}
     >
+      <ObBillingReview />
       {/* Header */}
       <SarayaPageHeader
         icon={<Receipt className="w-5 h-5" />}

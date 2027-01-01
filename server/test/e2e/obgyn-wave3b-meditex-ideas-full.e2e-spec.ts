@@ -282,13 +282,49 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
           follicleMonitoringJson: { peakE2PgMl: 500 },
         });
     await patchLog(1).expect(200);
-    await patchLog(1).expect(400);
+    await patchLog(1).expect(409);
+    const concurrent = await Promise.all([patchLog(2), patchLog(2)]);
+    expect(concurrent.map((r) => r.status).sort()).toEqual([200, 409]);
+    const addDay = (extra: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .patch('/obgyn/fertility/cycles/' + cycleId)
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({
+          monitoringVersion: 3,
+          follicleMonitoringJson: {
+            entries: [
+              { day: 5, e2PgMl: 950, rightMaxMm: 12, leftMaxMm: 11 },
+              { day: 9, e2PgMl: 3800, rightMaxMm: 20, leftMaxMm: 18 },
+              { day: 10, ...extra },
+            ],
+          },
+        });
+    for (const invalid of [
+      { date: '2027-02-30' },
+      { foo: 1 },
+      { leftFolliclesMm: [-1] },
+      { rightFolliclesMm: ['10'] },
+    ]) {
+      await addDay(invalid).expect(400);
+    }
+    await addDay({
+      date: '2027-01-02',
+      leftFolliclesMm: [10, 11],
+      rightFolliclesMm: [12.5],
+      p4NgMl: null,
+    }).expect(200);
     const kept = await db.iVFCycle.findUniqueOrThrow({
       where: { id: cycleId },
     });
     expect(
       (kept.follicleMonitoringJson as { entries: unknown[] }).entries,
-    ).toHaveLength(2);
+    ).toHaveLength(3);
+    expect(kept.monitoringVersion).toBe(4);
+    expect(
+      await db.auditLog.count({
+        where: { action: 'IVF_MONITORING_UPDATED', hospitalId },
+      }),
+    ).toBe(4);
     expect(kept.ohssRiskLevel).toBe('HIGH');
     // 2. CTG Telemetry Category III -> chained alert audit
     const enc = await db.encounter.create({
@@ -324,7 +360,16 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       })
       .expect(400);
 
-    await request(app.getHttpServer())
+    const finance = await auth.createTestUser('finance-ob', 'synthetic', {
+      hospitalId,
+      permissions: ['billing:manage', 'consent-forms:manage'],
+    });
+    const epidural = await db.serviceItem.update({
+      where: { code: 'EPIDURAL_PKG' },
+      data: { isActive: false },
+    });
+    const signed = await consent('OB_DELIVERY');
+    const birth = await request(app.getHttpServer())
       .post('/obgyn/deliveries')
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
@@ -332,15 +377,99 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
         deliveryMethod: 'NVD',
         epiduralGiven: true,
         babyCount: 1,
-        consentFormId: await consent('OB_DELIVERY'),
+        consentFormId: signed,
         babies: [{ gender: 'FEMALE', birthTime: '2027-01-01T12:00:00.000Z' }],
       })
       .expect(201);
 
+    const deliveryId = (birth.body as { id: number }).id;
+    expect(birth.body).toMatchObject({
+      billingIssue: 'REVIEW_REQUIRED',
+      billingFailure: 'PRICE_NOT_READY',
+    });
+    const http = request(app.getHttpServer());
+    await http
+      .put('/consent-forms/' + signed + '/revoke')
+      .auth(finance.accessToken, { type: 'bearer' })
+      .expect(409);
+    expect(
+      (await db.consentForm.findUniqueOrThrow({ where: { id: signed } }))
+        .status,
+    ).toBe('SIGNED');
+    const retry = (token = finance.accessToken) =>
+      http
+        .post('/obgyn/deliveries/' + deliveryId + '/billing/retry')
+        .auth(token, { type: 'bearer' });
+    await retry(obUser.accessToken).expect(403);
+    const review = await http
+      .get('/obgyn/deliveries/billing/review')
+      .auth(finance.accessToken, { type: 'bearer' })
+      .expect(200);
+    expect(review.body).toMatchObject({
+      items: [{ id: deliveryId, billingAttempts: 1 }],
+    });
+    await retry().expect(409);
+    expect(
+      await db.encounterCharge.count({ where: { encounterId: enc.id } }),
+    ).toBe(0);
+    await db.serviceItem.update({
+      where: { id: epidural.id },
+      data: { isActive: true },
+    });
+    await db.serviceItem.update({
+      where: { code: 'NVD_PKG' },
+      data: { defaultPrice: '1900.0000' },
+    });
+    const otherSite = await db.hospital.create({
+      data: { code: 'EXTERNAL', name: 'External' },
+    });
+    const outsider = await auth.createTestUser('outside-finance', 'synthetic', {
+      hospitalId: otherSite.id,
+      permissions: ['billing:manage'],
+    });
+    await retry(outsider.accessToken).expect(404);
+    const existing = await db.encounterCharge.create({
+      data: {
+        hospitalId,
+        encounterId: enc.id,
+        serviceItemId: epidural.id,
+        quantity: 1,
+        unitPrice: '350.0000',
+        totalAmount: '350.000',
+        sourceType: 'OTHER',
+      },
+    });
+    await retry().expect(409);
+    expect(await db.invoice.count({ where: { encounterId: enc.id } })).toBe(0);
+    await db.encounterCharge.delete({ where: { id: existing.id } });
+    const [paid, repeated] = await Promise.all([
+      retry().expect(201),
+      retry().expect(201),
+    ]);
+    expect(repeated.body).toEqual(paid.body);
+    expect(await db.invoice.count({ where: { encounterId: enc.id } })).toBe(1);
+    expect(
+      await db.auditLog.count({
+        where: { action: 'OB_BILLING_SETTLED', hospitalId },
+      }),
+    ).toBe(1);
+    expect(
+      await db.deliveryAdmission.findUnique({ where: { id: deliveryId } }),
+    ).toMatchObject({
+      billingAttempts: 4,
+      billingIssue: null,
+      billingFailure: null,
+    });
     const charges = await db.encounterCharge.findMany({
       where: { encounterId: enc.id },
       include: { serviceItem: true },
     });
+    expect(charges).toHaveLength(2);
+    expect(
+      charges
+        .find((c) => c.serviceItem.code === 'NVD_PKG')
+        ?.totalAmount.toFixed(3),
+    ).toBe('1500.000');
     const epiduralCharge = charges.find(
       (c) => c.serviceItem?.code === 'EPIDURAL_PKG',
     );

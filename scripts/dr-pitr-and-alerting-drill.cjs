@@ -424,7 +424,8 @@ async function runAlertingDrill(workDir) {
       ALERTMANAGER_CONTAINER,
       '--label',
       'saraya.purpose=pitr-drill',
-      '--add-host=host.docker.internal:host-gateway',
+      // Docker Desktop provides its own host DNS. Overriding it can route to the VM.
+      ...(process.platform === 'linux' ? ['--add-host=host.docker.internal:host-gateway'] : []),
       '--publish',
       '127.0.0.1::9093',
       '-v',
@@ -432,6 +433,7 @@ async function runAlertingDrill(workDir) {
       'prom/alertmanager:v0.27.0',
       '--config.file=/etc/alertmanager/alertmanager.yml',
       '--storage.path=/alertmanager',
+      '--cluster.listen-address=', // single-instance drill, no peer discovery
     ]);
     containers.push(ALERTMANAGER_CONTAINER);
 

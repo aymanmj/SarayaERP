@@ -15,12 +15,13 @@ import {
   CreatePostnatalVisitDto,
   DeliveryMethod,
 } from '../dto/create-delivery.dto';
-import { ObstetricHistoryService } from './obstetric-history.service';
-import { BillingService } from '../../../billing/billing.service';
+import {
+  DeliveryBillingService,
+  deliveryPlan,
+} from './delivery-billing.service';
 
 import {
   EncounterStatus,
-  ChargeSource,
   EncounterType,
   DeliveryMethod as PrismaDeliveryMethod,
   Gender,
@@ -28,7 +29,6 @@ import {
 } from '@prisma/client';
 import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
-import { Money } from '../../../common/utils/money.util';
 import { evaluateDeliverySafety } from '../../../surgery/surgical-safety.util';
 import {
   evaluateCtgCategory,
@@ -36,25 +36,13 @@ import {
   evaluatePostnatalVisitCdss,
 } from '../utils/maternal-fetal-cdss.util';
 
-interface DeliveryChargeContext {
-  encounterId: number;
-  deliveryMethod: PrismaDeliveryMethod;
-  babyCount: number;
-  epiduralGiven?: boolean;
-}
-
-interface ObstetricHistorySummary {
-  prevCSCount: number;
-}
-
 @Injectable()
 export class DeliveryService {
   private readonly logger = new Logger(DeliveryService.name);
 
   constructor(
     private prisma: PrismaService,
-    private historyService: ObstetricHistoryService,
-    private billingService: BillingService,
+    private billingService: DeliveryBillingService,
   ) {}
 
   async create(hospitalId: number, dto: CreateDeliveryDto, userId: number) {
@@ -90,12 +78,6 @@ export class DeliveryService {
       );
     if (dto.consentFormId && dto.consentException)
       throw new BadRequestException('اختر الموافقة أو الاستثناء');
-    // 2. Get Obstetric History for Pricing Logic & GTPAL
-    const history = await this.historyService.findOneByPatientId(
-      hospitalId,
-      encounter.patientId,
-    );
-
     // 3. Atomic transaction: upgrade encounter to IPD if needed, create delivery + newborn records + Auto-NICU + PPH flag + GTPAL + chained audit
     let committedAudit: Record<string, unknown> | null = null;
     const isCS = Utils.isCesarean(dto.deliveryMethod);
@@ -158,6 +140,16 @@ export class DeliveryService {
         });
       }
 
+      const existingHistory = await tx.obstetricHistory.findUnique({
+        where: { patientId: encounter.patientId },
+      });
+      const billingPlan = await deliveryPlan(
+        tx,
+        hospitalId,
+        dto.deliveryMethod as PrismaDeliveryMethod,
+        existingHistory?.prevCSCount ?? 0,
+        !!dto.epiduralGiven,
+      );
       const createdDelivery = await tx.deliveryAdmission.create({
         data: {
           encounterId: dto.encounterId,
@@ -172,6 +164,7 @@ export class DeliveryService {
           notes: dto.notes,
           pphAlertTriggered: safetyEval.pphTriggered,
           billingIssue: 'PENDING',
+          billingPlan,
           consentFormId: dto.consentFormId ?? null,
           consentException: dto.consentException?.trim(),
           babies: {
@@ -273,9 +266,6 @@ export class DeliveryService {
       }
 
       // ACOG / GTPAL Atomic Upsert: Para counts delivery events (+1), Living counts live babies
-      const existingHistory = await tx.obstetricHistory.findUnique({
-        where: { patientId: encounter.patientId },
-      });
       const newPara = (existingHistory?.para ?? 0) + 1;
       const newTerm =
         (existingHistory?.termDeliveries ?? 0) + (dto.isPreterm ? 0 : 1);
@@ -399,148 +389,20 @@ export class DeliveryService {
 
     await this.dispatchPendingAlerts();
     try {
-      await this.applyDeliveryCharges(delivery, history, hospitalId, userId);
-      delivery.billingIssue = null;
-    } catch {
-      this.logger.error('Delivery billing pending: ' + delivery.id);
-      delivery.billingIssue = 'REVIEW_REQUIRED';
-      await this.prisma.deliveryAdmission.update({
-        where: { id: delivery.id },
-        data: { billingIssue: delivery.billingIssue },
-      });
-    }
-    return {
-      ...delivery,
-      safetyEvaluation: safetyEval,
-    };
-  }
-
-  private async applyDeliveryCharges(
-    delivery: DeliveryChargeContext,
-    history: ObstetricHistorySummary | null,
-    hospitalId: number,
-    userId: number,
-  ) {
-    // 1. Determine Service Code based on Method & History
-    let serviceCode = 'NVD_PKG'; // Default
-
-    switch (delivery.deliveryMethod) {
-      case PrismaDeliveryMethod.NVD:
-        serviceCode = 'NVD_PKG';
-        break;
-      case PrismaDeliveryMethod.ASSISTED_NVD:
-        serviceCode = 'NVD_ASSIST_PKG';
-        break;
-      case PrismaDeliveryMethod.CS_EMERGENCY:
-        serviceCode = 'CS_EMERG_PKG';
-        break;
-      case PrismaDeliveryMethod.VBAC:
-        serviceCode = 'VBAC_PKG';
-        break;
-      case PrismaDeliveryMethod.CS_ELECTIVE:
-        // Check history for Previous CS
-        if (history && history.prevCSCount > 0) {
-          serviceCode = 'CS_REPEAT_PKG';
-        } else {
-          serviceCode = 'CS_FIRST_PKG';
-        }
-        break;
-    }
-
-    this.logger.log(
-      `Determined Delivery Package: ${serviceCode} for Method: ${delivery.deliveryMethod}, PrevCS: ${history?.prevCSCount}`,
-    );
-
-    // 2. Find Service Item
-    const invoice = await this.prisma.$transaction(
-      async (tx) => {
-        const serviceItem = await tx.serviceItem.findFirst({
-          where: { code: serviceCode, hospitalId, isActive: true },
-        });
-
-        if (!serviceItem) {
-          this.logger.warn(
-            `Service Item ${serviceCode} not found. Skipping auto-charge.`,
-          );
-          throw new BadRequestException('خدمة الولادة غير معرفة');
-        }
-
-        // Use defaultPrice as basePrice via Money
-        const basePriceDec = Money.decimal(serviceItem.defaultPrice);
-        let finalPriceDec = basePriceDec;
-
-        // 3. Apply Multipliers / Rules
-        // Rule: Multiple Birth (Twins/Triplets) -> 50% extra per additional baby
-        if (delivery.babyCount > 1) {
-          const extraBabies = delivery.babyCount - 1;
-          const surchargeDec = Money.roundDecimal(
-            basePriceDec.mul('0.5').mul(extraBabies),
-          );
-          finalPriceDec = Money.addDecimal(basePriceDec, surchargeDec);
-          this.logger.log(
-            `Applied Multiple Birth Surcharge: +${Money.toDbString(surchargeDec)} for ${extraBabies} extra babies`,
-          );
-        }
-
-        // 4. Create Encounter Charge
-        await tx.encounterCharge.create({
-          data: {
-            hospitalId,
-            encounterId: delivery.encounterId,
-            serviceItemId: serviceItem.id,
-            quantity: 1,
-            sourceType: ChargeSource.OTHER,
-            unitPrice: Money.toUnitDbString(finalPriceDec),
-            totalAmount: Money.toDbString(finalPriceDec),
-            performerId: userId,
-          },
-        });
-
-        // Optional Epidural anesthesia charge (exact Money precision)
-        if (delivery.epiduralGiven) {
-          const epiduralItem = await tx.serviceItem.findFirst({
-            where: { code: 'EPIDURAL_PKG', hospitalId, isActive: true },
-          });
-          if (!epiduralItem)
-            throw new BadRequestException('خدمة التخدير غير معرفة');
-          if (epiduralItem) {
-            const epiPrice = Money.roundDecimal(
-              Money.decimal(epiduralItem.defaultPrice),
-            );
-            await tx.encounterCharge.create({
-              data: {
-                hospitalId,
-                encounterId: delivery.encounterId,
-                serviceItemId: epiduralItem.id,
-                quantity: 1,
-                sourceType: ChargeSource.OTHER,
-                unitPrice: Money.toUnitDbString(epiPrice),
-                totalAmount: Money.toDbString(epiPrice),
-                performerId: userId,
-              },
-            });
-          }
-        }
-
-        const posted = await this.billingService.issueInTransaction(
-          tx,
-          delivery.encounterId,
+      Object.assign(
+        delivery,
+        await this.billingService.settle(
           hospitalId,
+          delivery.id,
           userId,
-        );
-        await tx.deliveryAdmission.update({
-          where: { encounterId: delivery.encounterId },
-          data: { billingIssue: null },
-        });
-        return posted;
-      },
-      { timeout: 25000 },
-    );
-    try {
-      this.billingService.publishIssued(invoice, hospitalId, userId);
+          false,
+        ),
+      );
     } catch {
-      this.logger.error('Invoice event failed after posting #' + invoice.id);
+      // The clinical transaction is already durable. PENDING remains recoverable.
+      this.logger.error('Delivery billing status unavailable ' + delivery.id);
     }
+    return { ...delivery, safetyEvaluation: safetyEval };
   }
 
   async findById(hospitalId: number, deliveryId: number) {
@@ -1053,7 +915,7 @@ export class DeliveryService {
       for (const alert of pending) {
         try {
           await this.prisma.$transaction(async (tx) => {
-            const escalated = alert.attempts > 0;
+            let escalated = alert.attempts > 0;
             const claim = await tx.obSafetyAlert.updateMany({
               where: {
                 id: alert.id,
@@ -1068,61 +930,93 @@ export class DeliveryService {
               },
             });
             if (!claim.count) return;
-            const users = await tx.user.findMany({
-              where: {
-                hospitalId: alert.hospitalId,
-                userRoles: {
-                  some: {
-                    role: {
-                      rolePermissions: {
-                        some: {
-                          permission: {
-                            code: { in: ['obgyn:view', 'obgyn:manage'] },
+            const targets = (includeManagers: boolean) =>
+              tx.user.findMany({
+                where: {
+                  hospitalId: alert.hospitalId,
+                  userRoles: {
+                    some: {
+                      role: {
+                        rolePermissions: {
+                          some: {
+                            permission: {
+                              code: { in: ['obgyn:view', 'obgyn:manage'] },
+                            },
                           },
                         },
                       },
                     },
                   },
-                },
-                isDeleted: false,
-                isActive: true,
-                OR: [
-                  { id: alert.assigneeId },
-                  ...(alert.departmentId
-                    ? [
-                        {
-                          departmentId: alert.departmentId,
-                          userRoles: {
-                            some: {
-                              role: { name: { in: ['DOCTOR', 'NURSE'] } },
+                  isDeleted: false,
+                  isActive: true,
+                  OR: [
+                    { id: alert.assigneeId },
+                    ...(alert.departmentId
+                      ? [
+                          {
+                            departmentId: alert.departmentId,
+                            userRoles: {
+                              some: {
+                                role: { name: { in: ['DOCTOR', 'NURSE'] } },
+                              },
                             },
                           },
-                        },
-                      ]
-                    : []),
-                  ...(escalated
-                    ? [
-                        {
-                          userRoles: {
-                            some: {
-                              role: {
-                                rolePermissions: {
-                                  some: {
-                                    permission: { code: 'obgyn:manage' },
+                        ]
+                      : []),
+                    ...(includeManagers
+                      ? [
+                          {
+                            userRoles: {
+                              some: {
+                                role: {
+                                  rolePermissions: {
+                                    some: {
+                                      permission: { code: 'obgyn:manage' },
+                                    },
                                   },
                                 },
                               },
                             },
                           },
-                        },
-                      ]
-                    : []),
-                ],
-              },
-              select: { id: true },
-            });
+                        ]
+                      : []),
+                  ],
+                },
+                select: { id: true },
+              });
+            let users = await targets(escalated);
+            if (!escalated && !users.some((u) => u.id === alert.assigneeId)) {
+              escalated = true;
+              users = await targets(true);
+            }
             const recipients = users.map((u) => u.id);
-            if (!recipients.length) return;
+            if (!recipients.length) {
+              await tx.obSafetyAlert.update({
+                where: { id: alert.id },
+                data: {
+                  recipients: [],
+                  routingStatus: 'UNROUTED',
+                  nextAttempt: new Date(Date.now() + 30000),
+                },
+              });
+              if (alert.routingStatus !== 'UNROUTED') {
+                this.logger.error(
+                  'OB_ALERT_NO_RECIPIENT hospital=' +
+                    alert.hospitalId +
+                    ' alert=' +
+                    alert.id,
+                );
+                await appendChainedAuditInTransaction(tx, {
+                  hospitalId: alert.hospitalId,
+                  userId: null,
+                  action: 'OB_ALERT_NO_RECIPIENT',
+                  entity: 'ObSafetyAlert',
+                  entityId: alert.id,
+                  details: { kind: alert.kind },
+                });
+              }
+              return;
+            }
             await tx.notification.createMany({
               data: recipients.map((userId) => ({
                 userId,
@@ -1139,7 +1033,10 @@ export class DeliveryService {
             });
             await tx.obSafetyAlert.update({
               where: { id: alert.id },
-              data: { recipients },
+              data: {
+                recipients,
+                routingStatus: escalated ? 'ESCALATED' : 'ROUTED',
+              },
             });
           });
         } catch {
@@ -1149,6 +1046,20 @@ export class DeliveryService {
     } catch {
       this.logger.error('OB notification queue unavailable');
     }
+  }
+
+  routingIssues(hospitalId: number) {
+    return this.prisma.obSafetyAlert.findMany({
+      where: { hospitalId, acknowledgedAt: null, routingStatus: 'UNROUTED' },
+      select: {
+        id: true,
+        kind: true,
+        encounterId: true,
+        createdAt: true,
+        attempts: true,
+      },
+      orderBy: { createdAt: 'asc' },
+    });
   }
 
   alerts(hospitalId: number, userId: number, encounterId: number) {
@@ -1172,7 +1083,11 @@ export class DeliveryService {
           acknowledgedAt: null,
           recipients: { has: userId },
         },
-        data: { acknowledgedAt: new Date(), acknowledgedBy: userId },
+        data: {
+          acknowledgedAt: new Date(),
+          acknowledgedBy: userId,
+          routingStatus: 'ACKNOWLEDGED',
+        },
       });
       if (!changed.count) throw new NotFoundException();
       await appendChainedAuditInTransaction(tx, {

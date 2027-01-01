@@ -1,3 +1,7 @@
+import { checkConsent } from '../../src/modules/obgyn/services/ob-consent';
+import { deliveryPlan } from '../../src/modules/obgyn/services/delivery-billing.service';
+import { ConsentFormsService } from '../../src/modules/clinical/consent-forms/consent-forms.service';
+import { syncRbacCatalog } from '../../src/users/rbac-catalog';
 import { DeliveryService } from '../../src/modules/obgyn/services/delivery.service';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -34,6 +38,141 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
   beforeEach(async () => {
     await resetDatabase(db);
     auth = new AuthHelper(db, app.get(JwtService));
+  });
+
+  it('upgrades a legacy catalog twice without inheriting clinical witness powers through ADMIN', async () => {
+    const admin = await auth.createTestUser('upgrade-admin', 'synthetic', {
+      roles: ['ADMIN'],
+    });
+    const hospitalId = admin.user.hospitalId;
+    const role = await db.role.findUniqueOrThrow({ where: { name: 'ADMIN' } });
+    expect(
+      await db.permission.findUnique({ where: { code: 'obgyn:witness' } }),
+    ).toBeNull();
+    await syncRbacCatalog(db);
+    const witness = await db.permission.findUniqueOrThrow({
+      where: { code: 'obgyn:witness' },
+    });
+    expect(
+      await db.permission.count({
+        where: {
+          code: {
+            in: [
+              'obgyn:view',
+              'obgyn:manage',
+              'consent-forms:view',
+              'consent-forms:manage',
+            ],
+          },
+        },
+      }),
+    ).toBe(4);
+    await db.rolePermission.create({
+      data: { roleId: role.id, permissionId: witness.id },
+    });
+    const queue = () =>
+      request(app.getHttpServer())
+        .get('/obgyn/fertility/cryo/requests')
+        .auth(admin.accessToken, { type: 'bearer' });
+    await queue().expect(403);
+    const delegated = await auth.createTestUser(
+      'upgrade-witness',
+      'synthetic',
+      { hospitalId, permissions: ['obgyn:view', 'obgyn:witness'] },
+    );
+    await syncRbacCatalog(db);
+    await syncRbacCatalog(db);
+    expect(
+      await db.rolePermission.count({
+        where: { roleId: role.id, permissionId: witness.id },
+      }),
+    ).toBe(0);
+    await queue().expect(403);
+    const read = () =>
+      request(app.getHttpServer())
+        .get('/obgyn/fertility/cryo/requests')
+        .auth(delegated.accessToken, { type: 'bearer' });
+    await read().expect(200);
+    await db.rolePermission.deleteMany({ where: { permissionId: witness.id } });
+    await read().expect(403);
+  });
+
+  it('keeps consumption and revocation mutually exclusive and rejects reuse', async () => {
+    const u = await auth.createTestUser('race-consent', 'synthetic');
+    const hospitalId = u.user.hospitalId;
+    const patient = await db.patient.create({
+      data: { hospitalId, gender: 'FEMALE', mrn: 'W41', fullName: 'Synthetic' },
+    });
+    const create = () =>
+      db.consentForm.create({
+        data: {
+          hospitalId,
+          patientId: patient.id,
+          formType: 'IVF',
+          title: 'fixture',
+          content: 'test',
+          signedAt: new Date(),
+          signature: 'fixture',
+          signedByRef: 'Patient',
+          status: 'SIGNED',
+        },
+      });
+    const consume = (id: number) =>
+      db.$transaction((tx) =>
+        checkConsent(tx, hospitalId, patient.id, 'IVF', id),
+      );
+    const target = await create();
+    const attempts = await Promise.allSettled([
+      consume(target.id),
+      app.get(ConsentFormsService).revoke(hospitalId, target.id),
+    ]);
+    expect(attempts.filter((t) => t.status === 'fulfilled')).toHaveLength(1);
+    const final = await db.consentForm.findUniqueOrThrow({
+      where: { id: target.id },
+    });
+    expect(final.status).toBe(final.usedAt ? 'SIGNED' : 'REVOKED');
+    const second = await create();
+    await consume(second.id);
+    await expect(consume(second.id)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('resolves the original caesarean package and only uses approved local prices', async () => {
+    const user = await auth.createTestUser('prices', 'synthetic');
+    const hospitalId = user.user.hospitalId;
+    const foreign = await db.hospital.create({
+      data: { name: 'Foreign', code: 'FOREIGN' },
+    });
+    const local = 'CS_FIRST_PKG_H' + hospitalId;
+    await db.serviceItem.createMany({
+      data: [
+        {
+          hospitalId: foreign.id,
+          code: 'CS_FIRST_PKG',
+          type: 'PROCEDURE',
+          name: 'outside',
+          defaultPrice: '123.4000',
+        },
+        {
+          hospitalId,
+          code: local,
+          type: 'PROCEDURE',
+          name: 'local',
+          defaultPrice: '145.2000',
+          isActive: false,
+        },
+      ],
+    });
+    const plan = (prev: number) =>
+      deliveryPlan(db, hospitalId, 'CS_ELECTIVE', prev, false);
+    expect(await plan(0)).toEqual([{ code: 'CS_FIRST_PKG', price: null }]);
+    await db.serviceItem.update({
+      where: { code: local },
+      data: { isActive: true },
+    });
+    expect(await plan(0)).toEqual([
+      { code: 'CS_FIRST_PKG', price: '145.2000' },
+    ]);
+    expect(await plan(1)).toEqual([{ code: 'CS_REPEAT_PKG', price: null }]);
   });
 
   it('executes full Epic Stork clinical lifecycle across ANC CDSS, WHO Partogram, Auto-NICU, PPH safety-sign, PNC, and ZPL wristbands', async () => {
@@ -434,6 +573,27 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
       .put(url + '/revoke')
       .auth(outsider.accessToken, { type: 'bearer' })
       .expect(404);
+    const formId = (created.body as { id: number }).id;
+    const sign = () =>
+      http
+        .put(url + '/sign')
+        .auth(owner.accessToken, { type: 'bearer' })
+        .send({ signature: 'fixture', signedByRef: 'Patient' });
+    const revoke = () =>
+      http.put(url + '/revoke').auth(owner.accessToken, { type: 'bearer' });
+    await db.consentForm.update({
+      where: { id: formId },
+      data: { validUntil: new Date(0) },
+    });
+    await sign().expect(400);
+    await db.consentForm.update({
+      where: { id: formId },
+      data: { validUntil: null },
+    });
+    await sign().expect(200);
+    await revoke().expect(200);
+    await sign().expect(400);
+    await revoke().expect(409);
     const create = (extra: Record<string, unknown>) =>
       http
         .post('/obgyn/deliveries')
@@ -471,6 +631,56 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
       (await db.obSafetyAlert.findUniqueOrThrow({ where: { id: alert.id } }))
         .attempts,
     ).toBe(2);
+    const inactive = await auth.createTestUser('no-ob-grant', 'synthetic', {
+      hospitalId,
+      permissions: ['patients:view'],
+    });
+    const route = async () => {
+      await db.obSafetyAlert.update({
+        where: { id: alert.id },
+        data: {
+          assigneeId: inactive.user.id,
+          departmentId: null,
+          attempts: 0,
+          nextAttempt: new Date(0),
+        },
+      });
+      await app.get(DeliveryService).dispatchPendingAlerts();
+      return db.obSafetyAlert.findUniqueOrThrow({ where: { id: alert.id } });
+    };
+    const fallback = await route();
+    expect(fallback.routingStatus).toBe('ESCALATED');
+    expect(fallback.recipients).toEqual([owner.user.id]);
+    await db.user.update({
+      where: { id: owner.user.id },
+      data: { isActive: false },
+    });
+    const missed = await route();
+    expect(missed.routingStatus).toBe('UNROUTED');
+    expect(missed.recipients).toEqual([]);
+    expect(
+      await db.auditLog.count({
+        where: {
+          hospitalId,
+          action: 'OB_ALERT_NO_RECIPIENT',
+          entityId: alert.id,
+        },
+      }),
+    ).toBe(1);
+    await db.user.update({
+      where: { id: owner.user.id },
+      data: { isActive: true },
+    });
+    await http
+      .get('/obgyn/deliveries/alerts/unrouted')
+      .auth(owner.accessToken, { type: 'bearer' })
+      .expect(200)
+      .expect((res) => {
+        expect(res.body).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: alert.id })]),
+        );
+      });
+    await route();
     const point = () =>
       http
         .post('/obgyn/deliveries/ctg/' + visit.id)

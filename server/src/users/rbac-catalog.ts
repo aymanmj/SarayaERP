@@ -16,6 +16,18 @@ export interface RoleSeedDef {
 }
 
 export const CORE_PERMISSIONS: PermissionSeedDef[] = [
+  { code: 'obgyn:view', description: 'عرض قسم النساء والولادة' },
+  { code: 'obgyn:manage', description: 'إدارة قسم النساء والولادة' },
+  {
+    code: 'obgyn:witness',
+    description: 'الشهادة المستقلة لإجراءات بنك التجميد',
+  },
+  { code: 'consent-forms:view', description: 'عرض نماذج الموافقة المستنيرة' },
+  {
+    code: 'consent-forms:manage',
+    description: 'إدارة نماذج الموافقة المستنيرة',
+  },
+  { code: 'billing:manage', description: 'إدارة الفوترة' },
   // Baseline & self-service
   { code: 'dashboard:view', description: 'عرض لوحة المتابعة الرئيسية' },
   { code: 'notifications:view', description: 'عرض الإشعارات' },
@@ -437,12 +449,21 @@ export async function syncRbacCatalog(prisma: PrismaService) {
     }
   }
 
-  // Ensure ADMIN gets all CORE_PERMISSIONS
+  // Witnessing requires an independent, explicitly assigned role, including on upgrades.
   const adminRole = await prisma.role.findUnique({ where: { name: 'ADMIN' } });
   if (adminRole) {
-    const adminPermIds = CORE_PERMISSIONS.map((p) =>
-      permIdByCode.get(p.code),
-    ).filter((id): id is number => id !== undefined);
+    const witnessId = permIdByCode.get('obgyn:witness');
+    if (witnessId) {
+      const removed = await prisma.rolePermission.deleteMany({
+        where: { roleId: adminRole.id, permissionId: witnessId },
+      });
+      assignmentsRemoved += removed.count;
+    }
+    const adminPermIds = CORE_PERMISSIONS.filter(
+      (p) => p.code !== 'obgyn:witness',
+    )
+      .map((p) => permIdByCode.get(p.code))
+      .filter((id): id is number => id !== undefined);
     const added = await prisma.rolePermission.createMany({
       data: adminPermIds.map((permissionId) => ({
         roleId: adminRole.id,

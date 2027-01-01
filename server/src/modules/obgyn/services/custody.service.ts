@@ -1,3 +1,4 @@
+import { witnessAssignment } from '../../../auth/ob-witness';
 import {
   BadRequestException,
   ConflictException,
@@ -52,15 +53,7 @@ export class CustodyService {
           },
           {
             id: dto.witnessUserId,
-            userRoles: {
-              some: {
-                role: {
-                  rolePermissions: {
-                    some: { permission: { code: 'obgyn:witness' } },
-                  },
-                },
-              },
-            },
+            userRoles: witnessAssignment,
           },
         ],
       },

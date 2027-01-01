@@ -1,3 +1,4 @@
+import {UnroutedAlerts} from './components/ObOperations';
 import {ObAlerts} from './components/ObSafety';
 // client/src/pages/obgyn/DeliveryRegistrationPage.tsx
 
@@ -301,6 +302,7 @@ function DeliveryWorkspace({encounterId}: {encounterId:string | null}) {
 
     return (
       <div className="container mx-auto p-4 md:p-6 space-y-5" dir={isRtl ? "rtl" : "ltr"}>
+        <UnroutedAlerts />
         <SarayaPageHeader
           icon={<Baby className="w-5 h-5" />}
           title={t("obgyn.delivery.selectEncounterTitle", "تسجيل ولادة جديدة")}

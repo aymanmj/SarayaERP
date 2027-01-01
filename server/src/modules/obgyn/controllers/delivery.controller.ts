@@ -1,3 +1,4 @@
+import { DeliveryBillingService } from '../services/delivery-billing.service';
 import {
   Controller,
   Post,
@@ -30,9 +31,32 @@ import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 @Controller('obgyn/deliveries')
 export class DeliveryController {
   constructor(
+    private readonly billing: DeliveryBillingService,
     private readonly deliveryService: DeliveryService,
     private readonly surgicalSafetyService: SurgicalSafetyService,
   ) {}
+
+  @Get('billing/review')
+  @Permissions('billing:manage')
+  billingReview(@CurrentUser() user: JwtPayload) {
+    return this.billing.queue(user.hospitalId);
+  }
+
+  @Post(':id/billing/retry')
+  @Permissions('billing:manage')
+  @AuditInTransaction()
+  retry(
+    @CurrentUser() user: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+  ) {
+    return this.billing.settle(user.hospitalId, id, user.sub, true);
+  }
+
+  @Get('alerts/unrouted')
+  @Permissions('obgyn:manage')
+  unrouted(@CurrentUser() user: JwtPayload) {
+    return this.deliveryService.routingIssues(user.hospitalId);
+  }
 
   @Get('alerts/:encounterId')
   @Permissions('obgyn:view', 'obgyn:manage')

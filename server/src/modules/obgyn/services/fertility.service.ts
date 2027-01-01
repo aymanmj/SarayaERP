@@ -1,3 +1,6 @@
+import { obPrices } from '../utils/ob-services';
+import { validateFollicleEntry } from '../dto/follicle-monitoring.dto';
+import { witnessAssignment } from '../../../auth/ob-witness';
 import { checkConsent } from './ob-consent';
 import {
   Injectable,
@@ -111,15 +114,7 @@ export class FertilityService {
     const witness = await this.prisma.user.findFirst({
       where: {
         id: witnessUserId,
-        userRoles: {
-          some: {
-            role: {
-              rolePermissions: {
-                some: { permission: { code: 'obgyn:witness' } },
-              },
-            },
-          },
-        },
+        userRoles: witnessAssignment,
         hospitalId,
         isActive: true,
         isDeleted: false,
@@ -144,15 +139,7 @@ export class FertilityService {
         isActive: true,
         isDeleted: false,
         id: { not: excludeUserId },
-        userRoles: {
-          some: {
-            role: {
-              rolePermissions: {
-                some: { permission: { code: 'obgyn:witness' } },
-              },
-            },
-          },
-        },
+        userRoles: witnessAssignment,
       },
       select: { id: true, fullName: true, username: true },
       orderBy: { fullName: 'asc' },
@@ -507,27 +494,27 @@ export class FertilityService {
         !follicleMonitoringJson ||
         typeof follicleMonitoringJson !== 'object' ||
         Array.isArray(follicleMonitoringJson) ||
-        monitoringVersion !== cycle.monitoringVersion
+        !Number.isInteger(monitoringVersion) ||
+        !Object.keys(follicleMonitoringJson).length ||
+        Object.keys(follicleMonitoringJson).some(
+          (key) => !['entries', 'peakE2PgMl'].includes(key),
+        )
       )
-        throw new BadRequestException('أعد تحميل سجل المتابعة قبل التعديل');
+        throw new BadRequestException(
+          'صيغة سجل المتابعة أو رقم النسخة غير صالح',
+        );
+      if (monitoringVersion !== cycle.monitoringVersion)
+        throw new ConflictException('تغير سجل المتابعة، أعد التحميل');
       const { entries, peakE2PgMl } = follicleMonitoringJson;
       const old = saved?.entries ?? [];
       if (entries !== undefined) {
         if (!Array.isArray(entries) || entries.length <= old.length)
           throw new BadRequestException('لا يمكن حذف قراءات سابقة');
         const days = new Set<number>();
-        for (const entry of entries as Record<string, unknown>[]) {
-          if (
-            !entry ||
-            !Number.isInteger(entry.day) ||
-            Number(entry.day) < 1 ||
-            days.has(Number(entry.day)) ||
-            Object.values(entry).some(
-              (v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0,
-            )
-          )
-            throw new BadRequestException('قراءة غير صالحة أو يوم مكرر');
-          days.add(Number(entry.day));
+        for (const entry of entries as unknown[]) {
+          validateFollicleEntry(entry);
+          if (days.has(entry.day)) throw new BadRequestException('يوم مكرر');
+          days.add(entry.day);
         }
         const normalize = (v: unknown) =>
           JSON.stringify(Object.entries(v as Record<string, unknown>).sort());
@@ -579,7 +566,7 @@ export class FertilityService {
     });
     const effectiveOhssRisk = ohssEval.riskLevel;
 
-    const data: Prisma.IVFCycleUpdateInput = {
+    const data: Prisma.IVFCycleUpdateManyMutationInput = {
       ...rest,
       ohssRiskLevel: effectiveOhssRisk,
       ...(follicleMonitoringJson !== undefined
@@ -601,9 +588,18 @@ export class FertilityService {
 
     let committedAudit: Record<string, unknown> | null = null;
     const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.iVFCycle.update({
-        where: { id: cycleId, monitoringVersion: cycle.monitoringVersion },
+      const changed = await tx.iVFCycle.updateMany({
+        where: {
+          id: cycleId,
+          monitoringVersion: cycle.monitoringVersion,
+          fertilityCase: { hospitalId },
+        },
         data,
+      });
+      if (!changed.count)
+        throw new ConflictException('تغير سجل الدورة، أعد التحميل');
+      const row = await tx.iVFCycle.findUniqueOrThrow({
+        where: { id: cycleId },
         include: {
           embryos: { orderBy: { embryoNumber: 'asc' } },
           medications: { orderBy: { startDate: 'asc' } },
@@ -1336,10 +1332,10 @@ export class FertilityService {
         }
         if (item.status !== 'FROZEN' || item.renewalCount !== dto.expectedCount)
           throw new ConflictException('تغيرت حالة العينة، حدّث الصفحة');
-        const service = await tx.serviceItem.findFirst({
-          where: { code: 'CRYO_RENEWAL_YEARLY', hospitalId, isActive: true },
-        });
-        if (!service || !Money.isPositive(service.defaultPrice))
+        const service = (await obPrices(tx, hospitalId)).find(
+          (s) => s.code === 'CRYO_RENEWAL_YEARLY',
+        );
+        if (!service?.id || !service.price)
           throw new BadRequestException('اضبط سعر تجديد التخزين أولاً');
         const now = new Date();
         const expiresAt = new Date(
@@ -1348,7 +1344,7 @@ export class FertilityService {
         expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + dto.renewalYears);
         const amount = Money.toDbString(
           Money.roundDecimal(
-            Money.decimal(service.defaultPrice).mul(dto.renewalYears),
+            Money.decimal(service.price).mul(dto.renewalYears),
           ),
         );
         const enc = await tx.encounter.create({
@@ -1367,7 +1363,7 @@ export class FertilityService {
             serviceItemId: service.id,
             quantity: dto.renewalYears,
             sourceType: ChargeSource.OTHER,
-            unitPrice: Money.toUnitDbString(service.defaultPrice),
+            unitPrice: Money.toUnitDbString(service.price),
             totalAmount: amount,
             performerId: userId,
           },
