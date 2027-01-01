@@ -33,7 +33,8 @@ ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN npm run build:protected
 
 # تجميع سكربت الـ Seed
-RUN npx tsc prisma/seed.ts --outDir dist/prisma --module commonjs --target es2019 --esModuleInterop --skipLibCheck --moduleResolution node
+RUN npx tsc prisma/seed.ts --rootDir prisma --outDir dist/prisma --module commonjs --target es2019 --esModuleInterop --skipLibCheck --moduleResolution node \
+    && test -s dist/prisma/seed.js && test -s dist/prisma/seeds/seed-lab-radiology.js
 RUN npx tsc prisma/seed-demo.ts --outDir dist/prisma-demo --module commonjs --target es2019 --esModuleInterop --skipLibCheck --moduleResolution node
 
 # تجميع سكربتات الصيانة (Migration Scripts)
@@ -95,8 +96,8 @@ RUN sed -i 's/\r$//' /app/docker-entrypoint.sh
 COPY --from=builder /app/scripts ./scripts
 
 # ========= طبقة كثيرة التغيير (كود التطبيق) — الأخيرة دائماً! =========
-ARG APP_VERSION=2.0.0
-ARG SARAYA_RELEASE_CHANNEL=stable
+ARG APP_VERSION=2.0.1-rc.2
+ARG SARAYA_RELEASE_CHANNEL=canary
 ARG SARAYA_GIT_SHA=unknown
 ARG SARAYA_BUILD_DATE=unknown
 ENV APP_VERSION=${APP_VERSION} \

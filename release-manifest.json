@@ -1,8 +1,8 @@
 {
   "product": "Saraya Medical ERP",
-  "version": "2.0.0",
-  "channel": "stable",
-  "releaseDate": "2026-12-06",
+  "version": "2.0.1-rc.2",
+  "channel": "canary",
+  "releaseDate": "2027-01-01",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
   "schemaMigrationHead": "20270101233000_obgyn_wave41_rc2",

@@ -34,7 +34,7 @@ COPY . .
 # ==========================================
 ARG VITE_API_URL=/api
 ARG VITE_APP_NAME=Saraya\ ERP
-ARG VITE_APP_VERSION=2.0.0
+ARG VITE_APP_VERSION=2.0.1-rc.2
 
 # تحويل ARG إلى ENV ليتعرف عليها Vite
 ENV VITE_API_URL=$VITE_API_URL

@@ -1,4 +1,4 @@
-export const DEFAULT_APP_VERSION = '2.0.0';
+export const DEFAULT_APP_VERSION = '2.0.1-rc.2';
 export const DEFAULT_SCHEMA_MIGRATION_HEAD = '20270101233000_obgyn_wave41_rc2';
 
 export const APP_VERSION: string =

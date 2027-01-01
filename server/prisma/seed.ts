@@ -1,5 +1,5 @@
 // prisma/seed.ts
-import {obServices} from '../src/modules/obgyn/utils/ob-services';
+import { obServices } from './ob-services.catalog';
 
 import {
   PrismaClient,

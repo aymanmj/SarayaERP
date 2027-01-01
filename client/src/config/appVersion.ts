@@ -1,4 +1,4 @@
-export const DEFAULT_APP_VERSION = "2.0.0";
+export const DEFAULT_APP_VERSION = "2.0.1-rc.2";
 
 const rawEnvVersion =
   typeof import.meta !== "undefined" && import.meta.env?.VITE_APP_VERSION

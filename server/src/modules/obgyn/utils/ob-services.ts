@@ -1,15 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { Money } from '../../../common/utils/money.util';
-export const obServices = {
-  NVD_PKG: 'ولادة طبيعية',
-  NVD_ASSIST_PKG: 'ولادة مساعدة',
-  CS_EMERG_PKG: 'قيصرية طارئة',
-  CS_FIRST_PKG: 'قيصرية أولى',
-  CS_REPEAT_PKG: 'قيصرية متكررة',
-  VBAC_PKG: 'ولادة طبيعية بعد قيصرية',
-  EPIDURAL_PKG: 'تخدير فوق الجافية',
-  CRYO_RENEWAL_YEARLY: 'تجديد التخزين السنوي',
-};
+import { obServices } from '../../../../prisma/ob-services.catalog';
 export type ObCode = keyof typeof obServices;
 export async function obPrices(
   tx: Prisma.TransactionClient,
