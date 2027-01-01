@@ -622,6 +622,47 @@ describe('EncountersService', () => {
         ]),
       );
     });
+
+    it('should preserve top-level OR search when combined with patientGender filter', async () => {
+      prisma.encounter.findMany.mockResolvedValue([]);
+      prisma.encounter.count.mockResolvedValue(0);
+
+      await service.findAll({
+        hospitalId: 1,
+        patientGender: 'FEMALE',
+        search: 'Fatima',
+        page: 1,
+        limit: 10,
+      });
+
+      const findManyCall = prisma.encounter.findMany.mock.calls[0] as [
+        {
+          where: {
+            hospitalId: number;
+            patient?: { gender: string };
+            OR?: unknown[];
+          };
+        },
+      ];
+      expect(findManyCall[0].where).toMatchObject({
+        hospitalId: 1,
+        patient: { gender: 'FEMALE' },
+      });
+      expect(findManyCall[0].where.OR).toEqual(
+        expect.arrayContaining([
+          {
+            patient: {
+              fullName: { contains: 'Fatima', mode: 'insensitive' },
+            },
+          },
+          {
+            patient: {
+              mrn: { contains: 'Fatima', mode: 'insensitive' },
+            },
+          },
+        ]),
+      );
+    });
   });
 
   describe('listActiveInpatients and softDelete', () => {

@@ -189,7 +189,7 @@ describe('ArchiveService (SEC05 & Multi-Tenancy)', () => {
       { configRoot: tempRoot },
     );
 
-    expect(created.documentNo).toBe('ARC-2026-0001');
+    expect(created.documentNo).toBe(`ARC-${new Date().getFullYear()}-0001`);
     const diskPath = path.join(tempRoot, created.storagePath!);
     const diskBytes = fs.readFileSync(diskPath);
     expect(diskBytes.subarray(0, 8).toString('utf8')).toBe('SRYENC1\0');

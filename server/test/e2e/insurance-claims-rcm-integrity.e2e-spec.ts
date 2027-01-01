@@ -2502,8 +2502,8 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .send({
         name: 'بوليصة المرفقات الطبية',
         policyNumber: `POL-ATT-${Date.now()}`,
-        startDate: '2026-01-01T00:00:00.000Z',
-        endDate: '2027-01-01T00:00:00.000Z',
+        startDate: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        endDate: new Date(Date.now() + 365 * 86_400_000).toISOString(),
         patientCopayRate: 10,
       })
       .expect(201);
@@ -2772,8 +2772,8 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .send({
         name: 'الوثيقة الوطنية الموحدة',
         policyNumber: sharedPolicyNumber,
-        startDate: '2026-01-01T00:00:00.000Z',
-        endDate: '2027-01-01T00:00:00.000Z',
+        startDate: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        endDate: new Date(Date.now() + 365 * 86_400_000).toISOString(),
         patientCopayRate: 0,
         maxCoverageAmount: 500,
       })
@@ -3308,8 +3308,8 @@ describe('Insurance Providers, Policies, Plans, Coverage Calculation, Pre-Auth, 
       .send({
         name: 'وثيقة مقاصة الشركات',
         policyNumber: `POL-D-${uniqueSuffix}`,
-        startDate: '2026-01-01T00:00:00.000Z',
-        endDate: '2027-01-01T00:00:00.000Z',
+        startDate: new Date(Date.now() - 30 * 86_400_000).toISOString(),
+        endDate: new Date(Date.now() + 365 * 86_400_000).toISOString(),
         patientCopayRate: 0,
         maxCoverageAmount: 5000,
       })

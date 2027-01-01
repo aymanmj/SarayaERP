@@ -1,5 +1,23 @@
 # سجل المراجعة والإصلاح الموحد — 2026-11-07
 
+**2027-01-01 — إصلاح جميع إخفاقات GitHub Actions على الالتزام `4415ced` (انحدار `EncountersService.findAll` + 4 إخفاقات دوران السنة الميلادية `2027-01-01` في تهيئة بيانات الاختبارات، دون أي تغييرات schema أو ترحيلات).**
+
+- **الإصلاحات المنفّذة:**
+  1. **انحدار `OB-Wave 1` في اختبار وحدة [encounters.service.spec.ts](../server/src/encounters/encounters.service.spec.ts):** تحديث `findAll` في [encounters.service.ts](../server/src/encounters/encounters.service.ts) لإبقاء `where.OR` في المستوى الأعلى ووضع `patient: { gender: patientGender }` كحقل أعلى (مدمج ضمنيًا بـ `AND` في Prisma)، مع إضافة اختبار وحدة يثبت الجمع بين `patientGender: 'FEMALE'` و`search: 'Fatima'`.
+  2. **دوران السنة إلى `2027` في [archive.service.spec.ts](../server/src/archive/archive.service.spec.ts):** استبدال القيمة الثابتة `'ARC-2026-0001'` بـ `` `ARC-${new Date().getFullYear()}-0001` ``.
+  3. **انتهاء صلاحية 3 وثائق تأمين ثابتة (`2027-01-01T00:00:00.000Z`) في [insurance-claims-rcm-integrity.e2e-spec.ts](../server/test/e2e/insurance-claims-rcm-integrity.e2e-spec.ts):** استبدالها بنطاق نشط ديناميكي (`-30d` إلى `+365d`).
+  4. **نقص سنة مالية مفتوحة لعام `2027` في [hr-payroll-wave1-enterprise.e2e-spec.ts](../server/test/e2e/hr-payroll-wave1-enterprise.e2e-spec.ts) و[hr-wave2-commissions-and-my-hr.e2e-spec.ts](../server/test/e2e/hr-wave2-commissions-and-my-hr.e2e-spec.ts):** استبدال تهيئة `2026` الثابتة بحلقة `new Set([2026, nowYear])` لتهيئة سنة مالية مفتوحة وجميع الفترات الـ `12` المفتوحة لكل عام.
+- **التحقق المنفّذ بعد آخر تعديل (بتاريخ `2027-01-01`):**
+  - **العميل (`client`):** `vitest --run --maxWorkers=2` (**`PASS` — `117/117` ملفات، `440/440` اختبارًا، `111.86s`**).
+  - **السكربتات ولوحة التحكم:** `node --test` (**`PASS` — `18/18`، `21.85s`**) و`control-plane` (**`PASS` — `4/4`، `1.40s`**).
+  - **الخادم (`server`):** `prettier` (`6/6` دون تغييرات)، `tsc --noEmit` (**`0` أخطاء**)، `nest build` (**`PASS`**)، `npm.cmd run lint:ci` (**دون `NODE_OPTIONS`** — **`PASS` — `ESLint: 865 files, 0 existing errors, 214 warnings`**)، وكامل اختبارات الوحدة `npm.cmd test -- --runInBand` (**`PASS` — `168/168` مجموعة، `1,221/1,221` اختبارًا، `75.461s`**).
+  - **التكامل المعزول (`scripts/test-isolated-repair.ps1` بالتتابع، `119` ترحيلًا):**
+    - `test/e2e/obgyn-wave1-security-gender-gtpal.e2e-spec.ts`: **`PASS` — `1/1` (`12.3s` / إجمالي `12.531s`)**.
+    - `test/e2e/hr-payroll-wave1-enterprise.e2e-spec.ts`: **`PASS` — `1/1` (`11.184s` / إجمالي `11.442s`)**.
+    - `test/e2e/hr-wave2-commissions-and-my-hr.e2e-spec.ts`: **`PASS` — `1/1` (`11.041s` / إجمالي `11.315s`)**.
+    - `test/e2e/insurance-claims-rcm-integrity.e2e-spec.ts`: **`PASS` — `17/17` (`96.909s` / إجمالي `97.151s`)**.
+- **الحالة:** جاهز في شجرة العمل بانتظار اعتماد صاحب النظام للـ `commit` المحلي والدفع (لم يُنفَّذ `git commit` أو `git push`).
+
 **2027-01-01 — تنفيذ `OB-Wave 1` لوحدة النساء والولادة والخصوبة والذكورة (إغلاق ثغرات `IDOR` بين المؤسسات، حراس الجنس، الترحيل `#119` لمعيار `ACOG/GTPAL` وعزل `CryoTank`، تصحيح عقود `IVF`، التدقيق الجنائي المتسلسل، وطباعة تقرير الذكورة المعزولة المقاومة للثيمات).** *(عقب ترقية `saraya_demo` حيًّا إلى **`sha-737fe8a0`** عند الترحيل `#118`.)*
 
 - **1. المخطط والترحيل `#119` ومزامنة الإصدار (`119` ترحيلًا إجمالًا):**

@@ -610,31 +610,26 @@ export class EncountersService {
     const skip = (page - 1) * limit;
 
     // 1. بناء شروط الفلترة
-    const andConditions: Prisma.EncounterWhereInput[] = [];
-    if (patientGender) {
-      andConditions.push({ patient: { gender: patientGender } });
-    }
-    if (search) {
-      andConditions.push({
-        OR: [
-          {
-            patient: {
-              fullName: { contains: search, mode: 'insensitive' },
-            },
-          },
-          { patient: { mrn: { contains: search, mode: 'insensitive' } } },
-          { id: isNaN(Number(search)) ? undefined : Number(search) },
-        ],
-      });
-    }
-
     const where: Prisma.EncounterWhereInput = {
       hospitalId,
       isDeleted: false,
       patientId: patientId ? Number(patientId) : undefined,
       type: type || undefined,
       status: status || undefined,
-      ...(andConditions.length > 0 ? { AND: andConditions } : {}),
+      ...(patientGender ? { patient: { gender: patientGender } } : {}),
+      ...(search
+        ? {
+            OR: [
+              {
+                patient: {
+                  fullName: { contains: search, mode: 'insensitive' },
+                },
+              },
+              { patient: { mrn: { contains: search, mode: 'insensitive' } } },
+              { id: isNaN(Number(search)) ? undefined : Number(search) },
+            ],
+          }
+        : {}),
     };
 
     // 2. الاستعلام مع جلب العلاقات (Include) 👈 هذا هو الجزء الناقص

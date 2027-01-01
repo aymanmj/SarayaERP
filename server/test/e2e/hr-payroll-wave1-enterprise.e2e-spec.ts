@@ -81,28 +81,31 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
       },
     });
 
-    const fy = await db.financialYear.create({
-      data: {
-        hospitalId,
-        name: 'FY 2026',
-        code: 'FY-2026',
-        startDate: new Date('2026-01-01T00:00:00.000Z'),
-        endDate: new Date('2026-12-31T23:59:59.999Z'),
-        status: 'OPEN',
-        isCurrent: true,
-      },
-    });
-    await db.financialPeriod.createMany({
-      data: [11, 12].map((m) => ({
-        financialYearId: fy.id,
-        periodIndex: m,
-        periodCode: `2026-${String(m).padStart(2, '0')}`,
-        monthStartDate: new Date(Date.UTC(2026, m - 1, 1)),
-        monthEndDate: new Date(Date.UTC(2026, m, 0, 23, 59, 59, 999)),
-        numberOfDays: m === 11 ? 30 : 31,
-        isOpen: true,
-      })),
-    });
+    const nowYear = new Date().getUTCFullYear();
+    for (const yr of new Set([2026, nowYear])) {
+      const fy = await db.financialYear.create({
+        data: {
+          hospitalId,
+          name: `FY ${yr}`,
+          code: `FY-${yr}`,
+          startDate: new Date(Date.UTC(yr, 0, 1)),
+          endDate: new Date(Date.UTC(yr + 1, 0, 1) - 1),
+          status: 'OPEN',
+          isCurrent: yr === nowYear,
+        },
+      });
+      await db.financialPeriod.createMany({
+        data: Array.from({ length: 12 }, (_, m) => ({
+          financialYearId: fy.id,
+          periodIndex: m + 1,
+          periodCode: `${yr}-${String(m + 1).padStart(2, '0')}`,
+          monthStartDate: new Date(Date.UTC(yr, m, 1)),
+          monthEndDate: new Date(Date.UTC(yr, m + 1, 1) - 1),
+          numberOfDays: new Date(Date.UTC(yr, m + 1, 0)).getUTCDate(),
+          isOpen: true,
+        })),
+      });
+    }
 
     const cc = await db.costCenter.create({
       data: {
