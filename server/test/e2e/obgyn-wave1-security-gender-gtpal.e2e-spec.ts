@@ -19,6 +19,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
   let tokenA: string;
   let doctorAId: number;
   let witnessAId: number;
+  let witnessToken: string;
 
   let hospitalB: number;
   let tokenB: string;
@@ -66,9 +67,10 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
 
     const witnessA = await auth.createTestUser('ob-witness-a', 'synthetic', {
       hospitalId: hospitalA,
-      permissions: perms,
+      permissions: [...perms, 'obgyn:witness'],
     });
     witnessAId = witnessA.user.id;
+    witnessToken = witnessA.accessToken;
 
     const hospB = await db.hospital.create({
       data: { code: 'OB-HOSP-B', name: 'مستشفى ب الاختباري' },
@@ -257,10 +259,45 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
       .expect(201);
     const caseAId = (caseARes.body as { id: number }).id;
 
+    const consent = async (
+      formType: import('@prisma/client').ConsentFormType,
+    ) =>
+      (
+        await db.consentForm.create({
+          data: {
+            hospitalId: hospitalA,
+            patientId: femaleAId,
+            formType,
+            title: 'Synthetic consent',
+            content: 'Synthetic procedure',
+            status: 'SIGNED',
+            signedAt: new Date(),
+            signedByRef: 'Patient',
+            signature: 'fixture',
+          },
+        })
+      ).id;
+    const approve = (
+      r: { body: unknown },
+      token = witnessToken,
+      barcode = 'STRAW-004',
+    ) =>
+      request(app.getHttpServer())
+        .post(
+          '/obgyn/fertility/cryo/requests/' +
+            (r.body as { requestId: number }).requestId +
+            '/confirm',
+        )
+        .auth(token, { type: 'bearer' })
+        .send({ scannedBarcode: barcode, patientMrn: 'OB-FA-1' });
     const cycleARes = await request(app.getHttpServer())
       .post('/obgyn/fertility/cycles')
       .auth(tokenA, { type: 'bearer' })
-      .send({ fertilityCaseId: caseAId, cycleType: 'ICSI' })
+      .send({
+        consentFormId: await consent('IVF'),
+        fertilityCaseId: caseAId,
+        cycleType: 'ICSI',
+      })
       .expect(201);
     const cycleAId = (cycleARes.body as { id: number }).id;
 
@@ -333,7 +370,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
       .expect(404);
 
     // 4. CryoBank freeze -> thaw -> discard (4-eyes Dual Witness) + chained AuditLog
-    const cryoRes = await request(app.getHttpServer())
+    const freezeReq = await request(app.getHttpServer())
       .post('/obgyn/fertility/cryo/items')
       .auth(tokenA, { type: 'bearer' })
       .send({
@@ -342,24 +379,35 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
         itemType: 'EMBRYO_D5',
         ivfCycleId: cycleAId,
         strawCount: 2,
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_FREEZE'),
         witnessUserId: witnessAId,
       })
       .expect(201);
+    const cryoRes = await approve(freezeReq).expect(201);
     const cryoId = (cryoRes.body as { id: number }).id;
 
-    await request(app.getHttpServer())
+    const thawReq = await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/thaw`)
       .auth(tokenA, { type: 'bearer' })
-      .send({ witnessUserId: witnessAId })
+      .send({
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_THAW'),
+        witnessUserId: witnessAId,
+      })
       .expect(200);
-    await request(app.getHttpServer())
+    await approve(thawReq).expect(201);
+    const discardReq = await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/discard`)
       .auth(tokenA, { type: 'bearer' })
       .send({
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_DISCARD'),
         witnessUserId: witnessAId,
         discardReason: 'موافقة موثّقة من الزوجين للإتلاف',
       })
       .expect(200);
+    await approve(discardReq).expect(201);
     await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/discard`)
       .auth(tokenA, { type: 'bearer' })
@@ -389,6 +437,7 @@ describe('OB-Wave 1: Multi-Tenant IDOR Closure, Gender Guards, GTPAL Twin Math, 
         deliveryMethod: 'NVD',
         babyCount: 2,
         isPreterm: false,
+        consentFormId: await consent('OB_DELIVERY'),
         bloodLoss: 300,
         babies: [
           {

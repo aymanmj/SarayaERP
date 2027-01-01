@@ -155,236 +155,251 @@ export class BillingService {
     options: CreateInterimInvoiceDto = {},
   ) {
     const invoice = await this.prisma.$transaction(
-      async (tx) => {
-        const encounter = await tx.encounter.findFirst({
-          where: { id: encounterId, hospitalId, isDeleted: false },
-          include: {
-            patient: {
-              include: { insurancePolicy: true },
-            },
-          },
-        });
-
-        if (!encounter) throw new NotFoundException('الحالة غير موجودة.');
-        await tx.$queryRaw`SELECT "id" FROM "Patient" WHERE "id" = ${encounter.patientId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
-        await tx.$queryRaw`SELECT "id" FROM "Encounter" WHERE "id" = ${encounterId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
-        const cutoff = options.cutoffDate
-          ? new Date(options.cutoffDate)
-          : new Date();
-        if (!Number.isFinite(cutoff.getTime()) || cutoff.getTime() > Date.now())
-          throw new BadRequestException('تاريخ القطع غير صالح أو في المستقبل');
-        const room = await pendingRoomCharges(
-          tx,
-          hospitalId,
-          encounterId,
-          cutoff,
-        );
-        if (room.reviewReason) throw new BadRequestException(room.reviewReason);
-        for (const charge of room.charges)
-          await tx.encounterCharge.create({ data: charge });
-
-        const charges = await tx.encounterCharge.findMany({
-          where: {
-            hospitalId,
-            encounterId,
-            createdAt: { lte: cutoff },
-            ...(options.chargeIds?.length
-              ? { id: { in: options.chargeIds } }
-              : {}),
-            sourceType: { not: 'PHARMACY_PRESCRIPTION' },
-            OR: [{ invoiceId: null }, { invoice: { status: 'CANCELLED' } }],
-          },
-          include: { serviceItem: true },
-        });
-
-        if (charges.length === 0)
-          throw new BadRequestException('لا توجد بنود للفوترة.');
-
-        // ✅ تحديث أسعار البنود غير المفوترة طبقاً لأحدث تسعيرة في النظام قبل إنشاء الفاتورة
-        for (const charge of charges) {
-          if (charge.roomBillingKey || charge.sourceType !== 'MANUAL') continue;
-          const currentPrice = await this.priceLists.getServicePrice(
-            hospitalId,
-            charge.serviceItemId,
-            encounter.patient.insurancePolicy?.id ?? 0,
-          );
-
-          const quantity = charge.quantity.toString();
-          const newTotalAmount = Money.lineTotal(currentPrice, quantity);
-
-          if (!Money.eq(Money.fromPrisma(charge.unitPrice), currentPrice)) {
-            await tx.encounterCharge.update({
-              where: { id: charge.id },
-              data: {
-                unitPrice: Money.toDb(currentPrice),
-                totalAmount: newTotalAmount,
-              },
-            });
-            charge.unitPrice = new Prisma.Decimal(Money.toDb(currentPrice));
-            charge.totalAmount = new Prisma.Decimal(newTotalAmount);
-          }
-        }
-
-        // Filter charges to only include priced ones (unitPrice > 0)
-        const pricedCharges = charges.filter((c) =>
-          Money.decimal(c.unitPrice).gt(0),
-        );
-
-        if (pricedCharges.length === 0) {
-          throw new BadRequestException(
-            'كل البنود غير مسعرة. يرجى تسعير البنود أولاً أو إلغائها.',
-          );
-        }
-
-        let totalAmount = 0;
-        let totalPatientShare = 0;
-        let totalInsuranceShare = 0;
-
-        // ✅ استخدام النوع المعرف مسبقاً
-        const calculationDetails: CalculationDetail[] = [];
-
-        for (const charge of pricedCharges) {
-          const itemAmount = Money.fromPrisma(charge.totalAmount);
-
-          const result = await this.insuranceCalc.calculateCoverage(
-            encounter.patientId,
-            charge.serviceItemId,
-            itemAmount,
-            charge.roomBillingKey && charge.roomAllocation
-              ? {
-                  preserveServicePrice: true,
-                  benefitUnits: (() => {
-                    const part = charge.roomAllocation as {
-                      occupiedMilliseconds: number;
-                      periodMilliseconds: number;
-                    };
-                    return Money.decimal(part.occupiedMilliseconds)
-                      .dividedBy(part.periodMilliseconds)
-                      .toString();
-                  })(),
-                }
-              : charge.sourceType !== 'MANUAL'
-                ? { preserveServicePrice: true }
-                : undefined,
-          );
-
-          if (result.requiresPreAuth && !result.preAuthCode) {
-            this.logger.warn(
-              `Service Item #${charge.serviceItemId} requires Pre-Auth but none found.`,
-            );
-          }
-
-          const finalItemAmount =
-            result.contractedPrice !== undefined
-              ? result.contractedPrice
-              : itemAmount;
-
-          totalAmount = Money.add(totalAmount, finalItemAmount);
-          totalPatientShare = Money.add(totalPatientShare, result.patientShare);
-          totalInsuranceShare = Money.add(
-            totalInsuranceShare,
-            result.insuranceShare,
-          );
-
-          calculationDetails.push({
-            chargeId: charge.id,
-            ...result,
-          });
-        }
-
-        // ✅ تقريب المبالغ للتخزين باستخدام Money Utility
-        totalAmount = Money.toDb(totalAmount);
-        totalPatientShare = Money.toDb(totalPatientShare);
-        totalInsuranceShare = Money.toDb(
-          Money.sub(totalAmount, totalPatientShare),
-        ); // الباقي للتأمين لضمان التطابق
-
-        // تحديد الشركة فقط إذا كان المبلغ > 0
-        const hasInsuranceShare = totalInsuranceShare > 0;
-        const insuranceProviderId = hasInsuranceShare
-          ? encounter.patient.insurancePolicy?.insuranceProviderId
-          : null;
-        const coveragePolicyId = hasInsuranceShare
-          ? (encounter.patient.insurancePolicy?.id ??
-            encounter.patient.insurancePolicyId ??
-            null)
-          : null;
-
-        const issueDate = new Date();
-
-        const { financialYear, period } =
-          await this.accounting.validateDateInOpenPeriod(hospitalId, issueDate);
-
-        const createdInvoice = await tx.invoice.create({
-          data: {
-            hospitalId,
-            patientId: encounter.patientId,
-            encounterId: encounter.id,
-            status: InvoiceStatus.ISSUED,
-            totalAmount,
-            discountAmount: 0,
-            paidAmount: 0,
-            currency: 'LYD',
-            patientShare: totalPatientShare,
-            insuranceShare: totalInsuranceShare,
-            insuranceProviderId,
-            coveragePolicyId,
-            claimStatus: hasInsuranceShare ? 'PENDING' : null,
-            financialYearId: financialYear.id,
-            financialPeriodId: period.id,
-          },
-        });
-
-        for (const req of calculationDetails) {
-          const chargeUpdateData: Prisma.EncounterChargeUncheckedUpdateManyInput =
-            { invoiceId: createdInvoice.id };
-          if (req.contractedPrice !== undefined) {
-            chargeUpdateData.totalAmount = req.contractedPrice;
-          }
-          const linked = await tx.encounterCharge.updateMany({
-            where: {
-              id: req.chargeId,
-              hospitalId,
-              encounterId,
-              sourceType: { not: 'PHARMACY_PRESCRIPTION' },
-              OR: [{ invoiceId: null }, { invoice: { status: 'CANCELLED' } }],
-            },
-            data: chargeUpdateData,
-          });
-          if (linked.count !== 1)
-            throw new BadRequestException(
-              'تغيرت بنود الفاتورة أثناء الإصدار. أعد تحميل الحالة',
-            );
-        }
-
-        await this.accounting.recordInvoiceEntry({
-          invoiceId: createdInvoice.id,
-          hospitalId,
-          userId,
-          prisma: tx,
-        });
-        await captureInvoiceSnapshot(tx, hospitalId, createdInvoice.id);
-        if (options.autoApplyDeposit) {
-          const wallet =
-            await this.patientDeposit.getPatientDepositBalanceInternal(
-              tx,
-              hospitalId,
-              encounter.patientId,
-            );
-          if (wallet.availableBalance.gt(0))
-            await this.patientDeposit.applyDepositToInvoice(
-              hospitalId,
-              userId ?? 0,
-              { invoiceId: createdInvoice.id, requestId: '' },
-              tx,
-              `interim:${createdInvoice.id}`,
-            );
-        }
-        return createdInvoice;
-      },
+      (tx) =>
+        this.issueInTransaction(tx, encounterId, hospitalId, userId, options),
       { maxWait: 10000, timeout: 20000 },
     );
+    this.publishIssued(invoice, hospitalId, userId);
+    return this.prisma.invoice.findUnique({
+      where: { id: invoice.id },
+      include: {
+        charges: true,
+        payments: true,
+        insuranceProvider: true,
+      },
+    });
+  }
 
+  async issueInTransaction(
+    tx: Prisma.TransactionClient,
+    encounterId: number,
+    hospitalId: number,
+    userId?: number,
+    options: CreateInterimInvoiceDto = {},
+  ) {
+    const encounter = await tx.encounter.findFirst({
+      where: { id: encounterId, hospitalId, isDeleted: false },
+      include: {
+        patient: {
+          include: { insurancePolicy: true },
+        },
+      },
+    });
+
+    if (!encounter) throw new NotFoundException('الحالة غير موجودة.');
+    await tx.$queryRaw`SELECT "id" FROM "Patient" WHERE "id" = ${encounter.patientId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "Encounter" WHERE "id" = ${encounterId} AND "hospitalId" = ${hospitalId} FOR UPDATE`;
+    const cutoff = options.cutoffDate
+      ? new Date(options.cutoffDate)
+      : new Date();
+    if (!Number.isFinite(cutoff.getTime()) || cutoff.getTime() > Date.now())
+      throw new BadRequestException('تاريخ القطع غير صالح أو في المستقبل');
+    const room = await pendingRoomCharges(tx, hospitalId, encounterId, cutoff);
+    if (room.reviewReason) throw new BadRequestException(room.reviewReason);
+    for (const charge of room.charges)
+      await tx.encounterCharge.create({ data: charge });
+
+    const charges = await tx.encounterCharge.findMany({
+      where: {
+        hospitalId,
+        encounterId,
+        createdAt: { lte: cutoff },
+        ...(options.chargeIds?.length ? { id: { in: options.chargeIds } } : {}),
+        sourceType: { not: 'PHARMACY_PRESCRIPTION' },
+        OR: [{ invoiceId: null }, { invoice: { status: 'CANCELLED' } }],
+      },
+      include: { serviceItem: true },
+    });
+
+    if (charges.length === 0)
+      throw new BadRequestException('لا توجد بنود للفوترة.');
+
+    // ✅ تحديث أسعار البنود غير المفوترة طبقاً لأحدث تسعيرة في النظام قبل إنشاء الفاتورة
+    for (const charge of charges) {
+      if (charge.roomBillingKey || charge.sourceType !== 'MANUAL') continue;
+      const currentPrice = await this.priceLists.getServicePrice(
+        hospitalId,
+        charge.serviceItemId,
+        encounter.patient.insurancePolicy?.id ?? 0,
+      );
+
+      const quantity = charge.quantity.toString();
+      const newTotalAmount = Money.lineTotal(currentPrice, quantity);
+
+      if (!Money.eq(Money.fromPrisma(charge.unitPrice), currentPrice)) {
+        await tx.encounterCharge.update({
+          where: { id: charge.id },
+          data: {
+            unitPrice: Money.toDb(currentPrice),
+            totalAmount: newTotalAmount,
+          },
+        });
+        charge.unitPrice = new Prisma.Decimal(Money.toDb(currentPrice));
+        charge.totalAmount = new Prisma.Decimal(newTotalAmount);
+      }
+    }
+
+    // Filter charges to only include priced ones (unitPrice > 0)
+    const pricedCharges = charges.filter((c) =>
+      Money.decimal(c.unitPrice).gt(0),
+    );
+
+    if (pricedCharges.length === 0) {
+      throw new BadRequestException(
+        'كل البنود غير مسعرة. يرجى تسعير البنود أولاً أو إلغائها.',
+      );
+    }
+
+    let totalAmount = 0;
+    let totalPatientShare = 0;
+    let totalInsuranceShare = 0;
+
+    // ✅ استخدام النوع المعرف مسبقاً
+    const calculationDetails: CalculationDetail[] = [];
+
+    for (const charge of pricedCharges) {
+      const itemAmount = Money.fromPrisma(charge.totalAmount);
+
+      const result = await this.insuranceCalc.calculateCoverage(
+        encounter.patientId,
+        charge.serviceItemId,
+        itemAmount,
+        charge.roomBillingKey && charge.roomAllocation
+          ? {
+              preserveServicePrice: true,
+              benefitUnits: (() => {
+                const part = charge.roomAllocation as {
+                  occupiedMilliseconds: number;
+                  periodMilliseconds: number;
+                };
+                return Money.decimal(part.occupiedMilliseconds)
+                  .dividedBy(part.periodMilliseconds)
+                  .toString();
+              })(),
+            }
+          : charge.sourceType !== 'MANUAL'
+            ? { preserveServicePrice: true }
+            : undefined,
+      );
+
+      if (result.requiresPreAuth && !result.preAuthCode) {
+        this.logger.warn(
+          `Service Item #${charge.serviceItemId} requires Pre-Auth but none found.`,
+        );
+      }
+
+      const finalItemAmount =
+        result.contractedPrice !== undefined
+          ? result.contractedPrice
+          : itemAmount;
+
+      totalAmount = Money.add(totalAmount, finalItemAmount);
+      totalPatientShare = Money.add(totalPatientShare, result.patientShare);
+      totalInsuranceShare = Money.add(
+        totalInsuranceShare,
+        result.insuranceShare,
+      );
+
+      calculationDetails.push({
+        chargeId: charge.id,
+        ...result,
+      });
+    }
+
+    // ✅ تقريب المبالغ للتخزين باستخدام Money Utility
+    totalAmount = Money.toDb(totalAmount);
+    totalPatientShare = Money.toDb(totalPatientShare);
+    totalInsuranceShare = Money.toDb(Money.sub(totalAmount, totalPatientShare)); // الباقي للتأمين لضمان التطابق
+
+    // تحديد الشركة فقط إذا كان المبلغ > 0
+    const hasInsuranceShare = totalInsuranceShare > 0;
+    const insuranceProviderId = hasInsuranceShare
+      ? encounter.patient.insurancePolicy?.insuranceProviderId
+      : null;
+    const coveragePolicyId = hasInsuranceShare
+      ? (encounter.patient.insurancePolicy?.id ??
+        encounter.patient.insurancePolicyId ??
+        null)
+      : null;
+
+    const issueDate = new Date();
+
+    const { financialYear, period } =
+      await this.accounting.validateDateInOpenPeriod(hospitalId, issueDate);
+
+    const createdInvoice = await tx.invoice.create({
+      data: {
+        hospitalId,
+        patientId: encounter.patientId,
+        encounterId: encounter.id,
+        status: InvoiceStatus.ISSUED,
+        totalAmount,
+        discountAmount: 0,
+        paidAmount: 0,
+        currency: 'LYD',
+        patientShare: totalPatientShare,
+        insuranceShare: totalInsuranceShare,
+        insuranceProviderId,
+        coveragePolicyId,
+        claimStatus: hasInsuranceShare ? 'PENDING' : null,
+        financialYearId: financialYear.id,
+        financialPeriodId: period.id,
+      },
+    });
+
+    for (const req of calculationDetails) {
+      const chargeUpdateData: Prisma.EncounterChargeUncheckedUpdateManyInput = {
+        invoiceId: createdInvoice.id,
+      };
+      if (req.contractedPrice !== undefined) {
+        chargeUpdateData.totalAmount = req.contractedPrice;
+      }
+      const linked = await tx.encounterCharge.updateMany({
+        where: {
+          id: req.chargeId,
+          hospitalId,
+          encounterId,
+          sourceType: { not: 'PHARMACY_PRESCRIPTION' },
+          OR: [{ invoiceId: null }, { invoice: { status: 'CANCELLED' } }],
+        },
+        data: chargeUpdateData,
+      });
+      if (linked.count !== 1)
+        throw new BadRequestException(
+          'تغيرت بنود الفاتورة أثناء الإصدار. أعد تحميل الحالة',
+        );
+    }
+
+    await this.accounting.recordInvoiceEntry({
+      invoiceId: createdInvoice.id,
+      hospitalId,
+      userId,
+      prisma: tx,
+    });
+    await captureInvoiceSnapshot(tx, hospitalId, createdInvoice.id);
+    if (options.autoApplyDeposit) {
+      const wallet = await this.patientDeposit.getPatientDepositBalanceInternal(
+        tx,
+        hospitalId,
+        encounter.patientId,
+      );
+      if (wallet.availableBalance.gt(0))
+        await this.patientDeposit.applyDepositToInvoice(
+          hospitalId,
+          userId ?? 0,
+          { invoiceId: createdInvoice.id, requestId: '' },
+          tx,
+          `interim:${createdInvoice.id}`,
+        );
+    }
+    return createdInvoice;
+  }
+
+  publishIssued(
+    invoice: import('@prisma/client').Invoice,
+    hospitalId: number,
+    userId?: number,
+  ) {
     this.eventEmitter.emit(
       'invoice.issued',
       new InvoiceIssuedEvent(
@@ -398,17 +413,7 @@ export class BillingService {
         invoice.insuranceProviderId ?? undefined,
       ),
     );
-
-    return this.prisma.invoice.findUnique({
-      where: { id: invoice.id },
-      include: {
-        charges: true,
-        payments: true,
-        insuranceProvider: true,
-      },
-    });
   }
-
   /**
    * إصدار فاتورة مرحلية (Interim Staged Invoice) للحالات السريرية
    * تفوتر البنود المتراكمة حتى تاريخ محدد وتتيح تسوية وتطبيق الدفعات تحت الحساب المتاحة تلقائياً

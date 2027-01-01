@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion as Motion } from 'framer-motion';
 import { ChevronLeft } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -14,7 +14,7 @@ export default function Hero() {
       </div>
 
       <div className="container relative z-10 text-center px-4">
-        <motion.div 
+        <Motion.div
           initial={{ opacity: 0, y: 30 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.8 }}
@@ -43,7 +43,7 @@ export default function Hero() {
               تحميل تطبيق المنظومة
             </Link>
           </div>
-        </motion.div>
+        </Motion.div>
       </div>
     </section>
   );

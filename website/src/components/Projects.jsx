@@ -1,12 +1,12 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion as Motion } from 'framer-motion';
 
 export default function Projects() {
   return (
     <section id="about" className="py-24 bg-white relative">
       <div className="container px-4 flex flex-col lg:flex-row items-center gap-16">
         
-        <motion.div 
+        <Motion.div
           initial={{ opacity: 0, x: 50 }}
           whileInView={{ opacity: 1, x: 0 }}
           viewport={{ once: true }}
@@ -37,9 +37,9 @@ export default function Projects() {
               <span className="text-saraya-blue font-bold">أمان وموثوقية</span>
             </div>
           </div>
-        </motion.div>
+        </Motion.div>
 
-        <motion.div 
+        <Motion.div
           initial={{ opacity: 0, scale: 0.9 }}
           whileInView={{ opacity: 1, scale: 1 }}
           viewport={{ once: true }}
@@ -57,7 +57,7 @@ export default function Projects() {
                </div>
             </div>
           </div>
-        </motion.div>
+        </Motion.div>
 
       </div>
     </section>

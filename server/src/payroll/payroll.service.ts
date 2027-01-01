@@ -2744,8 +2744,20 @@ export class PayrollService {
       );
     }
 
+    const posted = run.status !== PayrollStatus.APPROVED;
+    // A split entry has no bank allocation per employee. Never present it as a full bank batch.
+    if (posted && run.paymentMethod !== 'BANK') {
+      throw new BadRequestException(
+        'لا تتوفر حافظة مصرفية مفصلة للصرف النقدي أو المختلط.',
+      );
+    }
     const rows = run.slips
-      .filter((s) => !s.isHold && Money.isPositive(s.netSalary))
+      .filter(
+        (s) =>
+          !s.isHold &&
+          (posted ? s.isPaid && s.holdReleaseEntryId === null : !s.isPaid) &&
+          Money.isPositive(s.netSalary),
+      )
       .map((s, idx) => ({
         seq: idx + 1,
         employeeNo: s.employee?.employeeNo ?? `USR-${s.userId ?? s.id}`,
@@ -2759,6 +2771,12 @@ export class PayrollService {
         reference: `SAL-${run.year}${String(run.month).padStart(2, '0')}-${run.id}-${s.id}`,
       }));
 
+    const exportedNet = Money.sumPosted(...rows.map((r) => r.netSalary));
+    if (posted && !Money.eq(exportedNet, run.bankDisbursedAmount)) {
+      throw new BadRequestException(
+        'مجموع الحافظة لا يطابق الصرف المصرفي الأصلي.',
+      );
+    }
     if (format === 'json') {
       return {
         hospitalName: run.hospital.name,
@@ -2766,7 +2784,8 @@ export class PayrollService {
         year: run.year,
         runId: run.id,
         status: run.status,
-        totalNet: Money.toDbString(run.totalNet),
+        totalNet: Money.toDbString(exportedNet),
+        runTotalNet: Money.toDbString(run.totalNet),
         count: rows.length,
         rows,
       };

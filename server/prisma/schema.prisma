@@ -2113,6 +2113,8 @@ model ObstetricHistory {
 }
 
 model DeliveryAdmission {
+  consentException String?
+  billingIssue String?
   id                    Int              @id @default(autoincrement())
   encounterId           Int              @unique
   deliveryMethod        DeliveryMethod
@@ -2226,7 +2228,7 @@ model CtgTelemetryPoint {
   decelerationType String?  @db.VarChar(24)
   uterineTocometry Int?
   deviceSource     String?  @db.VarChar(64)
-  category         String   @default("CATEGORY_I") @db.VarChar(16)
+  category         String   @default("INCOMPLETE") @db.VarChar(16)
   recordedById     Int?
 
   hospital   Hospital  @relation(fields: [hospitalId], references: [id])
@@ -2609,6 +2611,7 @@ model CryoCanister {
 }
 
 model CryoItem {
+  custodyVersion Int @default(0)
   id         Int          @id @default(autoincrement())
   canisterId Int
   patientId  Int
@@ -2709,6 +2712,7 @@ model FertilityCase {
 }
 
 model IVFCycle {
+  monitoringVersion Int @default(0)
   id              Int       @id @default(autoincrement())
   fertilityCaseId Int
   cycleNumber     Int       @default(1)
@@ -6018,6 +6022,8 @@ model UserDevice {
 // ==========================================
 
 model ConsentForm {
+  usedAt DateTime?
+  validUntil DateTime?
   id          Int             @id @default(autoincrement())
   hospitalId  Int
   patientId   Int
@@ -6049,6 +6055,11 @@ enum ConsentStatus {
 }
 
 enum ConsentFormType {
+  OB_DELIVERY
+  IVF
+  CRYO_FREEZE
+  CRYO_THAW
+  CRYO_DISCARD
   GENERAL
   SURGERY
   ANESTHESIA
@@ -9996,4 +10007,53 @@ model NotificationDeliveryLog {
   @@index([hospitalId, createdAt])
   @@index([hospitalId, status])
   @@index([hospitalId, channel])
+}
+
+model CryoRequest {
+  id Int @id @default(autoincrement())
+  hospitalId Int
+  patientId Int
+  itemId Int?
+  version Int
+  action String
+  performerId Int
+  witnessId Int
+  consentId Int
+  barcode String
+  payload Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  confirmedAt DateTime?
+  rejectedAt DateTime?
+  @@index([hospitalId,witnessId,expiresAt])
+}
+
+model CryoRenewal {
+  id Int @id @default(autoincrement())
+  hospitalId Int
+  itemId Int
+  requestId String
+  years Int
+  invoiceId Int @unique
+  amount Decimal @db.Decimal(18,3)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  @@unique([hospitalId,requestId])
+}
+
+model ObSafetyAlert {
+  id Int @id @default(autoincrement())
+  hospitalId Int
+  encounterId Int
+  kind String
+  assigneeId Int
+  departmentId Int?
+  createdAt DateTime @default(now())
+  nextAttempt DateTime @default(now())
+  attempts Int @default(0)
+  acknowledgedAt DateTime?
+  acknowledgedBy Int?
+  recipients Int[] @default([])
+  @@index([acknowledgedAt,nextAttempt])
+  @@index([hospitalId, encounterId])
 }

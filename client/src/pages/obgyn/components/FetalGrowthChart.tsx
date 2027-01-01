@@ -9,11 +9,12 @@ interface Props {
   visits: GrowthVisit[];
 }
 
-// Hadlock reference percentiles (grams) at gestational weeks 20..40
-const REF_WEEKS = [20, 24, 28, 32, 36, 40];
-const REF_P10 = [280, 560, 1000, 1600, 2350, 3000];
-const REF_P50 = [330, 670, 1200, 1950, 2800, 3500];
-const REF_P90 = [390, 810, 1450, 2350, 3300, 4100];
+// Kiserud et al. (2017), WHO Fetal Growth Charts, table 11, sex-independent.
+// https://doi.org/10.1371/journal.pmed.1002220
+const REF_WEEKS=Array.from({length:21},(_,i)=>20+i);
+const REF_P10=[286,345,412,489,576,673,780,898,1026,1165,1313,1470,1635,1807,1985,2167,2352,2537,2723,2905,3084];
+const REF_P50=[330,398,476,565,665,778,902,1039,1189,1350,1523,1707,1901,2103,2312,2527,2745,2966,3186,3403,3617];
+const REF_P90=[380,458,548,650,765,894,1038,1196,1368,1554,1753,1964,2187,2419,2659,2904,3153,3403,3652,3897,4135];
 
 export function FetalGrowthChart({ visits }: Props) {
   const efwPoints = visits
@@ -33,8 +34,11 @@ export function FetalGrowthChart({ visits }: Props) {
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
 
-  const xOf = (w: number) => padL + ((Math.min(42, Math.max(18, w)) - 18) / 24) * plotW;
-  const yOf = (g: number) => padT + ((4500 - Math.min(4500, Math.max(0, g))) / 4500) * plotH;
+  const top=Math.max(4500,...efwPoints.map(v=>v.efwGrams??0));
+  const first=Math.min(18,...efwPoints.map(v=>v.gestationalWeek??18));
+  const last=Math.max(42,...efwPoints.map(v=>v.gestationalWeek??42));
+  const xOf = (w: number) => padL + ((w-first)/(last-first)) * plotW;
+  const yOf = (g: number) => padT + ((top-g)/top) * plotH;
 
   const refPoly = (arr: number[]) =>
     REF_WEEKS.map((w, i) => `${xOf(w)},${yOf(arr[i])}`).join(" ");
@@ -46,7 +50,7 @@ export function FetalGrowthChart({ visits }: Props) {
   return (
     <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
       <div className="text-xs font-bold text-sky-400">
-        منحنى نمو الجنين (Fetal Growth Curve — Hadlock EFW g)
+        منحنى نمو الجنين • الوزن التقديري بالغرام ومئينات WHO للأسبوع 20–40
       </div>
       <svg
         viewBox={`0 0 ${W} ${H}`}
@@ -75,7 +79,7 @@ export function FetalGrowthChart({ visits }: Props) {
             </text>
           </g>
         ))}
-        {REF_WEEKS.map((w) => (
+        {REF_WEEKS.filter(w=>w%4===0).map((w) => (
           <text
             key={w}
             x={xOf(w)}
@@ -123,8 +127,8 @@ export function FetalGrowthChart({ visits }: Props) {
       </svg>
       <div className="flex flex-wrap justify-center gap-4 text-[10px] text-slate-400">
         <span>— الوزن التقديري المقاس (EFW)</span>
-        <span className="text-emerald-400">--- المرجع المتوسط (P50)</span>
-        <span>--- النطاق الطبيعي (P10 / P90)</span>
+        <span className="text-emerald-400">--- الوسيط المرجعي (P50)</span>
+        <span>--- مرجع WHO للمقارنة (P10 / P90)</span>
       </div>
     </div>
   );

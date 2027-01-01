@@ -5,7 +5,7 @@
   "releaseDate": "2026-12-06",
   "minUpgradeFrom": "2.0.0",
   "requiredIntermediateReleases": [],
-  "schemaMigrationHead": "20270101210000_obgyn_wave3b_meditex_ideas_full_suite",
+  "schemaMigrationHead": "20270101230000_obgyn_wave4_safety",
   "images": {
     "backend": "ghcr.io/aymanmj/saraya-backend",
     "frontend": "ghcr.io/aymanmj/saraya-frontend"

@@ -32,44 +32,38 @@ describe("OB-Wave 2 Epic Stork Components", () => {
     mockPrintElement.mockReset();
   });
 
-  it("renders LaborPartogramPanel SVG with WHO alert/action line warnings", async () => {
+  it("renders LaborPartogramPanel SVG with WHO LCG plateau review", async () => {
     mockGet.mockResolvedValueOnce({
       data: {
         activePhaseStartIso: "2027-01-01T08:00:00.000Z",
-        activePhaseStartDilationCm: 4,
+        activePhaseStartDilationCm: 5,
         points: [
           {
             id: 1,
             recordedAtIso: "2027-01-01T08:00:00.000Z",
-            cervicalDilationCm: 4,
+            cervicalDilationCm: 5,
             fetalHeartRate: 140,
             contractionsPer10Min: 3,
             amnioticFluid: "CLEAR",
             hoursFromActiveStart: 0,
-            alertLineCm: 4,
-            actionLineCm: 4,
-            crossedAlertLine: false,
-            crossedActionLine: false,
+            reviewDue: false,
           },
           {
             id: 2,
             recordedAtIso: "2027-01-01T14:00:00.000Z",
-            cervicalDilationCm: 5.5,
+            cervicalDilationCm: 5,
             fetalHeartRate: 95,
             contractionsPer10Min: 6,
             amnioticFluid: "MECONIUM_THICK",
             hoursFromActiveStart: 6,
-            alertLineCm: 10,
-            actionLineCm: 6,
-            crossedAlertLine: true,
-            crossedActionLine: true,
+            reviewDue: true,
           },
         ],
         alerts: [
           {
-            code: "CROSSED_ACTION_LINE",
+            code: "LCG_REVIEW_DUE",
             severity: "CRITICAL",
-            titleAr: "تجاوز خط الإجراء (WHO Action Line)",
+            titleAr: "ثبات اتساع عنق الرحم يستدعي المراجعة",
             messageAr: "يتطلب مراجعة استشاري عاجلة.",
           },
         ],
@@ -80,7 +74,7 @@ describe("OB-Wave 2 Epic Stork Components", () => {
     render(<LaborPartogramPanel encounterId={12} />);
     await waitFor(() =>
       expect(
-        screen.getByText("تجاوز خط الإجراء (WHO Action Line)"),
+        screen.getByText("ثبات اتساع عنق الرحم يستدعي المراجعة"),
       ).toBeInTheDocument(),
     );
     expect(
@@ -220,7 +214,7 @@ describe("OB-Wave 2 Epic Stork Components", () => {
     expect(screen.getByText("EPDS: 15/30")).toBeInTheDocument();
   });
 
-  it("renders FetalGrowthChart SVG against Hadlock P10/P50/P90 curves", () => {
+  it("renders FetalGrowthChart SVG against WHO P10/P50/P90 curves", () => {
     render(
       <FetalGrowthChart
         visits={[

@@ -1,12 +1,12 @@
+import { checkConsent } from './ob-consent';
 import {
   Injectable,
+  ConflictException,
   NotFoundException,
   BadRequestException,
-  Logger,
 } from '@nestjs/common';
 import {
   ChargeSource,
-  CryoItemType,
   CycleType,
   EmbryoStatus,
   EncounterStatus,
@@ -18,14 +18,13 @@ import {
   Prisma,
 } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { NotificationsService } from '../../../notifications/notifications.service';
+
 import { BillingService } from '../../../billing/billing.service';
 import { Money } from '../../../common/utils/money.util';
 import { appendChainedAuditInTransaction } from '../../../audit/audit-chain';
 import { publishCommittedCriticalAudit } from '../../../audit/siem.logger';
 import {
   aggregateLabKpis,
-  computeCryoWitnessHash,
   computeIvfCycleKpis,
   evaluateCryoExpiryStatus,
   evaluateOhssRisk,
@@ -41,9 +40,6 @@ import {
   CreateAndrologyVisitDto,
   CreateCryoTankDto,
   CreateCryoCanisterDto,
-  CreateCryoItemDto,
-  ThawCryoItemDto,
-  DiscardCryoItemDto,
   RenewCryoStorageDto,
   VerifyCryoWitnessEventDto,
   CreateHormoneTestDto,
@@ -54,38 +50,11 @@ import {
 
 @Injectable()
 export class FertilityService {
-  private readonly logger = new Logger(FertilityService.name);
-
   constructor(
     private prisma: PrismaService,
-    private notifications: NotificationsService,
+
     private billingService: BillingService,
   ) {}
-
-  private async assertSignedConsent(
-    hospitalId: number,
-    allowedPatientIds: number[],
-    consentFormId: number,
-  ) {
-    const consent = await this.prisma.consentForm.findFirst({
-      where: {
-        id: consentFormId,
-        hospitalId,
-        isDeleted: false,
-      },
-      select: { id: true, status: true, patientId: true },
-    });
-    if (
-      !consent ||
-      consent.status !== 'SIGNED' ||
-      !allowedPatientIds.includes(consent.patientId)
-    ) {
-      throw new BadRequestException(
-        'يجب أن تكون الموافقة المستنيرة موقّعة (SIGNED) ومرتبطة بأحد الزوجين في المؤسسة.',
-      );
-    }
-    return consent;
-  }
 
   async getSignedConsentsForPatient(hospitalId: number, patientId: number) {
     return this.prisma.consentForm.findMany({
@@ -94,9 +63,12 @@ export class FertilityService {
         patientId,
         isDeleted: false,
         status: 'SIGNED',
+        usedAt: null,
+        OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
       },
       select: {
         id: true,
+        encounterId: true,
         formType: true,
         title: true,
         signedAt: true,
@@ -118,6 +90,7 @@ export class FertilityService {
         embryosDay5: true,
         embryosTransferred: true,
         embryosFrozen: true,
+        pregnancyResult: true,
         clinicalPregnancyConfirmed: true,
         ohssRiskLevel: true,
       },
@@ -138,6 +111,15 @@ export class FertilityService {
     const witness = await this.prisma.user.findFirst({
       where: {
         id: witnessUserId,
+        userRoles: {
+          some: {
+            role: {
+              rolePermissions: {
+                some: { permission: { code: 'obgyn:witness' } },
+              },
+            },
+          },
+        },
         hospitalId,
         isActive: true,
         isDeleted: false,
@@ -162,6 +144,15 @@ export class FertilityService {
         isActive: true,
         isDeleted: false,
         id: { not: excludeUserId },
+        userRoles: {
+          some: {
+            role: {
+              rolePermissions: {
+                some: { permission: { code: 'obgyn:witness' } },
+              },
+            },
+          },
+        },
       },
       select: { id: true, fullName: true, username: true },
       orderBy: { fullName: 'asc' },
@@ -424,7 +415,11 @@ export class FertilityService {
 
   // ===================== IVF Cycle =====================
 
-  async createCycle(hospitalId: number, dto: CreateIVFCycleDto) {
+  async createCycle(
+    hospitalId: number,
+    dto: CreateIVFCycleDto,
+    userId: number,
+  ) {
     const fc = await this.prisma.fertilityCase.findUnique({
       where: { id: dto.fertilityCaseId },
     });
@@ -432,27 +427,39 @@ export class FertilityService {
       throw new NotFoundException('ملف العقم غير موجود.');
     }
 
-    const lastCycle = await this.prisma.iVFCycle.findFirst({
-      where: { fertilityCaseId: dto.fertilityCaseId },
-      orderBy: { cycleNumber: 'desc' },
-    });
-
-    if (dto.consentFormId) {
-      const allowed = [fc.femalePatientId];
-      if (fc.malePatientId) allowed.push(fc.malePatientId);
-      await this.assertSignedConsent(hospitalId, allowed, dto.consentFormId);
-    }
-
-    return this.prisma.iVFCycle.create({
-      data: {
-        fertilityCaseId: dto.fertilityCaseId,
-        cycleNumber: (lastCycle?.cycleNumber ?? 0) + 1,
-        cycleType: (dto.cycleType as CycleType) ?? CycleType.ICSI,
-        protocol: dto.protocol,
-        startDate: dto.startDate ? new Date(dto.startDate) : undefined,
-        notes: dto.notes,
-        consentFormId: dto.consentFormId ?? null,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "FertilityCase" WHERE id=${fc.id} FOR UPDATE`;
+      await checkConsent(
+        tx,
+        hospitalId,
+        fc.femalePatientId,
+        'IVF',
+        dto.consentFormId,
+      );
+      const lastCycle = await tx.iVFCycle.findFirst({
+        where: { fertilityCaseId: fc.id },
+        orderBy: { cycleNumber: 'desc' },
+      });
+      const created = await tx.iVFCycle.create({
+        data: {
+          fertilityCaseId: dto.fertilityCaseId,
+          cycleNumber: (lastCycle?.cycleNumber ?? 0) + 1,
+          cycleType: (dto.cycleType as CycleType) ?? CycleType.ICSI,
+          protocol: dto.protocol,
+          startDate: dto.startDate ? new Date(dto.startDate) : undefined,
+          notes: dto.notes,
+          consentFormId: dto.consentFormId ?? null,
+        },
+      });
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'IVF_CYCLE_CREATED',
+        entity: 'IVFCycle',
+        entityId: created.id,
+        details: { consentFormId: dto.consentFormId, caseId: fc.id },
+      });
+      return created;
     });
   }
 
@@ -482,34 +489,103 @@ export class FertilityService {
       triggerDate,
       follicleMonitoringJson,
       ohssRiskLevel,
+      monitoringVersion,
+      consentFormId,
       ...rest
     } = dto;
 
-    if (dto.consentFormId) {
-      const allowed = [cycle.fertilityCase.femalePatientId];
-      if (cycle.fertilityCase.malePatientId) {
-        allowed.push(cycle.fertilityCase.malePatientId);
+    if (consentFormId !== undefined || ohssRiskLevel !== undefined)
+      throw new BadRequestException(
+        'لا يمكن تعديل الموافقة أو تجاوز نتيجة تقييم الخطر',
+      );
+    const saved = cycle.follicleMonitoringJson as {
+      entries?: unknown[];
+    } | null;
+    let merged = cycle.follicleMonitoringJson;
+    if (follicleMonitoringJson !== undefined) {
+      if (
+        !follicleMonitoringJson ||
+        typeof follicleMonitoringJson !== 'object' ||
+        Array.isArray(follicleMonitoringJson) ||
+        monitoringVersion !== cycle.monitoringVersion
+      )
+        throw new BadRequestException('أعد تحميل سجل المتابعة قبل التعديل');
+      const { entries, peakE2PgMl } = follicleMonitoringJson;
+      const old = saved?.entries ?? [];
+      if (entries !== undefined) {
+        if (!Array.isArray(entries) || entries.length <= old.length)
+          throw new BadRequestException('لا يمكن حذف قراءات سابقة');
+        const days = new Set<number>();
+        for (const entry of entries as Record<string, unknown>[]) {
+          if (
+            !entry ||
+            !Number.isInteger(entry.day) ||
+            Number(entry.day) < 1 ||
+            days.has(Number(entry.day)) ||
+            Object.values(entry).some(
+              (v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0,
+            )
+          )
+            throw new BadRequestException('قراءة غير صالحة أو يوم مكرر');
+          days.add(Number(entry.day));
+        }
+        const normalize = (v: unknown) =>
+          JSON.stringify(Object.entries(v as Record<string, unknown>).sort());
+        if (
+          old.some(
+            (x) =>
+              !(entries as unknown[]).some(
+                (y) => normalize(x) === normalize(y),
+              ),
+          )
+        )
+          throw new BadRequestException('تم تغيير قراءة سابقة');
       }
-      await this.assertSignedConsent(hospitalId, allowed, dto.consentFormId);
+      if (
+        peakE2PgMl !== undefined &&
+        (typeof peakE2PgMl !== 'number' ||
+          !Number.isFinite(peakE2PgMl) ||
+          peakE2PgMl < 0)
+      )
+        throw new BadRequestException('قيمة E2 غير صحيحة');
+      const prior = extractPeakE2FromFollicleLog(saved);
+      const peak = Math.max(
+        prior ?? 0,
+        extractPeakE2FromFollicleLog(follicleMonitoringJson) ?? 0,
+      );
+      merged = {
+        entries: (entries ?? old) as Prisma.JsonArray,
+        peakE2PgMl: peak,
+      };
     }
-
+    for (const name of [
+      'eggsRetrieved',
+      'eggsMatureMII',
+      'eggsInjected',
+      'eggsFertilized2PN',
+      'embryosDay5',
+      'embryosFrozen',
+      'embryosTransferred',
+    ] as const) {
+      const value = dto[name];
+      if (value !== undefined && (value === null || value < 0))
+        throw new BadRequestException('قيم المختبر يجب أن تكون غير سالبة');
+    }
     const effectiveEggs = dto.eggsRetrieved ?? cycle.eggsRetrieved;
-    const peakE2 = extractPeakE2FromFollicleLog(
-      follicleMonitoringJson ?? cycle.follicleMonitoringJson,
-    );
+    const peakE2 = extractPeakE2FromFollicleLog(merged);
     const ohssEval = evaluateOhssRisk({
       eggsRetrieved: effectiveEggs,
       peakE2PgMl: peakE2,
     });
-    const effectiveOhssRisk = ohssRiskLevel ?? ohssEval.riskLevel;
+    const effectiveOhssRisk = ohssEval.riskLevel;
 
     const data: Prisma.IVFCycleUpdateInput = {
       ...rest,
       ohssRiskLevel: effectiveOhssRisk,
       ...(follicleMonitoringJson !== undefined
         ? {
-            follicleMonitoringJson:
-              follicleMonitoringJson as Prisma.InputJsonValue,
+            follicleMonitoringJson: merged as Prisma.InputJsonValue,
+            monitoringVersion: { increment: 1 },
           }
         : {}),
       ...(pregnancyResult !== undefined
@@ -526,7 +602,7 @@ export class FertilityService {
     let committedAudit: Record<string, unknown> | null = null;
     const updated = await this.prisma.$transaction(async (tx) => {
       const row = await tx.iVFCycle.update({
-        where: { id: cycleId },
+        where: { id: cycleId, monitoringVersion: cycle.monitoringVersion },
         data,
         include: {
           embryos: { orderBy: { embryoNumber: 'asc' } },
@@ -534,7 +610,30 @@ export class FertilityService {
           cryoItems: true,
         },
       });
+      if (follicleMonitoringJson !== undefined)
+        await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId: userId ?? null,
+          entity: 'IVFCycle',
+          entityId: cycleId,
+          action: 'IVF_MONITORING_UPDATED',
+          details: {
+            monitoringVersion: row.monitoringVersion,
+            peakE2,
+            entries: (merged as { entries: unknown[] }).entries.length,
+          },
+        });
       if (effectiveOhssRisk === 'HIGH') {
+        if (userId)
+          await tx.notification.create({
+            data: {
+              hospitalId,
+              userId,
+              title: 'مراجعة عاجلة لخطر OHSS',
+              message: 'يلزم تقييم دورة الإخصاب رقم ' + cycle.cycleNumber,
+              link: '/obgyn/fertility?caseId=' + cycle.fertilityCaseId,
+            },
+          });
         committedAudit = await appendChainedAuditInTransaction(tx, {
           hospitalId,
           userId: userId ?? null,
@@ -552,16 +651,6 @@ export class FertilityService {
       return row;
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
-
-    if (effectiveOhssRisk === 'HIGH') {
-      await this.notifications.notifyRoles(
-        hospitalId,
-        ['DOCTOR'],
-        '🚨 تنبيه فرط تنشيط المبيض (OHSS مرتفع)',
-        `المريضة ${cycle.fertilityCase.femalePatient?.fullName ?? ''} (دورة #${cycle.cycleNumber}): ${ohssEval.recommendationAr}`,
-        `/obgyn/fertility?caseId=${cycle.fertilityCaseId}`,
-      );
-    }
 
     return {
       ...updated,
@@ -1126,211 +1215,6 @@ export class FertilityService {
     });
   }
 
-  async addCryoItem(
-    hospitalId: number,
-    dto: CreateCryoItemDto,
-    userId: number,
-  ) {
-    const canister = await this.prisma.cryoCanister.findUnique({
-      where: { id: dto.canisterId },
-      include: { tank: true },
-    });
-    if (!canister || canister.tank.hospitalId !== hospitalId) {
-      throw new NotFoundException('الحاوية غير موجودة.');
-    }
-
-    const patient = await this.prisma.patient.findFirst({
-      where: { id: dto.patientId, hospitalId, isDeleted: false },
-      select: { id: true },
-    });
-    if (!patient) {
-      throw new NotFoundException('المريض غير موجود في هذه المؤسسة.');
-    }
-    await this.assertHospitalLinks(hospitalId, {
-      ivfCycleId: dto.ivfCycleId,
-    });
-    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
-    if (dto.consentFormId) {
-      await this.assertSignedConsent(
-        hospitalId,
-        [dto.patientId],
-        dto.consentFormId,
-      );
-    }
-
-    const freezeDate = dto.freezeDate ? new Date(dto.freezeDate) : new Date();
-    const defaultExpiry = new Date(freezeDate);
-    defaultExpiry.setUTCFullYear(defaultExpiry.getUTCFullYear() + 1);
-    const storageExpiresAt = dto.storageExpiresAt
-      ? new Date(dto.storageExpiresAt)
-      : defaultExpiry;
-    const timestampIso = new Date().toISOString();
-
-    let committedAudit: Record<string, unknown> | null = null;
-    const item = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.cryoItem.create({
-        data: {
-          canisterId: dto.canisterId,
-          patientId: dto.patientId,
-          itemType: dto.itemType as CryoItemType,
-          freezeDate,
-          storageExpiresAt,
-          caneCode: dto.caneCode,
-          gobletColor: dto.gobletColor,
-          visotubeColor: dto.visotubeColor,
-          strawCount: dto.strawCount ?? 1,
-          description: dto.description,
-          ivfCycleId: dto.ivfCycleId,
-          frozenById: userId,
-          freezeWitnessId: dto.witnessUserId,
-          consentReference: dto.consentReference,
-          consentFormId: dto.consentFormId ?? null,
-          witnessVerificationMode:
-            dto.witnessVerificationMode ?? 'MANUAL_4_EYES',
-        },
-        include: {
-          patient: { select: { id: true, fullName: true, mrn: true } },
-          canister: {
-            include: { tank: { select: { code: true, name: true } } },
-          },
-          freezeWitness: { select: { id: true, fullName: true } },
-        },
-      });
-      const barcodeCode = `CRYO-${hospitalId}-${created.id}`;
-      const witnessSignatureHash = computeCryoWitnessHash({
-        hospitalId,
-        itemId: created.id,
-        action: 'FREEZE',
-        patientId: dto.patientId,
-        canisterId: dto.canisterId,
-        performerUserId: userId,
-        witnessUserId: dto.witnessUserId,
-        timestampIso,
-      });
-      const signed = await tx.cryoItem.update({
-        where: { id: created.id },
-        data: { witnessSignatureHash, barcodeCode },
-        include: {
-          patient: { select: { id: true, fullName: true, mrn: true } },
-          canister: {
-            include: { tank: { select: { code: true, name: true } } },
-          },
-          freezeWitness: { select: { id: true, fullName: true } },
-        },
-      });
-      committedAudit = await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        action: 'CRYO_FREEZE_ITEM',
-        entity: 'CryoItem',
-        entityId: created.id,
-        details: {
-          canisterId: dto.canisterId,
-          tankCode: created.canister.tank.code,
-          patientId: dto.patientId,
-          itemType: dto.itemType,
-          strawCount: dto.strawCount ?? 1,
-          ivfCycleId: dto.ivfCycleId ?? null,
-          witnessUserId: dto.witnessUserId,
-          witnessSignatureHash,
-          storageExpiresAt: storageExpiresAt.toISOString(),
-        },
-      });
-      return signed;
-    });
-    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
-    return item;
-  }
-
-  async thawCryoItem(
-    hospitalId: number,
-    itemId: number,
-    dto: ThawCryoItemDto,
-    userId: number,
-  ) {
-    const item = await this.prisma.cryoItem.findUnique({
-      where: { id: itemId },
-      include: { canister: { include: { tank: true } } },
-    });
-    if (!item || item.canister.tank.hospitalId !== hospitalId) {
-      throw new NotFoundException('العنصر المجمد غير موجود.');
-    }
-    if (item.status !== 'FROZEN') {
-      throw new BadRequestException('هذا العنصر ليس مجمداً حالياً.');
-    }
-    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
-    const expectedBarcode = item.barcodeCode || `CRYO-${hospitalId}-${item.id}`;
-    if (
-      dto.scannedBarcode !== undefined ||
-      dto.witnessVerificationMode === 'BARCODE_SCAN' ||
-      dto.witnessVerificationMode === 'RFID_HARDWARE'
-    ) {
-      if (dto.scannedBarcode?.trim() !== expectedBarcode) {
-        const mismatchAudit = await this.prisma.$transaction((tx) =>
-          appendChainedAuditInTransaction(tx, {
-            hospitalId,
-            userId,
-            action: 'CRYO_WITNESS_MISMATCH_BLOCKED',
-            entity: 'CryoItem',
-            entityId: itemId,
-            details: {
-              operation: 'THAW',
-              expectedBarcode,
-              scannedBarcode: dto.scannedBarcode ?? null,
-              witnessUserId: dto.witnessUserId,
-            },
-          }),
-        );
-        publishCommittedCriticalAudit(mismatchAudit);
-        throw new BadRequestException(
-          'عدم تطابق باركود/RFID العيّنة! تم إيقاف الإذابة فورًا لمنع خلط العينات.',
-        );
-      }
-    }
-    const thawDate = dto.thawDate ? new Date(dto.thawDate) : new Date();
-    const witnessSignatureHash = computeCryoWitnessHash({
-      hospitalId,
-      itemId,
-      action: 'THAW',
-      patientId: item.patientId,
-      canisterId: item.canisterId,
-      performerUserId: userId,
-      witnessUserId: dto.witnessUserId,
-      timestampIso: thawDate.toISOString(),
-    });
-
-    let committedAudit: Record<string, unknown> | null = null;
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.cryoItem.update({
-        where: { id: itemId },
-        data: {
-          status: 'THAWED',
-          thawDate,
-          thawedById: userId,
-          thawWitnessId: dto.witnessUserId,
-          witnessSignatureHash,
-        },
-      });
-      committedAudit = await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        action: 'CRYO_THAW_ITEM',
-        entity: 'CryoItem',
-        entityId: itemId,
-        details: {
-          patientId: item.patientId,
-          itemType: item.itemType,
-          thawDate: row.thawDate?.toISOString() ?? null,
-          witnessUserId: dto.witnessUserId,
-          witnessSignatureHash,
-        },
-      });
-      return row;
-    });
-    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
-    return updated;
-  }
-
   async getCryoItemsByPatient(hospitalId: number, patientId: number) {
     const patient = await this.prisma.patient.findFirst({
       where: { id: patientId, hospitalId, isDeleted: false },
@@ -1357,104 +1241,6 @@ export class FertilityService {
       ...item,
       expiryInfo: evaluateCryoExpiryStatus(item.storageExpiresAt, now),
     }));
-  }
-
-  async discardCryoItem(
-    hospitalId: number,
-    itemId: number,
-    dto: DiscardCryoItemDto,
-    userId: number,
-  ) {
-    const item = await this.prisma.cryoItem.findUnique({
-      where: { id: itemId },
-      include: { canister: { include: { tank: true } } },
-    });
-    if (!item || item.canister.tank.hospitalId !== hospitalId) {
-      throw new NotFoundException('العنصر المجمد غير موجود.');
-    }
-    if (item.status === 'DISCARDED') {
-      throw new BadRequestException('تم إتلاف هذا العنصر مسبقًا.');
-    }
-    await this.assertDistinctWitness(hospitalId, userId, dto.witnessUserId);
-    if (dto.consentFormId) {
-      await this.assertSignedConsent(
-        hospitalId,
-        [item.patientId],
-        dto.consentFormId,
-      );
-    }
-    const expectedBarcode = item.barcodeCode || `CRYO-${hospitalId}-${item.id}`;
-    if (
-      dto.scannedBarcode !== undefined ||
-      dto.witnessVerificationMode === 'BARCODE_SCAN' ||
-      dto.witnessVerificationMode === 'RFID_HARDWARE'
-    ) {
-      if (dto.scannedBarcode?.trim() !== expectedBarcode) {
-        const mismatchAudit = await this.prisma.$transaction((tx) =>
-          appendChainedAuditInTransaction(tx, {
-            hospitalId,
-            userId,
-            action: 'CRYO_WITNESS_MISMATCH_BLOCKED',
-            entity: 'CryoItem',
-            entityId: itemId,
-            details: {
-              operation: 'DISCARD',
-              expectedBarcode,
-              scannedBarcode: dto.scannedBarcode ?? null,
-              witnessUserId: dto.witnessUserId,
-            },
-          }),
-        );
-        publishCommittedCriticalAudit(mismatchAudit);
-        throw new BadRequestException(
-          'عدم تطابق باركود/RFID العيّنة! تم إيقاف الإتلاف فورًا لمنع خلط العينات.',
-        );
-      }
-    }
-    const discardedAt = new Date();
-    const witnessSignatureHash = computeCryoWitnessHash({
-      hospitalId,
-      itemId,
-      action: 'DISCARD',
-      patientId: item.patientId,
-      canisterId: item.canisterId,
-      performerUserId: userId,
-      witnessUserId: dto.witnessUserId,
-      timestampIso: discardedAt.toISOString(),
-    });
-
-    let committedAudit: Record<string, unknown> | null = null;
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.cryoItem.update({
-        where: { id: itemId },
-        data: {
-          status: 'DISCARDED',
-          discardedById: userId,
-          discardWitnessId: dto.witnessUserId,
-          discardedAt,
-          discardReason: dto.discardReason.trim(),
-          witnessSignatureHash,
-        },
-      });
-      committedAudit = await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        action: 'CRYO_DISCARD_ITEM',
-        entity: 'CryoItem',
-        entityId: itemId,
-        details: {
-          patientId: item.patientId,
-          itemType: item.itemType,
-          previousStatus: item.status,
-          witnessUserId: dto.witnessUserId,
-          discardReason: dto.discardReason.trim(),
-          witnessSignatureHash,
-        },
-      });
-      return row;
-    });
-    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
-    return updated;
   }
 
   async verifyCryoWitnessScan(
@@ -1498,10 +1284,7 @@ export class FertilityService {
     }
 
     const okAudit = await this.prisma.$transaction(async (tx) => {
-      await tx.cryoItem.update({
-        where: { id: itemId },
-        data: { witnessVerificationMode: mode },
-      });
+      // A device preflight cannot alter custody or authorize a transition.
       return appendChainedAuditInTransaction(tx, {
         hospitalId,
         userId,
@@ -1519,6 +1302,7 @@ export class FertilityService {
     publishCommittedCriticalAudit(okAudit);
     return {
       verified: true,
+      custodyAuthorized: false,
       barcodeCode: expectedBarcode,
       verificationMode: mode,
       witnessUserId: dto.witnessUserId,
@@ -1531,124 +1315,118 @@ export class FertilityService {
     dto: RenewCryoStorageDto,
     userId: number,
   ) {
-    const item = await this.prisma.cryoItem.findUnique({
-      where: { id: itemId },
-      include: { canister: { include: { tank: true } } },
-    });
-    if (!item || item.canister.tank.hospitalId !== hospitalId) {
-      throw new NotFoundException('العنصر المجمد غير موجود.');
-    }
-    if (item.status !== 'FROZEN') {
-      throw new BadRequestException(
-        'يمكن تجديد مدة التخزين للعناصر المجمّدة حاليًا فقط.',
-      );
-    }
-
-    const now = new Date();
-    const baseDate =
-      item.storageExpiresAt && item.storageExpiresAt > now
-        ? new Date(item.storageExpiresAt)
-        : new Date(now);
-    const nextExpiry = new Date(baseDate);
-    nextExpiry.setUTCFullYear(nextExpiry.getUTCFullYear() + dto.renewalYears);
-
-    // Optional automated annual storage billing using Money library
-    let renewalInvoiceId: number | null = null;
-    let renewalAmountStr: string | null = null;
-    if (dto.generateInvoice !== false) {
-      const serviceItem = await this.prisma.serviceItem.findFirst({
-        where: { code: 'CRYO_RENEWAL_YEARLY', hospitalId, isActive: true },
-      });
-      if (serviceItem) {
-        try {
-          const totalDec = Money.roundDecimal(
-            Money.decimal(serviceItem.defaultPrice).mul(dto.renewalYears),
-          );
-          const unitDec = Money.roundDecimal(
-            Money.decimal(serviceItem.defaultPrice),
-          );
-          const adminEnc = await this.prisma.encounter.create({
-            data: {
-              hospitalId,
-              patientId: item.patientId,
-              type: EncounterType.OPD,
-              status: EncounterStatus.OPEN,
-              chiefComplaint: `تجديد تخزين بنك التجميد (${dto.renewalYears} سنة) — عيّنة #${item.id}`,
-            },
-            select: { id: true },
-          });
-          await this.prisma.encounterCharge.create({
-            data: {
-              hospitalId,
-              encounterId: adminEnc.id,
-              serviceItemId: serviceItem.id,
-              quantity: dto.renewalYears,
-              sourceType: ChargeSource.OTHER,
-              unitPrice: Money.toUnitDbString(unitDec),
-              totalAmount: Money.toDbString(totalDec),
-              performerId: userId,
-            },
-          });
-          const invRes = await this.billingService.createInvoiceForEncounter(
-            adminEnc.id,
-            hospitalId,
-            userId,
-          );
-          renewalInvoiceId =
-            (invRes as { id?: number; invoice?: { id?: number } })?.id ??
-            (invRes as { invoice?: { id?: number } })?.invoice?.id ??
-            null;
-          renewalAmountStr = Money.toDbString(totalDec);
-        } catch (err) {
-          this.logger.warn(
-            `Cryo renewal billing skipped for item #${itemId}: ${err instanceof Error ? err.message : String(err)}`,
-          );
+    if (dto.generateInvoice === false)
+      throw new BadRequestException('التجديد يتطلب فاتورة');
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "CryoItem" WHERE id=${itemId} FOR UPDATE`;
+        const item = await tx.cryoItem.findFirst({
+          where: { id: itemId, canister: { tank: { hospitalId } } },
+        });
+        if (!item) throw new NotFoundException();
+        const prior = await tx.cryoRenewal.findUnique({
+          where: {
+            hospitalId_requestId: { hospitalId, requestId: dto.requestId },
+          },
+        });
+        if (prior) {
+          if (prior.itemId !== itemId || prior.years !== dto.renewalYears)
+            throw new ConflictException('طلب مختلف بنفس المرجع');
+          return { row: item, invoice: null, audit: null, receipt: prior };
         }
-      }
-    }
-
-    let committedAudit: Record<string, unknown> | null = null;
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const row = await tx.cryoItem.update({
-        where: { id: itemId },
-        data: {
-          storageExpiresAt: nextExpiry,
-          renewalCount: { increment: 1 },
-          lastRenewedAt: now,
-          lastRenewedById: userId,
-          ...(dto.consentReference
-            ? { consentReference: dto.consentReference }
-            : {}),
-          ...(renewalInvoiceId
-            ? { lastRenewalInvoiceId: renewalInvoiceId }
-            : {}),
-          ...(renewalAmountStr ? { lastRenewalAmount: renewalAmountStr } : {}),
-        },
-      });
-      committedAudit = await appendChainedAuditInTransaction(tx, {
-        hospitalId,
-        userId,
-        action: 'CRYO_STORAGE_RENEWED',
-        entity: 'CryoItem',
-        entityId: itemId,
-        details: {
-          patientId: item.patientId,
-          renewalYears: dto.renewalYears,
-          previousExpiresAt: item.storageExpiresAt?.toISOString() ?? null,
-          newExpiresAt: nextExpiry.toISOString(),
-          renewalCount: row.renewalCount,
-          renewalInvoiceId,
-          renewalAmount: renewalAmountStr,
-        },
-      });
-      return row;
-    });
-    if (committedAudit) publishCommittedCriticalAudit(committedAudit);
+        if (item.status !== 'FROZEN' || item.renewalCount !== dto.expectedCount)
+          throw new ConflictException('تغيرت حالة العينة، حدّث الصفحة');
+        const service = await tx.serviceItem.findFirst({
+          where: { code: 'CRYO_RENEWAL_YEARLY', hospitalId, isActive: true },
+        });
+        if (!service || !Money.isPositive(service.defaultPrice))
+          throw new BadRequestException('اضبط سعر تجديد التخزين أولاً');
+        const now = new Date();
+        const expiresAt = new Date(
+          Math.max(item.storageExpiresAt?.getTime() ?? 0, now.getTime()),
+        );
+        expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + dto.renewalYears);
+        const amount = Money.toDbString(
+          Money.roundDecimal(
+            Money.decimal(service.defaultPrice).mul(dto.renewalYears),
+          ),
+        );
+        const enc = await tx.encounter.create({
+          data: {
+            hospitalId,
+            patientId: item.patientId,
+            type: EncounterType.OPD,
+            status: EncounterStatus.OPEN,
+            chiefComplaint: 'تجديد تخزين عينة #' + itemId,
+          },
+        });
+        await tx.encounterCharge.create({
+          data: {
+            hospitalId,
+            encounterId: enc.id,
+            serviceItemId: service.id,
+            quantity: dto.renewalYears,
+            sourceType: ChargeSource.OTHER,
+            unitPrice: Money.toUnitDbString(service.defaultPrice),
+            totalAmount: amount,
+            performerId: userId,
+          },
+        });
+        const invoice = await this.billingService.issueInTransaction(
+          tx,
+          enc.id,
+          hospitalId,
+          userId,
+        );
+        const receipt = await tx.cryoRenewal.create({
+          data: {
+            hospitalId,
+            itemId,
+            requestId: dto.requestId,
+            years: dto.renewalYears,
+            amount: invoice.totalAmount,
+            expiresAt,
+            invoiceId: invoice.id,
+          },
+        });
+        const row = await tx.cryoItem.update({
+          where: { id: itemId },
+          data: {
+            storageExpiresAt: expiresAt,
+            renewalCount: { increment: 1 },
+            lastRenewedAt: now,
+            lastRenewedById: userId,
+            lastRenewalInvoiceId: invoice.id,
+            lastRenewalAmount: receipt.amount,
+            consentReference: dto.consentReference,
+          },
+        });
+        const audit = await appendChainedAuditInTransaction(tx, {
+          hospitalId,
+          userId,
+          action: 'CRYO_STORAGE_RENEWED',
+          entity: 'CryoItem',
+          entityId: itemId,
+          details: {
+            requestId: dto.requestId,
+            invoiceId: invoice.id,
+            amount: Money.toDbString(receipt.amount),
+            expiresAt: expiresAt.toISOString(),
+            renewalYears: dto.renewalYears,
+          },
+        });
+        return { row, invoice, audit, receipt };
+      },
+      { timeout: 25000 },
+    );
+    if (result.audit) publishCommittedCriticalAudit(result.audit);
+    if (result.invoice)
+      this.billingService.publishIssued(result.invoice, hospitalId, userId);
     return {
-      ...updated,
-      renewalInvoiceId,
-      renewalAmount: renewalAmountStr,
-      expiryInfo: evaluateCryoExpiryStatus(updated.storageExpiresAt, now),
+      ...result.row,
+      renewalInvoiceId: result.receipt.invoiceId,
+      renewalAmount: Money.toDbString(result.receipt.amount),
+      expiryInfo: evaluateCryoExpiryStatus(result.row.storageExpiresAt),
     };
   }
 

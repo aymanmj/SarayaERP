@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion as Motion } from 'framer-motion';
 import { ShieldCheck, Code2, LineChart, Network } from 'lucide-react';
 
 const services = [
@@ -39,7 +39,7 @@ export default function Services() {
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
           {services.map((srv, idx) => (
-            <motion.div 
+            <Motion.div
               key={idx}
               initial={{ opacity: 0, y: 30 }}
               whileInView={{ opacity: 1, y: 0 }}
@@ -55,7 +55,7 @@ export default function Services() {
               <p className="text-slate-600 leading-relaxed font-medium">
                 {srv.desc}
               </p>
-            </motion.div>
+            </Motion.div>
           ))}
         </div>
       </div>

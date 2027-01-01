@@ -1,3 +1,4 @@
+import {ObAlerts} from './components/ObSafety';
 // client/src/pages/obgyn/DeliveryRegistrationPage.tsx
 
 import { useEffect, useState } from "react";
@@ -51,12 +52,21 @@ const ENCOUNTER_TYPE_BADGE: Record<string, string> = {
   ICU: "bg-amber-500/15 text-amber-400 border border-amber-500/30",
 };
 
+function localInputTime(){
+ const now=new Date();
+ return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,16);
+}
 export default function DeliveryRegistrationPage() {
+  const [searchParams] = useSearchParams();
+  const encounterId = searchParams.get("encounterId");
+  return <DeliveryWorkspace key={encounterId} encounterId={encounterId} />;
+}
+
+function DeliveryWorkspace({encounterId}: {encounterId:string | null}) {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const encounterId = searchParams.get("encounterId");
+
 
   const [loading, setLoading] = useState(false);
   const [encounter, setEncounter] = useState<any>(null);
@@ -81,7 +91,7 @@ export default function DeliveryRegistrationPage() {
     {
       gender: "MALE",
       weight: "",
-      birthTime: new Date().toISOString().slice(0, 16),
+      birthTime: localInputTime(),
       apgarScore1: "",
       apgarScore5: "",
     },
@@ -94,6 +104,7 @@ export default function DeliveryRegistrationPage() {
   const [bloodLoss, setBloodLoss] = useState<number | "">("");
   const [isPreterm, setIsPreterm] = useState(false);
   const [epiduralGiven, setEpiduralGiven] = useState(false);
+  const [exception,setException]=useState("");
   const [consentFormId, setConsentFormId] = useState<string>("");
   const [signedConsents, setSignedConsents] = useState<
     Array<{ id: number; formType: string; title: string }>
@@ -110,7 +121,8 @@ export default function DeliveryRegistrationPage() {
   >([]);
   const [ctgFhr, setCtgFhr] = useState("");
   const [ctgVar, setCtgVar] = useState("");
-  const [ctgDecel, setCtgDecel] = useState("NONE");
+  const [ctgDecel, setCtgDecel] = useState("UNKNOWN");
+  const [savingCtg, setSavingCtg] = useState(false);
   const [notes, setNotes] = useState("");
   const [savedDelivery, setSavedDelivery] = useState<BirthNoticeData | null>(null);
   const [signingSafety, setSigningSafety] = useState(false);
@@ -163,7 +175,7 @@ export default function DeliveryRegistrationPage() {
         const consRes = await apiClient
           .get(`/obgyn/fertility/consents/patient/${encRes.data.patientId}`)
           .catch(() => ({ data: [] }));
-        setSignedConsents(Array.isArray(consRes.data) ? consRes.data : []);
+        setSignedConsents(Array.isArray(consRes.data) ? consRes.data.filter((f:{formType:string;encounterId?:number})=>f.formType==="OB_DELIVERY"&&(!f.encounterId||f.encounterId===Number(id))) : []);
       }
     } catch {
       toast.error(t("obgyn.delivery.toast.loadEncounterError", "فشل تحميل بيانات الزيارة"));
@@ -171,23 +183,29 @@ export default function DeliveryRegistrationPage() {
   };
 
   const handleAddCtgPoint = async () => {
-    if (!encounterId || !ctgFhr) return;
+    if (!encounterId || !ctgFhr || savingCtg) return;
+    setSavingCtg(true);
     try {
       const res = await apiClient.post(`/obgyn/deliveries/ctg/${encounterId}`, {
         baselineFhrBpm: Number(ctgFhr),
         variabilityBpm: ctgVar !== "" ? Number(ctgVar) : undefined,
-        decelerationType: ctgDecel,
+        decelerationType: ctgDecel === "UNKNOWN" ? undefined : ctgDecel,
       });
       setCtgPoints((prev) => [...prev, res.data]);
       setCtgFhr("");
       setCtgVar("");
+      setCtgDecel("UNKNOWN");
       if (res.data?.evaluation?.category === "CATEGORY_III") {
         toast.warning("إنذار حرج: تخطيط CTG من الفئة الثالثة (Category III)!");
+      } else if (res.data?.category === "INCOMPLETE") {
+        toast.warning("سُجلت قراءة غير مكتملة، يلزم تقييم التخطيط");
       } else {
         toast.success("تم تسجيل قراءة CTG");
       }
     } catch {
       toast.error("تعذر حفظ قراءة CTG");
+    } finally {
+      setSavingCtg(false);
     }
   };
 
@@ -205,7 +223,7 @@ export default function DeliveryRegistrationPage() {
         newBabies.push({
           gender: "MALE",
           weight: "",
-          birthTime: new Date().toISOString().slice(0, 16),
+          birthTime: localInputTime(),
           apgarScore1: "",
           apgarScore5: "",
         });
@@ -229,7 +247,7 @@ export default function DeliveryRegistrationPage() {
         babyCount,
         isPreterm,
         epiduralGiven,
-        consentFormId: consentFormId ? Number(consentFormId) : undefined,
+        consentException:consentFormId?undefined:exception.trim(),consentFormId: consentFormId ? Number(consentFormId) : undefined,
         placentaDelivery,
         episiotomy,
         perinealTear,
@@ -248,6 +266,7 @@ export default function DeliveryRegistrationPage() {
       };
 
       const res = await apiClient.post("/obgyn/deliveries", payload);
+      if(res.data.billingIssue) toast.warning('حُفظت الولادة. الفوترة تحتاج مراجعة');
       const createdId = res.data?.id as number | undefined;
       if (createdId) {
         const detailRes = await apiClient.get<BirthNoticeData>(
@@ -442,6 +461,7 @@ export default function DeliveryRegistrationPage() {
   if (savedDelivery) {
     return (
       <div className="container mx-auto p-4 md:p-6 space-y-5" dir={isRtl ? "rtl" : "ltr"}>
+<ObAlerts key={encounterId} encounterId={encounterId}/>
         <Card className="bg-slate-900/80 border border-emerald-500/40 text-slate-100 rounded-2xl">
           <CardHeader>
             <CardTitle className="text-emerald-400 flex items-center gap-2">
@@ -591,6 +611,7 @@ export default function DeliveryRegistrationPage() {
 
   return (
     <div className="container mx-auto p-4 md:p-6 space-y-5" dir={isRtl ? "rtl" : "ltr"}>
+<ObAlerts key={encounterId} encounterId={encounterId}/>
       <SarayaPageHeader
         icon={<Baby className="w-5 h-5" />}
         title={t("obgyn.delivery.title", "تسجيل ولادة جديدة")}
@@ -642,7 +663,7 @@ export default function DeliveryRegistrationPage() {
               <Card className="bg-slate-900/60 border border-slate-800 text-slate-100 rounded-2xl">
                 <CardHeader className="pb-2">
                   <CardTitle className="text-sm font-bold text-emerald-400">
-                    تخطيط الجنين اللحظي (CTG Telemetry — تصنيف ACOG)
+                    تسجيل يدوي لخصائص التخطيط CTG • التصنيف المبدئي يحتاج مراجعة المختص
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
@@ -662,15 +683,19 @@ export default function DeliveryRegistrationPage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
+                          <SelectItem value="UNKNOWN">غير محدد</SelectItem>
                           <SelectItem value="NONE">لا يوجد</SelectItem>
                           <SelectItem value="EARLY">مبكر (Early)</SelectItem>
                           <SelectItem value="VARIABLE">متغيّر (Variable)</SelectItem>
                           <SelectItem value="LATE">متأخر (Late)</SelectItem>
+                          <SelectItem value="RECURRENT_LATE">متأخر متكرر</SelectItem>
+                          <SelectItem value="RECURRENT_VARIABLE">متغير متكرر</SelectItem>
+                          <SelectItem value="SINUSOIDAL">نمط جيبي</SelectItem>
                           <SelectItem value="PROLONGED">ممتد (Prolonged)</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
-                    <Button type="button" size="sm" onClick={handleAddCtgPoint} className="bg-emerald-600 hover:bg-emerald-500 text-white h-8 text-xs">
+                    <Button type="button" size="sm" disabled={savingCtg} onClick={handleAddCtgPoint} className="bg-emerald-600 hover:bg-emerald-500 text-white h-8 text-xs">
                       + تسجيل CTG
                     </Button>
                   </div>
@@ -682,12 +707,12 @@ export default function DeliveryRegistrationPage() {
                           className={`px-2 py-1 rounded text-[10px] font-bold border ${
                             pt.category === "CATEGORY_III"
                               ? "bg-rose-950/60 border-rose-500/60 text-rose-200"
-                              : pt.category === "CATEGORY_II"
+                              : pt.category !== "CATEGORY_I"
                                 ? "bg-amber-950/50 border-amber-500/50 text-amber-200"
                                 : "bg-emerald-950/40 border-emerald-500/40 text-emerald-200"
                           }`}
                         >
-                          {pt.baselineFhrBpm} bpm • {pt.category}
+                          {pt.baselineFhrBpm} bpm • {pt.category === "INCOMPLETE" ? "بيانات ناقصة" : pt.category}
                         </span>
                       ))}
                     </div>
@@ -845,6 +870,7 @@ export default function DeliveryRegistrationPage() {
                       </div>
                     )}
                   </div>
+                  {!consentFormId&&<label>في حال الطوارئ فقط، وثّق سبب تعذّر الموافقة (١٠ أحرف على الأقل). وإلا اختر موافقة الولادة الموقّعة.<Input value={exception} required minLength={10} onChange={e=>setException(e.target.value)}/></label>}
                   {signedConsents.length > 0 && (
                     <div className="space-y-1 max-w-md">
                       <Label className="text-xs text-slate-400">
@@ -858,7 +884,7 @@ export default function DeliveryRegistrationPage() {
                           <SelectValue placeholder="اختر موافقة موقّعة" />
                         </SelectTrigger>
                         <SelectContent className="bg-slate-900 border-slate-700 text-slate-100">
-                          <SelectItem value="none">بدون ربط</SelectItem>
+                          <SelectItem value="none">استثناء طارئ موثّق</SelectItem>
                           {signedConsents.map((c) => (
                             <SelectItem key={c.id} value={String(c.id)}>
                               #{c.id} — {c.title} ({c.formType})

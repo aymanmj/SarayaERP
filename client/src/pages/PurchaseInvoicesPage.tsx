@@ -50,7 +50,7 @@ type LineFormRow = {
   productId?: number | "";
   description: string;
   quantity: number;
-  unitPrice: number;
+  unitPrice: string;
   batchNumber?: string;
   expiryDate?: string;
 };
@@ -92,7 +92,7 @@ export default function PurchaseInvoicesPage() {
       productId: "",
       description: "",
       quantity: 1,
-      unitPrice: 0,
+      unitPrice: "0",
       batchNumber: "",
       expiryDate: "",
     },
@@ -191,7 +191,7 @@ export default function PurchaseInvoicesPage() {
         productId: "",
         description: "",
         quantity: 1,
-        unitPrice: 0,
+        unitPrice: "0",
         batchNumber: "",
         expiryDate: "",
       },
@@ -241,13 +241,13 @@ export default function PurchaseInvoicesPage() {
         invoiceDate,
         dueDate: dueDate || undefined,
         currency: currency || "LYD",
-        discountAmount: Number(Money.toDbString(discountAmount || 0)),
-        vatAmount: Number(Money.toDbString(vatAmount || 0)),
+        discountAmount: Money.toDbString(discountAmount || 0),
+        vatAmount: Money.toDbString(vatAmount || 0),
         notes: notes || undefined,
         lines: validLines.map((l) => ({
           description: l.description || "بند شراء",
           quantity: Number(l.quantity),
-          unitPrice: Number(Money.toUnitDbString(l.unitPrice || 0)),
+          unitPrice: Money.toUnitDbString(l.unitPrice || 0),
           drugItemId: l.productId ? Number(l.productId) : undefined,
           batchNumber: l.batchNumber || undefined,
           expiryDate: l.expiryDate ? new Date(l.expiryDate) : undefined,
@@ -267,7 +267,7 @@ export default function PurchaseInvoicesPage() {
           productId: "",
           description: "",
           quantity: 1,
-          unitPrice: 0,
+          unitPrice: "0",
           batchNumber: "",
           expiryDate: "",
         },

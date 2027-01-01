@@ -24,6 +24,7 @@ import {
   IsArray,
   IsDateString,
   IsEnum,
+  Matches,
   IsNumber,
   IsOptional,
   IsString,
@@ -34,6 +35,10 @@ import { Type, Transform } from 'class-transformer';
 import { PaymentMethod } from '@prisma/client';
 import { ProcurementService } from './procurement.service';
 
+// Keep decimal strings intact, including amounts beyond safe JS fractional precision.
+const decimalText = ({ value }: { value: unknown }) =>
+  typeof value === 'number' ? String(value) : value;
+
 class PurchaseInvoiceLineDto {
   @IsOptional()
   @IsString()
@@ -43,9 +48,9 @@ class PurchaseInvoiceLineDto {
   @IsNumber()
   quantity!: number;
 
-  @Type(() => Number)
-  @IsNumber()
-  unitPrice!: number;
+  @Transform(decimalText)
+  @Matches(/^\d{1,15}(?:\.\d{1,4})?$/)
+  unitPrice!: string | number;
 
   // (Posting Account: Expense OR Inventory)
   @IsOptional()
@@ -97,15 +102,15 @@ class CreatePurchaseInvoiceDto {
   @IsString()
   currency?: string;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  discountAmount?: number;
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(decimalText)
+  @Matches(/^\d{1,15}(?:\.\d{1,3})?$/)
+  discountAmount?: string | number;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  vatAmount?: number;
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(decimalText)
+  @Matches(/^\d{1,15}(?:\.\d{1,3})?$/)
+  vatAmount?: string | number;
 
   @IsOptional()
   @IsString()
@@ -143,15 +148,15 @@ class UpdatePurchaseInvoiceDto {
   @IsString()
   currency?: string;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  discountAmount?: number;
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(decimalText)
+  @Matches(/^\d{1,15}(?:\.\d{1,3})?$/)
+  discountAmount?: string | number;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsNumber()
-  vatAmount?: number;
+  @ValidateIf((_, value) => value !== undefined)
+  @Transform(decimalText)
+  @Matches(/^\d{1,15}(?:\.\d{1,3})?$/)
+  vatAmount?: string | number;
 
   @IsOptional()
   @IsString()

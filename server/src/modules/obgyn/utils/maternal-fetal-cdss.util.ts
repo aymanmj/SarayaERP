@@ -58,10 +58,7 @@ export interface PartogramPointInput {
 export interface PartogramEvaluatedPoint extends PartogramPointInput {
   recordedAtIso: string;
   hoursFromActiveStart: number | null;
-  alertLineCm: number | null;
-  actionLineCm: number | null;
-  crossedAlertLine: boolean;
-  crossedActionLine: boolean;
+  reviewDue: boolean;
 }
 
 export interface PartogramEvaluationResult {
@@ -310,10 +307,9 @@ export function evaluateAntenatalVisitCdss(
   };
 }
 
-/**
- * WHO Labor Partogram evaluator: Alert line (1 cm/hr from active phase >= 4cm)
- * and Action line (4 hours to the right of the Alert line).
- */
+// WHO Labour Care Guide, section 5. First stage only. Documented time at
+// unchanged dilation, never extrapolate a rate or infer a mode of delivery.
+const reviewHours: Record<number, number> = { 5: 6, 6: 5, 7: 3, 8: 2.5, 9: 2 };
 export function evaluatePartogramStatus(
   entries: PartogramPointInput[],
 ): PartogramEvaluationResult {
@@ -322,7 +318,7 @@ export function evaluatePartogramStatus(
       new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime(),
   );
 
-  const activeStartIdx = sorted.findIndex((e) => e.cervicalDilationCm >= 4);
+  const activeStartIdx = sorted.findIndex((e) => e.cervicalDilationCm >= 5);
   const activeStart = activeStartIdx >= 0 ? sorted[activeStartIdx] : null;
   const activeStartMs = activeStart
     ? new Date(activeStart.recordedAt).getTime()
@@ -331,8 +327,8 @@ export function evaluatePartogramStatus(
     ? activeStart.cervicalDilationCm
     : null;
 
-  let anyCrossedAlert = false;
-  let anyCrossedAction = false;
+  let plateauStart = 0;
+  let previous: number | undefined;
   let fetalDistress = false;
   let tachysystole = false;
 
@@ -340,47 +336,15 @@ export function evaluatePartogramStatus(
     const tMs = new Date(entry.recordedAt).getTime();
     const recordedAtIso = new Date(tMs).toISOString();
 
-    let hoursFromActiveStart: number | null = null;
-    let alertLineCm: number | null = null;
-    let actionLineCm: number | null = null;
-    let crossedAlertLine = false;
-    let crossedActionLine = false;
-
-    if (
-      activeStartMs !== null &&
-      activeStartDilation !== null &&
-      tMs >= activeStartMs
-    ) {
-      hoursFromActiveStart = Number(
-        ((tMs - activeStartMs) / (1000 * 60 * 60)).toFixed(2),
-      );
-      alertLineCm = Number(
-        Math.min(10, activeStartDilation + hoursFromActiveStart).toFixed(2),
-      );
-      actionLineCm = Number(
-        Math.min(
-          10,
-          activeStartDilation + Math.max(0, hoursFromActiveStart - 4),
-        ).toFixed(2),
-      );
-
-      // Alert/action only meaningfully fire before full dilation (10 cm)
-      if (entry.cervicalDilationCm < 10) {
-        if (
-          hoursFromActiveStart >= 4 &&
-          entry.cervicalDilationCm < actionLineCm
-        ) {
-          crossedActionLine = true;
-          crossedAlertLine = true;
-          anyCrossedAction = true;
-          anyCrossedAlert = true;
-        } else if (entry.cervicalDilationCm < alertLineCm) {
-          crossedAlertLine = true;
-          anyCrossedAlert = true;
-        }
-      }
-    }
-
+    const hoursFromActiveStart =
+      activeStartMs !== null && tMs >= activeStartMs
+        ? (tMs - activeStartMs) / 3600000
+        : null;
+    if (previous !== entry.cervicalDilationCm) plateauStart = tMs;
+    previous = entry.cervicalDilationCm;
+    const threshold = reviewHours[previous];
+    const reviewDue =
+      threshold !== undefined && tMs - plateauStart >= threshold * 3600000;
     if (
       (entry.fetalHeartRate != null &&
         (entry.fetalHeartRate < 110 || entry.fetalHeartRate > 160)) ||
@@ -397,29 +361,17 @@ export function evaluatePartogramStatus(
       ...entry,
       recordedAtIso,
       hoursFromActiveStart,
-      alertLineCm,
-      actionLineCm,
-      crossedAlertLine,
-      crossedActionLine,
+      reviewDue,
     };
   });
 
   const alerts: ObCdssAlert[] = [];
-  if (anyCrossedAction) {
+  if (points.at(-1)?.reviewDue) {
     alerts.push({
-      code: 'CROSSED_ACTION_LINE',
-      severity: 'CRITICAL',
-      titleAr: 'تجاوز خط الإجراء (WHO Action Line)',
-      messageAr:
-        'تقدّم المخاض أبطأ من المتوقع وتجاوز خط الإجراء (+4 ساعات) — يتطلب مراجعة استشاري عاجلة وتقييم الولادة القيصرية.',
-    });
-  } else if (anyCrossedAlert) {
-    alerts.push({
-      code: 'CROSSED_ALERT_LINE',
+      code: 'LCG_REVIEW_DUE',
       severity: 'HIGH',
-      titleAr: 'تجاوز خط التنبيه (WHO Alert Line)',
-      messageAr:
-        'توسّع عنق الرحم أقل من خط التنبيه القياسي (1 سم/ساعة) — يُنصح بإعادة التقييم السريري وتكثيف المراقبة.',
+      titleAr: 'ثبات اتساع عنق الرحم يستدعي المراجعة',
+      messageAr: 'راجع حالة الأم والجنين وتقدم المخاض مع الفريق السريري.',
     });
   }
   if (fetalDistress) {
@@ -537,7 +489,11 @@ export function evaluatePostnatalVisitCdss(
   };
 }
 
-export type CtgCategory = 'CATEGORY_I' | 'CATEGORY_II' | 'CATEGORY_III';
+export type CtgCategory =
+  | 'INCOMPLETE'
+  | 'CATEGORY_I'
+  | 'CATEGORY_II'
+  | 'CATEGORY_III';
 
 export interface CtgEvaluationInput {
   baselineFhrBpm: number;
@@ -559,23 +515,42 @@ export function evaluateCtgCategory(
 ): CtgEvaluationResult {
   const fhr = input.baselineFhrBpm;
   const varBpm = input.variabilityBpm ?? null;
-  const decel = (input.decelerationType || 'NONE').trim().toUpperCase();
+  const decel = (input.decelerationType || 'UNKNOWN').trim().toUpperCase();
 
-  const absentVariability = varBpm !== null && varBpm === 0;
-  const moderateVariability = varBpm === null || (varBpm >= 6 && varBpm <= 25);
-  const badDecel =
-    decel === 'LATE' || decel === 'VARIABLE' || decel === 'PROLONGED';
-
+  // ACOG CPG 10 (2025) Box 1. Clinician-entered tracing features only.
   if (
-    fhr < 100 ||
-    decel === 'PROLONGED' ||
-    (absentVariability && (badDecel || fhr < 110))
+    decel !== 'SINUSOIDAL' &&
+    (varBpm === null ||
+      ![
+        'NONE',
+        'EARLY',
+        'LATE',
+        'VARIABLE',
+        'PROLONGED',
+        'RECURRENT_LATE',
+        'RECURRENT_VARIABLE',
+      ].includes(decel))
+  ) {
+    return {
+      category: 'INCOMPLETE',
+      severity: null,
+      summaryAr: 'بيانات غير كافية للتصنيف، يلزم تقييم التخطيط.',
+    };
+  }
+  const moderateVariability = varBpm !== null && varBpm >= 6 && varBpm <= 25;
+  const badDecel = decel !== 'NONE' && decel !== 'EARLY';
+  if (
+    decel === 'SINUSOIDAL' ||
+    (varBpm === 0 &&
+      (fhr < 110 ||
+        decel === 'RECURRENT_LATE' ||
+        decel === 'RECURRENT_VARIABLE'))
   ) {
     return {
       category: 'CATEGORY_III',
       severity: 'CRITICAL',
       summaryAr:
-        'تخطيط CTG من الفئة الثالثة (Category III — حرج): يستدعي تدخلًا فوريًا وتقييم الولادة القيصرية الطارئة.',
+        'تخطيط CTG من الفئة الثالثة (Category III — حرج): يلزم تقييم التخطيط فورًا بواسطة فريق الولادة.',
     };
   }
 

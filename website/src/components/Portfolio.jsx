@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion as Motion, AnimatePresence } from 'framer-motion';
 import { Monitor, Smartphone, CheckCircle, ArrowLeft } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
@@ -41,7 +41,7 @@ export default function Portfolio() {
         </div>
 
         {/* Project Card */}
-        <motion.div
+        <Motion.div
           initial={{ opacity: 0, y: 40 }}
           whileInView={{ opacity: 1, y: 0 }}
           viewport={{ once: true, margin: '-80px' }}
@@ -82,7 +82,7 @@ export default function Portfolio() {
 
                 {/* Animated Screenshot */}
                 <AnimatePresence mode="wait">
-                  <motion.img
+                  <Motion.img
                     key={activeTab}
                     src={screenshots[activeTab].src}
                     alt={screenshots[activeTab].label}
@@ -141,7 +141,7 @@ export default function Portfolio() {
                 <h4 className="text-lg font-bold text-slate-800 mb-4">أبرز المزايا والوحدات</h4>
                 <ul className="space-y-3">
                   {highlights.map((item, idx) => (
-                    <motion.li
+                    <Motion.li
                       key={idx}
                       initial={{ opacity: 0, x: 20 }}
                       whileInView={{ opacity: 1, x: 0 }}
@@ -151,13 +151,13 @@ export default function Portfolio() {
                     >
                       <CheckCircle className="w-5 h-5 text-green-500 mt-0.5 flex-shrink-0" />
                       <span className="font-medium">{item}</span>
-                    </motion.li>
+                    </Motion.li>
                   ))}
                 </ul>
               </div>
             </div>
           </div>
-        </motion.div>
+        </Motion.div>
       </div>
     </section>
   );

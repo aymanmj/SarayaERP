@@ -132,3 +132,27 @@ describe('fertility-ivf.util', () => {
     });
   });
 });
+
+it('uses matched day-five denominators and excludes pending outcomes without hiding OHSS', () => {
+  const summary = aggregateLabKpis([
+    {
+      eggsInjected: 10,
+      eggsFertilized2PN: 10,
+      embryosTransferred: 1,
+      pregnancyResult: 'PENDING',
+      clinicalPregnancyConfirmed: false,
+      ohssRiskLevel: 'HIGH',
+    },
+    {
+      eggsFertilized2PN: 6,
+      embryosDay5: 3,
+      embryosTransferred: 1,
+      clinicalPregnancyConfirmed: true,
+    },
+  ]);
+  expect(summary).toMatchObject({
+    avgBlastulationRatePct: 50,
+    clinicalPregnancyRatePct: 100,
+    highOhssCount: 1,
+  });
+});

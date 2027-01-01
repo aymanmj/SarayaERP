@@ -565,6 +565,7 @@ async function main() {
     { code: 'surgery:view', description: 'عرض العمليات والسلامة الجراحية' },
     { code: 'surgery:manage', description: 'إدارة العمليات والحزم الجراحية' },
     { code: 'obgyn:view', description: 'عرض قسم النساء والولادة' },
+    { code: 'obgyn:witness', description: 'الشهادة المستقلة لإجراءات بنك التجميد' },
     { code: 'obgyn:manage', description: 'إدارة قسم النساء والولادة' },
     { code: 'billing:view', description: 'عرض الفواتير والتعديلات' },
     {

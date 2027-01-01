@@ -81,7 +81,7 @@ describe('maternal-fetal-cdss.util', () => {
     expect(res.shouldEscalateRiskToHigh).toBe(false);
   });
 
-  it('evaluates WHO partogram Alert/Action lines, fetal distress, and tachysystole', () => {
+  it('evaluates WHO LCG thresholds, fetal distress, and tachysystole', () => {
     const base = Date.parse('2027-01-01T08:00:00.000Z');
     const result = evaluatePartogramStatus([
       {
@@ -93,28 +93,27 @@ describe('maternal-fetal-cdss.util', () => {
       },
       {
         recordedAt: new Date(base + 2 * 3600_000),
-        cervicalDilationCm: 5, // Alert line = 6
+        cervicalDilationCm: 5,
         fetalHeartRate: 138,
         contractionsPer10Min: 6, // Tachysystole
         amnioticFluid: 'CLEAR',
       },
       {
-        recordedAt: new Date(base + 6 * 3600_000),
-        cervicalDilationCm: 5.5, // Action line = 6 (crossed!)
+        recordedAt: new Date(base + 8 * 3600_000),
+        cervicalDilationCm: 5,
         fetalHeartRate: 95, // Fetal distress
         contractionsPer10Min: 4,
         amnioticFluid: 'MECONIUM_THICK',
       },
     ]);
 
-    expect(result.activePhaseStartDilationCm).toBe(4);
-    expect(result.points[1].crossedAlertLine).toBe(true);
-    expect(result.points[1].crossedActionLine).toBe(false);
-    expect(result.points[2].crossedActionLine).toBe(true);
+    expect(result.activePhaseStartDilationCm).toBe(5);
+    expect(result.points[1].reviewDue).toBe(false);
+    expect(result.points[2].reviewDue).toBe(true);
     expect(result.highestSeverity).toBe('CRITICAL');
     expect(result.alerts.map((a) => a.code)).toEqual(
       expect.arrayContaining([
-        'CROSSED_ACTION_LINE',
+        'LCG_REVIEW_DUE',
         'FETAL_DISTRESS',
         'TACHYSYSTOLE',
       ]),
@@ -168,4 +167,44 @@ describe('maternal-fetal-cdss.util', () => {
       }).category,
     ).toBe('CATEGORY_III');
   });
+});
+
+it('never assumes a missing variability or deceleration observation', () => {
+  for (const entry of [
+    { baselineFhrBpm: 140, decelerationType: 'NONE' },
+    { baselineFhrBpm: 140, variabilityBpm: 10 },
+  ])
+    expect(evaluateCtgCategory(entry).category).toBe('INCOMPLETE');
+  for (const [decelerationType, category] of [
+    ['PROLONGED', 'CATEGORY_II'],
+    ['SINUSOIDAL', 'CATEGORY_III'],
+    ['RECURRENT_LATE', 'CATEGORY_III'],
+    ['LATE', 'CATEGORY_II'],
+  ])
+    expect(
+      evaluateCtgCategory({
+        baselineFhrBpm: 140,
+        variabilityBpm: 0,
+        decelerationType,
+      }).category,
+    ).toBe(category);
+});
+it.each([
+  [5, 6],
+  [6, 5],
+  [7, 3],
+  [8, 2.5],
+  [9, 2],
+])('uses documented plateau at %i cm', (cm, hours) => {
+  const point = (ms: number) => ({
+    recordedAt: new Date(ms),
+    cervicalDilationCm: cm,
+  });
+  expect(
+    evaluatePartogramStatus([
+      point(0),
+      point(hours * 3600000 - 1),
+      point(hours * 3600000),
+    ]).points.map((p) => p.reviewDue),
+  ).toEqual([false, false, true]);
 });

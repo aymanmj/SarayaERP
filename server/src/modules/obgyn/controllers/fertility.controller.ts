@@ -1,3 +1,4 @@
+import { CustodyService } from '../services/custody.service';
 import {
   Controller,
   Post,
@@ -21,6 +22,7 @@ import {
   CreateCryoTankDto,
   CreateCryoCanisterDto,
   CreateCryoItemDto,
+  ConfirmCustodyDto,
   ThawCryoItemDto,
   DiscardCryoItemDto,
   RenewCryoStorageDto,
@@ -43,7 +45,10 @@ import { SystemFeature } from '../../../licensing/enums/system-features.enum';
 @RequireFeature(SystemFeature.OBGYN)
 @Controller('obgyn/fertility')
 export class FertilityController {
-  constructor(private readonly fertilityService: FertilityService) {}
+  constructor(
+    private readonly custody: CustodyService,
+    private readonly fertilityService: FertilityService,
+  ) {}
 
   // ===================== Fertility Cases (Couple-Centric) =====================
 
@@ -116,7 +121,7 @@ export class FertilityController {
     @Body() dto: CreateIVFCycleDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.createCycle(user.hospitalId, dto);
+    return this.fertilityService.createCycle(user.hospitalId, dto, user.sub);
   }
 
   @Permissions('obgyn:view')
@@ -350,7 +355,7 @@ export class FertilityController {
     @Body() dto: CreateCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.addCryoItem(user.hospitalId, dto, user.sub);
+    return this.custody.request(user.hospitalId, user.sub, 'FREEZE', dto);
   }
 
   @AuditInTransaction()
@@ -361,12 +366,7 @@ export class FertilityController {
     @Body() dto: ThawCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.thawCryoItem(
-      user.hospitalId,
-      id,
-      dto,
-      user.sub,
-    );
+    return this.custody.request(user.hospitalId, user.sub, 'THAW', dto, id);
   }
 
   @AuditInTransaction()
@@ -377,12 +377,7 @@ export class FertilityController {
     @Body() dto: DiscardCryoItemDto,
     @CurrentUser() user: JwtPayload,
   ) {
-    return this.fertilityService.discardCryoItem(
-      user.hospitalId,
-      id,
-      dto,
-      user.sub,
-    );
+    return this.custody.request(user.hospitalId, user.sub, 'DISCARD', dto, id);
   }
 
   @AuditInTransaction()
@@ -411,6 +406,27 @@ export class FertilityController {
     const days =
       Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 365) : 60;
     return this.fertilityService.getExpiringCryoItems(user.hospitalId, days);
+  }
+
+  @Get('cryo/requests')
+  @Permissions('obgyn:witness')
+  pending(@CurrentUser() u: JwtPayload) {
+    return this.custody.pending(u.hospitalId, u.sub);
+  }
+  @Post('cryo/requests/:id/confirm')
+  @Permissions('obgyn:witness')
+  @AuditInTransaction()
+  confirm(
+    @CurrentUser() u: JwtPayload,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ConfirmCustodyDto,
+  ) {
+    return this.custody.confirm(u.hospitalId, u.sub, id, dto);
+  }
+  @Post('cryo/requests/:id/reject')
+  @Permissions('obgyn:witness')
+  reject(@CurrentUser() u: JwtPayload, @Param('id', ParseIntPipe) id: number) {
+    return this.custody.reject(u.hospitalId, u.sub, id);
   }
 
   @Get('staff/witnesses')

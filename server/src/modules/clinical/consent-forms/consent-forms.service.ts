@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ConsentFormType, ConsentStatus } from '@prisma/client';
 
@@ -12,9 +16,29 @@ export class ConsentFormsService {
     encounterId?: number;
     doctorId?: number;
     formType: ConsentFormType;
+    validUntil?: string;
     title: string;
     content: string;
   }) {
+    const { hospitalId, patientId, doctorId, encounterId } = data;
+    if (
+      !Number.isInteger(patientId) ||
+      !(await this.prisma.patient.findFirst({
+        where: { id: patientId, hospitalId, isDeleted: false },
+      })) ||
+      (encounterId != null &&
+        !(await this.prisma.encounter.findFirst({
+          where: { id: encounterId, hospitalId, patientId, isDeleted: false },
+        }))) ||
+      (doctorId != null &&
+        !(await this.prisma.user.findFirst({
+          where: { id: doctorId, hospitalId, isDeleted: false, isActive: true },
+        })))
+    )
+      throw new BadRequestException('علاقات الموافقة غير صالحة');
+    const validUntil = data.validUntil ? new Date(data.validUntil) : null;
+    if (validUntil && !(validUntil.getTime() > Date.now()))
+      throw new BadRequestException('صلاحية الموافقة غير صحيحة');
     return this.prisma.consentForm.create({
       data: {
         hospitalId: data.hospitalId,
@@ -25,6 +49,7 @@ export class ConsentFormsService {
         title: data.title,
         content: data.content,
         status: ConsentStatus.DRAFT,
+        validUntil,
       },
       include: {
         doctor: {
@@ -53,9 +78,9 @@ export class ConsentFormsService {
     });
   }
 
-  async findOne(id: number) {
+  async findOne(hospitalId: number, id: number) {
     const form = await this.prisma.consentForm.findUnique({
-      where: { id },
+      where: { id, hospitalId, isDeleted: false },
       include: {
         doctor: {
           select: { id: true, fullName: true, specialty: true },
@@ -79,11 +104,28 @@ export class ConsentFormsService {
     return form;
   }
 
-  async sign(id: number, signDto: { signature: string; signedByRef: string }) {
-    await this.findOne(id);
+  async sign(
+    hospitalId: number,
+    id: number,
+    signDto: { signature: string; signedByRef: string },
+  ) {
+    await this.findOne(hospitalId, id);
 
+    if (
+      typeof signDto.signature !== 'string' ||
+      !signDto.signature.trim() ||
+      typeof signDto.signedByRef !== 'string' ||
+      !signDto.signedByRef.trim()
+    )
+      throw new BadRequestException('التوقيع وهوية الموقّع مطلوبان');
     return this.prisma.consentForm.update({
-      where: { id },
+      where: {
+        id,
+        hospitalId,
+        isDeleted: false,
+        status: { in: ['DRAFT', 'PENDING_SIGNATURE'] },
+        OR: [{ validUntil: null }, { validUntil: { gt: new Date() } }],
+      },
       data: {
         signature: signDto.signature,
         signedByRef: signDto.signedByRef,
@@ -93,11 +135,11 @@ export class ConsentFormsService {
     });
   }
 
-  async revoke(id: number) {
-    await this.findOne(id);
+  async revoke(hospitalId: number, id: number) {
+    await this.findOne(hospitalId, id);
 
     return this.prisma.consentForm.update({
-      where: { id },
+      where: { id, hospitalId, isDeleted: false },
       data: {
         status: ConsentStatus.REVOKED,
       },

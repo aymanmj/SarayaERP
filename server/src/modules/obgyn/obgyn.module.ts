@@ -1,3 +1,4 @@
+import { CustodyService } from './services/custody.service';
 import { Module } from '@nestjs/common';
 import { ObstetricHistoryService } from './services/obstetric-history.service';
 import { ObstetricHistoryController } from './controllers/obstetric-history.controller';
@@ -28,6 +29,7 @@ import { SurgeryModule } from '../../surgery/surgery.module';
     FertilityController,
   ],
   providers: [
+    CustodyService,
     ObstetricHistoryService,
     DeliveryService,
     AntenatalCareService,

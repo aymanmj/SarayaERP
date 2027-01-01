@@ -1,3 +1,4 @@
+import {ConsentChoice} from './components/ObSafety';
 import { useState, useEffect } from 'react';
 import { apiClient } from '../../api/apiClient';
 import { toast } from 'sonner';
@@ -286,11 +287,12 @@ export default function FertilityDashboardPage() {
     } catch (err: any) { toast.error(err.response?.data?.message || t('obgyn.fertility.toast.createCaseError', 'فشل إنشاء الملف')); }
   };
 
+  const [cycleConsent,setCycleConsent]=useState("");
   const handleCreateCycle = async () => {
     if (!fertCase || !startDate) return toast.error(t('obgyn.fertility.toast.startDateRequired', 'يرجى تحديد تاريخ البدء'));
     try {
       await apiClient.post('/obgyn/fertility/cycles', {
-        fertilityCaseId: fertCase.id, cycleType, protocol: protocol || undefined,
+        consentFormId:Number(cycleConsent),fertilityCaseId: fertCase.id, cycleType, protocol: protocol || undefined,
         startDate: new Date(startDate).toISOString(),
       });
       toast.success(t('obgyn.fertility.toast.createCycleSuccess', 'تم بدء دورة علاجية جديدة'));
@@ -390,7 +392,8 @@ export default function FertilityDashboardPage() {
                 <div className="grid grid-cols-3 gap-3">
                   <div className="space-y-1">
                     <Label className="text-slate-400">{t('obgyn.fertility.cycle.type', 'نوع الدورة')}</Label>
-                    <Select value={cycleType} onValueChange={setCycleType}>
+                    <ConsentChoice purpose="IVF" patientId={fertCase.femalePatientId??fertCase.femalePatient?.id} value={cycleConsent} onChange={setCycleConsent}/>
+<Select value={cycleType} onValueChange={setCycleType}>
                       <SelectTrigger className="bg-slate-950 border-slate-700 text-white"><SelectValue /></SelectTrigger>
                       <SelectContent className="bg-slate-900 border-slate-700 text-white">
                         {Object.entries(cycleTypeLabels).map(([key, label]) => (

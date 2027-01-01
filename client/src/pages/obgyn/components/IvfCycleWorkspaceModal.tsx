@@ -44,6 +44,7 @@ export interface IvfWorkspaceCycle {
   stimulationDays?: number | null;
   triggerDrug?: string | null;
   triggerDate?: string | null;
+  monitoringVersion?:number;
   ohssRiskLevel?: string | null;
   eggRetrievalDate?: string | null;
   eggsRetrieved?: number | null;
@@ -98,6 +99,7 @@ const safePct = (num: number | "", den: number | "") => {
 
 export function IvfCycleWorkspaceModal({ cycle, onUpdated, onClose }: Props) {
   const [tab, setTab] = useState<"LAB" | "FOLLICLES" | "EMBRYOS" | "MEDS">("LAB");
+  const [monitoringVersion,setVersion]=useState(cycle.monitoringVersion??0);
   const [saving, setSaving] = useState(false);
 
   // Daily Follicle & Hormone Monitoring (MedITEX)
@@ -146,12 +148,12 @@ export function IvfCycleWorkspaceModal({ cycle, onUpdated, onClose }: Props) {
     try {
       setSaving(true);
       await apiClient.patch(`/obgyn/fertility/cycles/${cycle.id}`, {
-        follicleMonitoringJson: {
+        monitoringVersion,follicleMonitoringJson: {
           entries: next,
           ...(peakE2Val > 0 ? { peakE2PgMl: peakE2Val } : {}),
         },
       });
-      setFollicleEntries(next);
+      setVersion(v=>v+1);setFollicleEntries(next);
       setFolDay((d) => d + 2);
       setFolE2("");
       setFolLh("");
@@ -234,7 +236,7 @@ export function IvfCycleWorkspaceModal({ cycle, onUpdated, onClose }: Props) {
   const liveOhssHigh =
     (eggsRetrieved !== "" && eggsRetrieved >= 15) ||
     (peakE2 !== "" && peakE2 >= 3500) ||
-    cycle.ohssRiskLevel === "HIGH";
+    follicleEntries.some(e=>(e.e2PgMl??0)>=3500)||cycle.ohssRiskLevel === "HIGH";
 
   const handleSaveCycle = async () => {
     try {
@@ -260,9 +262,10 @@ export function IvfCycleWorkspaceModal({ cycle, onUpdated, onClose }: Props) {
         fetalHeartbeatCount:
           fetalHeartbeatCount !== "" ? fetalHeartbeatCount : undefined,
         ...(peakE2 !== ""
-          ? { follicleMonitoringJson: { peakE2PgMl: peakE2 } }
+          ? {monitoringVersion, follicleMonitoringJson: { peakE2PgMl: peakE2 } }
           : {}),
       });
+      if(peakE2!==""){setVersion(v=>v+1);setPeakE2("")}
       toast.success("تم حفظ بيانات دورة الحقن المجهري وحساب مؤشرات ESHRE");
       onUpdated();
     } catch (err: unknown) {

@@ -393,13 +393,17 @@ export class AntenatalCareService {
           `/obgyn/anc?careId=${care.id}`,
         );
       }
-      if (cdssEvaluation.highestSeverity === 'CRITICAL') {
-        await this.notifications.notifyRoles(
+      if (
+        cdssEvaluation.highestSeverity === 'CRITICAL' &&
+        userId &&
+        care.doctorId !== userId
+      ) {
+        await this.notifications.create(
           hospitalId,
-          ['DOCTOR'],
-          '🚨 إنذار حمل حرج (CDSS)',
-          `المريضة ${patientName} (الأسبوع ${gestationalWeek}): ${topSummary}.`,
-          `/obgyn/anc?careId=${care.id}`,
+          userId,
+          'تنبيه حرج في متابعة الحمل',
+          'راجع تقييم زيارة الحمل المسجلة الآن',
+          '/obgyn/anc?careId=' + care.id,
         );
       }
     }

@@ -159,6 +159,7 @@ export type CryoCanister = {
 };
 
 export type CryoItem = {
+  renewalCount?: number;
   id: number;
   canisterId: number;
   patientId: number;

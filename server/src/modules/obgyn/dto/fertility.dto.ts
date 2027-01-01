@@ -1,4 +1,6 @@
+import { CryoItemType } from '@prisma/client';
 import {
+  Matches,
   IsInt,
   IsOptional,
   IsString,
@@ -224,6 +226,7 @@ export class UpdateIVFCycleDto {
 
   @IsOptional()
   follicleMonitoringJson?: Record<string, unknown>;
+  @IsOptional() @IsInt() @Min(0) monitoringVersion?: number;
 
   @IsBoolean()
   @IsOptional()
@@ -723,8 +726,8 @@ export class CreateCryoItemDto {
   @IsInt()
   patientId: number;
 
-  @IsString()
-  itemType: string;
+  @IsEnum(CryoItemType)
+  itemType: CryoItemType;
 
   @IsDateString()
   @IsOptional()
@@ -744,6 +747,7 @@ export class CreateCryoItemDto {
 
   @IsInt()
   @IsOptional()
+  @Min(1)
   strawCount?: number;
 
   @IsString()
@@ -778,7 +782,12 @@ export class CreateCryoItemDto {
   scannedBarcode?: string;
 }
 
+export class ConfirmCustodyDto {
+  @IsString() @MinLength(1) scannedBarcode: string;
+  @IsString() @MinLength(1) patientMrn: string;
+}
 export class ThawCryoItemDto {
+  @IsInt() consentFormId: number;
   @IsDateString()
   @IsOptional()
   thawDate?: string;
@@ -817,6 +826,9 @@ export class DiscardCryoItemDto {
 }
 
 export class RenewCryoStorageDto {
+  @IsString() @Matches(/^[a-zA-Z0-9_-]{8,80}$/) requestId: string;
+  @IsInt() @Min(0) expectedCount: number;
+
   @IsInt()
   @Min(1)
   @Max(10)

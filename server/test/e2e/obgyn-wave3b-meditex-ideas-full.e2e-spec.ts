@@ -43,7 +43,7 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
 
     const witnessUser = await auth.createTestUser('ob-w3b-wit', 'synthetic', {
       hospitalId,
-      permissions: ['obgyn:view', 'obgyn:manage'],
+      permissions: ['obgyn:view', 'obgyn:manage', 'obgyn:witness'],
     });
 
     // Seed open current FinancialYear/Period + basic accounts for automated billing
@@ -158,7 +158,7 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       data: {
         hospitalId,
         patientId: mother.id,
-        formType: 'SURGERY',
+        formType: 'IVF',
         title: 'موافقة مسودة غير موقعة',
         content: 'نص مسودة',
         status: 'DRAFT',
@@ -169,12 +169,13 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       data: {
         hospitalId,
         patientId: mother.id,
-        formType: 'SURGERY',
+        formType: 'IVF',
         title: 'موافقة الولادة والخصوبة الموقّعة',
         content: 'نص موقّع',
         status: 'SIGNED',
         signedAt: new Date(),
         signedByRef: 'Patient',
+        signature: 'fixture',
       },
     });
 
@@ -193,6 +194,37 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       .send({ fertilityCaseId: caseId, consentFormId: draftConsent.id })
       .expect(400);
 
+    const consent = async (
+      formType: import('@prisma/client').ConsentFormType,
+    ) =>
+      (
+        await db.consentForm.create({
+          data: {
+            hospitalId: hospitalId,
+            patientId: mother.id,
+            formType,
+            title: 'Synthetic consent',
+            content: 'Synthetic procedure',
+            status: 'SIGNED',
+            signedAt: new Date(),
+            signedByRef: 'Patient',
+            signature: 'fixture',
+          },
+        })
+      ).id;
+    const approve = (
+      r: { body: unknown },
+      token = witnessUser.accessToken,
+      barcode = 'STRAW-004',
+    ) =>
+      request(app.getHttpServer())
+        .post(
+          '/obgyn/fertility/cryo/requests/' +
+            (r.body as { requestId: number }).requestId +
+            '/confirm',
+        )
+        .auth(token, { type: 'bearer' })
+        .send({ scannedBarcode: barcode, patientMrn: mother.mrn });
     const cycleRes = await request(app.getHttpServer())
       .post('/obgyn/fertility/cycles')
       .auth(obUser.accessToken, { type: 'bearer' })
@@ -215,6 +247,7 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
         embryosDay5: 4,
         embryosTransferred: 1,
         clinicalPregnancyConfirmed: true,
+        monitoringVersion: 0,
         follicleMonitoringJson: {
           entries: [
             { day: 5, e2PgMl: 950, rightMaxMm: 12, leftMaxMm: 11 },
@@ -240,6 +273,23 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       highOhssCount: 1,
     });
 
+    const patchLog = (monitoringVersion: number) =>
+      request(app.getHttpServer())
+        .patch('/obgyn/fertility/cycles/' + cycleId)
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({
+          monitoringVersion,
+          follicleMonitoringJson: { peakE2PgMl: 500 },
+        });
+    await patchLog(1).expect(200);
+    await patchLog(1).expect(400);
+    const kept = await db.iVFCycle.findUniqueOrThrow({
+      where: { id: cycleId },
+    });
+    expect(
+      (kept.follicleMonitoringJson as { entries: unknown[] }).entries,
+    ).toHaveLength(2);
+    expect(kept.ohssRiskLevel).toBe('HIGH');
     // 2. CTG Telemetry Category III -> chained alert audit
     const enc = await db.encounter.create({
       data: {
@@ -282,7 +332,7 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
         deliveryMethod: 'NVD',
         epiduralGiven: true,
         babyCount: 1,
-        consentFormId: signedConsent.id,
+        consentFormId: await consent('OB_DELIVERY'),
         babies: [{ gender: 'FEMALE', birthTime: '2027-01-01T12:00:00.000Z' }],
       })
       .expect(201);
@@ -309,7 +359,37 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
       .send({ tankId: (tankRes.body as { id: number }).id, code: 'CAN-3B' })
       .expect(201);
 
-    const cryoRes = await request(app.getHttpServer())
+    const wrongOwner = await db.patient.create({
+      data: {
+        hospitalId,
+        mrn: 'OTHER-004',
+        gender: 'FEMALE',
+        fullName: 'Other patient',
+      },
+    });
+    const startFreeze = (patientId: number, consentFormId: number) =>
+      request(app.getHttpServer())
+        .post('/obgyn/fertility/cryo/items')
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({
+          canisterId: (canRes.body as { id: number }).id,
+          patientId,
+          ivfCycleId: cycleId,
+          itemType: 'EMBRYO_D5',
+          witnessUserId: witnessUser.user.id,
+          consentFormId,
+          scannedBarcode: 'REV-0001',
+        });
+    const revocable = await consent('CRYO_FREEZE');
+    await startFreeze(wrongOwner.id, revocable).expect(400);
+    await startFreeze(mother.id, await consent('IVF')).expect(400);
+    const toRevoke = await startFreeze(mother.id, revocable).expect(201);
+    await db.consentForm.update({
+      where: { id: revocable },
+      data: { status: 'REVOKED' },
+    });
+    await approve(toRevoke, witnessUser.accessToken, 'REV-0001').expect(400);
+    const freezeReq = await request(app.getHttpServer())
       .post('/obgyn/fertility/cryo/items')
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
@@ -317,12 +397,21 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
         patientId: mother.id,
         itemType: 'EMBRYO_D5',
         witnessUserId: witnessUser.user.id,
-        consentFormId: signedConsent.id,
+        ivfCycleId: cycleId,
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_FREEZE'),
       })
       .expect(201);
+    await approve(freezeReq, obUser.accessToken).expect(403);
+    await approve(freezeReq, witnessUser.accessToken, 'OTHER').expect(400);
+    expect(await db.cryoItem.count({ where: { patientId: mother.id } })).toBe(
+      0,
+    );
+    const cryoRes = await approve(freezeReq).expect(201);
+    await approve(freezeReq).expect(404);
     const cryoId = (cryoRes.body as { id: number }).id;
     const barcodeCode = (cryoRes.body as { barcodeCode: string }).barcodeCode;
-    expect(barcodeCode).toBe(`CRYO-${hospitalId}-${cryoId}`);
+    expect(barcodeCode).toBe('STRAW-004');
 
     const labelRes = await request(app.getHttpServer())
       .get(`/integration/labels/cryo-straw/${cryoId}`)
@@ -361,7 +450,7 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
     const renewRes = await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoId}/renew`)
       .auth(obUser.accessToken, { type: 'bearer' })
-      .send({ renewalYears: 2, generateInvoice: true })
+      .send({ renewalYears: 2, requestId: 'annual-2027', expectedCount: 0 })
       .expect(200);
     const renewBody = renewRes.body as {
       renewalCount: number;
@@ -372,6 +461,51 @@ describe('OB-Wave 3B: Full MedITEX & IDEAS Suite (Follicle Log, Lab KPIs, Signed
     expect(renewBody.renewalAmount).toBe('900.000');
     expect(renewBody.renewalInvoiceId).toBeTruthy();
 
+    const renew = (requestId: string) =>
+      request(app.getHttpServer())
+        .patch('/obgyn/fertility/cryo/items/' + cryoId + '/renew')
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({ renewalYears: 2, expectedCount: 0, requestId });
+    await renew('annual-2027').expect(200);
+    await renew('different-ref').expect(409);
+    expect(await db.cryoRenewal.count({ where: { itemId: cryoId } })).toBe(1);
+    // Concurrent replays have one receipt, one invoice, one increment.
+    const raceRenew = () =>
+      request(app.getHttpServer())
+        .patch('/obgyn/fertility/cryo/items/' + cryoId + '/renew')
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({ renewalYears: 1, expectedCount: 1, requestId: 'race-2027' });
+    const [one, two] = await Promise.all([
+      raceRenew().expect(200),
+      raceRenew().expect(200),
+    ]);
+    expect((one.body as { renewalInvoiceId: number }).renewalInvoiceId).toBe(
+      (two.body as { renewalInvoiceId: number }).renewalInvoiceId,
+    );
+    expect(await db.cryoRenewal.count({ where: { itemId: cryoId } })).toBe(2);
+    const startThaw = (consentFormId: number, scannedBarcode?: string) =>
+      request(app.getHttpServer())
+        .patch('/obgyn/fertility/cryo/items/' + cryoId + '/thaw')
+        .auth(obUser.accessToken, { type: 'bearer' })
+        .send({
+          consentFormId,
+          scannedBarcode,
+          witnessUserId: witnessUser.user.id,
+        });
+    const first = await consent('CRYO_THAW');
+    await startThaw(first).expect(400);
+    const pending = await startThaw(first, barcodeCode).expect(200);
+    const other = await startThaw(
+      await consent('CRYO_THAW'),
+      barcodeCode,
+    ).expect(200);
+    const outcomes = await Promise.all([approve(pending), approve(other)]);
+    expect(outcomes.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(
+      await db.auditLog.count({
+        where: { hospitalId, action: 'CRYO_THAW_ITEM', entityId: cryoId },
+      }),
+    ).toBe(1);
     // Verify all Wave 3B chained audit entries exist
     const audits = await db.auditLog.findMany({
       where: {

@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import * as XLSX from "xlsx";
+import { bankSalarySheet, payableSalary, type BankExportJson } from "../utils/payrollBank";
 import { apiClient } from "../api/apiClient";
 import { toast } from "sonner";
-import { formatMoney as formatLydMoney } from "../utils/money";
+import { Money, formatMoney as formatLydMoney } from "../utils/money";
 import {
   BanknotesIcon,
   CheckBadgeIcon,
@@ -79,26 +80,6 @@ const DEFAULT_POLICY_FORM: StatutoryPolicyState = {
   enforceUnresolvedAbsenceGate: false,
   commissionBasisMode: "BILLED_ISSUED",
 };
-
-interface BankExportJson {
-  hospitalName: string;
-  month: number;
-  year: number;
-  runId: number;
-  totalNet: string;
-  rows: Array<{
-    seq: number;
-    employeeNo: string;
-    fullName: string;
-    nationalId: string;
-    bankName: string;
-    bankAccountNo: string;
-    iban: string;
-    netSalary: string;
-    currency: string;
-    reference: string;
-  }>;
-}
 
 export default function PayrollPage() {
   const { t, i18n } = useTranslation();
@@ -384,6 +365,8 @@ export default function PayrollPage() {
     }
   };
 
+  const payableNet = payableSalary(selectedRun?.slips ?? []);
+
   const handleExportCsv = async () => {
     if (!selectedRun) return;
     try {
@@ -409,31 +392,7 @@ export default function PayrollPage() {
       const res = await apiClient.get<BankExportJson>(
         `/payroll/${selectedRun.id}/bank-export?format=json`,
       );
-      const sheetRows = res.data.rows.map((r) => ({
-        م: r.seq,
-        "الرقم الوظيفي": r.employeeNo,
-        "اسم الموظف": r.fullName,
-        "الرقم الوطني": r.nationalId,
-        المصرف: r.bankName,
-        "رقم الحساب": r.bankAccountNo,
-        IBAN: r.iban,
-        "صافي المرتب": Number(r.netSalary),
-        العملة: r.currency,
-        المرجع: r.reference,
-      }));
-      const ws = XLSX.utils.json_to_sheet(sheetRows);
-      ws["!cols"] = [
-        { wch: 5 },
-        { wch: 14 },
-        { wch: 28 },
-        { wch: 16 },
-        { wch: 20 },
-        { wch: 20 },
-        { wch: 28 },
-        { wch: 14 },
-        { wch: 8 },
-        { wch: 24 },
-      ];
+      const ws = bankSalarySheet(res.data);
       const wb = XLSX.utils.book_new();
       wb.Workbook = { Views: [{ RTL: true }] };
       XLSX.utils.book_append_sheet(wb, ws, "حافظة المصرف");
@@ -672,7 +631,7 @@ export default function PayrollPage() {
                         },
                       )}
                     </span>
-                    {Number(selectedRun.totalEmployerSocialSecurity || 0) > 0 && (
+                    {Money.decimal(selectedRun.totalEmployerSocialSecurity || 0).gt(0) && (
                       <span className="text-emerald-400">
                         حصة المستشفى (ضمان):{" "}
                         {formatMoney(selectedRun.totalEmployerSocialSecurity)}{" "}
@@ -736,7 +695,7 @@ export default function PayrollPage() {
                       </>
                     )}
                   {(selectedRun.status === "APPROVED" ||
-                    selectedRun.status === "PAID") &&
+                    (selectedRun.status === "PAID" && selectedRun.paymentMethod === "BANK")) &&
                     (canDisburse || canApprove) && (
                       <>
                         <button
@@ -763,7 +722,7 @@ export default function PayrollPage() {
                         <button
                           type="button"
                           onClick={() => {
-                            setBankAmount(String(selectedRun.totalNet));
+                            setBankAmount(payableNet);
                             setCashAmount("0.000");
                             setShowDisburseModal(true);
                           }}
@@ -1187,7 +1146,7 @@ export default function PayrollPage() {
               صرف كشف مرتبات {selectedRun.month}/{selectedRun.year}
             </h3>
             <div className="text-xs text-slate-300">
-              صافي الكشف: <strong className="font-mono">{formatMoney(selectedRun.totalNet)} د.ل</strong>
+              المستحق غير المجمّد للصرف <strong className="font-mono">{formatMoney(payableNet)} د.ل</strong>
             </div>
             <select
               value={payMethod}

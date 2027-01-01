@@ -1,5 +1,6 @@
 import {
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsBoolean,
@@ -99,6 +100,8 @@ export class CreateBabyProfileDto {
 }
 
 export class CreateDeliveryDto {
+  @IsString() @IsOptional() consentException?: string;
+
   @IsInt()
   encounterId: number;
 
@@ -306,7 +309,16 @@ export class CreateCtgPointDto {
   @Max(30)
   accelerations?: number;
 
-  @IsString()
+  @IsIn([
+    'NONE',
+    'EARLY',
+    'LATE',
+    'VARIABLE',
+    'PROLONGED',
+    'RECURRENT_LATE',
+    'RECURRENT_VARIABLE',
+    'SINUSOIDAL',
+  ])
   @IsOptional()
   decelerationType?: string;
 

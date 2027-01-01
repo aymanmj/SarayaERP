@@ -122,7 +122,7 @@ export default function DepartmentsPage() {
                   <span
                     className={`px-2 py-1 rounded text-xs ${d.type === "MEDICAL" ? "bg-sky-900/30 text-sky-300" : "bg-slate-800 text-slate-300"}`}
                   >
-                    {d.type === "MEDICAL"
+                    {d.type==="NICU"?"العناية المركزة لحديثي الولادة":d.type === "MEDICAL"
                       ? t("settings.departments.medical", "طبي")
                       : d.type === "ADMIN"
                         ? t("settings.departments.admin", "إداري")
@@ -184,6 +184,7 @@ export default function DepartmentsPage() {
                   onChange={(e) => setForm({ ...form, type: e.target.value })}
                 >
                   <option value="MEDICAL">{t("settings.departments.medical", "طبي")}</option>
+                  <option value="NICU">العناية المركزة لحديثي الولادة (NICU)</option>
                   <option value="ADMIN">{t("settings.departments.admin", "إداري")}</option>
                   <option value="SERVICE">{t("settings.departments.service", "خدمي")}</option>
                 </select>

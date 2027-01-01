@@ -212,6 +212,7 @@ export function aggregateLabKpis(
     embryosDay5?: number | null;
     embryosTransferred?: number | null;
     embryosFrozen?: number | null;
+    pregnancyResult?: string;
     clinicalPregnancyConfirmed?: boolean | null;
     ohssRiskLevel?: string | null;
   }>,
@@ -221,9 +222,11 @@ export function aggregateLabKpis(
   let sumInj = 0;
   let sumFert = 0;
   let sumD5 = 0;
+  let eligibleFert = 0;
   let transferCycles = 0;
   let clinicalPreg = 0;
   let freezeAllCount = 0;
+  let completedDispositions = 0;
   let highOhssCount = 0;
 
   for (const c of cycles) {
@@ -249,12 +252,24 @@ export function aggregateLabKpis(
       c.embryosDay5 != null
     ) {
       sumD5 += c.embryosDay5;
+      eligibleFert += c.eggsFertilized2PN;
     }
-    if ((c.embryosTransferred ?? 0) > 0) {
-      transferCycles += 1;
-      if (c.clinicalPregnancyConfirmed) clinicalPreg += 1;
-    } else if ((c.embryosFrozen ?? 0) > 0) {
-      freezeAllCount += 1;
+    if (
+      c.embryosTransferred != null &&
+      c.embryosFrozen != null &&
+      (c.embryosTransferred > 0 || c.embryosFrozen > 0)
+    ) {
+      completedDispositions++;
+      if (c.embryosTransferred === 0) freezeAllCount++;
+    } else if ((c.embryosTransferred ?? 0) > 0) completedDispositions++;
+    if (
+      (c.embryosTransferred ?? 0) > 0 &&
+      (c.clinicalPregnancyConfirmed === true ||
+        (c.pregnancyResult !== 'PENDING' &&
+          c.clinicalPregnancyConfirmed === false))
+    ) {
+      transferCycles++;
+      if (c.clinicalPregnancyConfirmed) clinicalPreg++;
     }
     if (c.ohssRiskLevel === 'HIGH') {
       highOhssCount += 1;
@@ -263,9 +278,9 @@ export function aggregateLabKpis(
 
   const avgMaturationRatePct = safePercent(sumMat, sumRet);
   const avgFertilizationRatePct = safePercent(sumFert, sumInj);
-  const avgBlastulationRatePct = safePercent(sumD5, sumFert);
+  const avgBlastulationRatePct = safePercent(sumD5, eligibleFert);
   const clinicalPregnancyRatePct = safePercent(clinicalPreg, transferCycles);
-  const freezeAllRatePct = safePercent(freezeAllCount, cycles.length);
+  const freezeAllRatePct = safePercent(freezeAllCount, completedDispositions);
 
   return {
     totalCycles: cycles.length,

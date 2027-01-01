@@ -65,7 +65,7 @@ export function ConsentFormDialog({
     const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
     const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
     
-    ctx.moveTo(clientX - rect.left, clientY - rect.top);
+    ctx.moveTo((clientX - rect.left) * canvas.width / rect.width, (clientY - rect.top) * canvas.height / rect.height);
     setIsDrawing(true);
   };
 
@@ -80,7 +80,7 @@ export function ConsentFormDialog({
     const clientX = "touches" in e ? e.touches[0].clientX : e.clientX;
     const clientY = "touches" in e ? e.touches[0].clientY : e.clientY;
     
-    ctx.lineTo(clientX - rect.left, clientY - rect.top);
+    ctx.lineTo((clientX - rect.left) * canvas.width / rect.width, (clientY - rect.top) * canvas.height / rect.height);
     ctx.stroke();
   };
 
@@ -148,6 +148,11 @@ export function ConsentFormDialog({
       if (!title) return toast.error(t("consents.dialog.toastEnterTitle", "الرجاء إدخال عنوان للنموذج"));
       createMutation.mutate();
     } else if (isSignMode) {
+      const canvas = canvasRef.current;
+      const ink = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+      if (!signedByRef.trim() || !ink?.some((pixel, i) => i % 4 === 3 && pixel > 0)) {
+        return toast.error("أدخل اسم الموقّع وارسم التوقيع أولاً");
+      }
       signMutation.mutate();
     }
   };
@@ -158,7 +163,7 @@ export function ConsentFormDialog({
     
     // Label translations for print
     const typeLabel = 
-      formData.formType === "SURGERY" ? t("consents.dialog.surgery", "عملية جراحية") :
+      formData.formType === "OB_DELIVERY" ? "الولادة" : formData.formType === "IVF" ? "دورة الإخصاب" : formData.formType === "CRYO_FREEZE" ? "تجميد عينة" : formData.formType === "CRYO_THAW" ? "إذابة عينة" : formData.formType === "CRYO_DISCARD" ? "إتلاف عينة" : formData.formType === "SURGERY" ? t("consents.dialog.surgery", "عملية جراحية") :
       formData.formType === "ANESTHESIA" ? t("consents.dialog.anesthesia", "تخدير") :
       formData.formType === "PROCEDURE" ? t("consents.dialog.procedure", "إجراء طبي") :
       formData.formType === "DATA_SHARING" ? t("consents.dialog.dataSharing", "مشاركة بيانات (MPI)") :
@@ -286,7 +291,12 @@ export function ConsentFormDialog({
                 onChange={(e) => setFormType(e.target.value)}
               >
                 <option value="GENERAL">{t("consents.dialog.general", "موافقة عامة")}</option>
-                <option value="SURGERY">{t("consents.dialog.surgery", "عملية جراحية")}</option>
+                <option value="OB_DELIVERY">الولادة</option>
+<option value="IVF">دورة الإخصاب</option>
+<option value="CRYO_FREEZE">تجميد عينة</option>
+<option value="CRYO_THAW">إذابة عينة</option>
+<option value="CRYO_DISCARD">إتلاف عينة</option>
+<option value="SURGERY">{t("consents.dialog.surgery", "عملية جراحية")}</option>
                 <option value="ANESTHESIA">{t("consents.dialog.anesthesia", "تخدير")}</option>
                 <option value="PROCEDURE">{t("consents.dialog.procedure", "إجراء طبي")}</option>
                 <option value="DATA_SHARING">{t("consents.dialog.dataSharing", "مشاركة بيانات (MPI)")}</option>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion as Motion } from 'framer-motion';
 import { MonitorSmartphone, Download, TabletSmartphone } from 'lucide-react';
 
 export default function DownloadPage() {
@@ -8,7 +8,7 @@ export default function DownloadPage() {
       <div className="container px-4">
         <div className="flex flex-col lg:flex-row items-center justify-between gap-16 bg-white rounded-[2.5rem] shadow-2xl overflow-hidden p-8 lg:p-16 border border-slate-100">
           
-          <motion.div 
+          <Motion.div
             initial={{ opacity: 0, x: 50 }}
             animate={{ opacity: 1, x: 0 }}
             transition={{ duration: 0.6 }}
@@ -54,10 +54,10 @@ export default function DownloadPage() {
             <p className="text-sm text-slate-400 mt-4 font-semibold">
               * الإصدار v1.0.0 | يجب تنزيل الملف وحفظه ثم تثبيته يدوياً مع تفعيل خاصية "تثبيت التطبيقات من مصادر غير معروفة" في إعدادات الأندرويد.
             </p>
-          </motion.div>
+          </Motion.div>
 
           {/* Right side Illustration / Mockup */}
-          <motion.div 
+          <Motion.div
             initial={{ opacity: 0, scale: 0.9 }}
             animate={{ opacity: 1, scale: 1 }}
             transition={{ duration: 0.6, delay: 0.2 }}
@@ -90,7 +90,7 @@ export default function DownloadPage() {
                  </div>
               </div>
             </div>
-          </motion.div>
+          </Motion.div>
 
         </div>
       </div>

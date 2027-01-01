@@ -1,3 +1,4 @@
+import { DeliveryService } from '../../src/modules/obgyn/services/delivery.service';
 import { Test } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import type { Server } from 'node:http';
@@ -41,6 +42,9 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
     });
     const hospitalId = obUser.user.hospitalId;
 
+    const nicu = await db.department.create({
+      data: { hospitalId, name: 'Neonatal unit', type: 'NICU' },
+    });
     const hospB = await db.hospital.create({
       data: {
         name: 'OB Wave 2 Hospital B',
@@ -170,7 +174,7 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
       .post(`/obgyn/deliveries/partogram/${deliveryEnc.id}`)
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
-        cervicalDilationCm: 4,
+        cervicalDilationCm: 5,
         fetalHeartRate: 140,
         contractionsPer10Min: 3,
         amnioticFluid: 'CLEAR',
@@ -201,7 +205,7 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
     expect(p2Eval.highestSeverity).toBe('CRITICAL');
     expect(p2Eval.alerts.map((a) => a.code)).toEqual(
       expect.arrayContaining([
-        'CROSSED_ACTION_LINE',
+        'LCG_REVIEW_DUE',
         'FETAL_DISTRESS',
         'TACHYSYSTOLE',
       ]),
@@ -217,6 +221,7 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
         bloodLoss: 1100,
         babyCount: 2,
         isPreterm: true,
+        consentException: 'Synthetic emergency exception',
         babies: [
           {
             gender: 'FEMALE',
@@ -254,6 +259,25 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
     const nicuEnc = await db.encounter.findUniqueOrThrow({
       where: { id: nicuBaby!.nicuEncounterId! },
     });
+    expect(nicuEnc.departmentId).toBe(nicu.id);
+    const hist = await db.obstetricHistory.findUniqueOrThrow({
+      where: { patientId: mother.id },
+    });
+    expect(hist.pretermDeliveries).toBe(1);
+    expect(hist.lastDeliveryDate?.toISOString()).toBe(
+      '2027-01-01T08:03:00.000Z',
+    );
+    const alert = await db.obSafetyAlert.findFirstOrThrow({
+      where: { encounterId: deliveryEnc.id, kind: 'PPH' },
+    });
+    await request(app.getHttpServer())
+      .post('/obgyn/deliveries/alerts/' + alert.id + '/ack')
+      .auth(userB.accessToken, { type: 'bearer' })
+      .expect(404);
+    await request(app.getHttpServer())
+      .post('/obgyn/deliveries/alerts/' + alert.id + '/ack')
+      .auth(obUser.accessToken, { type: 'bearer' })
+      .expect(201);
     expect(nicuEnc.type).toBe('ICU');
     expect(nicuEnc.status).toBe('OPEN');
     expect(nicuEnc.patientId).toBe(nicuBaby!.generatedPatientId);
@@ -345,5 +369,120 @@ describe('OB-Wave 2: Epic Stork Clinical Suite (ANC CDSS, WHO Partogram, Auto-NI
         'POSTNATAL_CRITICAL_ALERT',
       ]),
     );
+  });
+
+  it('keeps clinical events and escalates unassigned NICU even if billing is unavailable, rejects closed CTG and foreign consent operations', async () => {
+    const permissions = [
+      'obgyn:manage',
+      'obgyn:view',
+      'consent-forms:manage',
+      'consent-forms:view',
+    ];
+    const owner = await auth.createTestUser('w4-owner', 'synthetic', {
+      permissions,
+    });
+    const hospitalId = owner.user.hospitalId;
+    const other = await db.hospital.create({
+      data: { code: 'W4-OTHER', name: 'other' },
+    });
+    const outsider = await auth.createTestUser('w4-other', 'synthetic', {
+      hospitalId: other.id,
+      permissions,
+    });
+    const mother = await db.patient.create({
+      data: {
+        hospitalId,
+        gender: 'FEMALE',
+        mrn: 'W4-TEST',
+        fullName: 'Synthetic mother',
+      },
+    });
+    const dept = await db.department.create({
+      data: { hospitalId, name: 'Adult ICU', type: 'MEDICAL' },
+    });
+    const visit = await db.encounter.create({
+      data: {
+        hospitalId,
+        patientId: mother.id,
+        departmentId: dept.id,
+        type: 'IPD',
+        status: 'OPEN',
+      },
+    });
+    const http = request(app.getHttpServer());
+    const created = await http
+      .post('/consent-forms')
+      .auth(owner.accessToken, { type: 'bearer' })
+      .send({
+        patientId: mother.id,
+        formType: 'OB_DELIVERY',
+        title: 'synthetic',
+        content: 'test',
+      })
+      .expect(201);
+    const url = '/consent-forms/' + (created.body as { id: number }).id;
+    await http
+      .get(url)
+      .auth(outsider.accessToken, { type: 'bearer' })
+      .expect(404);
+    await http
+      .put(url + '/sign')
+      .auth(outsider.accessToken, { type: 'bearer' })
+      .send({ signature: 'fixture', signedByRef: 'Patient' })
+      .expect(404);
+    await http
+      .put(url + '/revoke')
+      .auth(outsider.accessToken, { type: 'bearer' })
+      .expect(404);
+    const create = (extra: Record<string, unknown>) =>
+      http
+        .post('/obgyn/deliveries')
+        .auth(owner.accessToken, { type: 'bearer' })
+        .send({
+          encounterId: visit.id,
+          babyCount: 1,
+          deliveryMethod: 'NVD',
+          babies: [
+            {
+              status: 'NICU',
+              gender: 'MALE',
+              birthTime: new Date().toISOString(),
+            },
+          ],
+          ...extra,
+        });
+    await create({}).expect(400);
+    const emergency = await create({
+      consentException: 'Synthetic emergency exception',
+    }).expect(201);
+    expect(emergency.body).toMatchObject({
+      billingIssue: 'REVIEW_REQUIRED',
+      babies: [{ nicuEncounterId: null }],
+    });
+    const alert = await db.obSafetyAlert.findFirstOrThrow({
+      where: { hospitalId, encounterId: visit.id, kind: 'NICU_UNASSIGNED' },
+    });
+    await db.obSafetyAlert.update({
+      where: { id: alert.id },
+      data: { nextAttempt: new Date(0) },
+    });
+    await app.get(DeliveryService).dispatchPendingAlerts();
+    expect(
+      (await db.obSafetyAlert.findUniqueOrThrow({ where: { id: alert.id } }))
+        .attempts,
+    ).toBe(2);
+    const point = () =>
+      http
+        .post('/obgyn/deliveries/ctg/' + visit.id)
+        .auth(owner.accessToken, { type: 'bearer' })
+        .send({ baselineFhrBpm: 140, decelerationType: 'NONE' });
+    expect((await point().expect(201)).body).toMatchObject({
+      category: 'INCOMPLETE',
+    });
+    await db.encounter.update({
+      where: { id: visit.id },
+      data: { status: 'CLOSED' },
+    });
+    await point().expect(400);
   });
 });

@@ -1,3 +1,5 @@
+import { checkConsent } from './ob-consent';
+import { Interval } from '@nestjs/schedule';
 import {
   Injectable,
   NotFoundException,
@@ -15,7 +17,7 @@ import {
 } from '../dto/create-delivery.dto';
 import { ObstetricHistoryService } from './obstetric-history.service';
 import { BillingService } from '../../../billing/billing.service';
-import { NotificationsService } from '../../../notifications/notifications.service';
+
 import {
   EncounterStatus,
   ChargeSource,
@@ -53,7 +55,6 @@ export class DeliveryService {
     private prisma: PrismaService,
     private historyService: ObstetricHistoryService,
     private billingService: BillingService,
-    private notifications: NotificationsService,
   ) {}
 
   async create(hospitalId: number, dto: CreateDeliveryDto, userId: number) {
@@ -83,23 +84,12 @@ export class DeliveryService {
       );
     }
 
-    if (dto.consentFormId) {
-      const consent = await this.prisma.consentForm.findFirst({
-        where: {
-          id: dto.consentFormId,
-          hospitalId,
-          patientId: encounter.patientId,
-          isDeleted: false,
-        },
-        select: { id: true, status: true },
-      });
-      if (!consent || consent.status !== 'SIGNED') {
-        throw new BadRequestException(
-          'يجب أن تكون الموافقة المستنيرة المرتبطة بالولادة موقّعة (SIGNED) وضمن المؤسسة.',
-        );
-      }
-    }
-
+    if (!dto.consentFormId && (dto.consentException?.trim().length ?? 0) < 10)
+      throw new BadRequestException(
+        'يلزم إرفاق موافقة الولادة أو توثيق سبب استثناء طارئ',
+      );
+    if (dto.consentFormId && dto.consentException)
+      throw new BadRequestException('اختر الموافقة أو الاستثناء');
     // 2. Get Obstetric History for Pricing Logic & GTPAL
     const history = await this.historyService.findOneByPatientId(
       hospitalId,
@@ -128,6 +118,17 @@ export class DeliveryService {
     const delivery = await this.prisma.$transaction(async (tx) => {
       committedAudit = null;
       nicuEncounterIds.length = 0;
+      await tx.$queryRaw`SELECT id FROM "Patient" WHERE id=${encounter.patientId} FOR UPDATE`;
+      if (dto.consentFormId)
+        await checkConsent(
+          tx,
+          hospitalId,
+          encounter.patientId,
+          'OB_DELIVERY',
+          dto.consentFormId,
+          encounter.id,
+        );
+
       const existingDelivery = await tx.deliveryAdmission.findUnique({
         where: { encounterId: dto.encounterId },
       });
@@ -170,7 +171,9 @@ export class DeliveryService {
           babyCount: dto.babyCount,
           notes: dto.notes,
           pphAlertTriggered: safetyEval.pphTriggered,
+          billingIssue: 'PENDING',
           consentFormId: dto.consentFormId ?? null,
+          consentException: dto.consentException?.trim(),
           babies: {
             create: dto.babies.map((baby) => ({
               gender: baby.gender,
@@ -193,21 +196,19 @@ export class DeliveryService {
 
       // Locate NICU / ICU department once if any newborn requires NICU
       const needsNicu = createdDelivery.babies.some((b) => b.status === 'NICU');
-      const nicuDept = needsNicu
-        ? await tx.department.findFirst({
+      const nicuUnits = needsNicu
+        ? await tx.department.findMany({
             where: {
-              hospitalId: encounter.hospitalId,
+              hospitalId,
+              isDeleted: false,
               isActive: true,
-              OR: [
-                { name: { contains: 'NICU', mode: 'insensitive' } },
-                { name: { contains: 'حديثي الولادة', mode: 'insensitive' } },
-                { name: { contains: 'ICU', mode: 'insensitive' } },
-                { name: { contains: 'العناية', mode: 'insensitive' } },
-              ],
+              type: 'NICU',
             },
             select: { id: true },
+            take: 2,
           })
-        : null;
+        : [];
+      const nicuDept = nicuUnits.length === 1 ? nicuUnits[0] : null;
 
       // Create Patient Records for Babies (and auto-NICU ICU encounters when status === 'NICU')
       const generatedBabyPatientIds: number[] = [];
@@ -244,7 +245,7 @@ export class DeliveryService {
         generatedBabyPatientIds.push(newPatient.id);
 
         let nicuEncounterId: number | null = null;
-        if (babyProfile.status === 'NICU') {
+        if (babyProfile.status === 'NICU' && nicuDept) {
           const nicuEnc = await tx.encounter.create({
             data: {
               hospitalId: encounter.hospitalId,
@@ -252,7 +253,7 @@ export class DeliveryService {
               type: EncounterType.ICU,
               status: EncounterStatus.OPEN,
               admissionDate: now,
-              departmentId: nicuDept?.id ?? encounter.departmentId ?? undefined,
+              departmentId: nicuDept.id,
               chiefComplaint:
                 'قبول عناية مركزة لحديثي الولادة (NICU) — تحويل تلقائي من غرفة الولادة',
             },
@@ -288,7 +289,12 @@ export class DeliveryService {
         newPara + newAbortion,
       );
       const newPrevCS = (existingHistory?.prevCSCount ?? 0) + (isCS ? 1 : 0);
-      const lastDeliveryDate = new Date();
+      const lastDeliveryDate = new Date(
+        Math.max(
+          existingHistory?.lastDeliveryDate?.getTime() ?? 0,
+          ...createdDelivery.babies.map((b) => b.birthTime.getTime()),
+        ),
+      );
 
       await tx.obstetricHistory.upsert({
         where: { patientId: encounter.patientId },
@@ -329,6 +335,8 @@ export class DeliveryService {
           isPreterm: Boolean(dto.isPreterm),
           bloodLoss: dto.bloodLoss ?? null,
           pphAlertTriggered: safetyEval.pphTriggered,
+          consentFormId: dto.consentFormId ?? null,
+          emergencyException: Boolean(dto.consentException),
           generatedBabyPatientIds,
           nicuEncounterIds,
           gtpal: {
@@ -342,6 +350,38 @@ export class DeliveryService {
         },
       });
 
+      const care = await tx.antenatalCare.findFirst({
+        where: { hospitalId, patientId: encounter.patientId, status: 'ACTIVE' },
+        orderBy: { id: 'desc' },
+      });
+      if (care)
+        await tx.antenatalCare.update({
+          where: { id: care.id },
+          data: { status: 'DELIVERED' },
+        });
+      const kinds = [
+        ...(care?.rhFactor === 'Negative' ? ['Rh'] : []),
+        ...(safetyEval.pphTriggered ? ['PPH'] : []),
+        ...(needsNicu && !nicuDept
+          ? ['NICU_UNASSIGNED']
+          : needsNicu || safetyEval.neonatalAlertTriggered
+            ? ['NICU']
+            : []),
+        ...(dto.consentException ? ['EMERGENCY_CONSENT'] : []),
+      ];
+      for (const kind of kinds)
+        await tx.obSafetyAlert.create({
+          data: {
+            hospitalId,
+            encounterId: encounter.id,
+            kind,
+            assigneeId: encounter.doctorId ?? care?.doctorId ?? userId,
+            departmentId:
+              kind === 'NICU'
+                ? (nicuDept?.id ?? encounter.departmentId)
+                : encounter.departmentId,
+          },
+        });
       return tx.deliveryAdmission.findUniqueOrThrow({
         where: { id: createdDelivery.id },
         include: {
@@ -357,48 +397,18 @@ export class DeliveryService {
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
 
-    // 4. Apply Pricing / Charges
-    await this.applyDeliveryCharges(
-      delivery,
-      history,
-      encounter.hospitalId,
-      userId,
-    );
-
-    // 5. === تنبيه Rh بعد الولادة ===
-    await this.checkPostDeliveryRhAlert(
-      encounter.patientId,
-      encounter.hospitalId,
-      userId,
-    );
-
-    // 6. === تنبيهات السلامة العاجلة: PPH و NICU ===
-    if (safetyEval.pphTriggered) {
-      await this.notifications.notifyRoles(
-        encounter.hospitalId,
-        ['DOCTOR', 'NURSE'],
-        '🚨 تنبيه نزيف ما بعد الولادة (PPH)',
-        `الأم ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}) — فقدان دم ${dto.bloodLoss} مل (${dto.deliveryMethod}). تفعيل بروتوكول PPH والتوقيع الأمني مطلوب فورًا.`,
-        `/obgyn/deliveries/new?encounterId=${dto.encounterId}`,
-      );
+    await this.dispatchPendingAlerts();
+    try {
+      await this.applyDeliveryCharges(delivery, history, hospitalId, userId);
+      delivery.billingIssue = null;
+    } catch {
+      this.logger.error('Delivery billing pending: ' + delivery.id);
+      delivery.billingIssue = 'REVIEW_REQUIRED';
+      await this.prisma.deliveryAdmission.update({
+        where: { id: delivery.id },
+        data: { billingIssue: delivery.billingIssue },
+      });
     }
-
-    if (safetyEval.neonatalAlertTriggered || nicuEncounterIds.length > 0) {
-      const nicuNote =
-        nicuEncounterIds.length > 0
-          ? ` — تم فتح ${nicuEncounterIds.length} زيارة عناية مركزة (NICU: #${nicuEncounterIds.join(', #')}).`
-          : '';
-      await this.notifications.notifyRoles(
-        encounter.hospitalId,
-        ['DOCTOR', 'NURSE'],
-        '👶 تحويل طارئ إلى العناية المركزة لحديثي الولادة (NICU)',
-        `ولادة المريضة ${encounter.patient.fullName}: ${safetyEval.alerts.join(' | ')}${nicuNote}`,
-        nicuEncounterIds.length > 0
-          ? `/encounters/${nicuEncounterIds[0]}`
-          : `/obgyn/deliveries/new?encounterId=${dto.encounterId}`,
-      );
-    }
-
     return {
       ...delivery,
       safetyEvaluation: safetyEval,
@@ -442,89 +452,94 @@ export class DeliveryService {
     );
 
     // 2. Find Service Item
-    const serviceItem = await this.prisma.serviceItem.findFirst({
-      where: { code: serviceCode, hospitalId },
-    });
+    const invoice = await this.prisma.$transaction(
+      async (tx) => {
+        const serviceItem = await tx.serviceItem.findFirst({
+          where: { code: serviceCode, hospitalId, isActive: true },
+        });
 
-    if (!serviceItem) {
-      this.logger.warn(
-        `Service Item ${serviceCode} not found. Skipping auto-charge.`,
-      );
-      return;
-    }
+        if (!serviceItem) {
+          this.logger.warn(
+            `Service Item ${serviceCode} not found. Skipping auto-charge.`,
+          );
+          throw new BadRequestException('خدمة الولادة غير معرفة');
+        }
 
-    // Use defaultPrice as basePrice via Money
-    const basePriceDec = Money.decimal(serviceItem.defaultPrice);
-    let finalPriceDec = basePriceDec;
+        // Use defaultPrice as basePrice via Money
+        const basePriceDec = Money.decimal(serviceItem.defaultPrice);
+        let finalPriceDec = basePriceDec;
 
-    // 3. Apply Multipliers / Rules
-    // Rule: Multiple Birth (Twins/Triplets) -> 50% extra per additional baby
-    if (delivery.babyCount > 1) {
-      const extraBabies = delivery.babyCount - 1;
-      const surchargeDec = Money.roundDecimal(
-        basePriceDec.mul('0.5').mul(extraBabies),
-      );
-      finalPriceDec = Money.addDecimal(basePriceDec, surchargeDec);
-      this.logger.log(
-        `Applied Multiple Birth Surcharge: +${Money.toDbString(surchargeDec)} for ${extraBabies} extra babies`,
-      );
-    }
+        // 3. Apply Multipliers / Rules
+        // Rule: Multiple Birth (Twins/Triplets) -> 50% extra per additional baby
+        if (delivery.babyCount > 1) {
+          const extraBabies = delivery.babyCount - 1;
+          const surchargeDec = Money.roundDecimal(
+            basePriceDec.mul('0.5').mul(extraBabies),
+          );
+          finalPriceDec = Money.addDecimal(basePriceDec, surchargeDec);
+          this.logger.log(
+            `Applied Multiple Birth Surcharge: +${Money.toDbString(surchargeDec)} for ${extraBabies} extra babies`,
+          );
+        }
 
-    // 4. Create Encounter Charge
-    await this.prisma.encounterCharge.create({
-      data: {
-        hospitalId,
-        encounterId: delivery.encounterId,
-        serviceItemId: serviceItem.id,
-        quantity: 1,
-        sourceType: ChargeSource.OTHER,
-        unitPrice: Money.toUnitDbString(finalPriceDec),
-        totalAmount: Money.toDbString(finalPriceDec),
-        performerId: userId,
-      },
-    });
-
-    // Optional Epidural anesthesia charge (exact Money precision)
-    if (delivery.epiduralGiven) {
-      const epiduralItem = await this.prisma.serviceItem.findFirst({
-        where: { code: 'EPIDURAL_PKG', hospitalId, isActive: true },
-      });
-      if (epiduralItem) {
-        const epiPrice = Money.roundDecimal(
-          Money.decimal(epiduralItem.defaultPrice),
-        );
-        await this.prisma.encounterCharge.create({
+        // 4. Create Encounter Charge
+        await tx.encounterCharge.create({
           data: {
             hospitalId,
             encounterId: delivery.encounterId,
-            serviceItemId: epiduralItem.id,
+            serviceItemId: serviceItem.id,
             quantity: 1,
             sourceType: ChargeSource.OTHER,
-            unitPrice: Money.toUnitDbString(epiPrice),
-            totalAmount: Money.toDbString(epiPrice),
+            unitPrice: Money.toUnitDbString(finalPriceDec),
+            totalAmount: Money.toDbString(finalPriceDec),
             performerId: userId,
           },
         });
-      }
-    }
 
-    // 5. Trigger Billing & Accounting
-    // Automatically generate invoice and accounting entry
+        // Optional Epidural anesthesia charge (exact Money precision)
+        if (delivery.epiduralGiven) {
+          const epiduralItem = await tx.serviceItem.findFirst({
+            where: { code: 'EPIDURAL_PKG', hospitalId, isActive: true },
+          });
+          if (!epiduralItem)
+            throw new BadRequestException('خدمة التخدير غير معرفة');
+          if (epiduralItem) {
+            const epiPrice = Money.roundDecimal(
+              Money.decimal(epiduralItem.defaultPrice),
+            );
+            await tx.encounterCharge.create({
+              data: {
+                hospitalId,
+                encounterId: delivery.encounterId,
+                serviceItemId: epiduralItem.id,
+                quantity: 1,
+                sourceType: ChargeSource.OTHER,
+                unitPrice: Money.toUnitDbString(epiPrice),
+                totalAmount: Money.toDbString(epiPrice),
+                performerId: userId,
+              },
+            });
+          }
+        }
+
+        const posted = await this.billingService.issueInTransaction(
+          tx,
+          delivery.encounterId,
+          hospitalId,
+          userId,
+        );
+        await tx.deliveryAdmission.update({
+          where: { encounterId: delivery.encounterId },
+          data: { billingIssue: null },
+        });
+        return posted;
+      },
+      { timeout: 25000 },
+    );
     try {
-      await this.billingService.createInvoiceForEncounter(
-        delivery.encounterId,
-        hospitalId,
-        userId,
-      );
-      this.logger.log(
-        `Generated Invoice for Delivery Encounter #${delivery.encounterId}`,
-      );
-    } catch (err) {
-      this.logger.error(
-        `Failed to generate invoice for key delivery charge`,
-        err,
-      );
-      // We don't throw here to avoid rolling back the delivery record, but we log the error.
+      this.billingService.publishIssued(invoice, hospitalId, userId);
+    } catch {
+      this.logger.error('Invoice event failed after posting #' + invoice.id);
     }
   }
 
@@ -761,6 +776,16 @@ export class DeliveryService {
         });
       }
 
+      if (['HIGH', 'CRITICAL'].includes(evaluation.highestSeverity ?? ''))
+        await tx.obSafetyAlert.create({
+          data: {
+            hospitalId,
+            encounterId,
+            kind: 'LABOUR',
+            departmentId: encounter.departmentId,
+            assigneeId: encounter.doctorId ?? userId,
+          },
+        });
       return { entry: created, evaluation };
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
@@ -769,18 +794,7 @@ export class DeliveryService {
       result.evaluation.highestSeverity === 'CRITICAL' ||
       result.evaluation.highestSeverity === 'HIGH'
     ) {
-      const alertSummary = result.evaluation.alerts
-        .map((a) => a.titleAr)
-        .join('، ');
-      await this.notifications.notifyRoles(
-        hospitalId,
-        ['DOCTOR', 'NURSE'],
-        result.evaluation.highestSeverity === 'CRITICAL'
-          ? '🚨 تنبيه حرج في مخطط المخاض (Partogram)'
-          : '⚠️ تنبيه في مخطط المخاض (Partogram)',
-        `المريضة ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}): ${alertSummary}.`,
-        `/obgyn/deliveries/new?encounterId=${encounterId}`,
-      );
+      await this.dispatchPendingAlerts();
     }
 
     return result;
@@ -883,6 +897,16 @@ export class DeliveryService {
         include: { recordedBy: { select: { id: true, fullName: true } } },
       });
 
+      if (['HIGH', 'CRITICAL'].includes(cdssEvaluation.highestSeverity ?? ''))
+        await tx.obSafetyAlert.create({
+          data: {
+            hospitalId,
+            encounterId: delivery.encounterId,
+            kind: 'POSTNATAL',
+            departmentId: delivery.encounter.departmentId,
+            assigneeId: delivery.encounter.doctorId ?? userId,
+          },
+        });
       if (cdssEvaluation.highestSeverity === 'CRITICAL') {
         committedAudit = await appendChainedAuditInTransaction(tx, {
           hospitalId,
@@ -909,16 +933,7 @@ export class DeliveryService {
       cdssEvaluation.highestSeverity === 'CRITICAL' ||
       cdssEvaluation.highestSeverity === 'HIGH'
     ) {
-      const summary = cdssEvaluation.alerts.map((a) => a.titleAr).join('، ');
-      await this.notifications.notifyRoles(
-        hospitalId,
-        ['DOCTOR', 'NURSE'],
-        cdssEvaluation.highestSeverity === 'CRITICAL'
-          ? '🚨 تنبيه حرج في متابعة النفاس (PNC)'
-          : '⚠️ تنبيه في متابعة النفاس (PNC)',
-        `الأم ${delivery.encounter.patient.fullName} (اليوم ${daysPostpartum} بعد الولادة): ${summary}.`,
-        `/encounters/${delivery.encounterId}`,
-      );
+      await this.dispatchPendingAlerts();
     }
 
     return { ...visit, cdssEvaluation };
@@ -965,6 +980,8 @@ export class DeliveryService {
       );
     }
 
+    if (encounter.status === 'CLOSED' || encounter.status === 'CANCELLED')
+      throw new BadRequestException('الزيارة مغلقة أو ملغاة');
     const evaluation = evaluateCtgCategory({
       baselineFhrBpm: dto.baselineFhrBpm,
       variabilityBpm: dto.variabilityBpm,
@@ -982,7 +999,7 @@ export class DeliveryService {
           baselineFhrBpm: dto.baselineFhrBpm,
           variabilityBpm: dto.variabilityBpm,
           accelerations: dto.accelerations,
-          decelerationType: dto.decelerationType ?? 'NONE',
+          decelerationType: dto.decelerationType ?? 'UNKNOWN',
           uterineTocometry: dto.uterineTocometry,
           deviceSource: dto.deviceSource ?? 'MANUAL',
           category: evaluation.category,
@@ -990,6 +1007,15 @@ export class DeliveryService {
         },
       });
       if (evaluation.category === 'CATEGORY_III') {
+        await tx.obSafetyAlert.create({
+          data: {
+            hospitalId,
+            encounterId,
+            kind: 'CTG_III',
+            assigneeId: encounter.doctorId ?? userId,
+            departmentId: encounter.departmentId,
+          },
+        });
         committedAudit = await appendChainedAuditInTransaction(tx, {
           hospitalId,
           userId,
@@ -1001,7 +1027,7 @@ export class DeliveryService {
             patientId: encounter.patientId,
             baselineFhrBpm: dto.baselineFhrBpm,
             variabilityBpm: dto.variabilityBpm ?? null,
-            decelerationType: dto.decelerationType ?? 'NONE',
+            decelerationType: dto.decelerationType ?? 'UNKNOWN',
             deviceSource: dto.deviceSource ?? 'MANUAL',
           },
         });
@@ -1010,66 +1036,155 @@ export class DeliveryService {
     });
     if (committedAudit) publishCommittedCriticalAudit(committedAudit);
 
-    if (evaluation.category === 'CATEGORY_III') {
-      await this.notifications.notifyRoles(
-        hospitalId,
-        ['DOCTOR', 'NURSE'],
-        '🚨 إنذار تخطيط جنين حرج (CTG Category III)',
-        `المريضة ${encounter.patient.fullName} (MRN: ${encounter.patient.mrn}): ${evaluation.summaryAr}`,
-        `/obgyn/deliveries/new?encounterId=${encounterId}`,
-      );
-    }
-
+    if (evaluation.category === 'CATEGORY_III')
+      await this.dispatchPendingAlerts();
     return { ...point, evaluation };
   }
 
-  /**
-   * إغلاق متابعة الحمل النشطة عند الولادة + تنبيه Rh بعد الولادة للأمهات سالبات العامل الريزوسي
-   */
-  private async checkPostDeliveryRhAlert(
-    patientId: number,
-    hospitalId: number,
-    userId: number,
-  ) {
+  // Durable in-app alerts. The worker also recovers alerts after process restart.
+  @Interval(30000)
+  async dispatchPendingAlerts() {
     try {
-      const activeCare = await this.prisma.antenatalCare.findFirst({
-        where: {
-          patientId,
-          hospitalId,
-          status: 'ACTIVE',
-        },
-        include: { patient: { select: { fullName: true, mrn: true } } },
-        orderBy: { id: 'desc' },
+      const pending = await this.prisma.obSafetyAlert.findMany({
+        where: { acknowledgedAt: null, nextAttempt: { lte: new Date() } },
+        orderBy: { nextAttempt: 'asc' },
+        take: 100,
       });
-
-      if (!activeCare) return;
-
-      await this.prisma.antenatalCare.update({
-        where: { id: activeCare.id },
-        data: { status: 'DELIVERED' },
-      });
-
-      if (activeCare.rhFactor === 'Negative') {
-        const patientName = activeCare.patient?.fullName || 'مريضة';
-        const targetDoctor = activeCare.doctorId || userId;
-
-        await this.notifications.create(
-          hospitalId,
-          targetDoctor,
-          '🚨 ولادة لأم Rh سالب — فحص دم المولود مطلوب',
-          `تمت ولادة المريضة ${patientName} (MRN: ${activeCare.patient?.mrn}). ` +
-            `الأم Rh سالب (-). يرجى فحص فصيلة دم المولود فوراً. ` +
-            `إذا كان المولود Rh موجب (+) → يجب إعطاء الأم حقنة Anti-D خلال 72 ساعة.`,
-          `/obgyn/anc?careId=${activeCare.id}`,
-        );
-
-        this.logger.log(
-          `[Rh Post-Delivery] Alert sent for patient ${patientId}`,
-        );
+      for (const alert of pending) {
+        try {
+          await this.prisma.$transaction(async (tx) => {
+            const escalated = alert.attempts > 0;
+            const claim = await tx.obSafetyAlert.updateMany({
+              where: {
+                id: alert.id,
+                acknowledgedAt: null,
+                attempts: alert.attempts,
+              },
+              data: {
+                attempts: { increment: 1 },
+                nextAttempt: new Date(
+                  Date.now() + (escalated ? 300000 : 60000),
+                ),
+              },
+            });
+            if (!claim.count) return;
+            const users = await tx.user.findMany({
+              where: {
+                hospitalId: alert.hospitalId,
+                userRoles: {
+                  some: {
+                    role: {
+                      rolePermissions: {
+                        some: {
+                          permission: {
+                            code: { in: ['obgyn:view', 'obgyn:manage'] },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+                isDeleted: false,
+                isActive: true,
+                OR: [
+                  { id: alert.assigneeId },
+                  ...(alert.departmentId
+                    ? [
+                        {
+                          departmentId: alert.departmentId,
+                          userRoles: {
+                            some: {
+                              role: { name: { in: ['DOCTOR', 'NURSE'] } },
+                            },
+                          },
+                        },
+                      ]
+                    : []),
+                  ...(escalated
+                    ? [
+                        {
+                          userRoles: {
+                            some: {
+                              role: {
+                                rolePermissions: {
+                                  some: {
+                                    permission: { code: 'obgyn:manage' },
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      ]
+                    : []),
+                ],
+              },
+              select: { id: true },
+            });
+            const recipients = users.map((u) => u.id);
+            if (!recipients.length) return;
+            await tx.notification.createMany({
+              data: recipients.map((userId) => ({
+                userId,
+                hospitalId: alert.hospitalId,
+                title:
+                  (escalated ? 'تصعيد تنبيه الولادة ' : 'تنبيه الولادة ') +
+                  alert.kind,
+                message:
+                  'مراجعة عاجلة للزيارة #' +
+                  alert.encounterId +
+                  ' وتأكيد الاستلام',
+                link: '/obgyn/deliveries/new?encounterId=' + alert.encounterId,
+              })),
+            });
+            await tx.obSafetyAlert.update({
+              where: { id: alert.id },
+              data: { recipients },
+            });
+          });
+        } catch {
+          this.logger.error('OB notification retry pending ' + alert.id);
+        }
       }
-    } catch (error) {
-      this.logger.error('[Rh Post-Delivery] Error checking Rh alert', error);
+    } catch {
+      this.logger.error('OB notification queue unavailable');
     }
+  }
+
+  alerts(hospitalId: number, userId: number, encounterId: number) {
+    return this.prisma.obSafetyAlert.findMany({
+      where: {
+        hospitalId,
+        encounterId,
+        acknowledgedAt: null,
+        recipients: { has: userId },
+      },
+      select: { id: true, kind: true, createdAt: true, attempts: true },
+    });
+  }
+
+  async acknowledge(hospitalId: number, userId: number, id: number) {
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.obSafetyAlert.updateMany({
+        where: {
+          id,
+          hospitalId,
+          acknowledgedAt: null,
+          recipients: { has: userId },
+        },
+        data: { acknowledgedAt: new Date(), acknowledgedBy: userId },
+      });
+      if (!changed.count) throw new NotFoundException();
+      await appendChainedAuditInTransaction(tx, {
+        hospitalId,
+        userId,
+        action: 'OB_ALERT_ACK',
+        entity: 'ObSafetyAlert',
+        entityId: id,
+        details: { userId },
+      });
+      return { acknowledged: true };
+    });
   }
 }
 

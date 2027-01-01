@@ -1,3 +1,4 @@
+import {ConsentChoice,WitnessQueue} from '@/pages/obgyn/components/ObSafety';
 import { useState, useEffect } from "react";
 import { apiClient } from "../../../api/apiClient";
 import { toast } from "sonner";
@@ -26,6 +27,10 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
   const { t, i18n } = useTranslation();
   const isRtl = i18n.language === "ar";
 
+  const [freezeConsent,setFreezeConsent]=useState("");
+  const [actionConsent,setActionConsent]=useState("");
+  const [freezeBarcode,setFreezeBarcode]=useState("");
+  const [cycleId,setCycleId]=useState("");
   const [tanks, setTanks] = useState<CryoTank[]>([]);
   const [patientItems, setPatientItems] = useState<CryoItem[]>([]);
   const [witnesses, setWitnesses] = useState<WitnessOption[]>([]);
@@ -145,9 +150,9 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
     if (!freezeForm.canisterId) { toast.error(t("andrology.cryo.alerts.selectCanisterFirst", "اختر الحاوية أولاً.")); return; }
     if (!freezeForm.witnessUserId) { toast.error("يجب اختيار الشاهد الثاني (رقابة 4 عيون)."); return; }
     try {
-      await apiClient.post("/obgyn/fertility/cryo/items", { ...freezeForm, patientId });
-      toast.success(t("andrology.cryo.alerts.freezeSuccess", "تم تجميد العينة بشاهدين بنجاح! ❄️"));
-      setShowFreezeForm(false);
+      await apiClient.post("/obgyn/fertility/cryo/items", { ...freezeForm,freezeDate:freezeForm.freezeDate||undefined,scannedBarcode:freezeBarcode.trim(),consentFormId:Number(freezeConsent),ivfCycleId:cycleId?Number(cycleId):undefined,patientId });
+      toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
+      setFreezeBarcode("");setCycleId("");setShowFreezeForm(false);
       setFreezeForm({ canisterId: 0, itemType: "SPERM", caneCode: "", gobletColor: "", visotubeColor: "", strawCount: 1, description: "", freezeDate: "", witnessUserId: 0 });
       loadData();
     } catch (e: any) {
@@ -156,9 +161,9 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
   };
 
   // --- Renew Storage (+1 Year) ---
-  const handleRenew = async (itemId: number) => {
+  const handleRenew = async (itemId: number,expectedCount=0) => {
     try {
-      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/renew`, { renewalYears: 1 });
+      await apiClient.patch(`/obgyn/fertility/cryo/items/${itemId}/renew`, { renewalYears: 1,expectedCount,requestId:'cryo-'+itemId+'-'+expectedCount+'-1' });
       toast.success("تم تجديد مدة التخزين سنة إضافية");
       loadData();
     } catch (e: any) {
@@ -177,17 +182,17 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
     try {
       if (pendingAction.kind === "THAW") {
         await apiClient.patch(`/obgyn/fertility/cryo/items/${pendingAction.itemId}/thaw`, {
-          witnessUserId: actionWitnessId,
+          consentFormId:Number(actionConsent),witnessUserId: actionWitnessId,
           ...(actionBarcode.trim() ? { scannedBarcode: actionBarcode.trim(), witnessVerificationMode: "BARCODE_SCAN" } : {}),
         });
-        toast.success(t("andrology.cryo.alerts.thawSuccess", "تمت إذابة العينة بتوقيع الشاهدين."));
+        toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
       } else {
         await apiClient.patch(`/obgyn/fertility/cryo/items/${pendingAction.itemId}/discard`, {
-          witnessUserId: actionWitnessId,
+          consentFormId:Number(actionConsent),witnessUserId: actionWitnessId,
           discardReason: discardReason.trim(),
           ...(actionBarcode.trim() ? { scannedBarcode: actionBarcode.trim(), witnessVerificationMode: "BARCODE_SCAN" } : {}),
         });
-        toast.success(t("andrology.cryo.alerts.discardSuccess", "تم إتلاف العينة بتوقيع الشاهدين."));
+        toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
       }
       setPendingAction(null);
       setActionWitnessId(0);
@@ -211,7 +216,7 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300" dir={isRtl ? "rtl" : "ltr"}>
-      {/* Header Bar */}
+      <WitnessQueue onChange={loadData}/>
       <div className="flex flex-wrap justify-between items-center bg-slate-900/50 p-4 rounded-2xl border border-slate-800 gap-3">
         <h3 className="text-base font-bold text-cyan-400 flex items-center gap-2">❄️<span className="mt-0.5">{t("andrology.cryo.title", "بنك التجميد (Cryopreservation Bank)")}</span></h3>
         <div className="flex gap-2 flex-wrap">
@@ -303,7 +308,7 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
                     </button>
                     {isFrozen && (
                       <>
-                        <button onClick={() => handleRenew(item.id)} className="bg-emerald-700/80 hover:bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold">
+                        <button onClick={() => handleRenew(item.id,item.renewalCount)} className="bg-emerald-700/80 hover:bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs font-bold">
                           🔄 تجديد (+1 سنة)
                         </button>
                         <button onClick={() => setPendingAction({ kind: "THAW", itemId: item.id })} className="bg-amber-600/80 hover:bg-amber-500 text-white px-3 py-1.5 rounded-lg text-xs font-bold transition-all">
@@ -384,7 +389,10 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
                 <div><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.strawCount", "عدد الأنابيب (Straws)")}</label><input type="number" min={1} value={freezeForm.strawCount} onChange={e => setFreezeForm(p => ({ ...p, strawCount: Number(e.target.value) }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500" /></div>
                 <div><label className="text-slate-400 text-xs mb-1 block">{t("andrology.cryo.form.freezeDate", "تاريخ التجميد")}</label><input type="date" value={freezeForm.freezeDate} onChange={e => setFreezeForm(p => ({ ...p, freezeDate: e.target.value }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500" /></div>
                 <div>
-                  <label className="text-slate-400 text-xs mb-1 block">الشاهد الثاني (4-Eyes) *</label>
+                  <ConsentChoice purpose="CRYO_FREEZE" patientId={patientId} value={freezeConsent} onChange={setFreezeConsent}/>
+ <input placeholder="امسح رمز القصبة الفريد قبل التجميد" className="w-full bg-slate-950 p-2 text-white" value={freezeBarcode} onChange={e=>setFreezeBarcode(e.target.value)}/>
+ <input type="number" min={1} placeholder="رقم دورة الإخصاب (إلزامي للأجنة)" className="w-full bg-slate-950 p-2 text-white" value={cycleId} onChange={e=>setCycleId(e.target.value)}/>
+ <label className="text-slate-400 text-xs mb-1 block">الشاهد الثاني (4-Eyes) *</label>
                   <select value={freezeForm.witnessUserId} onChange={e => setFreezeForm(p => ({ ...p, witnessUserId: Number(e.target.value) }))} className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white outline-none focus:border-cyan-500">
                     <option value={0}>— اختر الشاهد الثاني —</option>
                     {witnesses.map(w => <option key={w.id} value={w.id}>{w.fullName}{w.username ? ` (${w.username})` : ""}</option>)}
@@ -457,7 +465,8 @@ export default function CryoBankPanel({ patientId, patientName }: Props) {
               </select>
             </div>
             <div>
-              <label className="text-slate-400 text-xs mb-1 block">مسح باركود القصبة (اختياري لمنع الخلط)</label>
+              <ConsentChoice purpose={'CRYO_'+pendingAction.kind} patientId={patientId} value={actionConsent} onChange={setActionConsent}/>
+ <label className="text-slate-400 text-xs mb-1 block">مسح باركود القصبة (إلزامي)</label>
               <input type="text" value={actionBarcode} onChange={e => setActionBarcode(e.target.value)} placeholder="CRYO-..." className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white text-sm font-mono" />
             </div>
             {pendingAction.kind === "DISCARD" && (

@@ -556,6 +556,12 @@ describe('Enterprise HR & Payroll 2.0 — Wave 1 (Employee-Centric, Libyan Post-
       include: { disbursementEntry: { include: { lines: true } } },
     });
     expect(paidRun.status).toBe('PAID');
+    for (const format of ['csv', 'json']) {
+      await request(app.getHttpServer())
+        .get(`/payroll/${run2Id}/bank-export?format=${format}`)
+        .auth(approverToken, { type: 'bearer' })
+        .expect(400);
+    }
     expect(paidRun.disbursementEntry?.postingKey).toBe(
       `payroll-disbursement:${hospitalId}:${run2Id}`,
     );

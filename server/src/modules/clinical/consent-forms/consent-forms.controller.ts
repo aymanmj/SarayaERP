@@ -30,6 +30,7 @@ export class ConsentFormsController {
       encounterId?: number;
       doctorId?: number;
       formType: ConsentFormType;
+      validUntil?: string;
       title: string;
       content: string;
     },
@@ -51,22 +52,23 @@ export class ConsentFormsController {
 
   @Permissions('consent-forms:view')
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.consentFormsService.findOne(+id);
+  findOne(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
+    return this.consentFormsService.findOne(user.hospitalId, +id);
   }
 
   @Permissions('consent-forms:manage')
   @Put(':id/sign')
   sign(
+    @CurrentUser() user: JwtPayload,
     @Param('id') id: string,
     @Body() signDto: { signature: string; signedByRef: string },
   ) {
-    return this.consentFormsService.sign(+id, signDto);
+    return this.consentFormsService.sign(user.hospitalId, +id, signDto);
   }
 
   @Permissions('consent-forms:manage')
   @Put(':id/revoke')
-  revoke(@Param('id') id: string) {
-    return this.consentFormsService.revoke(+id);
+  revoke(@CurrentUser() user: JwtPayload, @Param('id') id: string) {
+    return this.consentFormsService.revoke(user.hospitalId, +id);
   }
 }

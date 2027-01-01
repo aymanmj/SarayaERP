@@ -46,7 +46,7 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
       'synthetic',
       {
         hospitalId,
-        permissions: ['obgyn:view', 'obgyn:manage'],
+        permissions: ['obgyn:view', 'obgyn:manage', 'obgyn:witness'],
       },
     );
 
@@ -89,10 +89,42 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
       .expect(201);
     const caseId = (caseRes.body as { id: number }).id;
 
+    const consent = async (
+      formType: import('@prisma/client').ConsentFormType,
+    ) =>
+      (
+        await db.consentForm.create({
+          data: {
+            hospitalId: hospitalId,
+            patientId: wife.id,
+            formType,
+            title: 'Synthetic consent',
+            content: 'Synthetic procedure',
+            status: 'SIGNED',
+            signedAt: new Date(),
+            signedByRef: 'Patient',
+            signature: 'fixture',
+          },
+        })
+      ).id;
+    const approve = (
+      r: { body: unknown },
+      token = witnessUser.accessToken,
+      barcode = 'STRAW-004',
+    ) =>
+      request(app.getHttpServer())
+        .post(
+          '/obgyn/fertility/cryo/requests/' +
+            (r.body as { requestId: number }).requestId +
+            '/confirm',
+        )
+        .auth(token, { type: 'bearer' })
+        .send({ scannedBarcode: barcode, patientMrn: wife.mrn });
     const cycleRes = await request(app.getHttpServer())
       .post('/obgyn/fertility/cycles')
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
+        consentFormId: await consent('IVF'),
         fertilityCaseId: caseId,
         cycleType: 'ICSI',
         protocol: 'Antagonist',
@@ -208,7 +240,7 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
 
     // Distinct same-hospital witness succeeds with SHA-256 hash & expiry in 10 days
     const soonExpiry = new Date(Date.now() + 10 * 86_400_000).toISOString();
-    const cryoRes = await request(app.getHttpServer())
+    const freezeReq = await request(app.getHttpServer())
       .post('/obgyn/fertility/cryo/items')
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
@@ -217,11 +249,14 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
         itemType: 'EMBRYO_D5',
         ivfCycleId: cycleId,
         strawCount: 2,
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_FREEZE'),
         witnessUserId: witnessUser.user.id,
         storageExpiresAt: soonExpiry,
         consentReference: 'CNS-2027-01',
       })
       .expect(201);
+    const cryoRes = await approve(freezeReq).expect(201);
     const cryoBody = cryoRes.body as {
       id: number;
       witnessSignatureHash: string;
@@ -237,27 +272,27 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
       cryoBody.id,
     );
 
-    const renewRes = await request(app.getHttpServer())
+    // No configured price: fail closed, preserve expiry and counter.
+    await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoBody.id}/renew`)
       .auth(obUser.accessToken, { type: 'bearer' })
-      .send({ renewalYears: 2 })
-      .expect(200);
-    expect((renewRes.body as { renewalCount: number }).renewalCount).toBe(1);
-
-    const expAfter = await request(app.getHttpServer())
-      .get('/obgyn/fertility/cryo/expiring?withinDays=30')
-      .auth(obUser.accessToken, { type: 'bearer' })
-      .expect(200);
+      .send({ renewalYears: 2, requestId: 'no-price-test', expectedCount: 0 })
+      .expect(400);
     expect(
-      (expAfter.body as Array<{ id: number }>).map((x) => x.id),
-    ).not.toContain(cryoBody.id);
-
+      (await db.cryoItem.findUniqueOrThrow({ where: { id: cryoBody.id } }))
+        .renewalCount,
+    ).toBe(0);
     // 6. Thaw & Discard with mandatory 4-eyes & reason
-    await request(app.getHttpServer())
+    const thawReq = await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoBody.id}/thaw`)
       .auth(obUser.accessToken, { type: 'bearer' })
-      .send({ witnessUserId: witnessUser.user.id })
+      .send({
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_THAW'),
+        witnessUserId: witnessUser.user.id,
+      })
       .expect(200);
+    await approve(thawReq).expect(201);
 
     // Missing discardReason rejected (400)
     await request(app.getHttpServer())
@@ -266,14 +301,17 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
       .send({ witnessUserId: witnessUser.user.id })
       .expect(400);
 
-    await request(app.getHttpServer())
+    const discardReq = await request(app.getHttpServer())
       .patch(`/obgyn/fertility/cryo/items/${cryoBody.id}/discard`)
       .auth(obUser.accessToken, { type: 'bearer' })
       .send({
+        scannedBarcode: 'STRAW-004',
+        consentFormId: await consent('CRYO_DISCARD'),
         witnessUserId: witnessUser.user.id,
         discardReason: 'موافقة موثّقة من الزوجين بعد الترجيع',
       })
       .expect(200);
+    await approve(discardReq).expect(201);
 
     // Double discard rejected (400)
     await request(app.getHttpServer())
@@ -293,7 +331,7 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
           in: [
             'IVF_HIGH_OHSS_RISK_ALERT',
             'CRYO_FREEZE_ITEM',
-            'CRYO_STORAGE_RENEWED',
+
             'CRYO_THAW_ITEM',
             'CRYO_DISCARD_ITEM',
           ],
@@ -306,7 +344,7 @@ describe('OB-Wave 3: MedITEX IVF Lab KPIs, OHSS Alert, Gardner/PGT & Dual-Witnes
       expect.arrayContaining([
         'IVF_HIGH_OHSS_RISK_ALERT',
         'CRYO_FREEZE_ITEM',
-        'CRYO_STORAGE_RENEWED',
+
         'CRYO_THAW_ITEM',
         'CRYO_DISCARD_ITEM',
       ]),

@@ -178,7 +178,7 @@ describe("OB-Wave 3 MedITEX IVF & Dual-Witness CryoBank Components", () => {
     await waitFor(() =>
       expect(mockPatch).toHaveBeenCalledWith(
         "/obgyn/fertility/cryo/items/77/renew",
-        { renewalYears: 1 },
+        { renewalYears: 1,expectedCount:0,requestId:"cryo-77-0-1" },
       ),
     );
     expect(screen.getByRole("button", { name: /ملصق ZPL/ })).toBeInTheDocument();

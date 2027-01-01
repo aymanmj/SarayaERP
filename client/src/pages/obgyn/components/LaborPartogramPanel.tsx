@@ -27,11 +27,7 @@ export interface PartogramPoint {
   maternalBpDia?: number | null;
   oxytocinMuPerMin?: number | null;
   hoursFromActiveStart: number | null;
-  alertLineCm: number | null;
-  actionLineCm: number | null;
-  crossedAlertLine: boolean;
-  crossedActionLine: boolean;
-  notes?: string | null;
+  reviewDue:boolean;
 }
 
 export interface PartogramAlert {
@@ -152,11 +148,6 @@ export function LaborPartogramPanel({ encounterId }: Props) {
   );
   const xOf = (h: number) => padL + (Math.min(h, maxHours) / maxHours) * plotW;
   const yOf = (cm: number) => padT + ((10 - Math.min(10, Math.max(0, cm))) / 10) * plotH;
-
-  const startDil = data?.activePhaseStartDilationCm ?? 4;
-  const alertHoursEnd = Math.min(maxHours, Math.max(0, 10 - startDil));
-  const actionHoursStart = 4;
-  const actionHoursEnd = Math.min(maxHours, actionHoursStart + Math.max(0, 10 - startDil));
 
   const dilationPoints = (data?.points ?? [])
     .filter((p) => p.hoursFromActiveStart !== null)
@@ -328,7 +319,7 @@ export function LaborPartogramPanel({ encounterId }: Props) {
           </div>
         ) : !data || data.points.length === 0 ? (
           <div className="text-center text-xs text-slate-500 py-4 border border-dashed border-slate-700 rounded-xl">
-            لا توجد قراءات مخاض مسجّلة بعد — اضغط «إضافة قراءة مخاض» لبدء تتبع خط التنبيه والإجراء.
+            لا توجد قراءات مخاض مسجّلة بعد — اضغط «إضافة قراءة مخاض» لبدء تتبع تقدّم المخاض.
           </div>
         ) : (
           <div className="space-y-3">
@@ -385,35 +376,6 @@ export function LaborPartogramPanel({ encounterId }: Props) {
                     </g>
                   ),
                 )}
-                {/* WHO Alert Line (amber dashed) */}
-                {data.activePhaseStartIso && (
-                  <line
-                    x1={xOf(0)}
-                    y1={yOf(startDil)}
-                    x2={xOf(alertHoursEnd)}
-                    y2={yOf(Math.min(10, startDil + alertHoursEnd))}
-                    stroke="#f59e0b"
-                    strokeWidth="2"
-                    strokeDasharray="5,4"
-                  />
-                )}
-                {/* WHO Action Line (red dashed) */}
-                {data.activePhaseStartIso && actionHoursEnd > actionHoursStart && (
-                  <line
-                    x1={xOf(actionHoursStart)}
-                    y1={yOf(startDil)}
-                    x2={xOf(actionHoursEnd)}
-                    y2={yOf(
-                      Math.min(
-                        10,
-                        startDil + (actionHoursEnd - actionHoursStart),
-                      ),
-                    )}
-                    stroke="#f43f5e"
-                    strokeWidth="2"
-                    strokeDasharray="5,4"
-                  />
-                )}
                 {/* Measured Dilation Polyline */}
                 {dilationPoints && (
                   <polyline
@@ -433,9 +395,7 @@ export function LaborPartogramPanel({ encounterId }: Props) {
                       cy={yOf(p.cervicalDilationCm)}
                       r="4.5"
                       fill={
-                        p.crossedActionLine
-                          ? "#f43f5e"
-                          : p.crossedAlertLine
+                        p.reviewDue
                             ? "#f59e0b"
                             : "#38bdf8"
                       }
@@ -448,12 +408,7 @@ export function LaborPartogramPanel({ encounterId }: Props) {
                 <span className="flex items-center gap-1">
                   <span className="inline-block w-3 h-0.5 bg-sky-400" /> توسّع عنق الرحم
                 </span>
-                <span className="flex items-center gap-1">
-                  <span className="inline-block w-3 h-0.5 border-t-2 border-dashed border-amber-400" /> خط التنبيه (WHO Alert)
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="inline-block w-3 h-0.5 border-t-2 border-dashed border-rose-400" /> خط الإجراء (WHO Action)
-                </span>
+                <span>تنبيه المراجعة حسب زمن ثبات الاتساع من ٥ إلى ٩ سم</span>
               </div>
             </div>
 
@@ -503,16 +458,12 @@ export function LaborPartogramPanel({ encounterId }: Props) {
                           : "—"}
                       </td>
                       <td className="py-1.5 px-2 text-center">
-                        {pt.crossedActionLine ? (
-                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">
-                            إجراء!
-                          </span>
-                        ) : pt.crossedAlertLine ? (
+                        {pt.reviewDue ? (
                           <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">
                             تنبيه
                           </span>
                         ) : (
-                          <span className="text-emerald-400">طبيعي</span>
+                          <span className="text-emerald-400">—</span>
                         )}
                       </td>
                     </tr>

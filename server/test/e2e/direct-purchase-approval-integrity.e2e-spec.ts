@@ -204,6 +204,29 @@ describe('Direct purchase invoice creation, approval, WAC valuation and atomic p
     return responseBody<TestResponse>(res) as { id: number };
   };
 
+  it('preserves exact decimal strings through the HTTP invoice boundary', async () => {
+    const draft = await createDraftViaApi(
+      { discountAmount: '10000000000000.001', vatAmount: '10000000000000.003' },
+      [
+        {
+          description: 'Synthetic decimal boundary',
+          quantity: 1,
+          unitPrice: '12345678901234.1234',
+        },
+      ],
+    );
+    const line = await db.purchaseInvoiceLine.findFirstOrThrow({
+      where: { purchaseInvoiceId: draft.id },
+    });
+    const invoice = await db.purchaseInvoice.findUniqueOrThrow({
+      where: { id: draft.id },
+    });
+    expect(line.unitPrice.toFixed(4)).toBe('12345678901234.1234');
+    expect(invoice.discountAmount.toFixed(3)).toBe('10000000000000.001');
+    expect(invoice.vatAmount.toFixed(3)).toBe('10000000000000.003');
+    expect(invoice.netAmount.toFixed(3)).toBe('12345678901234.125');
+  });
+
   it('preserves batchNumber and expiryDate via DTO and commits stock, WAC, journal and audit atomically', async () => {
     const draft = await createDraftViaApi();
     const savedLine = await db.purchaseInvoiceLine.findFirstOrThrow({

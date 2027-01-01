@@ -567,6 +567,7 @@ describe('Wave 2 End-to-End Clinical Continuity Journeys (PostgreSQL + Redis)', 
       .post('/obgyn/deliveries')
       .auth(clinicianA.accessToken, { type: 'bearer' })
       .send({
+        consentException: 'Emergency documentation fixture',
         encounterId: obEncounter.id,
         deliveryMethod: 'NVD',
         babyCount: 2,

@@ -1,3 +1,4 @@
+import {ConsentChoice,WitnessQueue} from '@/pages/obgyn/components/ObSafety';
 import { useEffect, useState } from "react";
 import { apiClient } from "@/api/apiClient";
 import { toast } from "sonner";
@@ -59,6 +60,10 @@ export interface CryoTankRow {
 }
 
 export function CryoBankPanel() {
+  const [freezeConsent,setFreezeConsent]=useState("");
+  const [actionConsent,setActionConsent]=useState("");
+  const [freezeBarcode,setFreezeBarcode]=useState("");
+  const [cycleId,setCycleId]=useState("");
   const [tanks, setTanks] = useState<CryoTankRow[]>([]);
   const [expiring, setExpiring] = useState<CryoItemRow[]>([]);
   const [witnesses, setWitnesses] = useState<WitnessCandidate[]>([]);
@@ -190,13 +195,13 @@ export function CryoBankPanel() {
       await apiClient.post("/obgyn/fertility/cryo/items", {
         canisterId: Number(freezeCanisterId),
         patientId: freezePatient.id,
-        itemType: freezeType,
+        scannedBarcode:freezeBarcode.trim(),consentFormId:Number(freezeConsent),ivfCycleId:cycleId?Number(cycleId):undefined,itemType: freezeType,
         strawCount: freezeStrawCount,
         witnessUserId: Number(freezeWitnessId),
       });
-      toast.success("تم تجميد العيّنة بشاهدين وإصدار باركود القصبة");
+      toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
       setShowFreezeForm(false);
-      setFreezePatient(null);
+      setFreezeBarcode("");setCycleId("");setFreezePatient(null);
       setFreezePatientSearch("");
       setFreezeWitnessId("");
       await loadAll();
@@ -210,11 +215,11 @@ export function CryoBankPanel() {
     }
   };
 
-  const handleRenew = async (itemId: number) => {
+  const handleRenew = async (itemId: number,expectedCount=0) => {
     try {
       const res = await apiClient.patch(
         `/obgyn/fertility/cryo/items/${itemId}/renew`,
-        { renewalYears: 1 },
+        { renewalYears: 1,expectedCount,requestId:'cryo-'+itemId+'-'+expectedCount+'-1' },
       );
       const invId = res.data?.renewalInvoiceId as number | null | undefined;
       toast.success(
@@ -240,6 +245,7 @@ export function CryoBankPanel() {
     }
     try {
       setSubmitting(true);
+      if(!scannedBarcode.trim()||!actionConsent) return toast.error("أرفق الموافقة وامسح رمز القصبة");
       const barcodePayload = scannedBarcode.trim()
         ? {
             scannedBarcode: scannedBarcode.trim(),
@@ -249,19 +255,19 @@ export function CryoBankPanel() {
       if (pendingAction.kind === "THAW") {
         await apiClient.patch(
           `/obgyn/fertility/cryo/items/${pendingAction.item.id}/thaw`,
-          { witnessUserId: Number(selectedWitnessId), ...barcodePayload },
+          { consentFormId:Number(actionConsent),witnessUserId: Number(selectedWitnessId), ...barcodePayload },
         );
-        toast.success("تم إذابة العيّنة بتوقيع الشاهدين");
+        toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
       } else {
         await apiClient.patch(
           `/obgyn/fertility/cryo/items/${pendingAction.item.id}/discard`,
           {
-            witnessUserId: Number(selectedWitnessId),
+            consentFormId:Number(actionConsent),witnessUserId: Number(selectedWitnessId),
             discardReason: discardReason.trim(),
             ...barcodePayload,
           },
         );
-        toast.success("تم إتلاف العيّنة بتوقيع الشاهدين وتوثيق السبب");
+        toast.success("تم إرسال الطلب. لن ينفذ قبل تأكيد الشاهد من حسابه خلال ١٥ دقيقة");
       }
       setPendingAction(null);
       setSelectedWitnessId("");
@@ -280,7 +286,7 @@ export function CryoBankPanel() {
 
   return (
     <div className="space-y-5" dir="rtl">
-      {/* Annual Expiry Alert Strip */}
+      <WitnessQueue onChange={loadAll}/>
       {expiring.length > 0 && (
         <div className="rounded-xl p-4 bg-amber-950/40 border border-amber-500/50 space-y-2">
           <div className="flex items-center gap-2 font-bold text-amber-300 text-sm">
@@ -307,7 +313,7 @@ export function CryoBankPanel() {
                 <Button
                   type="button"
                   size="sm"
-                  onClick={() => handleRenew(item.id)}
+                  onClick={() => handleRenew(item.id,item.renewalCount)}
                   className="bg-emerald-600 hover:bg-emerald-500 text-white h-7 px-3 text-[11px]"
                 >
                   <RefreshCw className="w-3 h-3 ml-1" />
@@ -492,7 +498,10 @@ export function CryoBankPanel() {
                   />
                 </div>
                 <div className="space-y-1 md:col-span-2">
-                  <Label className="text-xs text-slate-400">الشاهد الثاني (4-Eyes) *</Label>
+                  <ConsentChoice purpose="CRYO_FREEZE" patientId={freezePatient?.id} value={freezeConsent} onChange={setFreezeConsent}/>
+ <input placeholder="امسح رمز القصبة الفريد قبل التجميد" className="w-full bg-slate-950 p-2 text-white" value={freezeBarcode} onChange={e=>setFreezeBarcode(e.target.value)}/>
+ <input type="number" min={1} placeholder="رقم دورة الإخصاب (إلزامي للأجنة)" className="w-full bg-slate-950 p-2 text-white" value={cycleId} onChange={e=>setCycleId(e.target.value)}/>
+ <Label className="text-xs text-slate-400">الشاهد الثاني (4-Eyes) *</Label>
                   <Select value={freezeWitnessId} onValueChange={setFreezeWitnessId}>
                     <SelectTrigger className="bg-slate-900 border-slate-700 h-9 text-xs">
                       <SelectValue placeholder="اختر الشاهد الثاني" />
@@ -611,7 +620,7 @@ export function CryoBankPanel() {
                                   <Button
                                     type="button"
                                     size="sm"
-                                    onClick={() => handleRenew(item.id)}
+                                    onClick={() => handleRenew(item.id,item.renewalCount)}
                                     className="bg-emerald-700 hover:bg-emerald-600 text-white h-7 px-2 text-[10px]"
                                   >
                                     <RefreshCw className="w-3 h-3 ml-1" /> تجديد
@@ -693,13 +702,14 @@ export function CryoBankPanel() {
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs text-slate-400">
-                مسح باركود القصبة / RFID (اختياري لمنع خلط العينات)
+              <ConsentChoice purpose={'CRYO_'+pendingAction.kind} patientId={pendingAction.item.patient?.id} value={actionConsent} onChange={setActionConsent}/>
+ <Label className="text-xs text-slate-400">
+                مسح باركود القصبة (إلزامي)
               </Label>
               <Input
                 value={scannedBarcode}
                 onChange={(e) => setScannedBarcode(e.target.value)}
-                placeholder={pendingAction.item.barcodeCode || "CRYO-..."}
+                placeholder="امسح رمز القصبة"
                 className="bg-slate-950 border-slate-700 font-mono"
               />
             </div>

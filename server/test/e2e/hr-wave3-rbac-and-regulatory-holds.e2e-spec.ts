@@ -426,7 +426,12 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
       .get(`/payroll/${runId}/bank-export?format=json`)
       .auth(financeToken, { type: 'bearer' })
       .expect(200);
-    expect((bankJson.body as { count: number }).count).toBe(1);
+    expect(bankJson.body).toMatchObject({
+      count: 1,
+      totalNet: '1000.000',
+      runTotalNet: '3000.000',
+      rows: [{ netSalary: '1000.000' }],
+    });
 
     // Partial disbursement pays ONLY unheld admin slip (1000.000, NOT 3000.000)
     await request(app.getHttpServer())
@@ -467,6 +472,17 @@ describe('Enterprise RBAC 2.0 & HR-Wave 3 (Catalog Auto-Sync, Custom Roles, Abse
       false,
     );
     expect((relRes.body as { isPaid: boolean }).isPaid).toBe(true);
+
+    // A separate release posting must not be included again in the original bank file.
+    const originalBatch = await request(app.getHttpServer())
+      .get(`/payroll/${runId}/bank-export?format=json`)
+      .auth(financeToken, { type: 'bearer' })
+      .expect(200);
+    expect(originalBatch.body).toMatchObject({
+      count: 1,
+      totalNet: '1000.000',
+      rows: [{ netSalary: '1000.000' }],
+    });
 
     // Now closing succeeds (PAID -> CLOSED)
     const closeRes = await request(app.getHttpServer())

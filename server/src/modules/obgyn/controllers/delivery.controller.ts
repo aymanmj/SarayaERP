@@ -34,6 +34,22 @@ export class DeliveryController {
     private readonly surgicalSafetyService: SurgicalSafetyService,
   ) {}
 
+  @Get('alerts/:encounterId')
+  @Permissions('obgyn:view', 'obgyn:manage')
+  alerts(
+    @CurrentUser() user: JwtPayload,
+    @Param('encounterId', ParseIntPipe) id: number,
+  ) {
+    return this.deliveryService.alerts(user.hospitalId, user.sub, id);
+  }
+
+  @Post('alerts/:id/ack')
+  @Permissions('obgyn:view', 'obgyn:manage')
+  @AuditInTransaction()
+  ack(@CurrentUser() user: JwtPayload, @Param('id', ParseIntPipe) id: number) {
+    return this.deliveryService.acknowledge(user.hospitalId, user.sub, id);
+  }
+
   @AuditInTransaction()
   @Permissions('obgyn:manage')
   @Post()
