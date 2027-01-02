@@ -1,0 +1,270 @@
+{
+  "tag": "v2.0.1-rc.2",
+  "baseCommit": "6232962abef498ec81269f8fe2d35e87cec2e432",
+  "scope": "local synthetic demo-mode rehearsal only",
+  "platform": "linux/amd64",
+  "archive": {
+    "name": "saraya-2.0.1-rc.2-linux-amd64.tar",
+    "bytes": 767021056,
+    "sha256": "06c5d75e22802c8fb2fd365e07cd851a98296e6ae7d75c41f242aee7f1e7386a",
+    "verifiedOciBlobs": 43,
+    "platformManifests": {
+      "backend": "sha256:294e0b8ba5170cbf6b8778b730a7cef81b07a31e45b90e00e46c1ffb9112b0d4",
+      "frontend": "sha256:5a08b3e6be72fce2dc6df5cdffc2c7acd9ffa9b0516aa198810191b68151aa18"
+    }
+  },
+  "checks": {
+    "serverUnit": 1240,
+    "clientUnit": 461,
+    "ops": 20,
+    "serialIntegration": {
+      "hospital-workflow.e2e-spec.ts": 7,
+      "hr-wave3-rbac-and-regulatory-holds.e2e-spec.ts": 1,
+      "insurance-claims-rcm-integrity.e2e-spec.ts": 17,
+      "obgyn-wave1-security-gender-gtpal.e2e-spec.ts": 1,
+      "obgyn-wave2-stork-clinical.e2e-spec.ts": 5,
+      "obgyn-wave3-meditex-ivf-cryo.e2e-spec.ts": 1,
+      "obgyn-wave3b-meditex-ideas-full.e2e-spec.ts": 1,
+      "patient-journeys-wave2.e2e-spec.ts": 2,
+      "sec03-security-isolation-matrix.e2e-spec.ts": 1
+    },
+    "precheck": {
+      "profile": "full",
+      "finishedAt": "2027-01-02T02:14:26.873Z",
+      "passedCount": 14,
+      "totalCount": 14,
+      "humanAcceptanceStatus": "HUMAN_SIGN_OFF_REQUIRED (بانتظار التنفيذ والتوقيع الميداني)"
+    },
+    "browser": [
+      {
+        "width": 1440,
+        "height": 900,
+        "data": {
+          "lang": "ar",
+          "dir": "rtl",
+          "width": 1440,
+          "js": "http://web/assets/index-CBtWolwD.js"
+        },
+        "errors": []
+      },
+      {
+        "width": 390,
+        "height": 844,
+        "data": {
+          "lang": "ar",
+          "dir": "rtl",
+          "width": 390,
+          "js": "http://web/assets/index-CBtWolwD.js"
+        },
+        "errors": []
+      }
+    ],
+    "entrySha256": "044164a6eb082768f8b0571976fa5bc14bf2bf44327affb745fbd62b68d0e051",
+    "localEvidenceSha256": {
+      "server-lock.cdx.json": "759e30b99b9365cb99287462d3fd76a19f8393c0b203d4581fea3407b5701a26",
+      "builder-evidence/client.cdx.json": "086ba3b0bfaa89dd83280b46278873db1e0dc1b979194a48581ecdb17d04b4ee",
+      "backend-os.txt": "64ea5ab34ccbcb9a0896b95c6e5b61695cf795ffe22c4adf43bc12405556d99e",
+      "frontend-os.txt": "b9c052155380198dd0fe4a9c640dc063af3eaaaaf94fe625534c7da050c38756",
+      "backend-installed.json": "fb42b1a350d7d0d88f970fa7ce3bd8696233e1571e34e56e42b08e9ec796bfdd",
+      "uat/uat-precheck-report.json": "cab5a371024616915087e141ce5f32eac5799fa4829d08f46a328e2271207b87",
+      "stack.json": "7f3f40098ddc490f77c948209fda0f16bcfd522cb29a7e9a049ba347afd401bd",
+      "pitr.json": "c319e91ba5c0f7dd849fa934f509ed0f6aa20e735aa7dff81eb82eb25a748c48",
+      "rc2-c7a577ca7701/report.json": "7a1cab9910563ba9cf976d7226074d3ce44b77dffbac8e5b2746267d9efd5fcf",
+      "rc2-074dda993f32/report.json": "f0200827a940fdeb370bb8fcf1da2f369320a9a05b8e121e4edc9fd50addb16c"
+    }
+  },
+  "firstRun": {
+    "run": "rc2-c7a577ca7701",
+    "started": "2027-01-02T02:11:15.742Z",
+    "finished": "2027-01-02T02:18:31.937Z",
+    "restoreMs": 26019,
+    "passed": true,
+    "cleanup": true
+  },
+  "verifiedRun": {
+    "run": "rc2-074dda993f32",
+    "started": "2027-01-02T02:18:35.891Z",
+    "old": {
+      "version": "2.0.0",
+      "sha": "b3a77e14d950adbf209e32d4dc3ddae1250a4c43",
+      "backend": "sha256:74eb69251a568c22e513dc83013ded2daa276601a94a7930da8eabaf9610fdcd",
+      "frontend": "sha256:f3448d39cd3c662dc52a050495de8b6e697339ad7de6534358acc40b0ffaa894",
+      "migrations": 113,
+      "head": "20261229210000_staff_session_workstation_tracking"
+    },
+    "rc": {
+      "version": "2.0.1-rc.2",
+      "sha": "c2bfbe526ad4f8897b41e40e94ec0d7890d7d3e0",
+      "backend": "sha256:65a828eddb6bc7ecdd3b1910a4fc5be4cd3bb8657410485390b9c22d05530049",
+      "frontend": "sha256:2fb55e2cf1e1f23f99d542079654f07bf3c2ef6e9a45d3c30f3ad6dc2e7d5cc3",
+      "migrations": 124,
+      "head": "20270101233000_obgyn_wave41_rc2"
+    },
+    "stages": [
+      {
+        "name": "baseline",
+        "js": "/assets/index-CRLsnPYf.js",
+        "ready": {
+          "ready": true,
+          "checks": {
+            "database": true,
+            "redis": true
+          }
+        },
+        "release": {
+          "version": "2.0.0",
+          "channel": "canary",
+          "gitSha": "b3a77e14d950adbf209e32d4dc3ddae1250a4c43",
+          "buildDate": "unknown",
+          "schemaMigrationHead": "20261229210000_staff_session_workstation_tracking"
+        },
+        "version": "2.0.0",
+        "migrations": 113,
+        "data": {
+          "patients": {
+            "count": 6,
+            "hash": "f8f9fcbab42903c49fa6a300ca8f8100f6c2c910534e36478dc4b3c4e0533277"
+          },
+          "encounters": {
+            "count": 5,
+            "hash": "fe6d5b4a05b9e63f9d134cc6d968b2912e7b00f7870aab06b24fbf4ef17372c1"
+          },
+          "invoices": {
+            "count": 3,
+            "hash": "21914fa59cb8fee977376ca80339eb1bda5aee40a4fad0af731b9ac8d8cdf8b2"
+          }
+        },
+        "witness": 0,
+        "elapsedMs": 111444
+      },
+      {
+        "name": "upgrade",
+        "js": "/assets/index-CBtWolwD.js",
+        "ready": {
+          "ready": true,
+          "checks": {
+            "database": true,
+            "redis": true
+          }
+        },
+        "release": {
+          "version": "2.0.1-rc.2",
+          "channel": "canary",
+          "gitSha": "c2bfbe526ad4f8897b41e40e94ec0d7890d7d3e0",
+          "buildDate": "2027-01-01T22:00:53+02:00",
+          "schemaMigrationHead": "20270101233000_obgyn_wave41_rc2"
+        },
+        "version": "2.0.1-rc.2",
+        "migrations": 124,
+        "data": {
+          "patients": {
+            "count": 6,
+            "hash": "f8f9fcbab42903c49fa6a300ca8f8100f6c2c910534e36478dc4b3c4e0533277"
+          },
+          "encounters": {
+            "count": 5,
+            "hash": "fe6d5b4a05b9e63f9d134cc6d968b2912e7b00f7870aab06b24fbf4ef17372c1"
+          },
+          "invoices": {
+            "count": 3,
+            "hash": "21914fa59cb8fee977376ca80339eb1bda5aee40a4fad0af731b9ac8d8cdf8b2"
+          }
+        },
+        "witness": 1,
+        "elapsedMs": 22084
+      },
+      {
+        "name": "rollback",
+        "js": "/assets/index-CRLsnPYf.js",
+        "ready": {
+          "ready": true,
+          "checks": {
+            "database": true,
+            "redis": true
+          }
+        },
+        "release": {
+          "version": "2.0.0",
+          "channel": "canary",
+          "gitSha": "b3a77e14d950adbf209e32d4dc3ddae1250a4c43",
+          "buildDate": "unknown",
+          "schemaMigrationHead": "20261229210000_staff_session_workstation_tracking"
+        },
+        "version": "2.0.0",
+        "migrations": 113,
+        "data": {
+          "patients": {
+            "count": 6,
+            "hash": "f8f9fcbab42903c49fa6a300ca8f8100f6c2c910534e36478dc4b3c4e0533277"
+          },
+          "encounters": {
+            "count": 5,
+            "hash": "fe6d5b4a05b9e63f9d134cc6d968b2912e7b00f7870aab06b24fbf4ef17372c1"
+          },
+          "invoices": {
+            "count": 3,
+            "hash": "21914fa59cb8fee977376ca80339eb1bda5aee40a4fad0af731b9ac8d8cdf8b2"
+          }
+        },
+        "witness": 0,
+        "elapsedMs": 19979
+      },
+      {
+        "name": "clean",
+        "js": "/assets/index-CBtWolwD.js",
+        "ready": {
+          "ready": true,
+          "checks": {
+            "database": true,
+            "redis": true
+          }
+        },
+        "release": {
+          "version": "2.0.1-rc.2",
+          "channel": "canary",
+          "gitSha": "c2bfbe526ad4f8897b41e40e94ec0d7890d7d3e0",
+          "buildDate": "2027-01-01T22:00:53+02:00",
+          "schemaMigrationHead": "20270101233000_obgyn_wave41_rc2"
+        },
+        "version": "2.0.1-rc.2",
+        "migrations": 124,
+        "data": {
+          "patients": {
+            "count": 6,
+            "hash": "f8f9fcbab42903c49fa6a300ca8f8100f6c2c910534e36478dc4b3c4e0533277"
+          },
+          "encounters": {
+            "count": 5,
+            "hash": "fe6d5b4a05b9e63f9d134cc6d968b2912e7b00f7870aab06b24fbf4ef17372c1"
+          },
+          "invoices": {
+            "count": 3,
+            "hash": "21914fa59cb8fee977376ca80339eb1bda5aee40a4fad0af731b9ac8d8cdf8b2"
+          }
+        },
+        "witness": 1,
+        "elapsedMs": 92645
+      }
+    ],
+    "passed": true,
+    "redis": "sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b",
+    "postgres": "sha256:aae6554de426ae1990f1a939ff183a0299146cf7142a6f4c379c3357af9cc2d8",
+    "dump": "f2692e6ac5bd5c8367f534377cdaf8c3b49564d82e022032b26703739e8f4ded",
+    "restoreMs": 35776,
+    "finished": "2027-01-02T02:23:30.129Z",
+    "cleanup": true
+  },
+  "localRecovery": {
+    "combinedRtoMs": 15883.05,
+    "pitrMs": 6009,
+    "alerts": {
+      "promtoolProductionPassed": true,
+      "promtoolVpsPassed": true,
+      "amtoolConfigPassed": true,
+      "alertFiringReceived": true,
+      "alertResolvedReceived": true,
+      "alertFiringLatencyMs": 262,
+      "alertResolvedLatencyMs": 778
+    }
+  }
+}
